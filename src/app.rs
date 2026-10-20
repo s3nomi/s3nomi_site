@@ -445,14 +445,21 @@ fn Faq() -> impl IntoView {
                     <p>
                         "It's removed from your account. Encrypted chunks may linger on the \
                          decentralized network, but without your keys they can't be read. \
-                         Destroying your keys makes them permanently unreadable."
+                         Destroying your keys makes them permanently unreadable. Because storage on \
+                         Autonomi is permanent and paid for on upload, deleting or replacing a \
+                         committed object does not refund storage quota—quota is only returned if \
+                         you delete or overwrite an object while it is still queued in the local \
+                         spool before network commitment."
                     </p>
                 </details>
                 <details>
                     <summary>"What happens at 250 GB?"</summary>
                     <p>
-                        "Further writes are refused until you free up space. Reads and deletes \
-                         keep working, and there are no surprise overage charges."
+                        "Further writes are refused, while reads and deletes keep working and \
+                         there are no surprise overage charges. Note that deleting or replacing \
+                         objects already committed to the Autonomi network does not free up quota \
+                         (only deleting or replacing uncommitted uploads still in the local spool \
+                         returns quota)."
                     </p>
                 </details>
                 <details>
