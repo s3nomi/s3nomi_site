@@ -64,22 +64,47 @@ pub fn App() -> impl IntoView {
     }
 }
 
+/// S3nomi 'S' snake brand mark icon with a pink forked tongue.
+/// Naming and SVG geometry are aligned with `S3nomiSnakeIcon` in `s3nomi_app`.
+#[component]
+pub fn S3nomiSnakeIcon() -> impl IntoView {
+    view! {
+        <svg
+            id="s3nomi-snake-icon"
+            class="brand-mark s3nomi-snake-icon"
+            viewBox="0 0 32 32"
+            aria-hidden="true"
+            focusable="false"
+        >
+            <rect width="32" height="32" rx="9" fill="currentColor" />
+            <path
+                class="snake-tongue"
+                d="M20.8 10.5L22.8 12.3L24.8 12.0M22.8 12.3L23.1 14.3"
+                fill="none"
+                stroke="var(--snake-tongue, #ff6b9d)"
+                stroke-width="1.35"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+            />
+            <path
+                class="snake-body"
+                d="M10 21c1.2 1.4 3 2 5.4 2 3 0 4.7-1.1 4.7-2.9 0-4.1-9.6-1.9-9.6-7 0-2.5 2.2-4.2 5.4-4.2 2 0 3.7.5 4.9 1.6"
+                fill="none"
+                stroke="var(--on-accent)"
+                stroke-width="2.4"
+                stroke-linecap="round"
+            />
+        </svg>
+    }
+}
+
 #[component]
 fn SiteHeader() -> impl IntoView {
     view! {
         <header class="site-header">
             <div class="wrap header-row">
                 <a class="brand" href="/" aria-label="S3nomi home">
-                    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-                        <rect width="32" height="32" rx="9" fill="currentColor" />
-                        <path
-                            d="M10 21c1.2 1.4 3 2 5.4 2 3 0 4.7-1.1 4.7-2.9 0-4.1-9.6-1.9-9.6-7 0-2.5 2.2-4.2 5.4-4.2 2 0 3.7.5 4.9 1.6"
-                            fill="none"
-                            stroke="var(--on-accent)"
-                            stroke-width="2.4"
-                            stroke-linecap="round"
-                        />
-                    </svg>
+                    <S3nomiSnakeIcon />
                     <span>"S3nomi"</span>
                 </a>
                 <nav aria-label="Main">

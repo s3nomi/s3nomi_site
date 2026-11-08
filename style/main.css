@@ -9,6 +9,7 @@
   --accent: #0b6b5f;
   --accent-hover: #084f46;
   --on-accent: #ffffff;
+  --snake-tongue: #ff6b9d;
   --link: #0a5c52;
   --warn-bg: #fff0e6;
   --warn-text: #7a2a00;
@@ -31,6 +32,7 @@
     --accent: #5fd6c4;
     --accent-hover: #86e6d7;
     --on-accent: #04201b;
+    --snake-tongue: #ff5c93;
     --link: #7fe0d0;
     --warn-bg: #3a1c0c;
     --warn-text: #ffd2b3;
@@ -98,7 +100,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .site-header { border-bottom: 1px solid var(--border); background: var(--bg); }
 .header-row, .footer-row { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: center; justify-content: space-between; padding-block: 1rem; }
 .brand { display: inline-flex; align-items: center; gap: 0.6rem; font-weight: 800; font-size: 1.3rem; color: var(--text); text-decoration: none; }
-.brand-mark { width: 2.2rem; height: 2.2rem; color: var(--accent); }
+.brand-mark, .s3nomi-snake-icon { width: 2.2rem; height: 2.2rem; color: var(--accent); }
 .nav-list { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; list-style: none; margin: 0; padding: 0; }
 .nav-list a { display: inline-block; padding: 0.6rem 0.9rem; min-height: 2.75rem; color: var(--text); text-decoration: none; border-radius: 0.6rem; font-weight: 600; }
 .nav-list a:hover { background: var(--surface-2); }
