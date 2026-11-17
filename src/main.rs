@@ -44,12 +44,129 @@ mod server {
         }
     }
 
+    fn url_decode(input: &str) -> String {
+        let mut bytes = Vec::with_capacity(input.len());
+        let raw = input.as_bytes();
+        let mut i = 0;
+        while i < raw.len() {
+            match raw[i] {
+                b'+' => {
+                    bytes.push(b' ');
+                    i += 1;
+                }
+                b'%' if i + 2 < raw.len() => {
+                    if let Ok(hex_str) = std::str::from_utf8(&raw[i + 1..i + 3])
+                        && let Ok(val) = u8::from_str_radix(hex_str, 16)
+                    {
+                        bytes.push(val);
+                        i += 3;
+                        continue;
+                    }
+                    bytes.push(raw[i]);
+                    i += 1;
+                }
+                b => {
+                    bytes.push(b);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn parse_query_or_form_field(encoded: &str, key: &str) -> Option<String> {
+        for pair in encoded.split('&') {
+            if let Some((k, v)) = pair.split_once('=')
+                && url_decode(k.trim()) == key
+            {
+                return Some(url_decode(v.trim()));
+            }
+        }
+        None
+    }
+
+    /// Validates `access_key_id` (and optional `secret_access_key`) against the local `s3nomi` daemon
+    /// if `S3NOMI_ADMIN_TOKEN` / `S3NOMI_METRICS_TOKEN` is configured. Returns `true` if valid or if
+    /// no local admin token is configured, and `false` if `s3nomi` rejected the key with `400 Bad Request`.
+    async fn validate_key_against_s3nomi(
+        access_key_id: &str,
+        secret_access_key: Option<&str>,
+    ) -> bool {
+        let token = std::env::var("S3NOMI_ADMIN_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("S3NOMI_METRICS_TOKEN")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let Some(token) = token else {
+            return true;
+        };
+        let admin_url = std::env::var("S3NOMI_ADMIN_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "http://127.0.0.1:8080".into());
+        let endpoint = format!(
+            "{}/_s3nomi/admin/onboard",
+            admin_url.trim_end_matches('/')
+        );
+        let mut payload = serde_json::json!({
+            "order_type": "validate_key",
+            "access_key": access_key_id.trim(),
+        });
+        if let Some(sk) = secret_access_key.map(str::trim).filter(|s| !s.is_empty()) {
+            payload["secret_key"] = serde_json::json!(sk);
+        }
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+        else {
+            return true;
+        };
+        !matches!(
+            client
+                .post(&endpoint)
+                .bearer_auth(token.trim())
+                .json(&payload)
+                .send()
+                .await,
+            Ok(resp) if resp.status() == reqwest::StatusCode::BAD_REQUEST
+        )
+    }
+
     async fn checkout(State(st): State<AppState>) -> Redirect {
         match stripe::create_checkout_session(&st.stripe).await {
             Ok(url) => Redirect::to(&url),
             Err(e) => {
                 let reference = error_ref();
                 tracing::error!(error_ref = %reference, "checkout failed: {e}");
+                Redirect::to(&format!("/pricing?error=1&ref={reference}"))
+            }
+        }
+    }
+
+    async fn checkout_topup(
+        State(st): State<AppState>,
+        body: Bytes,
+    ) -> Redirect {
+        let form_str = String::from_utf8_lossy(&body);
+        let ak = parse_query_or_form_field(&form_str, "access_key_id")
+            .unwrap_or_default();
+        let sk = parse_query_or_form_field(&form_str, "secret_access_key")
+            .filter(|s| !s.trim().is_empty());
+        let ak_trimmed = ak.trim();
+        if !stripe::is_valid_access_key_id(ak_trimmed) {
+            return Redirect::to("/pricing?topup_error=invalid_key");
+        }
+        if !validate_key_against_s3nomi(ak_trimmed, sk.as_deref()).await {
+            return Redirect::to("/pricing?topup_error=invalid_key");
+        }
+        match stripe::create_topup_checkout_session(&st.stripe, ak_trimmed).await {
+            Ok(url) => Redirect::to(&url),
+            Err(e) => {
+                let reference = error_ref();
+                tracing::error!(error_ref = %reference, "top-up checkout failed: {e}");
                 Redirect::to(&format!("/pricing?error=1&ref={reference}"))
             }
         }
@@ -72,19 +189,29 @@ mod server {
         };
         if event["type"] == "checkout.session.completed" {
             let s = &event["data"]["object"];
+            let order_type = s["metadata"]["order_type"]
+                .as_str()
+                .unwrap_or("subscription");
+            let access_key_id = s["metadata"]["access_key_id"]
+                .as_str()
+                .or_else(|| s["client_reference_id"].as_str())
+                .filter(|v| !v.trim().is_empty());
             let record = serde_json::json!({
                 "event_id": event["id"],
                 "session_id": s["id"],
+                "order_type": order_type,
+                "access_key_id": access_key_id,
                 "email": s["customer_details"]["email"],
                 "customer": s["customer"],
                 "subscription": s["subscription"],
                 "quota_gb": s["metadata"]["quota_gb"],
+                "monthly_quota_gb": s["metadata"]["monthly_quota_gb"],
                 "status": "pending_provisioning",
             });
             let Some(event_id) = event["id"].as_str() else {
                 return StatusCode::BAD_REQUEST;
             };
-            // Operator provisions via s3nomi's `onboard` tool from this queue.
+            // Operator provisions via s3nomi's `s3nomi-onboard` tool from this queue.
             // A single writer task serializes appends and ignores replays.
             if let Err(e) = st.orders.append(event_id.to_owned(), &record).await {
                 tracing::error!("cannot record order {event_id}: {e}");
@@ -92,6 +219,87 @@ mod server {
             }
         }
         StatusCode::OK
+    }
+
+    async fn order_status_api(
+        State(st): State<AppState>,
+        uri: axum::http::Uri,
+    ) -> (StatusCode, HeaderMap, axum::Json<serde_json::Value>) {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("cache-control"),
+            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+        );
+        let sid_owned = uri
+            .query()
+            .and_then(|q| parse_query_or_form_field(q, "session_id"))
+            .unwrap_or_default();
+        let sid = sid_owned.trim();
+        if sid.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                headers,
+                axum::Json(serde_json::json!({ "status": "missing_session_id" })),
+            );
+        }
+        if let Some(res) = s3nomi_site::orders::find_provisioned_result(&st.stripe.orders_path, sid) {
+            return (
+                StatusCode::OK,
+                headers,
+                axum::Json(serde_json::json!({
+                    "status": "provisioned",
+                    "order_type": res["order_type"],
+                    "tenant_id": res["tenant_id"],
+                    "bucket": res["bucket"],
+                    "access_key": res["access_key"],
+                    "secret_key": res["secret_key"],
+                    "endpoint_url": res["endpoint_url"],
+                    "quota_gb": res["quota_gb"],
+                    "monthly_quota_bytes": res["monthly_quota_bytes"],
+                    "yearly_quota_bytes": res["yearly_quota_bytes"],
+                })),
+            );
+        }
+        if s3nomi_site::orders::find_pending_order(&st.stripe.orders_path, sid).is_some() {
+            return (
+                StatusCode::OK,
+                headers,
+                axum::Json(serde_json::json!({ "status": "pending" })),
+            );
+        }
+        if let Ok(Some(s)) = stripe::fetch_paid_checkout_session(&st.stripe, sid).await {
+            let order_type = s["metadata"]["order_type"]
+                .as_str()
+                .unwrap_or("subscription");
+            let access_key_id = s["metadata"]["access_key_id"]
+                .as_str()
+                .or_else(|| s["client_reference_id"].as_str())
+                .filter(|v| !v.trim().is_empty());
+            let evt_id = format!("evt_sync_{sid}");
+            let record = serde_json::json!({
+                "event_id": evt_id,
+                "session_id": sid,
+                "order_type": order_type,
+                "access_key_id": access_key_id,
+                "email": s["customer_details"]["email"],
+                "customer": s["customer"],
+                "subscription": s["subscription"],
+                "quota_gb": s["metadata"]["quota_gb"],
+                "monthly_quota_gb": s["metadata"]["monthly_quota_gb"],
+                "status": "pending_provisioning",
+            });
+            let _ = st.orders.append(evt_id, &record).await;
+            return (
+                StatusCode::OK,
+                headers,
+                axum::Json(serde_json::json!({ "status": "pending" })),
+            );
+        }
+        (
+            StatusCode::OK,
+            headers,
+            axum::Json(serde_json::json!({ "status": "not_found" })),
+        )
     }
 
     pub async fn run() {
@@ -146,7 +354,9 @@ mod server {
 
         let app = Router::new()
             .route("/checkout", post(checkout))
+            .route("/checkout/topup", post(checkout_topup))
             .route("/stripe/webhook", post(webhook))
+            .route("/api/order-status", get(order_status_api))
             .route("/healthz", get(|| async { "ok" }))
             .leptos_routes(&state, routes, {
                 let o = leptos_options.clone();
