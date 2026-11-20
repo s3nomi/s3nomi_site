@@ -124,6 +124,31 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 
 .checkout { margin: 0; }
 .checkout .fine { margin: 0.6rem 0 0; }
+.topup-form { display: grid; gap: 0.9rem; margin-top: 1rem; }
+.field-group { display: grid; gap: 0.35rem; }
+.field-label { font-weight: 600; font-size: 0.98rem; color: var(--text); }
+.text-input {
+  width: 100%; min-height: 2.9rem; padding: 0.6rem 0.85rem;
+  font: 1rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text); background: var(--bg);
+  border: 2px solid var(--border); border-radius: 0.6rem;
+}
+.text-input:focus { border-color: var(--accent); }
+.creds-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 1.5rem; margin: 1.5rem 0;
+}
+.creds-grid {
+  display: grid; grid-template-columns: max-content 1fr;
+  gap: 0.6rem 1.25rem; margin: 1rem 0 1.25rem; align-items: baseline;
+}
+.creds-grid dt { font-weight: 700; color: var(--muted); font-size: 0.95rem; }
+.creds-grid dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 40rem) {
+  .creds-grid { grid-template-columns: 1fr; gap: 0.2rem; }
+  .creds-grid dd { margin-bottom: 0.65rem; }
+}
 .cta-row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start; margin-top: 1.5rem; }
 .fine { font-size: 0.95rem; color: var(--muted); }
 

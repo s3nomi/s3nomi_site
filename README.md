@@ -1,8 +1,8 @@
 # S3nomi Site (`s3nomi_site`)
 
-**`s3nomi_site`** is the official marketing, developer documentation, legal/privacy portal, and Stripe subscription checkout application for **S3nomi** — a zero-knowledge, S3-compatible cloud storage service backed by the decentralized [Autonomi](https://autonomi.com) peer-to-peer storage network.
+**`s3nomi_site`** is the official marketing, developer documentation, legal/privacy portal, and Stripe subscription & top-up checkout application for **S3nomi** — a zero-knowledge, S3-compatible cloud storage service backed by the decentralized [Autonomi](https://autonomi.com) peer-to-peer storage network.
 
-Built in Rust (Edition 2024) using **[Leptos 0.8](https://leptos.dev)** and **[Axum 0.8](https://github.com/tokio-rs/axum)** with server-side rendering (`ssr`) and WebAssembly client hydration (`hydrate`), `s3nomi_site` provides a minimal-dependency Stripe Checkout & Webhook integration that durably queues paid customer subscriptions into an idempotent JSONL provisioning log (`data/orders.jsonl`).
+Built in Rust (Edition 2024) using **[Leptos 0.8](https://leptos.dev)** and **[Axum 0.8](https://github.com/tokio-rs/axum)** with server-side rendering (`ssr`) and WebAssembly client hydration (`hydrate`), `s3nomi_site` provides a minimal-dependency Stripe Checkout & Webhook integration that durably queues paid customer subscriptions (`$89/year` for `8.4 GB/month` / `100 GB/year`) and one-time storage top-ups (`$10 / 10 GB`) into an idempotent JSONL provisioning log (`data/orders.jsonl`).
 
 ---
 
@@ -12,12 +12,14 @@ Built in Rust (Edition 2024) using **[Leptos 0.8](https://leptos.dev)** and **[A
   - Routes: Home (`/`), Pricing (`/pricing`), Developer Docs (`/docs`), Mission (`/mission`), FAQ (`/faq`), Post-Checkout Welcome (`/welcome`), Terms of Service (`/terms`), Privacy Policy (`/privacy`), and Health Check (`/healthz`).
   - Hardened HTTP response headers (`x-content-type-options: nosniff`, `referrer-policy: strict-origin-when-cross-origin`, `x-frame-options: DENY`, `permissions-policy: camera=(), microphone=(), geolocation=()`).
 - **Minimal-Surface Stripe Integration (`src/stripe.rs`):**
-  - Creates hosted Stripe Subscription Checkout Sessions (`POST /checkout`) via Stripe's REST API (`reqwest` with `rustls-tls`).
-  - Verifies `POST /stripe/webhook` requests using HMAC-SHA256 (`Stripe-Signature` v1 scheme) with constant-time equality (`subtle::ConstantTimeEq`) and a 5-minute replay tolerance window.
+  - Creates hosted Stripe Subscription Checkout Sessions (`POST /checkout`, `$89/year` for `8.4 GB/month` and `100 GB/year`) and fail-closed key-validated Top-Up Checkout Sessions (`POST /checkout/topup`, `$10` per `10 GB` top-up) via Stripe's REST API (`reqwest` with `rustls-tls` and bounded connect/request timeouts).
+  - Verifies `POST /stripe/webhook` requests using HMAC-SHA256 (`Stripe-Signature` v1 scheme) with constant-time equality (`subtle::ConstantTimeEq`), strict positive timestamp validation, and a 5-minute replay tolerance window.
+  - Processes paid `checkout.session.completed` (`payment_status == "paid"`), `checkout.session.async_payment_succeeded`, and recurring `invoice.paid` / `invoice.payment_succeeded` annual renewal webhooks (`"order_type": "renewal"`), ignoring unpaid deferred-payment sessions and Year-1 `subscription_create` invoices.
   - Strict startup configuration validation in production (`validate_production`) refuses to boot if `SITE_URL` is not `https://`, points to `localhost`/`127.0.0.1`, or uses a Stripe test key (`sk_test_*` / `rk_test_*`).
-- **Idempotent Single-Writer Order Queue (`src/orders.rs`):**
-  - Serializes all verified `checkout.session.completed` webhook events through a single MPSC writer task into `data/orders.jsonl` with `sync_data()`.
-  - Deduplicates Stripe event IDs (`event_id`) in memory and across server restarts so webhook retries never produce duplicate provisioning entries.
+- **Idempotent Mode-`0600` Single-Writer Order Queue & One-Time Secret Burn (`src/orders.rs`):**
+  - Serializes all verified webhook and Stripe fallback order records through a single shared MPSC writer task into mode-`0600` (`O_NOFOLLOW`) `data/orders.jsonl` with `sync_data()`, flushing cleanly on both `SIGTERM` (`runit` `sv stop`) and `SIGINT`.
+  - Deduplicates Stripe event IDs (`event_id`), Checkout Session IDs (`session_id`), and renewal Invoice IDs (`invoice_id`) in memory and across server restarts.
+  - Delivers newly provisioned `AWS_SECRET_ACCESS_KEY` credentials **at most once** over `/welcome` / `GET /api/order-status` (`Referrer-Policy: no-referrer`, `Cache-Control: no-store`), immediately burning and zeroizing `secret_key` in `orders.jsonl.results.jsonl` under an advisory `flock(LOCK_EX)` lockfile and enforcing a bounded `S3NOMI_SECRET_TTL_SECS` (default `900`s) window.
 
 ---
 
@@ -103,30 +105,34 @@ cargo check --lib --target wasm32-unknown-unknown --no-default-features --featur
 | `SITE_URL` | `http://127.0.0.1:3000` | Yes (`https://...`) | Public base URL used for Stripe Checkout `success_url` and `cancel_url` redirects |
 | `STRIPE_SECRET_KEY` | None | Yes (`sk_live_...` / `rk_live_...`) | Stripe API secret or restricted key for creating Checkout Sessions |
 | `STRIPE_WEBHOOK_SECRET`| None | Yes (`whsec_...`) | Stripe Webhook signing secret for verifying `POST /stripe/webhook` payloads |
-| `STRIPE_PRICE_ID` | None | Optional (`price_...`) | Optional pre-created Stripe Price ID; if omitted, inline `price_data` ($89/yr for 250 GB) is used |
-| `ORDERS_FILE` | `data/orders.jsonl` | Optional | File path where verified `checkout.session.completed` order records are appended |
+| `STRIPE_PRICE_ID` | None | Optional (`price_...`) | Optional pre-created Stripe Price ID for the annual plan; if omitted, inline `price_data` ($89/yr for 100 GB/yr, 8.4 GB/mo) is used |
+| `STRIPE_TOPUP_PRICE_ID`| None | Optional (`price_...`) | Optional pre-created Stripe Price ID for the 10 GB top-up; if omitted, inline `price_data` ($10 per 10 GB top-up) is used |
+| `S3NOMI_ADMIN_URL` | `http://127.0.0.1:9000` | Yes (for top-ups) | Base URL of the local `s3nomi` admin server used to fail-closed validate `access_key` / `secret_key` before creating top-up sessions |
+| `S3NOMI_ADMIN_TOKEN` | None | Yes (for top-ups) | Shared bearer token (`/_s3nomi/admin/onboard`) for fail-closed pre-checkout key validation |
+| `ORDERS_FILE` | `data/orders.jsonl` | Optional | File path where verified subscription, top-up, and annual renewal order records are appended (`0600`) |
+| `S3NOMI_SECRET_TTL_SECS` | `900` | Optional | Maximum lifetime in seconds (`60`–`86400`) before unretrieved `secret_key` entries in `orders.jsonl.results.jsonl` are scrubbed |
 | `RUST_LOG` | `info` | Optional | Tracing log filter directive (e.g., `info,s3nomi_site=debug`) |
 
 ---
 
-## 4. Sibling Repository Workflow (`../s3nomi`)
+## 4. Sibling Repository Workflow (`../s3nomi`, `../s3nomi_app`, `../bigger_picture`)
 
 `s3nomi_site` is **completely standalone** at compile time and runtime—it does **not** require any sibling repositories to build, test, or serve traffic.
 
 In a full S3nomi deployment, `s3nomi_site` works alongside the **`s3nomi`** gateway repository (`../s3nomi`) via the `data/orders.jsonl` provisioning queue:
 
-1. **Customer Subscribes via `s3nomi_site`:**
+1. **Customer Subscribes or Tops Up via `s3nomi_site`:**
    When Stripe delivers a verified `checkout.session.completed` webhook to `POST /stripe/webhook`, `s3nomi_site` durably appends a JSON record to `data/orders.jsonl`:
    ```json
-   {"customer":"cus_...","email":"user@example.com","event_id":"evt_...","quota_gb":"250","session_id":"cs_...","status":"pending_provisioning","subscription":"sub_..."}
+   {"customer":"cus_...","email":"user@example.com","event_id":"evt_...","monthly_quota_gb":"8.4","order_type":"subscription","quota_gb":"100","session_id":"cs_...","status":"pending_provisioning","subscription":"sub_..."}
    ```
-2. **Operator Provisions Account via `../s3nomi` (`onboard` CLI):**
-   The gateway operator reads pending entries from `data/orders.jsonl` and runs the `onboard` binary from the `s3nomi` repository to create the tenant, S3 bucket, storage quota, and encrypted SigV4 credentials:
+2. **Operator Provisions or Tops Up Account via `../s3nomi` (`onboard` CLI):**
+   The gateway operator reads pending entries from `data/orders.jsonl` and runs the `onboard` binary (`s3nomi-onboard`) from the `s3nomi` repository to create or update the tenant, S3 bucket, Fjall storage quotas (`100 GiB/year` and `8.4 GiB/month`, with `$10 / 10 GB` top-ups applied directly to the current month and carried over until exhausted or the end of the annual term), and encrypted SigV4 credentials:
    ```bash
    cd ../s3nomi
    cargo run --release --bin onboard -- \
-     --db sqlite:///var/lib/s3nomi/s3nomi.db?mode=rwc \
+     --db /var/lib/s3nomi/s3nomi.db \
      --tenant "cus_..." \
      --bucket "tenant-default-bucket" \
-     --quota-gb 250
+     --quota-gb 100
    ```

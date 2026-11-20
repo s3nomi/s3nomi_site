@@ -1,18 +1,18 @@
 //! Legal pages. Adapted from the s3nomi gateway's TERMS_OF_SERVICE.md and the
-//! s3nomi_app privacy/disclaimer documents for the paid $89/year plan.
+//! s3nomi_app privacy/disclaimer documents for the paid $89/year plan and $10/10 GB top-ups.
 //! Placeholders in square brackets MUST be filled in (and the text reviewed by
 //! counsel) before taking real payments.
 
 use leptos::prelude::*;
 use leptos_meta::Title;
 
-use crate::app::{PRICE_USD, QUOTA_GB};
+use crate::app::{MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB};
 
 pub const COMPANY: &str = "[Company Legal Name]";
 pub const COMPANY_ADDRESS: &str = "[Company Physical Address]";
 pub const GOVERNING_STATE: &str = "[State/Province]";
 pub const LEGAL_EMAIL: &str = "legal@s3nomi.io";
-pub const UPDATED: &str = "October 14, 2026";
+pub const UPDATED: &str = "November 16, 2026";
 
 #[component]
 fn Clause(#[prop(into)] n: &'static str, children: Children) -> impl IntoView {
@@ -29,16 +29,16 @@ pub fn Terms() -> impl IntoView {
             <p>
                 "These Terms of Service (the \"Terms\") govern your use of the S3nomi storage service \
                  (the \"Service\") operated by "<strong>{COMPANY}</strong>" (\"we\", \"us\"). By \
-                 subscribing, generating API keys, or using the Service through an S3 endpoint, a \
-                 client tool such as the AWS CLI, or the S3nomi app, you agree to these Terms. If you \
-                 do not agree, do not use the Service."
+                 subscribing, purchasing a top-up, generating API keys, or using the Service through \
+                 an S3 endpoint, a client tool such as the AWS CLI, or the S3nomi app, you agree to \
+                 these Terms. If you do not agree, do not use the Service."
             </p>
             <nav aria-label="On this page" class="toc">
                 <ul>
                     <li><a href="#service">"1. The Service"</a></li>
                     <li><a href="#accounts">"2. Accounts and credentials"</a></li>
                     <li><a href="#encryption">"3. Client-side encryption"</a></li>
-                    <li><a href="#billing">"4. Subscription, fees and quota"</a></li>
+                    <li><a href="#billing">"4. Subscription, fees, top-ups and quota"</a></li>
                     <li><a href="#network">"5. The Autonomi network and data retention"</a></li>
                     <li><a href="#funding">"6. How subscription revenue is used"</a></li>
                     <li><a href="#liability">"7. Liability and warranties"</a></li>
@@ -52,9 +52,9 @@ pub fn Terms() -> impl IntoView {
             <h2 id="service">"1. The Service"</h2>
             <p>
                 "S3nomi is an S3-compatible gateway that accepts your already-encrypted data, buffers \
-                 it briefly on our servers, and stores it on the decentralized Autonomi \
-                 peer-to-peer network. You can reach it through standard S3 tools and SDKs, or through \
-                 the S3nomi app."
+                 it briefly in a local NVMe spool on our servers, and stores it on the decentralized \
+                 Autonomi peer-to-peer network. You can reach it through standard S3 tools and SDKs, \
+                 or through the S3nomi app ("<code>"s3nomi_app"</code>")."
             </p>
 
             <h2 id="accounts">"2. Accounts and credentials"</h2>
@@ -73,13 +73,16 @@ pub fn Terms() -> impl IntoView {
             <h2 id="encryption">"3. Client-side encryption"</h2>
             <Clause n="3.1">
                 "Everything you upload must be encrypted on your side before it reaches us. The S3nomi \
-                 app does this automatically. If you use other S3 tools, you must encrypt first, for \
-                 example with AWS client-side encryption, an encrypted archive, or file-level \
-                 encryption."
+                 app does this automatically using in-place ChaCha20-Poly1305 AEAD encryption with \
+                 keys derived from your passphrase via Argon2id v0x13 and per-payload keyed BLAKE3 \
+                 subkeys. If you use other S3 tools, you must encrypt first, for example with AWS \
+                 client-side encryption, "<code>"age"</code>", an encrypted archive, or file-level \
+                 AEAD encryption."
             </Clause>
             <Clause n="3.2">
-                "We inspect payload headers and entropy, and reject content that appears to be \
-                 unencrypted (for example plain PDFs, media files or archives) with an "
+                "We inspect payload headers, magic bytes across 146 file types, and Shannon entropy \
+                 (≥ 7.9 bits/byte), and reject content that appears to be unencrypted (for example \
+                 plain PDFs, Office documents, databases, media files or unencrypted archives) with an "
                 <code>"AccessDenied"</code>" error."
             </Clause>
             <Clause n="3.3">
@@ -90,43 +93,75 @@ pub fn Terms() -> impl IntoView {
                 </strong>
             </Clause>
             <Clause n="3.4">
-                "Object and bucket names, object sizes and timestamps are visible to the gateway because \
-                 it needs them to operate the service. Only the contents are encrypted. Do not put \
-                 sensitive information in object names."
+                "Object and bucket names, version IDs, object sizes, custom metadata headers and \
+                 timestamps are visible to the gateway because it needs them to operate the service. \
+                 Only the contents are encrypted. Do not put sensitive information in object or \
+                 bucket names."
             </Clause>
 
-            <h2 id="billing">"4. Subscription, fees and quota"</h2>
+            <h2 id="billing">"4. Subscription, fees, top-ups and quota"</h2>
             <Clause n="4.1">
-                "The plan costs "<strong>{format!("${PRICE_USD} per year")}</strong>" (USD) and \
-                 includes "<strong>{format!("{QUOTA_GB} GB")}</strong>" of storage. This price is \
-                 provisional during early access. We will give you at least 30 days' notice by email \
-                 before any price change takes effect at your next renewal."
+                "The annual plan costs "<strong>{format!("${PRICE_USD} per year")}</strong>" (USD) \
+                 and includes "<strong>{format!("{QUOTA_GB} GB per year")}</strong>" ("
+                <code>"100 GiB/year"</code>") of storage, paced at "
+                <strong>{format!("{MONTHLY_QUOTA_GB} GB per month")}</strong>" ("
+                <code>"8.4 GiB/month"</code>", resetting every 30-day cycle from your subscription \
+                 start date). Active subscribers may also purchase optional one-time storage top-ups \
+                 at "<strong>{format!("${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GB")}</strong>" (USD), \
+                 which apply "<code>"10 GiB"</code>" directly to your current month's allowance \
+                 (as well as your annual allowance) and carry over any unused balance across \
+                 subsequent months until exhausted or until the end of your current annual \
+                 subscription term. Pricing is provisional during early access; we will give you at \
+                 least 30 days' notice by email before any subscription price change takes effect at \
+                 your next annual renewal."
             </Clause>
             <Clause n="4.2">
                 "Payments are processed by Stripe. We never see or store your full card details. The \
-                 subscription renews automatically each year until you cancel. You can cancel at any \
-                 time; access continues until the end of the term you have paid for."
+                 annual subscription renews automatically each year (every 365 days) until you \
+                 cancel. You can cancel at any time; access continues until the end of the term you \
+                 have paid for."
             </Clause>
             <Clause n="4.3">
-                "Fees are non-refundable except where required by law or stated otherwise in writing. \
-                 You are responsible for applicable taxes."
+                "Subscription and top-up fees are non-refundable except where required by law or \
+                 stated otherwise in writing. You are responsible for applicable taxes."
             </Clause>
             <Clause n="4.4">
-                "Your storage quota is a hard limit. Because storage on the Autonomi network is \
-                 permanent and paid for upon commitment, deleting or overwriting (replacing) an \
-                 object that has already been committed to the network does not refund or free up \
-                 your storage quota, and replacing a committed object counts the new object's full \
-                 size against your quota. Quota is only credited back when deleting or replacing \
-                 an object that is still buffered in the local spool before network commitment, \
-                 aborting an incomplete multipart upload, or when an upload fails before \
-                 commitment. When your quota is reached, further writes are refused while reads and \
-                 deletions continue to work. There are no overage charges. We also apply fair-use \
-                 rate and bandwidth limits to protect the Service for everyone."
+                "Your monthly and annual storage quotas are hard limits. To prevent zero-cost \
+                 metadata and chunk-padding exhaustion, each batched object upload carries a 16 KiB \
+                 minimum billable floor, standalone synchronous uploads ("
+                <code>"x-s3nomi-sync: true"</code>" / "<code>"?sync=true"</code>") carry a 12 MiB \
+                 minimum billable floor, and metadata disaster-recovery operations (such as \
+                 server-side "<code>"CopyObject"</code>" of a committed object, Delete Marker \
+                 creation, and initial bucket versioning activation) carry a 32 KiB minimum billable \
+                 floor. Because storage on the Autonomi network is permanent and paid for upon \
+                 commitment, deleting or overwriting (replacing) an object version that has already \
+                 been committed to the network does not refund or reduce your committed storage \
+                 quota ("<code>"monthly_used_bytes"</code>" / "<code>"yearly_used_bytes"</code>"). \
+                 Retaining prior committed object versions in version-enabled buckets incurs zero \
+                 additional storage quota, and cloning committed objects via server-side "
+                <code>"CopyObject"</code>" incurs only the 32 KiB metadata floor without re-charging \
+                 payload size. Storage quota is credited back when: (a) deleting or overwriting \
+                 objects that are still buffered in the local spool prior to network commitment \
+                 (including rapid overwrites coalesced under default "
+                <code>"EconomicCoalesced"</code>" bucket versioning), (b) aborting an incomplete \
+                 multipart upload, or (c) uploading payloads whose convergent "
+                <code>"self_encryption"</code>" 4 MiB chunks already exist on the Autonomi network ("
+                <code>"AlreadyStored"</code>"), for which the deduplicated byte fraction is credited \
+                 back to your monthly and annual storage quotas upon network commitment (down to the \
+                 applicable 16 KiB or 12 MiB minimum billable floor) while counting normally toward \
+                 your ingress upload bandwidth. When your monthly or annual quota is reached, \
+                 further writes are refused while reads and deletions continue to work. There are no \
+                 automatic overage charges; you may wait for your next 30-day monthly reset or \
+                 purchase a "
+                {format!("${TOPUP_PRICE_USD} / {TOPUP_QUOTA_GB} GB")}
+                " top-up. We also apply fair-use rate and bandwidth limits to protect the Service \
+                 for everyone."
             </Clause>
             <Clause n="4.5">
-                "If a payment fails, we may suspend write access after seven (7) days and will email \
-                 you before doing so. Export your data before your term ends if you do not plan to \
-                 renew."
+                "If a renewal payment fails or your 365-day subscription term expires without \
+                 renewal, your tenant account is automatically deactivated ("
+                <code>"is_active = false"</code>"). Export your data before your term ends if you \
+                 do not plan to renew."
             </Clause>
 
             <h2 id="network">"5. The Autonomi network and data retention"</h2>
@@ -136,10 +171,13 @@ pub fn Terms() -> impl IntoView {
                  changes, node outages or other events outside our own infrastructure."
             </Clause>
             <Clause n="5.2">
-                "Uploads are first written to a temporary local spool and then sent to the network in \
-                 the background. Until an upload is committed, it exists only on our infrastructure. \
-                 You can request synchronous commits with the "<code>"x-s3nomi-sync: true"</code>" header. \
-                 Spool files are deleted once the data is stored on the network."
+                "Uploads are first written to a temporary local spool (and for objects ≤ 18 MB in \
+                 asynchronous mode, packed into ~18 MiB batch containers) and then sent to the \
+                 network in the background. Until an upload is committed, it exists only on our \
+                 infrastructure. You can request synchronous commits with the "
+                <code>"x-s3nomi-sync: true"</code>" header or "<code>"?sync=true"</code>" query \
+                 parameter. Local spool files are unlinked once the data and its disaster-recovery \
+                 commit block are confirmed on the network."
             </Clause>
             <Clause n="5.3">
                 "Data on a decentralized network can persist independently of our gateway. Deleting an \
@@ -148,19 +186,25 @@ pub fn Terms() -> impl IntoView {
                  your keys makes that data permanently unreadable."
             </Clause>
             <Clause n="5.4">
-                "We keep an encrypted, authenticated record of changes on the network so your index \
-                 can be rebuilt after a loss of our servers. This is a recovery aid, not a guarantee. \
-                 Keep independent backups of anything important."
+                "We keep an encrypted, authenticated record of changes in an on-network recovery \
+                 chain so the Fjall index can be rebuilt after a loss of our servers. This is a \
+                 recovery aid, not a guarantee. Keep independent backups of anything important."
             </Clause>
 
             <h2 id="funding">"6. How subscription revenue is used"</h2>
             <p>
-                "We intend to direct net proceeds from subscriptions, after payment processing, \
-                 hosting and operating costs, to development of the "
-                <code>"ant-node-sel4-multikernel-verified"</code>" project. This statement describes \
-                 our intent. It is not a donation, investment or promise of specific deliverables, \
-                 timelines or results, and it does not give you any ownership, voting or other rights \
-                 in that project. Payments are not tax-deductible."
+                "We intend to direct net proceeds from subscriptions and top-ups, after payment \
+                 processing, Autonomi network storage commitments, hosting and operating costs, to \
+                 development of the "<code>"bigger_picture"</code>" formal verification workspace \
+                 and the clean-rewrite "<code>"ant-node-sel4"</code>" project, and we intend to \
+                 open-source the "<code>"s3nomi"</code>" gateway server once the Service reaches \
+                 2,000 active paying subscribers. While the gateway remains source-available inside \
+                 the S3nomi app's built-in DRM Code Vault prior to that milestone, you agree not to \
+                 redistribute or exfiltrate proprietary code from the Code Vault. These statements \
+                 describe our intent. They are not a donation, investment or promise of specific \
+                 deliverables, open-source release dates, timelines or results, and they do not give \
+                 you any ownership, voting or other rights in those projects. Payments are not \
+                 tax-deductible."
             </p>
 
             <h2 id="liability">"7. Liability and warranties"</h2>
@@ -261,8 +305,9 @@ pub fn Privacy() -> impl IntoView {
             <h1>"Privacy Policy"</h1>
             <p class="fine">"Last updated: "{UPDATED}</p>
             <p class="lead">
-                "Short version: your files are encrypted before they reach us, this website uses no \
-                 analytics or advertising trackers, and we only keep what we need to run your account."
+                "Short version: your files are encrypted before they reach us, this website and the \
+                 S3nomi app use no analytics or advertising trackers, and we only keep what we need \
+                 to run your account."
             </p>
 
             <h2>"What we collect"</h2>
@@ -270,13 +315,14 @@ pub fn Privacy() -> impl IntoView {
                 <li>
                     <strong>"Billing details."</strong>
                     " Stripe collects your payment information. We receive your email address, \
-                     Stripe customer and subscription identifiers, and the plan you bought. We never \
-                     see your full card number."
+                     Stripe customer and subscription identifiers, and the plan or top-up you \
+                     bought. We never see your full card number."
                 </li>
                 <li>
                     <strong>"Account and service data."</strong>
-                    " Your access key ID, bucket names, object names, object sizes, timestamps and \
-                     quota usage. The gateway needs these to run your storage."
+                    " Your access key ID, bucket names, object names, version IDs, object sizes, \
+                     custom metadata headers, timestamps, and monthly/annual quota usage. The \
+                     gateway needs these to run your storage and index."
                 </li>
                 <li>
                     <strong>"Operational logs."</strong>
@@ -298,8 +344,10 @@ pub fn Privacy() -> impl IntoView {
                      fingerprinting scripts. It loads no third-party fonts or CDNs."
                 </li>
                 <li>
-                    "The S3nomi app contains no analytics or telemetry. It talks only to the \
-                     gateway endpoint you configure."
+                    "The S3nomi app ("<code>"s3nomi_app"</code>") contains no analytics or \
+                     telemetry. All key derivation (Argon2id v0x13 and keyed BLAKE3), ChaCha20-Poly1305 \
+                     encryption, and pre-flight entropy/MIME checks run locally on your device, and \
+                     the app talks only to the gateway endpoint you configure."
                 </li>
                 <li>
                     "When you go to checkout you leave this site for Stripe, which has its own privacy \
@@ -309,9 +357,9 @@ pub fn Privacy() -> impl IntoView {
 
             <h2>"How we use data"</h2>
             <p>
-                "To provide and secure the service, process payments, provision your account, send \
-                 account and billing emails, and meet legal obligations. We do not sell your \
-                 personal data or use it for advertising."
+                "To provide and secure the service, process payments and top-ups, provision your \
+                 account, send account and billing emails, and meet legal obligations. We do not \
+                 sell your personal data or use it for advertising."
             </p>
 
             <h2>"Who we share it with"</h2>
@@ -326,8 +374,8 @@ pub fn Privacy() -> impl IntoView {
                  account, by emailing "<a href=format!("mailto:{LEGAL_EMAIL}")>{LEGAL_EMAIL}</a>
                 ". Data already stored on the decentralized network may persist, but it is \
                  encrypted. Destroying your keys makes it permanently unreadable (cryptographic \
-                 erasure). Depending on where you live, you may have additional rights under laws \
-                 such as the GDPR or CCPA, and we will honor them."
+                 erasure under GDPR Article 17). Depending on where you live, you may have \
+                 additional rights under laws such as the GDPR or CCPA, and we will honor them."
             </p>
 
             <h2>"Contact"</h2>

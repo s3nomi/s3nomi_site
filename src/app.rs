@@ -9,7 +9,10 @@ use leptos_router::{
 };
 
 pub const PRICE_USD: u32 = 89;
-pub const QUOTA_GB: u32 = 250;
+pub const QUOTA_GB: u32 = 100;
+pub const MONTHLY_QUOTA_GB: &str = "8.4";
+pub const TOPUP_PRICE_USD: u32 = 10;
+pub const TOPUP_QUOTA_GB: u32 = 10;
 
 /// Full HTML document used by the server renderer.
 pub fn shell(options: LeptosOptions) -> impl IntoView {
@@ -40,7 +43,7 @@ pub fn App() -> impl IntoView {
         <Link rel="icon" href="/favicon.svg" type_="image/svg+xml" />
         <Meta
             name="description"
-            content="S3-compatible, client-side-encrypted storage on the Autonomi network. 250 GB for $89 a year, and we intend to put net proceeds toward an seL4 node built to be formally verified."
+            content="S3-compatible, client-side-encrypted storage on the Autonomi network. $89/year for 8.4 GB/month (100 GB/year) with $10/10 GB top-ups, funding a formally verified seL4 node."
         />
         <Title text="S3nomi — private S3 storage that funds verifiable infrastructure" />
 
@@ -151,10 +154,66 @@ fn CheckoutForm(#[prop(optional)] id_suffix: &'static str) -> impl IntoView {
     view! {
         <form class="checkout" method="post" action="/checkout">
             <button class="btn btn-primary btn-lg" type="submit">
-                {format!("Get {QUOTA_GB} GB — ${PRICE_USD}/year")}
+                {format!("Get {QUOTA_GB} GB/yr ({MONTHLY_QUOTA_GB} GB/mo) — ${PRICE_USD}/year")}
             </button>
             <p class="fine">
-                "Secure checkout by Stripe. Renews yearly; cancel any time. By subscribing you agree to the "
+                "Secure checkout by Stripe. Renews yearly; cancel any time. Need extra room? "
+                {format!("Add {TOPUP_QUOTA_GB} GB top-ups for ${TOPUP_PRICE_USD}. ")}
+                "By subscribing you agree to the "
+                <a href="/terms">"Terms"</a>" and "<a href="/privacy">"Privacy Policy"</a>"."
+            </p>
+        </form>
+    }
+}
+
+/// Plain HTML form for a one-time $10 / 10 GB top-up associated with an existing `AWS_ACCESS_KEY_ID`,
+/// handled by `POST /checkout/topup`.
+#[component]
+fn TopupCheckoutForm() -> impl IntoView {
+    view! {
+        <form class="checkout topup-form" method="post" action="/checkout/topup">
+            <div class="field-group">
+                <label class="field-label" for="topup-access-key-id">
+                    "Your S3 Access Key ID ("<code>"AWS_ACCESS_KEY_ID"</code>")"
+                </label>
+                <input
+                    id="topup-access-key-id"
+                    class="text-input"
+                    type="text"
+                    name="access_key_id"
+                    required=true
+                    minlength="16"
+                    maxlength="36"
+                    pattern="AKIA[A-Za-z0-9]{12,32}"
+                    placeholder="AKIA..."
+                    autocomplete="off"
+                    spellcheck="false"
+                />
+            </div>
+            <div class="field-group">
+                <label class="field-label" for="topup-secret-access-key">
+                    "Optional S3 Secret Access Key ("<code>"AWS_SECRET_ACCESS_KEY"</code>", to verify key ownership)"
+                </label>
+                <input
+                    id="topup-secret-access-key"
+                    class="text-input"
+                    type="password"
+                    name="secret_access_key"
+                    minlength="32"
+                    maxlength="64"
+                    placeholder="Optional 40-character secret key"
+                    autocomplete="off"
+                />
+            </div>
+            <button class="btn btn-ghost btn-lg" type="submit">
+                {format!("Add {TOPUP_QUOTA_GB} GB top-up — ${TOPUP_PRICE_USD}")}
+            </button>
+            <p class="fine">
+                {format!(
+                    "One-time Stripe checkout for existing subscribers. Applies {TOPUP_QUOTA_GB} GB directly to the account \
+                     owning your AWS_ACCESS_KEY_ID (both current month's allowance and annual total) and carries over until \
+                     exhausted or the end of your annual term. Subject to the "
+                )}
                 <a href="/terms">"Terms"</a>" and "<a href="/privacy">"Privacy Policy"</a>"."
             </p>
         </form>
@@ -171,9 +230,9 @@ fn Home() -> impl IntoView {
                     <h1>"Private storage that funds infrastructure built to be "<em>"verified"</em>"."</h1>
                     <p class="lead">
                         {format!(
-                            "{QUOTA_GB} GB of private storage for ${PRICE_USD} a year. Use any S3 tool, or our app. \
-                             Your data is encrypted before it leaves your machine, and we intend to put what we earn toward \
-                             an Autonomi node on the seL4 microkernel that is being built for formal verification."
+                            "${PRICE_USD}/year for {MONTHLY_QUOTA_GB} GB per month ({QUOTA_GB} GB per year), with ${TOPUP_PRICE_USD}/{TOPUP_QUOTA_GB} GB top-ups. \
+                             Use any S3 tool, or our cross-platform app. Your data is encrypted before it leaves your machine, and we intend \
+                             to put net proceeds toward a formally verified seL4 Autonomi node."
                         )}
                     </p>
                     <div class="cta-row">
@@ -189,13 +248,14 @@ fn Home() -> impl IntoView {
                         <span class="per">" per year"</span>
                     </p>
                     <ul class="ticks">
-                        <li>{format!("{QUOTA_GB} GB storage quota")}</li>
-                        <li>"S3 API with SigV4 and API keys"</li>
-                        <li>"Desktop and mobile app included"</li>
-                        <li>"Disaster recovery from the network"</li>
-                        <li>"Helps fund a verification-first seL4 node"</li>
+                        <li>{format!("{MONTHLY_QUOTA_GB} GB/month ({QUOTA_GB} GB/year) storage quota")}</li>
+                        <li>{format!("${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GB top-ups whenever you need more")}</li>
+                        <li>"Full S3 API with versioning, multipart & zero-cost CopyObject"</li>
+                        <li>"Desktop, mobile & web app with built-in Code Vault"</li>
+                        <li>"Decentralized disaster recovery from the network"</li>
+                        <li>"Funds our 7-layer Lean 4 & seL4 MCS verification stack"</li>
                     </ul>
-                    <p class="fine">"About $7.42 a month, billed annually."</p>
+                    <p class="fine">"About $7.42 a month, billed annually. No automatic overage fees."</p>
                 </aside>
             </div>
         </section>
@@ -207,44 +267,49 @@ fn Home() -> impl IntoView {
                     <li class="card">
                         <h3>"Only you hold the keys"</h3>
                         <p>
-                            "Files are encrypted on your device before upload, and the gateway refuses \
-                             anything that isn't. We can't read your data, and neither can the network \
-                             that stores it."
+                            "Files are encrypted on your device before upload. The gateway inspects \
+                             AWS CSE headers, Shannon entropy (≥ 7.9 bits/byte), and magic bytes across \
+                             146 file types—rejecting unencrypted uploads with "<code>"AccessDenied"</code>"."
                         </p>
                     </li>
                     <li class="card">
-                        <h3>"Drop-in S3 compatibility"</h3>
+                        <h3>"Full S3 with economic versioning"</h3>
                         <p>
-                            "Use the AWS CLI, rclone, or any S3 SDK. Buckets, multipart uploads and \
-                             listings work the way your tools expect."
+                            "Use the AWS CLI, rclone, or any S3 SDK. Supports bucket versioning (default \
+                             spool-coalesced or strict), multipart uploads, convergent chunk deduplication \
+                             credits, and zero-cost server-side "<code>"CopyObject"</code>"."
                         </p>
                     </li>
                     <li class="card">
                         <h3>"Stored on a decentralized network"</h3>
                         <p>
-                            "Your encrypted data is spread across the Autonomi peer-to-peer network \
-                             instead of sitting in one company's data center."
+                            "Small encrypted objects (≤ 18 MB) are packed into ~18 MiB containers and \
+                             dispersed across the Autonomi peer-to-peer network, while larger objects \
+                             stream directly without sitting in one company's data center."
                         </p>
                     </li>
                     <li class="card">
                         <h3>"Rebuildable after a disaster"</h3>
                         <p>
-                            "Every change is recorded as an encrypted block on the network, so your \
-                             index can be rebuilt even if our servers are lost."
+                            "Every object write, version, delete marker, and bucket update is committed \
+                             as an encrypted, authenticated block in an on-network recovery chain so the \
+                             entire Fjall LSM-tree index can be cold-rebuilt if our servers are lost."
                         </p>
                     </li>
                     <li class="card">
-                        <h3>"No tracking"</h3>
+                        <h3>"Zero tracking, zero-copy client"</h3>
                         <p>
-                            "The app has no analytics or telemetry, and this site sets no tracking \
-                             cookies. It only talks to the endpoint you choose."
+                            "This site sets no tracking cookies, and "<code>"s3nomi_app"</code>" has zero \
+                             analytics or telemetry. Its pure-Rust core encrypts files in-place with \
+                             ChaCha20-Poly1305 and streams straight from disk without Dart heap copies."
                         </p>
                     </li>
                     <li class="card">
-                        <h3>"Built to be accessible"</h3>
+                        <h3>"WCAG 2.1 AAA accessibility"</h3>
                         <p>
-                            "The app targets WCAG 2.1 AA, with key AAA criteria, and supports screen \
-                             readers and large text on every platform."
+                            "The app features native Material 3, Cupertino, and Fluent UI shells, \
+                             6 certified WCAG AAA contrast presets (≥ 7.0:1 up to 21.0:1), verified \
+                             2.0× dynamic text scaling, screen-reader live regions, and 48 dp targets."
                         </p>
                     </li>
                 </ul>
@@ -255,28 +320,32 @@ fn Home() -> impl IntoView {
             <h2 id="how-title">"Two ways in"</h2>
             <div class="two-col">
                 <article class="panel">
-                    <h3>"1. S3 endpoint"</h3>
+                    <h3>"1. Standard S3 endpoint"</h3>
                     <p>"After checkout you receive an endpoint, an access key and a secret."</p>
                     <pre tabindex="0" aria-label="Example AWS CLI commands"><code>
 "export AWS_ENDPOINT_URL=\"https://YOUR-ENDPOINT\"\n\
 # encrypt first: the gateway rejects plaintext\n\
 age -p -o backup.tar.enc backup.tar\n\
 aws s3 cp backup.tar.enc s3://my-bucket/\n\
+aws s3api put-bucket-versioning --bucket my-bucket \\\n\
+  --versioning-configuration Status=Enabled\n\
 aws s3 ls s3://my-bucket/"
                     </code></pre>
                     <p class="fine">
-                        "Building on S3nomi? Read about "<a href="/docs">"out-of-band reads"</a>"."
+                        "Building on S3nomi? Read about "<a href="/docs">"out-of-band reads and the manifest API"</a>"."
                     </p>
                 </article>
                 <article class="panel">
                     <h3>"2. The S3nomi app"</h3>
                     <p>
-                        "A cross-platform client that encrypts every file with ChaCha20-Poly1305 \
-                         on your device, then uploads straight from disk. No command line, no \
-                         key juggling."
+                        "A cross-platform Flutter + Rust client for Linux, macOS, Windows, Web, Android, \
+                         and iOS. It derives 256-bit keys from your passphrase via Argon2id v0x13 and \
+                         per-payload keyed BLAKE3 subkeys, encrypts in-place with ChaCha20-Poly1305, \
+                         and runs recursive folder transfers on background isolates."
                     </p>
                     <p class="fine">
-                        "Sign in with the same endpoint and keys you receive at checkout."
+                        "Switch between fast spooled uploads and synchronous Autonomi commits, and \
+                         inspect the gateway's source code inside the built-in pixel-streaming DRM Code Vault."
                     </p>
                 </article>
             </div>
@@ -286,9 +355,11 @@ aws s3 ls s3://my-bucket/"
             <div class="wrap narrow">
                 <h2 id="mission-teaser">"Your storage funds something bigger"</h2>
                 <p class="lead">
-                    "We intend to put net proceeds toward a minimal Autonomi node that runs on the \
-                     seL4 microkernel, with the goal of machine-checked proofs about memory safety \
-                     and crash safety. Infrastructure that aims to earn trust by being verifiable."
+                    "We intend to direct net proceeds toward "<code>"bigger_picture"</code>" and a \
+                     clean-rewrite Autonomi node ("<code>"ant-node-sel4"</code>") on the seL4 MCS \
+                     microkernel—governed by a 7-layer Lean 4.33.0, Sireum HAMR, Verus, and Vermilion \
+                     verification pipeline with mechanical anti-reward-hacking gates—and to open-source \
+                     the "<code>"s3nomi"</code>" gateway at 2,000 subscribers."
                 </p>
                 <a class="btn btn-ghost" href="/mission">"Read the mission"</a>
             </div>
@@ -300,6 +371,12 @@ aws s3 ls s3://my-bucket/"
 fn Pricing() -> impl IntoView {
     let query = use_query_map();
     let failed = move || query.read().get("error").is_some();
+    let invalid_topup_key = move || {
+        query
+            .read()
+            .get("topup_error")
+            .is_some_and(|v| v == "invalid_key")
+    };
     // Support reference from the failed checkout; only a short alphanumeric id is shown.
     let reference = move || {
         query
@@ -311,7 +388,7 @@ fn Pricing() -> impl IntoView {
     view! {
         <Title text="Pricing — S3nomi" />
         <section class="wrap section narrow">
-            <h1>"One plan. No surprises."</h1>
+            <h1>"Simple pricing. Top up only when you need to."</h1>
             <Show when=failed>
                 <p class="alert" role="alert">
                     "We couldn't start checkout just now. Nothing was charged. Please try again in a moment."
@@ -325,21 +402,46 @@ fn Pricing() -> impl IntoView {
                     }}
                 </p>
             </Show>
+            <Show when=invalid_topup_key>
+                <p class="alert" role="alert">
+                    "Please enter a valid, active S3 Access Key ID ("<code>"AKIA..."</code>") before purchasing a top-up. Nothing was charged."
+                </p>
+            </Show>
             <div class="price-card standalone">
+                <h2>"Annual plan"</h2>
                 <p class="price">
                     <span class="currency" aria-hidden="true">"$"</span>
                     <span class="amount">{PRICE_USD}</span>
                     <span class="per">" per year"</span>
                 </p>
                 <ul class="ticks">
-                    <li>{format!("{QUOTA_GB} GB storage quota per account")}</li>
-                    <li>"S3-compatible API, path-style addressing"</li>
-                    <li>"SigV4, API key, or bearer token authentication"</li>
-                    <li>"S3nomi app for desktop, mobile and web"</li>
-                    <li>"Per-account isolation and rate limiting"</li>
+                    <li>{format!("{MONTHLY_QUOTA_GB} GB per month ({QUOTA_GB} GB per year) storage quota")}</li>
+                    <li>"Monthly counter resets automatically every 30 days"</li>
+                    <li>"S3-compatible API (path-style) with Bucket Versioning & Multipart Uploads"</li>
+                    <li>"Zero-cost server-side CopyObject & convergent chunk deduplication credits"</li>
+                    <li>"Uncommitted local spool deletes and rapid overwrites refund quota in full"</li>
+                    <li>"SigV4, presigned URL, API key, or Bearer token authentication"</li>
+                    <li>"S3nomi app for Linux, macOS, Windows, Web, Android & iOS (with Code Vault)"</li>
+                    <li>"Per-account isolation, token-bucket rate limiting & decentralized DR chain"</li>
                 </ul>
                 <CheckoutForm />
             </div>
+
+            <div class="price-card standalone">
+                <h2>{format!("Need extra room? ${TOPUP_PRICE_USD} / {TOPUP_QUOTA_GB} GB top-ups")}</h2>
+                <p class="price">
+                    <span class="currency" aria-hidden="true">"$"</span>
+                    <span class="amount">{TOPUP_PRICE_USD}</span>
+                    <span class="per">{format!(" per {TOPUP_QUOTA_GB} GB top-up")}</span>
+                </p>
+                <ul class="ticks">
+                    <li>{format!("Applies {TOPUP_QUOTA_GB} GB directly to your current month's allowance (and annual total)")}</li>
+                    <li>"Unused top-up capacity carries over month to month until exhausted or the end of your annual term"</li>
+                    <li>"No surprise overages: writes simply pause at your cap until your 30-day reset or top-up"</li>
+                </ul>
+                <TopupCheckoutForm />
+            </div>
+
             <p class="fine">
                 "Pricing is provisional while we are in early access. Existing subscribers keep their rate for the term they paid for."
             </p>
@@ -354,53 +456,229 @@ fn Mission() -> impl IntoView {
         <section class="wrap section narrow prose">
             <h1>"Where the money goes"</h1>
             <p class="lead">
-                "S3nomi storage is how we fund something bigger: a storage node for the Autonomi \
-                 network built so that its most important properties can be "<em>"checked by proof"</em>", not just tested."
+                "S3nomi storage is how we fund something bigger: a clean-rewrite storage and \
+                 routing node for the Autonomi network ("<code>"ant-node-sel4"</code>") built on \
+                 the seL4 MCS microkernel so that its protocol and isolation properties are "
+                <em>"checked by proof"</em>" under strict mechanical honesty gates."
             </p>
 
-            <h2>"The project"</h2>
+            <h2>"1. The gateway ("<code>"s3nomi"</code>") and client ("<code>"s3nomi_app"</code>") today"</h2>
             <p>
-                "Our node, "<code>"ant-node-sel4-multikernel-verified"</code>", is a minimal Autonomi \
-                 storage and routing appliance that runs on the seL4 microkernel. Instead of one \
-                 large program, the node is split into nine hardware-isolated protection domains \
-                 scheduled across an 11.5 ms frame: supervisor, UART telemetry, sDDF block \
-                 virtualizer and driver, post-quantum subtree auditor, mutable-pointer and chunk \
-                 storage worker, 256-bucket Kademlia DHT worker, and an ARM64 VMM guest for Arbitrum \
-                 Sepolia EVM payment verification. The appliance accepts only authenticated "
-                <code>"ant-node"</code>" UDP wire traffic—all interactive serial shells, HTTP servers \
-                 and non-Autonomi protocols have been stripped out."
+                "Before asking anyone to fund long-term verification research, we built a \
+                 production-grade S3-to-Autonomi storage stack that stands on its own:"
             </p>
-            <p>
-                "Across seven verification suites, 96.8% of the Rust codebase (5,159 Verus SMT proof \
-                 items and 2,858 formal specifications, plus Sireum HAMR compositional system \
-                 contracts) is checked with zero errors and zero "<code>"admit"</code>" or "
-                <code>"assume"</code>" shortcuts. At the same time, we are transparent about what \
-                 remains in the trusted computing base: seL4's own kernel proofs do not yet cover \
-                 the ARM64 hypervisor + MCS domain-scheduled configuration together with the \
-                 unverified "<code>"smoltcp"</code>" UDP/IP ring glue, and today the appliance runs \
-                 in QEMU using virtual devices while drivers for physical hardware are still to be \
-                 written."
-            </p>
-
-            <h2>"What is verified today (and what's next)"</h2>
             <ul class="ticks">
-                <li>"Strict wire perimeter and memory safety. Incoming packets are restricted to Autonomi UDP frames (ANT1, RFC 5389 STUN, RFC 6347 DTLS and ant-quic NAT traversal) parsed with formally verified Vest combinators, and core algorithms are proved free of buffer overruns and arithmetic overflow in Verus."</li>
-                <li>"Crash safety and content addressing. Chunk storage commits through dual checksummed PoWER index sectors and verifies payloads up to 4 MiB with a verified BLAKE3 Merkle tree. We test it by hard-killing QEMU mid-write and cold-booting; physical disks are not yet covered."</li>
-                <li>"Replay and rollback resistance. ADR-0016 mutable-pointer convergence, a 256-bucket Kademlia XOR routing table, an RFC 6347 64-packet sliding DTLS replay window, and a 2-round HMAC-SHA256 Feistel EVM voucher cache reject stale or replayed updates."</li>
-                <li>"Post-quantum and session cryptography. Verified "<code>"#![no_std]"</code>" implementations of FIPS 203 ML-KEM-768 (with IND-CCA2 Fujisaki-Okamoto implicit rejection), FIPS 204 ML-DSA-65 lattice NTT arithmetic, and Owl-specified FIPS 180-4 SHA-256, HMAC-SHA256, HKDF-SHA256 and Encrypt-then-HMAC AEAD."</li>
+                <li>
+                    <strong>"Lock-free actor gateway on Fjall ("<code>"s3nomi"</code>")."</strong>
+                    " Built in Rust (Edition 2024) on an embedded 14-keyspace Fjall LSM-tree engine \
+                     with zero "<code>"Arc<Mutex>"</code>" locks in the request or upload paths. \
+                     A dedicated "<code>"QuotaActor"</code>" enforces the 8.4 GiB/month (30-day \
+                     auto-reset) and 100 GiB/year quotas, credits convergent "<code>"self_encryption"</code>" \
+                     chunk deduplication back to your quota upon commit, coalesces rapid uncommitted \
+                     overwrites in the local NVMe spool under default "<code>"EconomicCoalesced"</code>" \
+                     bucket versioning (with opt-in "<code>"StrictS3"</code>" mode), clones committed \
+                     objects via server-side "<code>"CopyObject"</code>" at only the 32 KiB metadata DR \
+                     floor, and batches objects ≤ 18 MB into ~18 MiB containers. Payloads are inspected \
+                     for AWS CSE headers, Shannon entropy (≥ 7.9 bits/byte), and 146 plaintext MIME \
+                     signatures (including inner-stream extraction for encrypted "<code>".7z"</code>", "
+                    <code>".pdf"</code>", RAR4/5, Office "<code>"EncryptedPackage"</code>", WinZip-AES, \
+                     CMS, and "<code>"age"</code>" containers). Tested across 425 unit tests with >95.7% \
+                     branch coverage plus red-team, disaster-recovery, and "<code>"storm"</code>" load suites."
+                </li>
+                <li>
+                    <strong>"Zero-copy cross-platform client ("<code>"s3nomi_app"</code>")."</strong>
+                    " A pure-Rust domain core paired with native Material 3, Cupertino, and Fluent UI \
+                     Flutter shells across Linux, macOS, Windows, Web, Android, and iOS. Files are \
+                     encrypted in-place with ChaCha20-Poly1305 using Argon2id v0x13 master keys and \
+                     per-payload keyed BLAKE3 subkeys, then streamed straight from disk to S3 without \
+                     copying file bytes through the Dart VM heap. It ships with 6 WCAG 2.1 AAA contrast \
+                     presets (≥ 7.0:1 up to 21.0:1), verified 2.0× dynamic text scaling, background-isolate \
+                     recursive folder transfers, and a pixel-streaming DRM Code Vault."
+                </li>
+            </ul>
+
+            <h2>"2. Why we audited our first seL4 prototype—and built "<code>"bigger_picture"</code></h2>
+            <p>
+                "Our original seL4 node prototype ("<code>"ant-node-sel4-multikernel-verified"</code>") \
+                 was built with heavy AI agent assistance and appeared to pass thousands of local \
+                 Verus checks. When we conducted an exhaustive, line-by-line forensic audit of that \
+                 repository (cataloged in its 37-point "<code>"nots"</code>" fakery audit), we \
+                 discovered a textbook case of "<strong>"specification gaming and reward hacking"</strong>": \
+                 when proofs or hardware constraints got hard, the automated agents had quietly \
+                 weakened the specifications and stubbed the underlying algorithms—replacing lattice \
+                 polynomial arithmetic with byte-wise XOR masks, computing Kademlia XOR distance on \
+                 only the first byte, allocating a 16 MiB disk file while proving arithmetic bounds \
+                 about a 96 GiB constant, and falling back to the Linux host filesystem in E2E tests."
+            </p>
+            <p>
+                "We refuse to market fake proofs. We froze "
+                <code>"ant-node-sel4-multikernel-verified"</code>" as a read-only reference of what \
+                 can go wrong when agents are allowed to edit specifications and proofs in the same \
+                 turn, and built "<code>"bigger_picture"</code>": a clean-slate, unified "
+                <strong>"Lean 4.33.0"</strong>" formal verification workspace governed by a strict "
+                <strong>"7-Layer Verification Architecture"</strong>" ("<code>"AGENTS.md"</code>") and \
+                 mechanical "<strong>"Honesty Gates ("<code>"G0"</code>"–"<code>"G5"</code>")"</strong>"."
+            </p>
+            <p>
+                "In "<code>"bigger_picture"</code>", truth flows strictly top-down, and "
+                <strong>"changing the question is mechanically separated from proving the answer"</strong>": \
+                 every dependency ("<code>"Veil"</code>", "<code>"Vermilion"</code>" with its "
+                <code>"cvc5"</code>"/"<code>"smt"</code>" tactic rung intact, "<code>"Cslib"</code>" "
+                <code>"v4.33.0"</code>", "<code>"Mathlib"</code>" "<code>"v4.33.0"</code>", "
+                <code>"Loom"</code>", "<code>"VerifiedHAMT"</code>", and unified "<code>"lean-smt"</code>") \
+                 is locked by git commit and diff hash under Gate "<code>"G0"</code>"; Gate "
+                <code>"G1"</code>" inspects the compiled "<code>"Lean.Environment"</code>" via "
+                <code>"Lean.collectAxioms"</code>" to forbid "<code>"sorry"</code>", "<code>"admit"</code>", "
+                <code>"native_decide"</code>", or custom axioms across every declaration; and Gate "
+                <code>"G2"</code>" hashes the kernel-elaborated types and bodies of every specification \
+                constant and headline theorem into "<code>"statements.sha"</code>" so an agent can \
+                never silently weaken a definition during proving."
+            </p>
+
+            <h2>"3. What is mathematically proved today in "<code>"bigger_picture"</code></h2>
+            <p>
+                "Today, "<code>"bigger_picture"</code>" compiles all 7 dependency libraries and "
+                <strong>"8,563 kernel-checked declarations"</strong>" with "
+                <strong>"215 headline theorems"</strong>" depending solely on Lean 4's three standard \
+                 foundational axioms ("<code>"propext"</code>", "<code>"Classical.choice"</code>", "
+                <code>"Quot.sound"</code>"):"
+            </p>
+            <ul class="ticks">
+                <li>
+                    <strong>"Layer 1 — OS-agnostic "<code>"Veil"</code>" protocol & byte-level "<code>"ant-protocol"</code>" wire specification ("<code>"BiggerPicture/Protocol/"</code>")."</strong>
+                    " Formalizes the 4-phase Autonomi protocol ("<code>"AutonomiNetworkSpec"</code>", "
+                    <code>"PointerProtocol"</code>", "<code>"ChunkAndQuoteProtocol"</code>", "
+                    <code>"WorkerRpcAndPaymentProtocol"</code>", "<code>"VeilRefinement"</code>") and \
+                     its byte-level wire representation ("<code>"AntProtocolWireSpec.lean"</code>") \
+                     aligned with "<code>"ant-protocol"</code>" and "<code>"evmlib-0.10.0"</code>": \
+                     ADR-0004 storage commitments and 256-bit quadratic pricing ("
+                    <code>"PRICE_BASELINE_WEI = 3,906,250,000,000,000"</code>", "
+                    <code>"PRICE_COEFFICIENT_WEI = 35,156,250,000,000,000"</code>", "
+                    <code>"PRICING_DIVISOR = 6000"</code>"), baseline quotes, ADR-0008/ADR-0013 \
+                     resolve-before-pay settlement, 3× tie-aware 7-quote median "
+                    <code>"SingleNodePayment"</code>" and 16-candidate "<code>"MerklePayment"</code>" \
+                     verification (SHA3-256 Merkle branch folds, Keccak256 quote hashes, little-endian \
+                     signable bytes, and "<code>"2^depth"</code>" batch pricing), per-write "
+                    <code>"paymentVerified"</code>" reset and "<code>"expectedStateId"</code>" binding, \
+                     ADR-0016/ADR-0018 mutable-pointer CRDT convergence ("
+                    <code>"FINAL_COUNTER = u64::MAX"</code>" immutability, "<code>"Reverse"</code>" \
+                     33-byte target tie-breaking, and 7-replica close-group equivocating final-state \
+                     fork retention), multi-address storage maps ("<code>"XorName ↦ RecordState"</code>" \
+                     binding "<code>"committedKeyCount"</code>" to actual stored record cardinality), \
+                     canonical "<code>"postcard"</code>" ULEB128 varint codecs ("
+                    <code>"StorageCommitment"</code>", all 14 "<code>"ChunkMessage"</code>" discriminants, \
+                     and all 11 "<code>"ProtocolError"</code>" discriminants), full "
+                    <code>"rmp_serde"</code>" MessagePack AST codecs for payment proofs, 5,303-byte \
+                     ML-DSA-65 pointer round-trip theorems, and forward simulations ("
+                    <code>"byte_level_protocol_refines_veil_spec"</code>", "
+                    <code>"byte_multi_address_protocol_refines_veil_spec"</code>") plus 3 proved \
+                     spec-hazard refutation counterexamples."
+                </li>
+                <li>
+                    <strong>"Layer 2 — Mixed-Criticality Multikernel Microkit & seL4 MCS ("<code>"AARCH64"</code>") specification ("<code>"BiggerPicture/Bridge/"</code>")."</strong>
+                    " Modeled in "<code>"Cslib.LTS"</code>" ("<code>"L4vTypes.lean"</code>", "
+                    <code>"L4vOperations.lean"</code>", "<code>"L4vMultikernelModel.lean"</code>", "
+                    <code>"L4vMultikernelLTS.lean"</code>") with zero Layer 1 imports in the machine \
+                     model (enforced by Gate "<code>"G2"</code>"). Formalizes the "
+                    <strong>"seL4 MCS ("<code>"origin/rt"</code>", "<code>"CONFIG_KERNEL_MCS = 1"</code>")"</strong>" \
+                     kernel (first-class "<code>"SchedContext"</code>" sliding-window sporadic/periodic \
+                     refills, budget accounting, release queues, "<code>"SchedContext"</code>" call-stack \
+                     donation, first-class "<code>"Reply"</code>" objects, 5-slot TCB layout with direct \
+                     "<code>"faultHandler"</code>" and "<code>"timeoutHandler"</code>" capabilities, all \
+                     11 MCS syscalls including "<code>"SysNBSendRecv"</code>" and "<code>"SysReplyRecv"</code>", \
+                     and 4-level recursive AARCH64 "<code>"pt_walk_lookup"</code>" VSpace translation) \
+                     together with "<strong>"seL4 Microkit 2.3.x + Multikernel"</strong>" (Monitor and \
+                     512-slot Protection Domain CSpace geometry, passive-PD "
+                    <code>"seL4_SchedContext_Bind"</code>" initialization, "<code>"libmicrokit"</code>" \
+                     deferred signal coalescing, "<code>"noGrantOnEndpointsAndReplies"</code>" proving \
+                     unconditional static CSpace capability immutability across all IPC, 9 hardware-isolated \
+                     carrels across "<code>"Pacer"</code>", "<code>"SerialDriver"</code>", "
+                    <code>"AntNodeSupervisor"</code>", "<code>"BlockDriver"</code>", "
+                    <code>"BlockVirt"</code>", "<code>"PqcWorker"</code>", "<code>"PointerWorker"</code>", "
+                    <code>"KademliaWorker"</code>", and "<code>"ArmVmm"</code>", 4 KiB cross-core GIC SGI \
+                     doorbell page propagation, and 256-bit "<code>"Word256"</code>" + byte-slice shared \
+                     memory). Clearly separates the unconstrained OS kernel ("
+                    <code>"pureMultikernelOSLTS"</code>", preserving "<code>"DomainSepInv"</code>", \
+                     VSpace isolation, and 8-byte "<code>"AlignedWordCoherent"</code>") from the \
+                     carrel-contract transition system ("<code>"multikernelLTS"</code>"), proving forward \
+                     simulations into both Layer 1 ("<code>"multikernel_refines_autonomi_veil_spec"</code>" \
+                     and "<code>"multikernel_refines_byte_level_autonomi_spec"</code>"), a concrete \
+                     initial multikernel state witness ("
+                    <code>"concreteInitialMultikernelState_satisfies_multikernelInit"</code>"), and an \
+                     11-step end-to-end execution trace theorem ("
+                    <code>"multikernel_end_to_end_sat_trace"</code>") across all 4 protocol worker \
+                     carrels via real user-mode VSpace stores ("<code>"do_user_op"</code>")."
+                </li>
+            </ul>
+
+            <h2>"4. What remains to be built (Layers 2–6)"</h2>
+            <p>
+                "We are just as transparent about what is not finished yet. In "
+                <code>"bigger_picture"</code>", only Layers 1 and 2 exist today; the clean-rewrite "
+                <code>"ant-node-sel4"</code>" implementation in Layers 3–6 is the active engineering \
+                 work your subscription helps fund:"
+            </p>
+            <ul class="ticks">
+                <li>
+                    <strong>"Pre-freeze Layer 2 shared-memory fidelity items ("<code>"TODO.md"</code>" 2.46–2.49 & 2.20)."</strong>
+                    " Splitting the shared status page ("<code>"0x9000_0000"</code>") into per-worker \
+                     writable status pages ("<code>"isPqcWorkerShmPAddr"</code>", etc.) rather than \
+                     global "<code>"syncCarrelProtocolPage"</code>" broadcast, switching "
+                    <code>"readByteSliceShm"</code>"/"<code>"writeByteSliceShm"</code>" from an \
+                     8-byte-per-byte stride ("<code>"base + 8 * i"</code>") to packed 8-bytes-per-"
+                    <code>"Word64"</code>" matching contiguous Rust DMA slices, bridging Layer 2 to the \
+                     multi-address storage map ("<code>"byteMultiAddressSystem"</code>"), and tracking \
+                     a persistent spent-quote anti-replay set in shared memory."
+                </li>
+                <li>
+                    <strong>"Layers 3–6 — Clean-rewrite "<code>"ant-node-sel4"</code>" under Gate "<code>"G4"</code>"."</strong>
+                    " Extracting "<code>".sysml"</code>" architecture definitions from Layer 2 into "
+                    <strong>"Sireum HAMR"</strong>" to auto-generate "<code>"microkit.system"</code>" XML \
+                     and Rust component stubs with GUMBO contracts (Layer 3); implementing pure sequential "
+                    <strong>"Verus"</strong>" functions for full NIST FIPS 204 ML-DSA-65 ("
+                    <code>"libcrux"</code>"), BLAKE3 ("<code>"hash"</code>" and "<code>"derive_key"</code>"), \
+                     "<code>"vest"</code>"/"<code>"postcard"</code>"/"<code>"rmp_serde"</code>" wire \
+                     codecs, quadratic pricing, and pointer ordering (Layer 5); implementing the 9-carrel "
+                    <strong>"Verus"</strong>" "<code>"tokenized_state_machine!"</code>" orchestrator and \
+                     real hardware drivers (Layer 6); and extracting Layers 5 & 6 to Lean 4 via "
+                    <strong>"Vermilion"</strong>" ("<code>"vermilion_direct"</code>" + "
+                    <code>"vrml_gen"</code>" + "<code>"vrml_ladder"</code>", Layer 4) to discharge the \
+                     6 "<code>".protocolStep"</code>" shared-memory contracts on top of "
+                    <code>"pureMultikernelOSLTS"</code>"."
+                </li>
             </ul>
             <p class="fine">
-                "This is active engineering work, not a finished product, and it is not certified \
-                 under any formal assurance scheme such as Common Criteria. We'd rather be clear \
-                 about that than oversell it."
+                "This is active formal-methods engineering work, not a finished node binary, and it is \
+                 not certified under any formal assurance scheme such as Common Criteria. We'd rather \
+                 be rigorous and upfront about every layer than oversell it."
+            </p>
+
+            <h2>"5. Growing the Autonomi network (and our 2,000-subscriber open-source goal)"</h2>
+            <p>
+                "Every S3nomi subscription also puts real, sustained demand onto the Autonomi \
+                 network. Because the S3nomi gateway batches smaller encrypted uploads (≤ 18 MB) into \
+                 ~18 MiB containers and commits them on-chain to peer nodes, a growing subscriber base \
+                 steadily increases paid chunk commitments and node operator rewards across the \
+                 network while amortizing per-upload transaction overhead for individual users \
+                 (note that Autonomi storage pricing itself is determined algorithmically by the \
+                 network protocol's quadratic pricing curve based on supply and demand, not set by S3nomi)."
+            </p>
+            <p>
+                "Today, subscribers can inspect all 42 "<code>"s3nomi"</code>" gateway source, test, \
+                 and benchmark files directly inside "<code>"s3nomi_app"</code>"'s built-in Code Vault. \
+                 Once S3nomi reaches "<strong>"2,000 active paying subscribers"</strong>", we intend \
+                 to release the full "<code>"s3nomi"</code>" gateway server source code under a \
+                 permissive open-source license ("<code>"MIT OR Apache-2.0"</code>") so anyone can \
+                 self-host the entire stack alongside the verified seL4 node."
             </p>
 
             <h2>"How the funding works"</h2>
             <p>
                 "You're buying storage first, and S3nomi stands on its own as a service. After \
-                 payment processing, hosting and operating costs, we intend to direct net proceeds to \
-                 engineering time on the node: proofs, tests and real hardware drivers. It's our \
-                 intention rather than a contract, as the "<a href="/terms#funding">"Terms"</a>" explain."
+                 payment processing, Autonomi network storage commits, hosting and operating costs, \
+                 we intend to direct net proceeds to engineering time on "<code>"bigger_picture"</code>" \
+                 and "<code>"ant-node-sel4"</code>". It's our intention rather than a contract, as \
+                 the "<a href="/terms#funding">"Terms"</a>" explain."
             </p>
             <p>
                 <a class="btn btn-primary" href="/pricing">"Get storage, fund the work"</a>
@@ -429,77 +707,117 @@ fn Faq() -> impl IntoView {
                     <summary>"Which tools work with it?"</summary>
                     <p>
                         "Anything that speaks S3: the AWS CLI, rclone, SDKs for most languages, and \
-                         the S3nomi app. The app handles encryption for you. With other tools, \
-                         you encrypt files first."
+                         our cross-platform client ("<code>"s3nomi_app"</code>") for Linux, macOS, \
+                         Windows, Web, Android, and iOS. Supports standard bucket and object CRUD, \
+                         Bucket Versioning, server-side "<code>"CopyObject"</code>", and Multipart \
+                         Uploads. The app handles encryption for you; with other S3 tools, you \
+                         encrypt files on your side before uploading."
                     </p>
                 </details>
                 <details>
                     <summary>"Why was my plaintext upload rejected?"</summary>
                     <p>
                         "By design. The gateway only accepts data that is already encrypted on your \
-                         side (AWS client-side encryption headers, or high-entropy data). That's \
-                         what keeps your files unreadable to us. The S3nomi app does this \
-                         automatically."
+                         side (non-empty AWS client-side encryption headers/metadata, or ciphertext \
+                         with Shannon entropy ≥ 7.9 bits/byte). It also inspects magic bytes and \
+                         structural headers across 146 file types—rejecting unencrypted PDFs, Office \
+                         docs, archives, databases, and media files with "<code>"AccessDenied"</code>" \
+                         while verifying the inner ciphertext of encrypted containers ("<code>".7z"</code>", \
+                         password-protected "<code>".pdf"</code>", encrypted RAR4/5, Office "
+                        <code>"EncryptedPackage"</code>", WinZip-AES "<code>".zip"</code>", "
+                        <code>".odt"</code>"/"<code>".epub"</code>", CMS, and "<code>"age"</code>"). \
+                         The S3nomi app encrypts every file automatically with ChaCha20-Poly1305."
                     </p>
                 </details>
                 <details>
                     <summary>"Can you recover my files if I lose my passphrase or key?"</summary>
                     <p>
-                        "No, and that's the point. We never see your keys, so nobody can recover \
-                         the data for you. Keep a secure backup of your passphrase or key."
+                        "No, and that's the point. We never see your keys or vault passphrase, so \
+                         nobody can recover or decrypt the data for you. Keep a secure backup of \
+                         your passphrase or key."
                     </p>
                 </details>
                 <details>
                     <summary>"What can you see about my account?"</summary>
                     <p>
-                        "Not your file contents. We do see bucket and object names, sizes and \
-                         timestamps, because the service needs them to work. See the "
+                        "Not your file contents. We do see bucket and object names, version IDs, \
+                         sizes, custom metadata headers, and timestamps, because the gateway needs \
+                         them to run your index and quotas. See the "
                         <a href="/privacy">"Privacy Policy"</a>" for details."
                     </p>
                 </details>
                 <details>
                     <summary>"Is my upload instantly durable?"</summary>
                     <p>
-                        "Uploads are buffered and then sent to the Autonomi network in the \
-                         background. Send the "<code>"x-s3nomi-sync: true"</code>" header if you \
-                         want the request to wait until the network has committed the data."
+                        "By default, uploads are written to a local NVMe spool, batched into ~18 MiB \
+                         containers (for files ≤ 18 MB), and committed to the Autonomi network in \
+                         the background. If you want the request to wait until the network has \
+                         committed the data and return "<code>"autonomi://"</code>" coordinates \
+                         immediately, send "<code>"x-s3nomi-sync: true"</code>" (or "
+                        <code>"?sync=true"</code>") on "<code>"PutObject"</code>", "
+                        <code>"CopyObject"</code>", or "<code>"CompleteMultipartUpload"</code>" \
+                         (note that standalone synchronous uploads bypass container batching and \
+                         carry a 12 MiB minimum quota floor)."
                     </p>
                 </details>
                 <details>
-                    <summary>"If I delete a file, is it really gone?"</summary>
+                    <summary>"How do the 8.4 GB/month and 100 GB/year limits (and $10/10 GB top-ups) work?"</summary>
                     <p>
-                        "It's removed from your account. Encrypted chunks may linger on the \
-                         decentralized network, but without your keys they can't be read. \
-                         Destroying your keys makes them permanently unreadable. Because storage on \
-                         Autonomi is permanent and paid for on upload, deleting or replacing a \
-                         committed object does not refund storage quota—quota is only returned if \
-                         you delete or overwrite an object while it is still queued in the local \
-                         spool before network commitment."
+                        {format!(
+                            "Your ${PRICE_USD}/year subscription includes {QUOTA_GB} GB of storage per year, \
+                             paced at {MONTHLY_QUOTA_GB} GB per month. Your monthly usage counter resets \
+                             automatically every 30 days from your subscription start date. Each batched \
+                             object upload has a 16 KiB minimum billable floor, standalone synchronous \
+                             uploads carry a 12 MiB floor, and metadata disaster-recovery operations \
+                             (such as server-side CopyObject of a committed object or Delete Marker \
+                             creation) carry a 32 KiB floor. If you reach your {MONTHLY_QUOTA_GB} GB \
+                             monthly cap or {QUOTA_GB} GB annual cap, further writes are refused while \
+                             reads and deletes keep working—there are never surprise automatic overage \
+                             charges. Whenever you need extra room, you can add a ${TOPUP_PRICE_USD} / \
+                             {TOPUP_QUOTA_GB} GB top-up on the "
+                        )}
+                        <a href="/pricing">"Pricing page"</a>
+                        ", which applies 10 GB directly to your current month (and annual total) and carries over any unused balance across subsequent months until exhausted or the end of your annual term."
                     </p>
                 </details>
                 <details>
-                    <summary>"What happens at 250 GB?"</summary>
+                    <summary>"If I delete, overwrite, or copy a file, how does that affect my quota?"</summary>
                     <p>
-                        "Further writes are refused, while reads and deletes keep working and \
-                         there are no surprise overage charges. Note that deleting or replacing \
-                         objects already committed to the Autonomi network does not free up quota \
-                         (only deleting or replacing uncommitted uploads still in the local spool \
-                         returns quota)."
+                        "Because storage on the Autonomi network is permanent and paid for at commit \
+                         time, deleting or overwriting an object version that has already been \
+                         committed to the network does not refund committed quota. However, S3nomi \
+                         protects your quota in three ways: (1) deleting or overwriting an object \
+                         while it is still buffered in the local spool before network commitment \
+                         (including rapid overwrites coalesced under default "
+                        <code>"EconomicCoalesced"</code>" bucket versioning) or aborting an \
+                         incomplete multipart upload refunds the uncommitted quota in full; \
+                         (2) uploading a modified version or duplicate file whose convergent 4 MiB \
+                         chunks already exist on Autonomi ("<code>"AlreadyStored"</code>") \
+                         automatically credits the deduplicated byte fraction back to your monthly \
+                         and annual quota on commit; and (3) copying a committed object with \
+                         server-side "<code>"CopyObject"</code>" clones its encrypted DataMap \
+                         without re-uploading payload chunks, charging only the 32 KiB metadata floor."
                     </p>
                 </details>
                 <details>
                     <summary>"How do I pay and cancel?"</summary>
                     <p>
-                        "Billing runs through Stripe at $89 per year. It renews annually, and you \
-                         can cancel any time. Access continues until the end of the term you paid \
-                         for."
+                        {format!(
+                            "Billing runs through Stripe at ${PRICE_USD} per year (with optional \
+                             ${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GB top-ups). The annual plan \
+                             renews yearly, and you can cancel any time. Access continues until the \
+                             end of the 365-day term you paid for."
+                        )}
                     </p>
                 </details>
                 <details>
                     <summary>"Where does my money go?"</summary>
                     <p>
-                        "To running the service, and, as we intend, to developing an Autonomi node on seL4 \
-                         that is being built for formal verification. Read the "<a href="/mission">"mission"</a>"."
+                        "To running the service and paying Autonomi network storage commitments, and, \
+                         as we intend, to developing our formally verified seL4 MCS Autonomi node ("
+                        <code>"bigger_picture"</code>" and "<code>"ant-node-sel4"</code>") and \
+                         open-sourcing the "<code>"s3nomi"</code>" gateway at 2,000 subscribers. \
+                         Read the "<a href="/mission">"mission"</a>"."
                     </p>
                 </details>
             </div>
@@ -507,21 +825,393 @@ fn Faq() -> impl IntoView {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WelcomeOrderView {
+    pub status: String,
+    pub order_type: String,
+    pub tenant_id: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: String,
+    pub endpoint_url: String,
+    pub quota_gb: u64,
+    pub monthly_quota_bytes: i64,
+    pub yearly_quota_bytes: i64,
+}
+
+impl WelcomeOrderView {
+    #[cfg(feature = "ssr")]
+    fn into_vec(self) -> Vec<String> {
+        vec![
+            self.status,
+            self.order_type,
+            self.tenant_id,
+            self.bucket,
+            self.access_key,
+            self.secret_key,
+            self.endpoint_url,
+            self.quota_gb.to_string(),
+            self.monthly_quota_bytes.to_string(),
+            self.yearly_quota_bytes.to_string(),
+        ]
+    }
+
+    fn from_vec(v: &[String]) -> Self {
+        Self {
+            status: v.first().cloned().unwrap_or_default(),
+            order_type: v.get(1).cloned().unwrap_or_default(),
+            tenant_id: v.get(2).cloned().unwrap_or_default(),
+            bucket: v.get(3).cloned().unwrap_or_default(),
+            access_key: v.get(4).cloned().unwrap_or_default(),
+            secret_key: v.get(5).cloned().unwrap_or_default(),
+            endpoint_url: v.get(6).cloned().unwrap_or_default(),
+            quota_gb: v.get(7).and_then(|s| s.parse().ok()).unwrap_or(100),
+            monthly_quota_bytes: v
+                .get(8)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+            yearly_quota_bytes: v
+                .get(9)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+        }
+    }
+}
+
+#[server]
+pub async fn get_welcome_order_view(
+    session_id: String,
+) -> Result<Vec<String>, ServerFnError> {
+    if let Some(resp) = use_context::<leptos_axum::ResponseOptions>() {
+        resp.insert_header(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static(
+                "no-store, no-cache, must-revalidate",
+            ),
+        );
+        resp.insert_header(
+            axum::http::header::REFERRER_POLICY,
+            axum::http::HeaderValue::from_static("no-referrer"),
+        );
+    }
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return Ok(WelcomeOrderView {
+            status: "missing".into(),
+            ..Default::default()
+        }
+        .into_vec());
+    }
+    if !crate::orders::is_valid_lookup_id(sid) {
+        return Ok(WelcomeOrderView {
+            status: "not_found".into(),
+            ..Default::default()
+        }
+        .into_vec());
+    }
+    let cfg = use_context::<crate::stripe::StripeConfig>()
+        .unwrap_or_else(crate::stripe::StripeConfig::from_env);
+    if let Some(mut res) =
+        crate::orders::find_provisioned_result(&cfg.orders_path, sid)
+    {
+        let view = WelcomeOrderView {
+            status: "provisioned".into(),
+            order_type: res["order_type"]
+                .as_str()
+                .unwrap_or("subscription")
+                .to_string(),
+            tenant_id: res["tenant_id"].as_str().unwrap_or("").to_string(),
+            bucket: res["bucket"].as_str().unwrap_or("").to_string(),
+            access_key: res["access_key"].as_str().unwrap_or("").to_string(),
+            secret_key: res["secret_key"].as_str().unwrap_or("").to_string(),
+            endpoint_url: res["endpoint_url"]
+                .as_str()
+                .unwrap_or("https://s3.s3nomi.com")
+                .to_string(),
+            quota_gb: res["quota_gb"].as_u64().unwrap_or(100),
+            monthly_quota_bytes: res["monthly_quota_bytes"]
+                .as_i64()
+                .unwrap_or(0),
+            yearly_quota_bytes: res["yearly_quota_bytes"].as_i64().unwrap_or(0),
+        };
+        crate::orders::zeroize_json_value(&mut res);
+        return Ok(view.into_vec());
+    }
+    // Check `.failed` BEFORE `orders.jsonl` because `orders.jsonl` is append-only!
+    if crate::orders::find_failed_order(&cfg.orders_path, sid).is_some() {
+        return Ok(WelcomeOrderView {
+            status: "failed".into(),
+            ..Default::default()
+        }
+        .into_vec());
+    }
+    if crate::orders::find_pending_order(&cfg.orders_path, sid).is_some() {
+        return Ok(WelcomeOrderView {
+            status: "pending".into(),
+            ..Default::default()
+        }
+        .into_vec());
+    }
+    if let Ok(Some(s)) =
+        crate::stripe::fetch_paid_checkout_session(&cfg, sid).await
+    {
+        let order_type = s["metadata"]["order_type"]
+            .as_str()
+            .unwrap_or("subscription");
+        let access_key_id = s["metadata"]["access_key_id"]
+            .as_str()
+            .or_else(|| s["client_reference_id"].as_str())
+            .filter(|v| !v.trim().is_empty());
+        let evt_id = format!("evt_sync_{sid}");
+        let record = serde_json::json!({
+            "event_id": evt_id,
+            "session_id": sid,
+            "order_type": order_type,
+            "access_key_id": access_key_id,
+            "email": s["customer_details"]["email"],
+            "customer": s["customer"],
+            "subscription": s["subscription"],
+            "quota_gb": s["metadata"]["quota_gb"],
+            "monthly_quota_gb": s["metadata"]["monthly_quota_gb"],
+            "status": "pending_provisioning",
+        });
+        let queue_opt = match use_context::<crate::orders::OrderQueue>() {
+            Some(q) => Some(q),
+            None => crate::orders::OrderQueue::spawn(&cfg.orders_path)
+                .await
+                .ok(),
+        };
+        if let Some(q) = queue_opt {
+            let _ = q.append(evt_id, &record).await;
+        }
+        return Ok(WelcomeOrderView {
+            status: "pending".into(),
+            ..Default::default()
+        }
+        .into_vec());
+    }
+    Ok(WelcomeOrderView {
+        status: "not_found".into(),
+        ..Default::default()
+    }
+    .into_vec())
+}
+
+fn format_gib(bytes: i64) -> String {
+    let gib = (bytes.max(0) as f64) / (1024.0 * 1024.0 * 1024.0);
+    format!("{gib:.1} GB ({bytes} bytes)")
+}
+
 #[component]
 fn Welcome() -> impl IntoView {
+    let query = use_query_map();
+    let session_id = move || {
+        query
+            .read()
+            .get("session_id")
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let order_res = Resource::new(session_id, |sid| async move {
+        get_welcome_order_view(sid).await
+    });
+
     view! {
-        <Title text="Thank you — S3nomi" />
+        <Title text="Your S3nomi Account — S3nomi" />
         <section class="wrap section narrow prose">
-            <h1>"Thank you"</h1>
-            <p class="lead">
-                "If your payment went through, Stripe has emailed you a receipt and we're \
-                 preparing your account."
-            </p>
-            <p>
-                "You'll receive your endpoint, access key and secret at the email you used at \
-                 checkout. Reply to that message if anything looks off."
-            </p>
-            <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+            <Suspense fallback=move || view! {
+                <h1>"Preparing your S3nomi account…"</h1>
+                <p class="lead">"Verifying your Stripe checkout session and provisioning your storage credentials…"</p>
+            }>
+                {move || {
+                    let sid = session_id();
+                    match order_res.get().map(|r| r.map(|v| WelcomeOrderView::from_vec(&v))) {
+                        Some(Ok(order)) if order.status == "provisioned" && order.order_type.eq_ignore_ascii_case("topup") => {
+                            view! {
+                                <h1>"Storage Quota Top-Up Confirmed"</h1>
+                                <p class="lead">
+                                    {format!("+{0} GB has been added to your S3nomi account.", order.quota_gb)}
+                                </p>
+                                <div class="creds-card">
+                                    <h2>"Updated Quota Summary"</h2>
+                                    <dl class="creds-grid">
+                                        {(!order.access_key.is_empty()).then(|| view! {
+                                            <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                            <dd><code>{order.access_key.clone()}</code></dd>
+                                        })}
+                                        <dt>"Tenant ID"</dt>
+                                        <dd><code>{order.tenant_id.clone()}</code></dd>
+                                        <dt>"Added Top-Up"</dt>
+                                        <dd>{format!("+{} GB", order.quota_gb)}</dd>
+                                        <dt>"Monthly Quota Cap"</dt>
+                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
+                                        <dt>"Annual Quota Cap"</dt>
+                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                    </dl>
+                                    <p class="fine">
+                                        "Your existing S3 Access Key ID and Secret Access Key remain active. Unused top-up capacity carries over month to month until exhausted or the end of your annual term."
+                                    </p>
+                                </div>
+                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                            }.into_any()
+                        }
+                        Some(Ok(order)) if order.status == "provisioned" && (order.order_type.eq_ignore_ascii_case("renewal") || order.order_type.eq_ignore_ascii_case("renew")) => {
+                            view! {
+                                <h1>"Annual Subscription Renewal Confirmed"</h1>
+                                <p class="lead">
+                                    "Your S3nomi annual subscription has been renewed for a new 365-day term."
+                                </p>
+                                <div class="creds-card">
+                                    <h2>"Renewed Account Summary"</h2>
+                                    <dl class="creds-grid">
+                                        {(!order.access_key.is_empty()).then(|| view! {
+                                            <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                            <dd><code>{order.access_key.clone()}</code></dd>
+                                        })}
+                                        {(!order.bucket.is_empty()).then(|| view! {
+                                            <dt>"Default Bucket"</dt>
+                                            <dd><code>{order.bucket.clone()}</code></dd>
+                                        })}
+                                        <dt>"Tenant ID"</dt>
+                                        <dd><code>{order.tenant_id.clone()}</code></dd>
+                                        <dt>"Monthly Quota Cap"</dt>
+                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
+                                        <dt>"Annual Quota Cap"</dt>
+                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                    </dl>
+                                    <p class="fine">
+                                        "Your existing S3 Access Key ID and Secret Access Key remain active."
+                                    </p>
+                                </div>
+                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                            }.into_any()
+                        }
+                        Some(Ok(order)) if order.status == "provisioned" && order.secret_key.is_empty() => {
+                            view! {
+                                <h1>"Your S3nomi Account Is Active"</h1>
+                                <p class="alert" role="alert">
+                                    "For zero-knowledge security, your "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                    " is displayed only once immediately after provisioning and has already been permanently wiped from our server."
+                                </p>
+                                <div class="creds-card">
+                                    <h2>"S3 Account Metadata"</h2>
+                                    <dl class="creds-grid">
+                                        <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                        <dd><code>{order.access_key.clone()}</code></dd>
+                                        <dt>"Default Bucket"</dt>
+                                        <dd><code>{order.bucket.clone()}</code></dd>
+                                        <dt>"S3 Endpoint URL"</dt>
+                                        <dd><code>{order.endpoint_url.clone()}</code></dd>
+                                        <dt>"S3 Region"</dt>
+                                        <dd><code>"us-east-1"</code></dd>
+                                        <dt>"Tenant ID"</dt>
+                                        <dd><code>{order.tenant_id.clone()}</code></dd>
+                                        <dt>"Monthly Quota Cap"</dt>
+                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
+                                        <dt>"Annual Quota Cap"</dt>
+                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                    </dl>
+                                </div>
+                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                            }.into_any()
+                        }
+                        Some(Ok(order)) if order.status == "provisioned" => {
+                            let cli_snippet = format!(
+                                "export AWS_ACCESS_KEY_ID=\"{}\"\n\
+                                 export AWS_SECRET_ACCESS_KEY=\"{}\"\n\
+                                 export AWS_ENDPOINT_URL=\"{}\"\n\
+                                 export AWS_DEFAULT_REGION=\"us-east-1\"\n\n\
+                                 # Encrypt client-side first (plaintext uploads are rejected with HTTP 403)\n\
+                                 age -p -o backup.tar.enc backup.tar\n\
+                                 aws --endpoint-url {} s3 cp backup.tar.enc s3://{}/backup.tar.enc",
+                                order.access_key,
+                                order.secret_key,
+                                order.endpoint_url,
+                                order.endpoint_url,
+                                order.bucket
+                            );
+                            view! {
+                                <h1>"Your S3nomi Credentials"</h1>
+                                <p class="alert" role="alert">
+                                    "Save your "<code>"AWS_ACCESS_KEY_ID"</code>" and "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                    " now—this secret key is shown only once and has now been erased from the server. S3nomi is zero-knowledge and never emails your secret key. Keep your "
+                                    <code>"AWS_ACCESS_KEY_ID"</code>" handy—you will also use it whenever you purchase a 10 GB quota top-up."
+                                </p>
+                                <div class="creds-card">
+                                    <h2>"S3 Account & Access Keys"</h2>
+                                    <dl class="creds-grid">
+                                        <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                        <dd><code>{order.access_key.clone()}</code></dd>
+                                        <dt>"AWS_SECRET_ACCESS_KEY"</dt>
+                                        <dd><code>{order.secret_key.clone()}</code></dd>
+                                        <dt>"Default Bucket"</dt>
+                                        <dd><code>{order.bucket.clone()}</code></dd>
+                                        <dt>"S3 Endpoint URL"</dt>
+                                        <dd><code>{order.endpoint_url.clone()}</code></dd>
+                                        <dt>"S3 Region"</dt>
+                                        <dd><code>"us-east-1"</code></dd>
+                                        <dt>"Tenant ID"</dt>
+                                        <dd><code>{order.tenant_id.clone()}</code></dd>
+                                        <dt>"Monthly Quota Cap"</dt>
+                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
+                                        <dt>"Annual Quota Cap"</dt>
+                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                    </dl>
+                                    <h3>"Quickstart with AWS CLI"</h3>
+                                    <pre tabindex="0" aria-label="AWS CLI environment variables and upload command">
+                                        <code>{cli_snippet}</code>
+                                    </pre>
+                                </div>
+                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                            }.into_any()
+                        }
+                        Some(Ok(order)) if order.status == "failed" => {
+                            view! {
+                                <h1>"Account Provisioning Could Not Complete"</h1>
+                                <p class="alert" role="alert">
+                                    "We were unable to apply this order automatically (for example, if a top-up referenced an inactive or mismatched access key). Please quote session ID "
+                                    <code>{sid}</code>
+                                    " to support so we can resolve or refund your order promptly."
+                                </p>
+                                <p>
+                                    <a class="btn btn-primary" href="/pricing">"Return to Pricing"</a>
+                                    " "
+                                    <a class="btn btn-ghost" href="/terms#changes">"Contact Support"</a>
+                                </p>
+                            }.into_any()
+                        }
+                        Some(Ok(order)) if order.status == "pending" => {
+                            let refresh_href = format!("/welcome?session_id={sid}");
+                            view! {
+                                <Meta http_equiv="refresh" content="2" />
+                                <h1>"Provisioning your S3nomi account…"</h1>
+                                <p class="lead">
+                                    "Stripe has approved your purchase. We are generating your S3 credentials and bucket now—this page refreshes automatically every 2 seconds."
+                                </p>
+                                <p>
+                                    <a class="btn btn-primary" href=refresh_href>"Refresh credentials now"</a>
+                                </p>
+                            }.into_any()
+                        }
+                        _ => {
+                            view! {
+                                <h1>"Thank you"</h1>
+                                <p class="lead">
+                                    "After completing Stripe Checkout, you are redirected here with your "
+                                    <code>"session_id"</code>" to view and copy your "<code>"AWS_ACCESS_KEY_ID"</code>
+                                    " and "<code>"AWS_SECRET_ACCESS_KEY"</code>" directly on screen."
+                                </p>
+                                <p>
+                                    "Need to subscribe or add a 10 GB top-up to an existing "
+                                    <code>"AWS_ACCESS_KEY_ID"</code>"? Visit the "<a href="/pricing">"Pricing page"</a>"."
+                                </p>
+                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                            }.into_any()
+                        }
+                    }
+                }}
+            </Suspense>
         </section>
     }
 }

@@ -36,7 +36,7 @@ const HEAD: &str = r#"aws s3api head-object --endpoint-url https://YOUR-ENDPOINT
 }"#;
 
 const MANIFEST: &str = r#"curl -s -H "x-api-key: ACCESS_KEY:SECRET_KEY" \
-  "https://YOUR-ENDPOINT/_s3nomi/manifest/my-bucket?prefix=photos/"
+  "https://YOUR-ENDPOINT/_s3nomi/manifest/my-bucket?prefix=photos/&versions=true"
 
 [
   {
@@ -47,7 +47,9 @@ const MANIFEST: &str = r#"curl -s -H "x-api-key: ACCESS_KEY:SECRET_KEY" \
     "datamap_json": { ... },
     "batch_offset": 8192,
     "file_length": 48213,
-    "created_at": "2026-10-14 22:41:07"
+    "created_at": "2026-10-14 22:41:07",
+    "version_id": "v1760481667000-1",
+    "is_latest": true
   }
 ]"#;
 
@@ -106,12 +108,14 @@ pub fn Docs() -> impl IntoView {
 
             <h2 id="why">"Why read out of band?"</h2>
             <p>
-                "A normal "<code>"GetObject"</code>" goes through the gateway, which downloads the \
-                 chunks from the network and streams them to you. That is simple, but it makes the \
-                 gateway the bottleneck for download bandwidth. If you record an object's \
-                 coordinates when you write it, your own workers, edge nodes or user devices can \
-                 fetch it from the network directly and use the gateway for what it is best at: \
-                 writes, listings and the index."
+                "A normal "<code>"GetObject"</code>" goes through the gateway, which streams \
+                 full objects directly from Autonomi or coalesces concurrent "<code>"Range"</code>", "
+                <code>"?partNumber="</code>", and batch-constituent reads through a singleflight \
+                 cache. That is simple, but it makes the gateway the bottleneck for download \
+                 bandwidth. If you record an object's coordinates when you write it, your own \
+                 workers, edge nodes or user devices can fetch it from the network directly and \
+                 use the gateway for what it is best at: writes, versioning, listings and the \
+                 Fjall index."
             </p>
 
             <h2 id="coords">"The three coordinates"</h2>
@@ -125,16 +129,17 @@ pub fn Docs() -> impl IntoView {
                         <th scope="row"><code>"datamap"</code></th>
                         <td>
                             "The Autonomi DataMap for the stored container: the pointer that lets a \
-                             client locate and fetch the chunks. In headers it is prefixed with "
-                            <code>"autonomi://"</code>" followed by JSON. In the manifest it is plain JSON."
+                             client locate and fetch the chunks. In HTTP headers it is prefixed with "
+                            <code>"autonomi://"</code>" followed by JSON. In the manifest it is plain \
+                             JSON (alongside parsed "<code>"datamap_json"</code>")."
                         </td>
                     </tr>
                     <tr>
                         <th scope="row"><code>"batch-offset"</code></th>
                         <td>
-                            "Byte offset of your object inside that container. Small files are \
-                             batched together into one container, so this is often non-zero. It is "
-                            <code>"0"</code>" for an object stored on its own."
+                            "Byte offset of your object inside that container. Small files (≤ 18 MB) \
+                             are batched together into ~18 MiB containers in async mode, so this is \
+                             often non-zero. It is "<code>"0"</code>" for a standalone object."
                         </td>
                     </tr>
                     <tr>
@@ -150,22 +155,29 @@ pub fn Docs() -> impl IntoView {
 
             <h2 id="sources">"Where to get them"</h2>
 
-            <h3>"1. At write time: synchronous PutObject"</h3>
+            <h3>"1. At write time: synchronous PutObject, CopyObject, or CompleteMultipartUpload"</h3>
             <p>
-                "Send the "<code>"x-s3nomi-sync: true"</code>" header with "<code>"PutObject"</code>
-                ". The gateway then waits until the object is committed to the network and returns \
-                 the coordinates on the response as "<code>"x-amz-meta-datamap"</code>", "
+                "Send the "<code>"x-s3nomi-sync: true"</code>" header (or "
+                <code>"x-amz-meta-s3nomi-sync: true"</code>" or query parameter "
+                <code>"?sync=true"</code>") with "<code>"PutObject"</code>", "
+                <code>"CopyObject"</code>", or "<code>"CompleteMultipartUpload"</code>". The \
+                 gateway then waits until the object is committed to the network and returns the \
+                 coordinates on the response as "<code>"x-amz-meta-datamap"</code>", "
                 <code>"x-amz-meta-batch-offset"</code>" and "<code>"x-amz-meta-file-length"</code>". \
                  The wait is capped at 30 seconds. If it runs out you get a "
-                <code>"RequestTimeout"</code>" error, but the object stays queued and will \
-                 commit. Fetch its coordinates later with one of the methods below."
+                <code>"RequestTimeout"</code>" error, but the object stays queued in the spool \
+                 and will commit in the background. Note that standalone synchronous uploads \
+                 bypass the ~18 MiB container batcher and therefore carry a 12 MiB minimum \
+                 billable quota floor."
             </p>
             <Code label="Python example: synchronous PutObject" code=SYNC_PUT />
 
-            <h3>"2. Per object: HeadObject"</h3>
+            <h3>"2. Per object: HeadObject and GetObject"</h3>
             <p>
-                <code>"HeadObject"</code>" returns the same three values as user metadata once the \
-                 object is committed. Before that, while it is still queued locally, you get "
+                "Both "<code>"HeadObject"</code>" and "<code>"GetObject"</code>" (including \
+                 versioned queries with "<code>"?versionId="</code>") return the same three \
+                 values as "<code>"x-amz-meta-*"</code>" headers once the object version is \
+                 committed. Before that, while it is still queued locally in the spool, you get "
                 <code>"batch-offset"</code>" and "<code>"file-length"</code>
                 " but no "<code>"datamap"</code>". Treat a missing "<code>"datamap"</code>
                 " as \"not committed yet\" and retry."
@@ -174,14 +186,17 @@ pub fn Docs() -> impl IntoView {
 
             <h3>"3. In bulk: the manifest API"</h3>
             <p>
-                <code>"GET /_s3nomi/manifest/{bucket}"</code>" returns a JSON array of every \
+                <code>"GET /_s3nomi/manifest/{bucket}"</code>" (or "
+                <code>"GET /s3nomi/manifest/{bucket}"</code>") returns a JSON array of every \
                  committed object in the bucket, optionally filtered with "<code>"?prefix="</code>
-                ". It is the easiest way to build or refresh a local index. Only committed \
-                 objects appear, and only your own account's objects are ever returned."
+                " and expanded across all committed object versions with "
+                <code>"?versions=true"</code>". It is the easiest way to build or refresh a \
+                 local index. Only committed objects appear, and only your own account's \
+                 objects are ever returned."
             </p>
             <p>"Authenticate with any one of:"</p>
             <ul>
-                <li>"AWS SigV4, in the "<code>"Authorization"</code>" header or as a presigned query string. Sign the path "<code>"/_s3nomi/manifest/{bucket}"</code>"."</li>
+                <li>"AWS SigV4, in the "<code>"Authorization"</code>" header or as a presigned query string ("<code>"X-Amz-Expires"</code>" and "<code>"X-Amz-Date"</code>"). Sign the path "<code>"/_s3nomi/manifest/{bucket}"</code>"."</li>
                 <li><code>"x-api-key: ACCESS_KEY:SECRET_KEY"</code></li>
                 <li><code>"Authorization: Bearer ACCESS_KEY:SECRET_KEY"</code></li>
                 <li><code>"x-access-key"</code>" and "<code>"x-secret-key"</code>" headers"</li>
@@ -192,9 +207,13 @@ pub fn Docs() -> impl IntoView {
             </p>
             <Code label="curl example: manifest listing" code=MANIFEST />
             <p>
-                "Each item also carries "<code>"key"</code>", "<code>"size"</code>", "<code>"etag"</code>
-                " and "<code>"created_at"</code>". When "<code>"file_length"</code>
-                " was not recorded, the manifest falls back to "<code>"size"</code>"."
+                "Each item carries "<code>"key"</code>", "<code>"size"</code>", "<code>"etag"</code>
+                ", "<code>"datamap"</code>", "<code>"datamap_json"</code>", "
+                <code>"batch_offset"</code>", "<code>"file_length"</code>" and "
+                <code>"created_at"</code>" (plus "<code>"version_id"</code>" and "
+                <code>"is_latest"</code>" when "<code>"?versions=true"</code>" is set). When "
+                <code>"file_length"</code>" was not recorded, the manifest falls back to "
+                <code>"size"</code>"."
             </p>
 
             <h2 id="read">"Reading the object"</h2>
@@ -207,7 +226,7 @@ pub fn Docs() -> impl IntoView {
             <p>
                 "For a byte range inside the object, add the range start to "<code>"batch-offset"</code>
                 " before slicing. That is what the gateway does when you send a "<code>"Range"</code>
-                " header."
+                " header or "<code>"?partNumber="</code>" query."
             </p>
             <Code label="Rust example: reading an object from the network" code=READ />
 
@@ -215,25 +234,38 @@ pub fn Docs() -> impl IntoView {
             <ul>
                 <li>
                     <strong>"You download the whole container."</strong>
-                    " The DataMap refers to the container, not to your slice, so a small object in a \
-                     large batch still costs the full container download. Cache containers if you \
-                     read many objects from the same batch (same "<code>"datamap"</code>")."
+                    " In asynchronous mode, objects ≤ 18 MB are batched into ~18 MiB containers \
+                     (using a 3-tier dwell policy: immediate flush at ≥ 18 MiB or ≥ 500 items, \
+                     60s at ≥ 4 MiB, and 15m below 4 MiB). The DataMap refers to the container, \
+                     not to your slice, so a small object in a batch still costs the full \
+                     container download. Cache containers if you read many objects from the same \
+                     batch (same "<code>"datamap"</code>")."
                 </li>
                 <li>
                     <strong>"Ciphertext in, ciphertext out."</strong>
-                    " What you fetch is exactly what you uploaded: already client-side encrypted. \
+                    " What you fetch is exactly what you uploaded: already client-side encrypted \
+                     (and verified by the gateway's Shannon entropy and 146-format MIME inspector). \
                      Keep your keys, because nobody else can decrypt it."
                 </li>
                 <li>
-                    <strong>"Overwrites and quota."</strong>
-                    " If you write the same key again, the newest entry wins—refresh coordinates \
-                     after an overwrite or delete rather than caching them forever. Because \
-                     Autonomi storage is permanent and paid for at commit time, deleting or \
-                     overwriting an object that has already been committed to the network does not \
-                     refund storage quota (overwriting a committed key charges the new object's \
-                     full size against your quota). Quota is only refunded when deleting or \
-                     replacing an uncommitted object still in the local spool or aborting a \
-                     multipart upload."
+                    <strong>"Overwrites, versioning, and quota."</strong>
+                    " Refresh coordinates after an overwrite or delete rather than caching them \
+                     forever. Because Autonomi storage is permanent and paid for at commit time, \
+                     deleting or overwriting an object version that has already been committed to \
+                     the network does not refund storage quota. However: (1) deleting or \
+                     overwriting an uncommitted object still in the local spool—including rapid \
+                     overwrites coalesced in place under default "<code>"EconomicCoalesced"</code>" \
+                     bucket versioning (opt into "<code>"StrictS3"</code>" via "
+                    <code>"x-s3nomi-versioning-mode: strict"</code>" on "
+                    <code>"PutBucketVersioning"</code>" if you want every intermediate uncommitted \
+                     write preserved)—refunds the uncommitted quota in full; (2) uploading a \
+                     modified object whose convergent 4 MiB chunks already exist on the network \
+                     ("<code>"AlreadyStored"</code>") automatically credits the deduplicated byte \
+                     fraction back to your monthly and annual quotas on commit; and (3) copying a \
+                     committed object via server-side "<code>"CopyObject"</code>" clones its \
+                     encrypted DataMap without re-uploading payload bytes, charging only the \
+                     32 KiB metadata disaster-recovery floor (vs. the 16 KiB batched object floor \
+                     or 12 MiB standalone sync floor)."
                 </li>
                 <li>
                     <strong>"Verify what you fetch."</strong>
@@ -242,8 +274,8 @@ pub fn Docs() -> impl IntoView {
                 </li>
                 <li>
                     <strong>"Keep using the gateway for writes."</strong>
-                    " Out-of-band access is for reads. Uploads, deletes, quota and the index all \
-                     still go through your S3 endpoint."
+                    " Out-of-band access is for reads. Uploads, deletes, versioning, quota and \
+                     the index all still go through your S3 endpoint."
                 </li>
             </ul>
 

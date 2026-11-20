@@ -1871,6 +1871,7 @@ dependencies = [
  "leptos_axum",
  "leptos_meta",
  "leptos_router",
+ "libc",
  "reqwest",
  "serde_json",
  "sha2",
@@ -1880,6 +1881,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wasm-bindgen",
+ "zeroize",
 ]
 
 [[package]]
