@@ -1,16 +1,23 @@
 #[cfg(feature = "ssr")]
 mod server {
-    use std::sync::OnceLock;
+    use std::pin::Pin;
+    use std::sync::{Arc, OnceLock};
+    use std::task::{Context, Poll};
     use std::time::Duration;
 
     use axum::{
         Router,
         body::{Body, Bytes},
-        extract::{DefaultBodyLimit, Request, State},
+        extract::{Request, State},
         http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
         middleware::{self, Next},
         response::{Html, IntoResponse, Redirect, Response},
         routing::{get, post},
+    };
+    use http_body_util::{BodyExt, Limited};
+    use hyper_util::{
+        rt::{TokioExecutor, TokioIo, TokioTimer},
+        server::conn::auto::Builder as HyperAutoBuilder,
     };
     use leptos::config::Env;
     use leptos::prelude::*;
@@ -23,7 +30,8 @@ mod server {
         },
         stripe::{self, StripeConfig},
     };
-    use tower_http::set_header::SetResponseHeaderLayer;
+    use tower::limit::GlobalConcurrencyLimitLayer;
+    use tower_http::{set_header::SetResponseHeaderLayer, timeout::TimeoutLayer};
     use zeroize::{Zeroize, Zeroizing};
 
     const MAX_CHECKOUT_FORM_BYTES: usize = 8 * 1024;
@@ -430,13 +438,57 @@ mod server {
         }
     }
 
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct HttpServerLimits {
+        pub(crate) header_read_timeout: Duration,
+        pub(crate) form_body_timeout: Duration,
+        pub(crate) webhook_body_timeout: Duration,
+        pub(crate) request_timeout: Duration,
+        pub(crate) concurrency_acquire_timeout: Duration,
+        pub(crate) max_concurrent_requests: usize,
+        pub(crate) max_connections: usize,
+        pub(crate) idle_keepalive_timeout: Duration,
+        pub(crate) h2_keep_alive_interval: Duration,
+        pub(crate) shutdown_drain_timeout: Duration,
+    }
+
+    impl Default for HttpServerLimits {
+        fn default() -> Self {
+            Self {
+                header_read_timeout: Duration::from_secs(10),
+                form_body_timeout: Duration::from_secs(5),
+                webhook_body_timeout: Duration::from_secs(10),
+                request_timeout: Duration::from_secs(25),
+                concurrency_acquire_timeout: Duration::from_secs(2),
+                max_concurrent_requests: 256,
+                max_connections: 512,
+                idle_keepalive_timeout: Duration::from_secs(60),
+                h2_keep_alive_interval: Duration::from_secs(20),
+                // Must stay strictly below `runit`'s default 7-second `sv stop` SIGKILL timeout
+                // so `OrderQueue::flush()` is guaranteed to run on shutdown even under Slowloris load.
+                shutdown_drain_timeout: Duration::from_secs(5),
+            }
+        }
+    }
+
     #[derive(Clone)]
     pub(crate) struct AppState {
         pub(crate) leptos: LeptosOptions,
         pub(crate) stripe: StripeConfig,
         pub(crate) stripe_lookup_guard: stripe::StripeLookupGuard,
+        pub(crate) rate_limiter: stripe::EndpointRateLimiter,
+        pub(crate) server_limits: HttpServerLimits,
+        pub(crate) effective_production: bool,
         pub(crate) orders: OrderQueue,
         pub(crate) admin: AdminAuthConfig,
+    }
+
+    impl AppState {
+        pub(crate) fn is_production(&self) -> bool {
+            self.effective_production
+                || !matches!(self.leptos.env, Env::DEV)
+                || self.stripe.is_live_key()
+        }
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -612,31 +664,216 @@ mod server {
         }
     }
 
-    async fn checkout(State(st): State<AppState>, _body: Bytes) -> Redirect {
-        match stripe::create_checkout_session_tracked(&st.stripe, Some(&st.stripe_lookup_guard))
-            .await
-        {
-            Ok(url) => Redirect::to(&url),
-            Err(e) => {
-                let reference = error_ref();
-                tracing::error!(error_ref = %reference, "checkout failed: {e}");
-                Redirect::to(&format!("/pricing?error=1&ref={reference}"))
+    fn extract_request_rate_key(req: &Request) -> String {
+        req.extensions()
+            .get::<stripe::ClientRateKey>()
+            .map(|k| k.0.clone())
+            .unwrap_or_else(|| {
+                let peer = req
+                    .extensions()
+                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                    .map(|c| c.0);
+                stripe::extract_client_rate_key(req.headers(), peer)
+            })
+    }
+
+    fn content_length_exceeds(headers: &HeaderMap, max_bytes: usize) -> bool {
+        headers
+            .get_all(axum::http::header::CONTENT_LENGTH)
+            .iter()
+            .any(|v| {
+                v.to_str()
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .is_some_and(|len| len > max_bytes as u64)
+            })
+    }
+
+    async fn read_bounded_body_with_timeout(
+        body: Body,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<Bytes, StatusCode> {
+        match tokio::time::timeout(timeout, Limited::new(body, max_bytes).collect()).await {
+            Ok(Ok(collected)) => Ok(collected.to_bytes()),
+            Ok(Err(err)) => {
+                if err
+                    .downcast_ref::<http_body_util::LengthLimitError>()
+                    .is_some()
+                {
+                    Err(StatusCode::PAYLOAD_TOO_LARGE)
+                } else {
+                    Err(StatusCode::BAD_REQUEST)
+                }
             }
+            Err(_) => Err(StatusCode::REQUEST_TIMEOUT),
         }
     }
 
-    pub(crate) async fn checkout_topup(
-        State(st): State<AppState>,
-        body: Bytes,
-    ) -> Redirect {
-        let mut form_str =
-            Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
+    fn prefers_json_response(headers: &HeaderMap) -> bool {
+        let content_type = headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let accept = headers
+            .get(axum::http::header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        content_type.contains("application/json")
+            || (accept.contains("application/json") && !accept.contains("text/html"))
+    }
+
+    fn render_checkout_guard_error(
+        status_code: StatusCode,
+        json_status: &'static str,
+        retry_after_secs: Option<u64>,
+        heading: &str,
+        message_html: &str,
+        prefers_json: bool,
+    ) -> Response {
+        let mut resp = if prefers_json {
+            let payload = match retry_after_secs {
+                Some(secs) => serde_json::json!({
+                    "status": json_status,
+                    "retry_after_secs": secs,
+                }),
+                None => serde_json::json!({ "status": json_status }),
+            };
+            (status_code, axum::Json(payload)).into_response()
+        } else {
+            let h_esc = escape_html_zeroizing(heading);
+            let inner = format!(
+                "<h1>{}</h1>\
+                 <p class=\"alert\" role=\"alert\">{message_html}</p>\
+                 <p><a class=\"btn btn-primary\" href=\"/pricing\">Return to Pricing</a></p>",
+                h_esc.as_str()
+            );
+            let page = build_standalone_welcome_page_zeroizing(
+                "Checkout Security Check — S3nomi",
+                &inner,
+            );
+            (status_code, Html(page.as_str().to_owned())).into_response()
+        };
+        if let Some(secs) = retry_after_secs
+            && let Ok(hv) = HeaderValue::from_str(&secs.max(1).to_string())
+        {
+            resp.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
+        }
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    async fn checkout(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
+            let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+        let prefers_json = prefers_json_response(req.headers());
+        if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
+            return render_checkout_guard_error(
+                StatusCode::FORBIDDEN,
+                "csrf_rejected",
+                None,
+                "Cross-Origin Checkout Blocked",
+                "For security, checkout sessions must be started directly from the S3nomi website.",
+                prefers_json,
+            );
+        }
+        let client_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_checkout(&client_key) {
+            return render_checkout_guard_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Checkout Attempts",
+                &format!(
+                    "Please wait {retry_secs} seconds before starting another checkout session."
+                ),
+                prefers_json,
+            );
+        }
+        let (_parts, body) = req.into_parts();
+        if let Err(code) = read_bounded_body_with_timeout(
+            body,
+            MAX_CHECKOUT_FORM_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            let mut resp = code.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+
+        let mut resp =
+            match stripe::create_checkout_session_tracked(&st.stripe, Some(&st.stripe_lookup_guard))
+                .await
+            {
+                Ok(url) => Redirect::to(&url).into_response(),
+                Err(e) => {
+                    let reference = error_ref();
+                    tracing::error!(error_ref = %reference, "checkout failed: {e}");
+                    Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response()
+                }
+            };
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    pub(crate) async fn checkout_topup(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
+            let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+        let prefers_json = prefers_json_response(req.headers());
+        if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
+            return render_checkout_guard_error(
+                StatusCode::FORBIDDEN,
+                "csrf_rejected",
+                None,
+                "Cross-Origin Top-Up Blocked",
+                "For security, storage top-up checkouts must be submitted directly from the S3nomi Pricing page.",
+                prefers_json,
+            );
+        }
+        let client_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_topup_pre_body(&client_key) {
+            return render_checkout_guard_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Top-Up Attempts",
+                &format!(
+                    "Too many top-up key checks from this address. Please wait {retry_secs} seconds and try again."
+                ),
+                prefers_json,
+            );
+        }
+
+        let (_parts, body) = req.into_parts();
+        let body = match read_bounded_body_with_timeout(
+            body,
+            MAX_CHECKOUT_FORM_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                let mut resp = code.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+        };
+
+        let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
         let ak = parse_query_or_form_field_zeroizing(&form_str, "access_key_id")
             .map(|z| z.as_str().trim().to_string())
             .unwrap_or_default();
-        let mut sk =
-            parse_query_or_form_field_zeroizing(&form_str, "secret_access_key")
-                .filter(|s| !s.trim().is_empty());
+        let mut sk = parse_query_or_form_field_zeroizing(&form_str, "secret_access_key")
+            .filter(|s| !s.trim().is_empty());
         form_str.zeroize();
 
         let ak_trimmed = ak.trim();
@@ -644,8 +881,32 @@ mod server {
             if let Some(ref mut s) = sk {
                 s.zeroize();
             }
-            return Redirect::to("/pricing?topup_error=invalid_key");
+            let _ = st.rate_limiter.record_topup_invalid_key(&client_key, None);
+            let mut resp = Redirect::to("/pricing?topup_error=invalid_key").into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
         }
+
+        let has_secret = sk.is_some();
+        if let Err(retry_secs) = st
+            .rate_limiter
+            .check_topup_target_and_global(ak_trimmed, has_secret)
+        {
+            if let Some(ref mut s) = sk {
+                s.zeroize();
+            }
+            return render_checkout_guard_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Top-Up Attempts",
+                &format!(
+                    "Please wait {retry_secs} seconds before starting another top-up for this key."
+                ),
+                prefers_json,
+            );
+        }
+
         let validation = validate_key_against_s3nomi(
             &st.admin,
             ak_trimmed,
@@ -656,9 +917,18 @@ mod server {
             s.zeroize();
         }
         let validated_tenant_id = match validation {
-            KeyValidationOutcome::Valid { tenant_id } => tenant_id,
+            KeyValidationOutcome::Valid { tenant_id } => {
+                st.rate_limiter
+                    .record_topup_valid_key(&client_key, has_secret.then_some(ak_trimmed));
+                tenant_id
+            }
             KeyValidationOutcome::InvalidKey => {
-                return Redirect::to("/pricing?topup_error=invalid_key");
+                let _ = st
+                    .rate_limiter
+                    .record_topup_invalid_key(&client_key, has_secret.then_some(ak_trimmed));
+                let mut resp = Redirect::to("/pricing?topup_error=invalid_key").into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
             }
             KeyValidationOutcome::ServiceUnavailable(reason) => {
                 let reference = error_ref();
@@ -666,14 +936,17 @@ mod server {
                     error_ref = %reference,
                     "top-up key validation unavailable (failing closed): {reason}"
                 );
-                return Redirect::to(&format!("/pricing?error=1&ref={reference}"));
+                let mut resp =
+                    Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
             }
         };
 
         let stripe_customer_id = validated_tenant_id
             .as_deref()
             .filter(|id| stripe::is_valid_stripe_customer_id(id));
-        match stripe::create_topup_checkout_session_for_customer_tracked(
+        let mut resp = match stripe::create_topup_checkout_session_for_customer_tracked(
             &st.stripe,
             ak_trimmed,
             stripe_customer_id,
@@ -681,13 +954,54 @@ mod server {
         )
         .await
         {
-            Ok(url) => Redirect::to(&url),
+            Ok(url) => Redirect::to(&url).into_response(),
             Err(e) => {
                 let reference = error_ref();
                 tracing::error!(error_ref = %reference, "top-up checkout failed: {e}");
-                Redirect::to(&format!("/pricing?error=1&ref={reference}"))
+                Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response()
             }
+        };
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    pub(crate) async fn webhook_http(State(st): State<AppState>, req: Request) -> StatusCode {
+        if content_length_exceeds(req.headers(), MAX_STRIPE_WEBHOOK_BYTES) {
+            return StatusCode::PAYLOAD_TOO_LARGE;
         }
+        let Some(secret) = st.stripe.webhook_secret.as_deref() else {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        };
+        if secret == stripe::INSECURE_STAGING_WEBHOOK_SECRET && st.is_production() {
+            tracing::error!(
+                "refusing webhook verification with hardcoded staging secret in production/live mode"
+            );
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+        let sig = req
+            .headers()
+            .get("stripe-signature")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if !stripe::has_plausible_signature_header(sig, now) {
+            return StatusCode::BAD_REQUEST;
+        }
+        let (parts, body) = req.into_parts();
+        let body_bytes = match read_bounded_body_with_timeout(
+            body,
+            MAX_STRIPE_WEBHOOK_BYTES,
+            st.server_limits.webhook_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => return code,
+        };
+        webhook(State(st), parts.headers, body_bytes).await
     }
 
     pub(crate) async fn webhook(
@@ -698,9 +1012,7 @@ mod server {
         let Some(secret) = st.stripe.webhook_secret.as_deref() else {
             return StatusCode::SERVICE_UNAVAILABLE;
         };
-        if secret == stripe::INSECURE_STAGING_WEBHOOK_SECRET
-            && (!matches!(st.leptos.env, Env::DEV) || st.stripe.is_live_key())
-        {
+        if secret == stripe::INSECURE_STAGING_WEBHOOK_SECRET && st.is_production() {
             tracing::error!(
                 "refusing webhook verification with hardcoded staging secret in production/live mode"
             );
@@ -824,6 +1136,8 @@ mod server {
             || path.starts_with("/welcome/")
             || trimmed == "/api"
             || path.starts_with("/api/")
+            || trimmed == "/checkout"
+            || path.starts_with("/checkout/")
     }
 
     async fn apply_sensitive_route_headers(
@@ -836,7 +1150,8 @@ mod server {
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|c| c.0);
         let rate_key = stripe::extract_client_rate_key(req.headers(), peer_addr);
-        req.extensions_mut().insert(stripe::ClientRateKey(rate_key));
+        req.extensions_mut()
+            .insert(stripe::ClientRateKey(rate_key.clone()));
 
         let path = req.uri().path().to_owned();
         let sensitive = is_sensitive_no_store_path(&path);
@@ -847,8 +1162,12 @@ mod server {
             );
 
         if is_api_mutation {
-            let production = !matches!(st.leptos.env, Env::DEV) || st.stripe.is_live_key();
-            if !verify_same_origin_post(req.headers(), &st.stripe.site_url, production) {
+            if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
+                let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+            if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
                 let mut resp = (
                     StatusCode::FORBIDDEN,
                     axum::Json(serde_json::json!({ "status": "csrf_rejected" })),
@@ -857,22 +1176,35 @@ mod server {
                 insert_no_store_no_referrer_headers(resp.headers_mut());
                 return resp;
             }
-            if req
-                .headers()
-                .get(axum::http::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.trim().parse::<usize>().ok())
-                .is_some_and(|len| len > MAX_CHECKOUT_FORM_BYTES)
-            {
-                let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            if let Err(retry_secs) = st.rate_limiter.check_order_status(&rate_key) {
+                let mut resp = (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    axum::Json(serde_json::json!({
+                        "status": "rate_limited",
+                        "retry_after_secs": retry_secs,
+                    })),
+                )
+                    .into_response();
+                if let Ok(hv) = HeaderValue::from_str(&retry_secs.max(1).to_string()) {
+                    resp.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
+                }
                 insert_no_store_no_referrer_headers(resp.headers_mut());
                 return resp;
             }
             let (parts, body) = req.into_parts();
-            let Ok(bytes) = axum::body::to_bytes(body, MAX_CHECKOUT_FORM_BYTES).await else {
-                let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
-                insert_no_store_no_referrer_headers(resp.headers_mut());
-                return resp;
+            let bytes = match read_bounded_body_with_timeout(
+                body,
+                MAX_CHECKOUT_FORM_BYTES,
+                st.server_limits.form_body_timeout,
+            )
+            .await
+            {
+                Ok(b) => b,
+                Err(code) => {
+                    let mut resp = code.into_response();
+                    insert_no_store_no_referrer_headers(resp.headers_mut());
+                    return resp;
+                }
             };
             req = Request::from_parts(parts, Body::from(bytes));
         }
@@ -904,34 +1236,81 @@ mod server {
         let authority = rest.split(['/', '?', '#']).next()?.trim();
         if authority.is_empty()
             || authority.contains('@')
-            || authority.chars().any(char::is_whitespace)
+            || authority.contains('\\')
+            || authority
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
         {
             return None;
         }
         let authority_lc = authority.to_ascii_lowercase();
-        let normalized_auth = if scheme_lc == "http" {
-            authority_lc
-                .strip_suffix(":80")
-                .unwrap_or(&authority_lc)
-                .to_string()
+        let (host_norm, port_opt) = if let Some(after_bracket) = authority_lc.strip_prefix('[') {
+            let (v6_str, rem) = after_bracket.split_once(']')?;
+            if v6_str.is_empty() || v6_str.parse::<std::net::Ipv6Addr>().is_err() {
+                return None;
+            }
+            let port = if rem.is_empty() {
+                None
+            } else {
+                let p_str = rem.strip_prefix(':')?;
+                let p: u16 = p_str.parse().ok()?;
+                if p == 0 {
+                    return None;
+                }
+                Some(p)
+            };
+            (format!("[{v6_str}]"), port)
         } else {
-            authority_lc
-                .strip_suffix(":443")
-                .unwrap_or(&authority_lc)
-                .to_string()
+            let colons = authority_lc.bytes().filter(|&b| b == b':').count();
+            if colons == 0 {
+                (authority_lc, None)
+            } else if colons == 1 {
+                let (h, p_str) = authority_lc.split_once(':')?;
+                if h.is_empty() {
+                    return None;
+                }
+                let p: u16 = p_str.parse().ok()?;
+                if p == 0 {
+                    return None;
+                }
+                (h.to_string(), Some(p))
+            } else {
+                return None;
+            }
         };
-        if normalized_auth.is_empty() {
-            return None;
+        let default_port = if scheme_lc == "http" { 80 } else { 443 };
+        match port_opt.filter(|&p| p != default_port) {
+            Some(p) => Some(format!("{scheme_lc}://{host_norm}:{p}")),
+            None => Some(format!("{scheme_lc}://{host_norm}")),
         }
-        Some(format!("{scheme_lc}://{normalized_auth}"))
     }
 
     fn is_loopback_authority(auth: &str) -> bool {
-        let host = if let Some(bracketed) = auth.strip_prefix('[') {
-            bracketed.split(']').next().unwrap_or("")
+        let trimmed = auth.trim().to_ascii_lowercase();
+        let (host, rem) = if let Some(bracketed) = trimmed.strip_prefix('[') {
+            let Some((v6, after)) = bracketed.split_once(']') else {
+                return false;
+            };
+            (v6, after)
+        } else if let Some((h, p)) = trimmed.split_once(':') {
+            if p.contains(':') {
+                return false;
+            }
+            (h, &trimmed[h.len()..])
         } else {
-            auth.split(':').next().unwrap_or("")
+            (trimmed.as_str(), "")
         };
+        if !rem.is_empty() {
+            let Some(p_str) = rem.strip_prefix(':') else {
+                return false;
+            };
+            let Ok(p) = p_str.parse::<u16>() else {
+                return false;
+            };
+            if p == 0 {
+                return false;
+            }
+        }
         matches!(host, "127.0.0.1" | "localhost" | "::1")
     }
 
@@ -940,18 +1319,31 @@ mod server {
         site_url: &str,
         production: bool,
     ) -> bool {
+        verify_same_origin_post_ext(headers, site_url, production, false)
+    }
+
+    pub(crate) fn verify_same_origin_post_ext(
+        headers: &HeaderMap,
+        site_url: &str,
+        production: bool,
+        allow_claim_header: bool,
+    ) -> bool {
         let site_origin = normalize_origin_scheme_authority(site_url);
         let has_proxy_headers = headers.contains_key("forwarded")
             || headers.contains_key("x-forwarded-for")
             || headers.contains_key("x-real-ip")
             || headers.contains_key("x-forwarded-proto");
         let loopback_origin = if !production && !has_proxy_headers {
-            headers
-                .get(axum::http::header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|h| is_loopback_authority(&h.to_ascii_lowercase()))
-                .and_then(|h| normalize_origin_scheme_authority(&format!("http://{h}")))
+            let mut host_iter = headers.get_all(axum::http::header::HOST).iter();
+            match (host_iter.next(), host_iter.next()) {
+                (Some(h_val), None) => h_val
+                    .to_str()
+                    .ok()
+                    .map(str::trim)
+                    .filter(|h| is_loopback_authority(h))
+                    .and_then(|h| normalize_origin_scheme_authority(&format!("http://{h}"))),
+                _ => None,
+            }
         } else {
             None
         };
@@ -963,19 +1355,26 @@ mod server {
 
         let mut positive_proof = false;
 
-        if let Some(sfs) = headers
-            .get("sec-fetch-site")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if !sfs.eq_ignore_ascii_case("same-origin") {
+        let sfs_vals: Vec<_> = headers.get_all("sec-fetch-site").iter().collect();
+        if sfs_vals.len() > 1 {
+            return false;
+        }
+        if let Some(sfs_hdr) = sfs_vals.first() {
+            let Ok(sfs_raw) = sfs_hdr.to_str() else {
+                return false;
+            };
+            let sfs = sfs_raw.trim();
+            if sfs.is_empty() || !sfs.eq_ignore_ascii_case("same-origin") {
                 return false;
             }
             positive_proof = true;
         }
 
-        if let Some(orig_hdr) = headers.get(axum::http::header::ORIGIN) {
+        let orig_vals: Vec<_> = headers.get_all(axum::http::header::ORIGIN).iter().collect();
+        if orig_vals.len() > 1 {
+            return false;
+        }
+        if let Some(orig_hdr) = orig_vals.first() {
             let Ok(orig_str) = orig_hdr.to_str() else {
                 return false;
             };
@@ -992,7 +1391,11 @@ mod server {
             positive_proof = true;
         }
 
-        if let Some(ref_hdr) = headers.get(axum::http::header::REFERER) {
+        let ref_vals: Vec<_> = headers.get_all(axum::http::header::REFERER).iter().collect();
+        if ref_vals.len() > 1 {
+            return false;
+        }
+        if let Some(ref_hdr) = ref_vals.first() {
             let Ok(ref_str) = ref_hdr.to_str() else {
                 return false;
             };
@@ -1008,12 +1411,18 @@ mod server {
             }
         }
 
-        if headers
-            .get("x-s3nomi-claim")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.trim() == "1")
-        {
-            positive_proof = true;
+        if allow_claim_header {
+            let claim_vals: Vec<_> = headers.get_all("x-s3nomi-claim").iter().collect();
+            if claim_vals.len() > 1 {
+                return false;
+            }
+            if claim_vals
+                .first()
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim() == "1")
+            {
+                positive_proof = true;
+            }
         }
 
         positive_proof
@@ -1347,31 +1756,65 @@ mod server {
 
     pub(crate) async fn claim_welcome_secret(
         State(st): State<AppState>,
-        headers: HeaderMap,
-        body: Bytes,
+        req: Request,
     ) -> Response {
-        let content_type = headers
+        if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
+            let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+        let is_json_body = req
+            .headers()
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let accept = headers
-            .get(axum::http::header::ACCEPT)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let is_json_body = content_type.contains("application/json");
-        let prefers_json = is_json_body
-            || (accept.contains("application/json") && !accept.contains("text/html"));
+            .unwrap_or("")
+            .contains("application/json");
+        let prefers_json = prefers_json_response(req.headers());
+        let pre_output_mode = if prefers_json { "json" } else { "html" };
 
-        let production = !matches!(st.leptos.env, Env::DEV) || st.stripe.is_live_key();
-        if !verify_same_origin_post(&headers, &st.stripe.site_url, production) {
+        if !verify_same_origin_post_ext(req.headers(), &st.stripe.site_url, st.is_production(), true)
+        {
             return render_claim_error_response(
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 "Cross-Origin Request Blocked",
                 "For security, one-time secret claims must be submitted directly from the S3nomi Welcome page.",
-                if prefers_json { "json" } else { "html" },
+                pre_output_mode,
             );
         }
+
+        let client_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_claim_secret(&client_key) {
+            let mut resp = render_claim_error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Too Many Credential Claim Attempts",
+                &format!(
+                    "Too many requests from this address. Please wait {retry_secs} seconds and try again."
+                ),
+                pre_output_mode,
+            );
+            if let Ok(hv) = HeaderValue::from_str(&retry_secs.max(1).to_string()) {
+                resp.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
+            }
+            return resp;
+        }
+
+        let (_parts, raw_body) = req.into_parts();
+        let body = match read_bounded_body_with_timeout(
+            raw_body,
+            MAX_CHECKOUT_FORM_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                let mut resp = code.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+        };
 
         let (sid_owned, fmt_owned) = if is_json_body {
             match serde_json::from_slice::<serde_json::Value>(&body) {
@@ -1610,17 +2053,20 @@ mod server {
     ) -> (StatusCode, HeaderMap, axum::Json<serde_json::Value>) {
         let mut headers = HeaderMap::new();
         insert_no_store_no_referrer_headers(&mut headers);
-        let client_rate_key = req
-            .extensions()
-            .get::<stripe::ClientRateKey>()
-            .map(|k| k.0.clone())
-            .unwrap_or_else(|| {
-                let peer = req
-                    .extensions()
-                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                    .map(|c| c.0);
-                stripe::extract_client_rate_key(req.headers(), peer)
-            });
+        let client_rate_key = extract_request_rate_key(&req);
+        if let Err(retry_after_secs) = st.rate_limiter.check_order_status(&client_rate_key) {
+            if let Ok(hv) = HeaderValue::from_str(&retry_after_secs.max(1).to_string()) {
+                headers.insert(axum::http::header::RETRY_AFTER, hv);
+            }
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                headers,
+                axum::Json(serde_json::json!({
+                    "status": "rate_limited",
+                    "retry_after_secs": retry_after_secs,
+                })),
+            );
+        }
         let sid_owned = req
             .uri()
             .query()
@@ -1764,25 +2210,17 @@ mod server {
             provide_context(admin_cap);
         };
 
+        let max_concurrent = state.server_limits.max_concurrent_requests.max(1);
+        let acquire_timeout = state.server_limits.concurrency_acquire_timeout;
+        let request_timeout = state.server_limits.request_timeout;
+        let concurrency_sem = Arc::new(tokio::sync::Semaphore::new(max_concurrent));
+
         Router::new()
-            .route(
-                "/checkout",
-                post(checkout).layer(DefaultBodyLimit::max(MAX_CHECKOUT_FORM_BYTES)),
-            )
-            .route(
-                "/checkout/topup",
-                post(checkout_topup).layer(DefaultBodyLimit::max(MAX_CHECKOUT_FORM_BYTES)),
-            )
-            .route(
-                "/welcome/claim-secret",
-                post(claim_welcome_secret)
-                    .layer(DefaultBodyLimit::max(MAX_CHECKOUT_FORM_BYTES)),
-            )
+            .route("/checkout", post(checkout))
+            .route("/checkout/topup", post(checkout_topup))
+            .route("/welcome/claim-secret", post(claim_welcome_secret))
             .route("/welcome/", get(redirect_welcome_trailing_slash))
-            .route(
-                "/stripe/webhook",
-                post(webhook).layer(DefaultBodyLimit::max(MAX_STRIPE_WEBHOOK_BYTES)),
-            )
+            .route("/stripe/webhook", post(webhook_http))
             .route("/api/order-status", get(order_status_api))
             .route("/healthz", get(|| async { "ok" }))
             .leptos_routes_with_context(
@@ -1798,6 +2236,32 @@ mod server {
                 provide_ssr_ctx,
                 shell,
             ))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                apply_sensitive_route_headers,
+            ))
+            .layer(TimeoutLayer::with_status_code(
+                StatusCode::REQUEST_TIMEOUT,
+                request_timeout,
+            ))
+            .layer(GlobalConcurrencyLimitLayer::new(max_concurrent))
+            .layer(middleware::from_fn(move |req: Request, next: Next| {
+                let sem = concurrency_sem.clone();
+                async move {
+                    let Ok(Ok(_permit)) =
+                        tokio::time::timeout(acquire_timeout, sem.acquire_owned()).await
+                    else {
+                        let mut resp = StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        resp.headers_mut().insert(
+                            axum::http::header::RETRY_AFTER,
+                            HeaderValue::from_static("1"),
+                        );
+                        insert_no_store_no_referrer_headers(resp.headers_mut());
+                        return resp;
+                    };
+                    next.run(req).await
+                }
+            }))
             .layer(hdr("x-content-type-options", "nosniff"))
             .layer(hdr("referrer-policy", "strict-origin-when-cross-origin"))
             .layer(hdr("x-frame-options", "DENY"))
@@ -1805,11 +2269,274 @@ mod server {
                 "permissions-policy",
                 "camera=(), microphone=(), geolocation=()",
             ))
-            .layer(middleware::from_fn_with_state(
-                state.clone(),
-                apply_sensitive_route_headers,
-            ))
             .with_state(state)
+    }
+
+    const H2_CONN_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+    /// Tokio I/O wrapper enforcing:
+    /// 1. A strict pre-preface deadline (`header_read_timeout`) while `hyper_util::auto::Builder`
+    ///    sniffs the HTTP/1 vs HTTP/2 connection preface (`ReadVersion`), closing 0-byte and
+    ///    partial-`"PRI "` Slowloris sockets before `http1.header_read_timeout` even starts, and
+    /// 2. A sliding socket idle timeout (`idle_keepalive_timeout`) so silent dead keep-alive sockets
+    ///    cannot hold `max_connections` permits indefinitely.
+    struct PrefaceAndIdleTimeoutIo<S> {
+        inner: S,
+        preface_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+        preface_matched: usize,
+        idle_timeout: Duration,
+        idle_sleep: Pin<Box<tokio::time::Sleep>>,
+    }
+
+    impl<S> PrefaceAndIdleTimeoutIo<S> {
+        fn new(inner: S, header_read_timeout: Duration, idle_timeout: Duration) -> Self {
+            Self {
+                inner,
+                preface_sleep: Some(Box::pin(tokio::time::sleep(header_read_timeout))),
+                preface_matched: 0,
+                idle_timeout,
+                idle_sleep: Box::pin(tokio::time::sleep(idle_timeout)),
+            }
+        }
+    }
+
+    impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for PrefaceAndIdleTimeoutIo<S> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let this = &mut *self;
+            let before = buf.filled().len();
+            match Pin::new(&mut this.inner).poll_read(cx, buf) {
+                Poll::Ready(Ok(())) => {
+                    let added = &buf.filled()[before..];
+                    if !added.is_empty() {
+                        this.idle_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + this.idle_timeout);
+                        if this.preface_sleep.is_some() {
+                            for &b in added {
+                                if this.preface_matched < H2_CONN_PREFACE.len()
+                                    && b == H2_CONN_PREFACE[this.preface_matched]
+                                {
+                                    this.preface_matched += 1;
+                                    if this.preface_matched >= H2_CONN_PREFACE.len() {
+                                        this.preface_sleep = None;
+                                        break;
+                                    }
+                                } else {
+                                    this.preface_sleep = None;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Poll::Ready(Ok(()))
+                }
+                Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                Poll::Pending => {
+                    if let Some(ref mut ps) = this.preface_sleep
+                        && ps.as_mut().poll(cx).is_ready()
+                    {
+                        return Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "HTTP connection preface read timed out",
+                        )));
+                    }
+                    if this.idle_sleep.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "HTTP connection idle timeout exceeded",
+                        )));
+                    }
+                    Poll::Pending
+                }
+            }
+        }
+    }
+
+    impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for PrefaceAndIdleTimeoutIo<S> {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let this = &mut *self;
+            match Pin::new(&mut this.inner).poll_write(cx, buf) {
+                Poll::Ready(Ok(n)) => {
+                    if n > 0 {
+                        this.idle_sleep
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + this.idle_timeout);
+                    }
+                    Poll::Ready(Ok(n))
+                }
+                other => other,
+            }
+        }
+
+        fn poll_flush(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+
+    /// Serves `app` over `listener` with bounded TCP connection concurrency (`limits.max_connections`),
+    /// Hyper HTTP/1 `header_read_timeout` + `TokioTimer`, pre-preface Slowloris timeout, HTTP/2 keep-alive
+    /// ping timeouts, idle keep-alive socket eviction, and a hard-bounded graceful-shutdown drain
+    /// (`limits.shutdown_drain_timeout`) so `OrderQueue::flush()` is never starved by stalled sockets.
+    pub(crate) async fn serve_http_with_limits<F>(
+        listener: tokio::net::TcpListener,
+        app: Router,
+        limits: HttpServerLimits,
+        shutdown_signal: F,
+    ) -> std::io::Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let conn_sem = Arc::new(tokio::sync::Semaphore::new(limits.max_connections.max(1)));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            shutdown_signal.await;
+            let _ = shutdown_tx.send(true);
+        });
+
+        let mut conn_tasks = tokio::task::JoinSet::new();
+        let mut accept_shutdown_rx = shutdown_rx.clone();
+
+        loop {
+            while conn_tasks.try_join_next().is_some() {}
+
+            let permit = tokio::select! {
+                biased;
+                _ = async {
+                    if !*accept_shutdown_rx.borrow_and_update() {
+                        let _ = accept_shutdown_rx.changed().await;
+                    }
+                } => {
+                    break;
+                }
+                res = conn_sem.clone().acquire_owned() => {
+                    match res {
+                        Ok(p) => p,
+                        Err(_) => break,
+                    }
+                }
+            };
+
+            let accepted = tokio::select! {
+                biased;
+                _ = async {
+                    if !*accept_shutdown_rx.borrow_and_update() {
+                        let _ = accept_shutdown_rx.changed().await;
+                    }
+                } => {
+                    drop(permit);
+                    break;
+                }
+                res = listener.accept() => res,
+            };
+
+            let (stream, remote_addr) = match accepted {
+                Ok(pair) => pair,
+                Err(err) => {
+                    drop(permit);
+                    tracing::warn!("TCP accept error on s3nomi_site listener: {err}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            };
+            let _ = stream.set_nodelay(true);
+
+            let app_conn = app.clone();
+            let mut conn_shutdown_rx = shutdown_rx.clone();
+            conn_tasks.spawn(async move {
+                let _conn_permit = permit;
+                let guarded_io = PrefaceAndIdleTimeoutIo::new(
+                    stream,
+                    limits.header_read_timeout,
+                    limits.idle_keepalive_timeout,
+                );
+                let io = TokioIo::new(guarded_io);
+                let hyper_svc = hyper::service::service_fn(
+                    move |mut req: axum::http::Request<hyper::body::Incoming>| {
+                        let router = app_conn.clone();
+                        req.extensions_mut()
+                            .insert(axum::extract::ConnectInfo(remote_addr));
+                        let req = req.map(Body::new);
+                        async move { tower::ServiceExt::oneshot(router, req).await }
+                    },
+                );
+
+                let mut builder = HyperAutoBuilder::new(TokioExecutor::new());
+                builder
+                    .http1()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(limits.header_read_timeout)
+                    .max_headers(64)
+                    .max_buf_size(64 * 1024);
+                builder
+                    .http2()
+                    .timer(TokioTimer::new())
+                    .enable_connect_protocol()
+                    .max_concurrent_streams(64)
+                    .max_header_list_size(64 * 1024)
+                    .keep_alive_interval(Some(limits.h2_keep_alive_interval))
+                    .keep_alive_timeout(limits.header_read_timeout);
+
+                let mut conn = std::pin::pin!(builder.serve_connection_with_upgrades(io, hyper_svc));
+                let mut graceful_triggered = false;
+
+                loop {
+                    tokio::select! {
+                        res = conn.as_mut() => {
+                            if let Err(err) = res {
+                                tracing::debug!("HTTP connection {remote_addr} closed: {err}");
+                            }
+                            break;
+                        }
+                        _ = async {
+                            if !*conn_shutdown_rx.borrow_and_update() {
+                                let _ = conn_shutdown_rx.changed().await;
+                            }
+                        }, if !graceful_triggered => {
+                            graceful_triggered = true;
+                            conn.as_mut().graceful_shutdown();
+                        }
+                    }
+                }
+            });
+        }
+
+        drop(listener);
+        if !conn_tasks.is_empty() {
+            let drain = async {
+                while conn_tasks.join_next().await.is_some() {}
+            };
+            if tokio::time::timeout(limits.shutdown_drain_timeout, drain)
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    "graceful HTTP drain timed out after {:?}; aborting {} stalled connection(s) so OrderQueue can flush",
+                    limits.shutdown_drain_timeout,
+                    conn_tasks.len()
+                );
+                conn_tasks.abort_all();
+                while conn_tasks.join_next().await.is_some() {}
+            }
+        }
+        Ok(())
     }
 
     pub async fn run() {
@@ -1865,10 +2592,14 @@ mod server {
                 std::process::exit(1);
             });
         let orders_for_shutdown = orders.clone();
+        let server_limits = HttpServerLimits::default();
         let state = AppState {
             leptos: leptos_options,
             stripe: stripe_cfg,
             stripe_lookup_guard: stripe::StripeLookupGuard::new(),
+            rate_limiter: stripe::EndpointRateLimiter::new(),
+            server_limits,
+            effective_production: report.effective_production,
             orders,
             admin: admin_cfg,
         };
@@ -1876,11 +2607,12 @@ mod server {
 
         let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
         tracing::info!("listening on http://{addr}");
-        axum::serve(
+        serve_http_with_limits(
             listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            app,
+            server_limits,
+            wait_for_shutdown_signal(),
         )
-        .with_graceful_shutdown(wait_for_shutdown_signal())
         .await
         .expect("server");
         orders_for_shutdown.flush().await;
@@ -1920,6 +2652,9 @@ mod server {
                     orders_path: orders_path.into(),
                 },
                 stripe_lookup_guard: stripe::StripeLookupGuard::new(),
+                rate_limiter: stripe::EndpointRateLimiter::new(),
+                server_limits: HttpServerLimits::default(),
+                effective_production: false,
                 orders,
                 admin: AdminAuthConfig {
                     admin_url: admin_url.into(),
@@ -2029,12 +2764,15 @@ mod server {
             let st = make_test_state(&orders_path, &format!("http://{addr}"), Some("tok_test")).await;
 
             next_status.store(503, std::sync::atomic::Ordering::SeqCst);
-            let resp_503 = checkout_topup(
-                State(st.clone()),
-                Bytes::from("access_key_id=AKIA1234567890ABCDEF"),
-            )
-            .await;
-            let loc_503 = axum::response::IntoResponse::into_response(resp_503)
+            let req_503 = Request::builder()
+                .method("POST")
+                .uri("/checkout/topup")
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::from("access_key_id=AKIA1234567890ABCDEF"))
+                .unwrap();
+            let resp_503 = checkout_topup(State(st.clone()), req_503).await;
+            let loc_503 = resp_503
                 .headers()
                 .get("location")
                 .unwrap()
@@ -2044,12 +2782,15 @@ mod server {
             assert!(loc_503.starts_with("/pricing?error=1&ref="));
 
             next_status.store(400, std::sync::atomic::Ordering::SeqCst);
-            let resp_400 = checkout_topup(
-                State(st),
-                Bytes::from("access_key_id=AKIA1234567890ABCDEF"),
-            )
-            .await;
-            let loc_400 = axum::response::IntoResponse::into_response(resp_400)
+            let req_400 = Request::builder()
+                .method("POST")
+                .uri("/checkout/topup")
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::from("access_key_id=AKIA1234567890ABCDEF"))
+                .unwrap();
+            let resp_400 = checkout_topup(State(st), req_400).await;
+            let loc_400 = resp_400
                 .headers()
                 .get("location")
                 .unwrap()
@@ -2487,9 +3228,11 @@ mod server {
             );
             assert_eq!(stripe_get_calls.load(Ordering::SeqCst), 0);
 
-            // 2. Legitimate customer starts `POST /checkout` -> `cs_live_minted_session_000000000001` is recorded as minted!
+            // 2. Legitimate same-origin customer starts `POST /checkout` -> `cs_live_minted_session_000000000001` is recorded as minted!
             let checkout_resp = client
                 .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
                 .send()
                 .await
                 .unwrap();
@@ -3437,6 +4180,8 @@ mod server {
             // A. `POST /checkout/topup` binds `customer=cus_existing_sub_1` from `validate_key` without `customer_creation=always`!
             let topup_resp = client
                 .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
                 .body("access_key_id=AKIA1234567890ABCDEF")
                 .send()
                 .await
@@ -3554,6 +4299,616 @@ mod server {
 
             site_srv.abort();
             stripe_srv.abort();
+            admin_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn checkout_and_topup_csrf_rate_limits_invalid_key_backoff_and_spoof_guards() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let admin_calls = Arc::new(AtomicUsize::new(0));
+            let ac_srv = admin_calls.clone();
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                        let ac = ac_srv.clone();
+                        async move {
+                            ac.fetch_add(1, Ordering::SeqCst);
+                            let ak = req["access_key"].as_str().unwrap_or("");
+                            let sk = req["secret_key"].as_str();
+                            if ak == "AKIAVALIDKEY12345678"
+                                && (sk.is_none()
+                                    || sk == Some("CORRECT_SECRET_KEY_VALUE_0123456789ABCDE"))
+                            {
+                                (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "status": "ok",
+                                        "order_type": "validate_key",
+                                        "tenant_id": "cus_valid_2_1"
+                                    })),
+                                )
+                            } else {
+                                (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({ "error": "Invalid key" })),
+                                )
+                            }
+                        }
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let stripe_posts = Arc::new(AtomicUsize::new(0));
+            let sp_srv = stripe_posts.clone();
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/v1/checkout/sessions",
+                    post(move || {
+                        let sp = sp_srv.clone();
+                        async move {
+                            let n = sp.fetch_add(1, Ordering::SeqCst) + 1;
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": format!("cs_test_2_1_{n:014}"),
+                                    "url": format!("https://checkout.stripe.com/c/pay/cs_test_2_1_{n:014}")
+                                })),
+                            )
+                        }
+                    }),
+                );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_2_1_csrf_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_2_1"),
+            )
+            .await;
+            st.stripe.secret_key = Some("sk_test_2_1_key".into());
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            // Simulate `S3NOMI_DEVNET=false` while `LEPTOS_ENV=DEV`: `effective_production = true`
+            // MUST block loopback `Host:` CSRF fallback (2.5.3)!
+            st.effective_production = true;
+            st.rate_limiter = stripe::EndpointRateLimiter::with_limits(stripe::EndpointRateLimits {
+                checkout_per_ip_burst: 2.0,
+                checkout_per_ip_refill_per_sec: 0.05,
+                topup_per_ip_burst: 5.0,
+                topup_per_ip_refill_per_sec: 5.0 / 60.0,
+                topup_per_key_burst: 2.0,
+                topup_per_key_refill_per_sec: 0.05,
+                checkout_global_burst: 20.0,
+                checkout_global_refill_per_sec: 5.0,
+                order_status_per_ip_burst: 4.0,
+                order_status_per_ip_refill_per_sec: 0.1,
+                claim_secret_per_ip_burst: 2.0,
+                claim_secret_per_ip_refill_per_sec: 0.1,
+                invalid_key_base_backoff: Duration::from_secs(2),
+                invalid_key_max_backoff: Duration::from_secs(60),
+            });
+            st.stripe_lookup_guard =
+                stripe::StripeLookupGuard::new().with_local_probe_limits(3.0, 0.1);
+
+            let router = build_app_router(st.clone());
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+            let limits = st.server_limits;
+            let site_srv = tokio::spawn(async move {
+                let _ = serve_http_with_limits(site_listener, router, limits, async move {
+                    let _ = stop_rx.await;
+                })
+                .await;
+            });
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // 1. Cross-origin, `same-site`, `Origin: null`, missing-header, duplicate-Origin smuggling,
+            //    `X-S3nomi-Claim: 1`, and loopback-Host under `effective_production` on `/checkout` & `/checkout/topup`
+            //    ALL fail with `403 Forbidden` and ZERO calls to `s3nomi` or Stripe!
+            for path in ["/checkout", "/checkout/topup"] {
+                let url = format!("http://{site_addr}{path}");
+                // Missing Origin / Sec-Fetch-Site / Referer
+                let r_bare = client
+                    .post(&url)
+                    .body("access_key_id=AKIAVALIDKEY12345678")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r_bare.status(), reqwest::StatusCode::FORBIDDEN);
+                assert_eq!(
+                    r_bare.headers().get("x-content-type-options").unwrap(),
+                    "nosniff"
+                );
+                assert_eq!(r_bare.headers().get("x-frame-options").unwrap(), "DENY");
+
+                // Cross-site auto-submitted form
+                let r_cross = client
+                    .post(&url)
+                    .header("origin", "https://evil.example")
+                    .header("sec-fetch-site", "cross-site")
+                    .body("access_key_id=AKIAVALIDKEY12345678")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r_cross.status(), reqwest::StatusCode::FORBIDDEN);
+
+                // Untrusted subdomain (`same-site`)
+                let r_samesite = client
+                    .post(&url)
+                    .header("origin", "https://sub.s3nomi.com")
+                    .header("sec-fetch-site", "same-site")
+                    .body("access_key_id=AKIAVALIDKEY12345678")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r_samesite.status(), reqwest::StatusCode::FORBIDDEN);
+
+                // Sandboxed iframe `Origin: null`
+                let r_null = client
+                    .post(&url)
+                    .header("origin", "null")
+                    .body("access_key_id=AKIAVALIDKEY12345678")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r_null.status(), reqwest::StatusCode::FORBIDDEN);
+
+                // Duplicate `Origin` header smuggling (`Origin: https://s3nomi.com` + `Origin: https://evil.example`)
+                let r_dup = client
+                    .post(&url)
+                    .header("origin", "https://s3nomi.com")
+                    .header("origin", "https://evil.example")
+                    .body("access_key_id=AKIAVALIDKEY12345678")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r_dup.status(), reqwest::StatusCode::FORBIDDEN);
+
+                // `X-S3nomi-Claim: 1` without Origin/Sec-Fetch-Site is rejected on `/checkout*`
+                let r_claim_hdr = client
+                    .post(&url)
+                    .header("x-s3nomi-claim", "1")
+                    .body("access_key_id=AKIAVALIDKEY12345678")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r_claim_hdr.status(), reqwest::StatusCode::FORBIDDEN);
+
+                // Loopback `Origin: http://127.0.0.1:...` is rejected when `effective_production == true`
+                let r_loopback_prod = client
+                    .post(&url)
+                    .header("origin", format!("http://{site_addr}"))
+                    .body("access_key_id=AKIAVALIDKEY12345678")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r_loopback_prod.status(), reqwest::StatusCode::FORBIDDEN);
+            }
+            assert_eq!(admin_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(stripe_posts.load(Ordering::SeqCst), 0);
+
+            // 2. Per-IP `POST /checkout` rate limit (`burst == 2`): 2 succeed (`303`), 3rd gets `429` + `Retry-After`!
+            for _ in 0..2 {
+                let ok_co = client
+                    .post(format!("http://{site_addr}/checkout"))
+                    .header("origin", "https://s3nomi.com")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", "198.51.100.10")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(ok_co.status(), reqwest::StatusCode::SEE_OTHER);
+            }
+            let limited_co = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.10")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(limited_co.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert!(limited_co.headers().get("retry-after").is_some());
+            assert_eq!(stripe_posts.load(Ordering::SeqCst), 2);
+
+            // 3. `POST /checkout/topup` `InvalidKey` exponential backoff (`2s` after 1st bad key):
+            //    - Attempt 1 with bad key -> calls `s3nomi` once (`admin_calls == 1`) & redirects `invalid_key`,
+            //    - Immediate Attempt 2 from same IP (even trying to spoof a first `X-Forwarded-For` header!)
+            //      is blocked with `429 Too Many Requests` + `Retry-After` WITHOUT calling `s3nomi` (`admin_calls == 1`)!
+            let bad_topup_1 = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-forwarded-for", "198.51.100.25")
+                .body("access_key_id=AKIABADKEY0000000000")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_topup_1.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                bad_topup_1.headers().get("location").unwrap(),
+                "/pricing?topup_error=invalid_key"
+            );
+            assert_eq!(admin_calls.load(Ordering::SeqCst), 1);
+
+            // Attacker injects a fake first `X-Forwarded-For: 203.0.113.1` while proxy appends `198.51.100.25`
+            let spoof_retry = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-forwarded-for", "203.0.113.1")
+                .header("x-forwarded-for", "198.51.100.25")
+                .body("access_key_id=AKIAVALIDKEY12345678")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                spoof_retry.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                "multi-header X-Forwarded-For spoofing must not bypass InvalidKey exponential backoff"
+            );
+            assert!(spoof_retry.headers().get("retry-after").is_some());
+            assert_eq!(
+                admin_calls.load(Ordering::SeqCst),
+                1,
+                "locked-out IP must make zero loopback admin calls"
+            );
+
+            // 4. Distributed botnet `secret_access_key` brute-force against `AKIAVALIDKEY12345678`:
+            //    - IP A submits wrong `secret_access_key` -> `invalid_key`, triggers per-`AKIA` secret backoff,
+            //    - IP B immediately submits another `secret_access_key` guess -> `429` (`admin_calls` unchanged!),
+            //    - Legitimate subscriber on IP C tops up WITHOUT `secret_access_key` -> succeeds (`303`) up to `topup_per_key_burst == 2`,
+            //    - Botnet IP D trying to spam a 3rd Checkout Session on that valid key -> `429`!
+            let wrong_sk_a = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.31")
+                .body("access_key_id=AKIAVALIDKEY12345678&secret_access_key=WRONG_SECRET_GUESS_000000000000000000000")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(wrong_sk_a.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                wrong_sk_a.headers().get("location").unwrap(),
+                "/pricing?topup_error=invalid_key"
+            );
+            assert_eq!(admin_calls.load(Ordering::SeqCst), 2);
+
+            let wrong_sk_b = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.32")
+                .body("access_key_id=AKIAVALIDKEY12345678&secret_access_key=WRONG_SECRET_GUESS_111111111111111111111")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(wrong_sk_b.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(admin_calls.load(Ordering::SeqCst), 2);
+
+            let legit_topup_c = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.33")
+                .body("access_key_id=AKIAVALIDKEY12345678")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(legit_topup_c.status(), reqwest::StatusCode::SEE_OTHER);
+            assert!(
+                legit_topup_c
+                    .headers()
+                    .get("location")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("https://checkout.stripe.com/")
+            );
+
+            // `topup_per_key_burst == 2` was consumed by `wrong_sk_a` + `legit_topup_c`; 3rd session spam gets `429`!
+            let spam_topup_d = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.34")
+                .body("access_key_id=AKIAVALIDKEY12345678")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(spam_topup_d.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+            // 5. `GET /api/order-status`, `GET /welcome`, and `POST /welcome/claim-secret` enforce per-IP rate limits
+            //    even on local/short `cs_*` IDs that never touch Stripe (`2.6.1`)!
+            for _ in 0..3 {
+                let r = client
+                    .get(format!(
+                        "http://{site_addr}/api/order-status?session_id=cs_local_short"
+                    ))
+                    .header("x-real-ip", "198.51.100.70")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::OK);
+            }
+            let r_status_429 = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id=cs_local_short"
+                ))
+                .header("x-real-ip", "198.51.100.70")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                r_status_429.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS
+            );
+            assert!(r_status_429.headers().get("retry-after").is_some());
+
+            for _ in 0..2 {
+                let r = client
+                    .post(format!("http://{site_addr}/welcome/claim-secret"))
+                    .header("origin", "https://s3nomi.com")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", "198.51.100.71")
+                    .body("session_id=cs_nonexistent_12345&format=json")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::NOT_FOUND);
+            }
+            let r_claim_429 = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.71")
+                .body("session_id=cs_nonexistent_12345&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_claim_429.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert!(r_claim_429.headers().get("retry-after").is_some());
+
+            site_srv.abort();
+            stripe_srv.abort();
+            admin_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn http_server_slowloris_header_body_request_timeouts_concurrency_headers_and_shutdown_drain()
+         {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi_site_2_1_timeouts_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            // Mock slow admin server to exercise end-to-end `request_timeout` + `max_concurrent_requests`
+            let admin_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(600));
+            let ad_srv = admin_delay_ms.clone();
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move || {
+                        let ms = ad_srv.load(std::sync::atomic::Ordering::SeqCst);
+                        async move {
+                            tokio::time::sleep(Duration::from_millis(ms)).await;
+                            (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(serde_json::json!({ "error": "Invalid key" })),
+                            )
+                        }
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_timeout_2_1"),
+            )
+            .await;
+            let fast_limits = HttpServerLimits {
+                header_read_timeout: Duration::from_millis(180),
+                form_body_timeout: Duration::from_millis(180),
+                webhook_body_timeout: Duration::from_millis(180),
+                request_timeout: Duration::from_millis(320),
+                concurrency_acquire_timeout: Duration::from_millis(60),
+                max_concurrent_requests: 2,
+                max_connections: 8,
+                idle_keepalive_timeout: Duration::from_secs(2),
+                h2_keep_alive_interval: Duration::from_secs(2),
+                shutdown_drain_timeout: Duration::from_millis(180),
+            };
+            st.server_limits = fast_limits;
+            let orders_for_flush = st.orders.clone();
+
+            let router = build_app_router(st.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+            let srv_task = tokio::spawn(async move {
+                serve_http_with_limits(listener, router, fast_limits, async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .unwrap();
+                orders_for_flush.flush().await;
+            });
+
+            // 1. Pre-preface 0-byte Slowloris TCP socket AND partial `"PRI "` H2-preface Slowloris socket
+            //    AND partial HTTP/1 header Slowloris socket are ALL closed within < 1s (`header_read_timeout`)!
+            for payload in [&b""[..], &b"PRI "[..], &b"GET /healthz HTTP/1.1\r\nX-Slow: a"[..]] {
+                let mut sock = tokio::net::TcpStream::connect(site_addr).await.unwrap();
+                if !payload.is_empty() {
+                    sock.write_all(payload).await.unwrap();
+                }
+                let mut buf = [0u8; 256];
+                let read_res =
+                    tokio::time::timeout(Duration::from_secs(2), sock.read(&mut buf)).await;
+                let n = read_res
+                    .expect("slowloris header/preface socket must close promptly")
+                    .unwrap_or(0);
+                // Hyper either closes with EOF (`0` bytes) or writes `408` before closing
+                if n > 0 {
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    assert!(text.contains("408") || text.contains("400"), "got: {text}");
+                }
+            }
+
+            // 2. Slowloris 1-byte-trickle `POST /checkout/topup` body (headers sent quickly, body stalled)
+            //    returns `408 Request Timeout` with outer security headers (`nosniff`, `DENY`)!
+            {
+                let mut sock = tokio::net::TcpStream::connect(site_addr).await.unwrap();
+                let req_head = format!(
+                    "POST /checkout/topup HTTP/1.1\r\n\
+                     Host: {site_addr}\r\n\
+                     Origin: https://s3nomi.com\r\n\
+                     Sec-Fetch-Site: same-origin\r\n\
+                     Content-Type: application/x-www-form-urlencoded\r\n\
+                     Content-Length: 64\r\n\
+                     Connection: close\r\n\r\na"
+                );
+                sock.write_all(req_head.as_bytes()).await.unwrap();
+                let mut resp_bytes = Vec::new();
+                tokio::time::timeout(Duration::from_secs(2), sock.read_to_end(&mut resp_bytes))
+                    .await
+                    .expect("slowloris body read must time out promptly")
+                    .unwrap();
+                let resp_text = String::from_utf8_lossy(&resp_bytes).to_ascii_lowercase();
+                assert!(
+                    resp_text.starts_with("http/1.1 408"),
+                    "expected 408 Request Timeout, got:\n{resp_text}"
+                );
+                assert!(resp_text.contains("x-content-type-options: nosniff"));
+                assert!(resp_text.contains("x-frame-options: deny"));
+            }
+
+            // 3. `POST /stripe/webhook` rejects missing/invalid `Stripe-Signature` with `400 Bad Request`
+            //    BEFORE reading a stalled body, and times out stalled validly-signed bodies with `408`!
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let wh_no_sig = client
+                .post(format!("http://{site_addr}/stripe/webhook"))
+                .body("{}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(wh_no_sig.status(), reqwest::StatusCode::BAD_REQUEST);
+
+            {
+                let now = orders::current_unix_secs() as i64;
+                let sig = sign_webhook("whsec_test_secret_821", now, b"{}");
+                let mut sock = tokio::net::TcpStream::connect(site_addr).await.unwrap();
+                let req_head = format!(
+                    "POST /stripe/webhook HTTP/1.1\r\n\
+                     Host: {site_addr}\r\n\
+                     Stripe-Signature: {sig}\r\n\
+                     Content-Length: 128\r\n\
+                     Connection: close\r\n\r\n{{"
+                );
+                sock.write_all(req_head.as_bytes()).await.unwrap();
+                let mut resp_bytes = Vec::new();
+                tokio::time::timeout(Duration::from_secs(2), sock.read_to_end(&mut resp_bytes))
+                    .await
+                    .expect("slowloris webhook body must time out promptly")
+                    .unwrap();
+                let resp_text = String::from_utf8_lossy(&resp_bytes);
+                assert!(
+                    resp_text.starts_with("HTTP/1.1 408"),
+                    "expected 408 on stalled webhook body, got:\n{resp_text}"
+                );
+            }
+
+            // 4. End-to-end `TimeoutLayer` (`320ms`) + `max_concurrent_requests = 2` overload shedding (`503`):
+            //    Launch 4 concurrent `POST /checkout/topup` requests against the `600ms`-delayed admin backend:
+            //    - 2 acquire permits and time out at `320ms` with `408 Request Timeout`,
+            //    - Excess concurrent requests exceed `concurrency_acquire_timeout` (`60ms`) and fail fast
+            //      with `503 Service Unavailable` + `Retry-After: 1`!
+            let mut handles = Vec::new();
+            for i in 1..=4 {
+                let c = client.clone();
+                handles.push(tokio::spawn(async move {
+                    c.post(format!("http://{site_addr}/checkout/topup"))
+                        .header("origin", "https://s3nomi.com")
+                        .header("sec-fetch-site", "same-origin")
+                        .header("x-real-ip", format!("198.51.100.10{i}"))
+                        .body("access_key_id=AKIA1234567890ABCDEF")
+                        .send()
+                        .await
+                        .unwrap()
+                        .status()
+                }));
+            }
+            let mut statuses = Vec::new();
+            for h in handles {
+                statuses.push(h.await.unwrap());
+            }
+            assert!(
+                statuses.contains(&reqwest::StatusCode::REQUEST_TIMEOUT),
+                "expected at least one 408 Request Timeout, got {statuses:?}"
+            );
+            assert!(
+                statuses.contains(&reqwest::StatusCode::SERVICE_UNAVAILABLE),
+                "expected excess concurrent requests to shed with 503 Service Unavailable, got {statuses:?}"
+            );
+
+            // 5. Bounded graceful-shutdown drain (`2.6.3`): hold an idle/stalled socket open during shutdown
+            //    and verify `serve_http_with_limits` + `OrderQueue::flush()` still completes cleanly in < 1s!
+            st.orders
+                .append(
+                    "evt_drain_flush_2_1".into(),
+                    &serde_json::json!({
+                        "event_id": "evt_drain_flush_2_1",
+                        "session_id": "cs_drain_flush_2_1",
+                        "order_type": "subscription"
+                    }),
+                )
+                .await
+                .unwrap();
+            let _held_slow_sock = tokio::net::TcpStream::connect(site_addr).await.unwrap();
+            let _ = shutdown_tx.send(());
+            tokio::time::timeout(Duration::from_secs(2), srv_task)
+                .await
+                .expect("bounded graceful shutdown drain must not hang on stalled sockets")
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&orders_path).unwrap().lines().count(),
+                1
+            );
+
             admin_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }

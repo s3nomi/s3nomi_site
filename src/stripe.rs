@@ -485,23 +485,31 @@ pub fn normalize_rate_limit_ip(ip: IpAddr) -> String {
 /// Extracts a spoof-resistant client rate-limit key: `X-Real-IP` / `X-Forwarded-For` are trusted
 /// **only** when the TCP peer is loopback (e.g. local Caddy reverse proxy with `trusted_proxies_strict`)
 /// or absent in unit tests. Direct non-loopback peers always use their socket IP.
+///
+/// Defends against HTTP multi-header rate-limit bypass (`HeaderMap::get` reading an attacker-injected
+/// first header ahead of a proxy-appended second header) by inspecting only the **last** header
+/// instance and strictly parsing only the immediate rightmost `X-Forwarded-For` hop.
 pub fn extract_client_rate_key(headers: &HeaderMap, peer_addr: Option<SocketAddr>) -> String {
     if let Some(peer) = peer_addr
         && !peer.ip().is_loopback()
     {
         return normalize_rate_limit_ip(peer.ip());
     }
-    if let Some(real_ip) = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<IpAddr>().ok())
+    if let Some(last_real_ip) = headers.get_all("x-real-ip").iter().next_back()
+        && let Ok(raw) = last_real_ip.to_str()
+        && let Ok(real_ip) = raw.trim().parse::<IpAddr>()
     {
         return normalize_rate_limit_ip(real_ip);
     }
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-        && let Some(ip) = xff
-            .rsplit(',')
-            .find_map(|part| part.trim().parse::<IpAddr>().ok())
+    if let Some(last_xff) = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .rev()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        && let Some(rightmost_hop) = last_xff.rsplit(',').next()
+        && let Ok(ip) = rightmost_hop.trim().parse::<IpAddr>()
     {
         return normalize_rate_limit_ip(ip);
     }
@@ -578,19 +586,57 @@ pub enum StripeLookupGate {
 
 struct StripeLookupGuardInner {
     limits: StripeLookupRateLimits,
+    local_probe_burst: f64,
+    local_probe_refill_per_sec: f64,
     minted_sessions: HashMap<String, Instant>,
     negative_cache: HashMap<String, Instant>,
+    local_probe_ip_buckets: HashMap<String, TokenBucket>,
     per_ip_buckets: HashMap<String, TokenBucket>,
     minted_global: TokenBucket,
     unminted_global: TokenBucket,
 }
 
-/// Bounded in-memory guard protecting Stripe's account rate limit (`100 req/s`) from unauthenticated
-/// `GET /api/order-status` and `/welcome` amplification:
+fn evict_ip_bucket_map_if_needed(map: &mut HashMap<String, TokenBucket>, key: &str, now: Instant) {
+    if map.len() >= MAX_IP_BUCKETS && !map.contains_key(key) {
+        map.retain(|_, b| now.saturating_duration_since(b.last_refill) < IP_BUCKET_IDLE_TTL);
+        if map.len() >= MAX_IP_BUCKETS
+            && let Some(oldest_ip) = map
+                .iter()
+                .min_by_key(|(_, b)| b.last_refill)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_ip);
+        }
+    }
+}
+
+fn try_consume_ip_bucket(
+    map: &mut HashMap<String, TokenBucket>,
+    key: &str,
+    burst: f64,
+    refill_per_sec: f64,
+    now: Instant,
+) -> Result<(), u64> {
+    evict_ip_bucket_map_if_needed(map, key, now);
+    let b = map
+        .entry(key.to_owned())
+        .or_insert_with(|| TokenBucket::new(burst, now));
+    b.refill(burst, refill_per_sec, now);
+    let retry = b.retry_after_secs(refill_per_sec);
+    if retry > 0 {
+        return Err(retry.max(1));
+    }
+    b.tokens -= 1.0;
+    Ok(())
+}
+
+/// Bounded in-memory guard protecting Stripe's account rate limit (`100 req/s`) and local queue I/O
+/// from unauthenticated `GET /api/order-status` and `/welcome` amplification:
 /// 1. Tracks locally-minted `cs_*` IDs from `POST /checkout` & `POST /checkout/topup` in a bounded TTL map,
 /// 2. Caches `404` (`300s`) and `"open"`/foreign (`5s`) negative lookups in a bounded TTL map,
-/// 3. Enforces per-IP token buckets plus isolated global buckets for minted vs un-minted sessions so a
-///    distributed botnet probing random `cs_live_*` IDs can never starve legitimate checkouts.
+/// 3. Enforces per-IP token buckets on both local order-status probes and outbound Stripe lookups, plus
+///    isolated global buckets for minted vs un-minted sessions so a distributed botnet probing random
+///    `cs_live_*` IDs can never starve legitimate checkouts.
 #[derive(Clone)]
 pub struct StripeLookupGuard {
     inner: Arc<Mutex<StripeLookupGuardInner>>,
@@ -612,13 +658,39 @@ impl StripeLookupGuard {
         Self {
             inner: Arc::new(Mutex::new(StripeLookupGuardInner {
                 limits,
+                local_probe_burst: 30.0,
+                local_probe_refill_per_sec: 1.0,
                 minted_sessions: HashMap::new(),
                 negative_cache: HashMap::new(),
+                local_probe_ip_buckets: HashMap::new(),
                 per_ip_buckets: HashMap::new(),
                 minted_global: TokenBucket::new(limits.minted_burst, now),
                 unminted_global: TokenBucket::new(limits.unminted_burst, now),
             })),
         }
+    }
+
+    pub fn with_local_probe_limits(self, burst: f64, refill_per_sec: f64) -> Self {
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.local_probe_burst = burst;
+            g.local_probe_refill_per_sec = refill_per_sec;
+            g.local_probe_ip_buckets.clear();
+        }
+        self
+    }
+
+    /// Enforces per-IP HTTP rate limiting before `resolve_order_status` acquires any blocking queue I/O
+    /// permit (`Semaphore(8)`) on `GET /api/order-status`, `GET /welcome`, or `POST /api/get_welcome_order_view`.
+    pub fn check_local_probe_rate(&self, client_key: Option<&str>) -> Result<(), u64> {
+        let Some(ip_key) = client_key.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let burst = g.local_probe_burst;
+        let refill = g.local_probe_refill_per_sec;
+        try_consume_ip_bucket(&mut g.local_probe_ip_buckets, ip_key, burst, refill, now)
     }
 
     pub fn record_minted_session(&self, session_id: &str) {
@@ -764,6 +836,368 @@ impl StripeLookupGuard {
             g.unminted_global.tokens -= 1.0;
         }
         StripeLookupGate::Allow { is_minted }
+    }
+}
+
+/// Configurable token-bucket and exponential-backoff parameters for public HTTP endpoints
+/// (`POST /checkout`, `POST /checkout/topup`, `GET /api/order-status`, `POST /welcome/claim-secret`,
+/// and `POST /api/*`).
+#[derive(Clone, Copy, Debug)]
+pub struct EndpointRateLimits {
+    pub checkout_per_ip_burst: f64,
+    pub checkout_per_ip_refill_per_sec: f64,
+    pub topup_per_ip_burst: f64,
+    pub topup_per_ip_refill_per_sec: f64,
+    pub topup_per_key_burst: f64,
+    pub topup_per_key_refill_per_sec: f64,
+    pub checkout_global_burst: f64,
+    pub checkout_global_refill_per_sec: f64,
+    pub order_status_per_ip_burst: f64,
+    pub order_status_per_ip_refill_per_sec: f64,
+    pub claim_secret_per_ip_burst: f64,
+    pub claim_secret_per_ip_refill_per_sec: f64,
+    pub invalid_key_base_backoff: Duration,
+    pub invalid_key_max_backoff: Duration,
+}
+
+impl Default for EndpointRateLimits {
+    fn default() -> Self {
+        Self {
+            // 5 req/min per IP on `POST /checkout`
+            checkout_per_ip_burst: 5.0,
+            checkout_per_ip_refill_per_sec: 5.0 / 60.0,
+            // Strict 5 req/min per IP on `POST /checkout/topup`
+            topup_per_ip_burst: 5.0,
+            topup_per_ip_refill_per_sec: 5.0 / 60.0,
+            // Max 3 top-up checkout attempts/min per target `AKIA...` across all IPs (anti-botnet session spam)
+            topup_per_key_burst: 3.0,
+            topup_per_key_refill_per_sec: 3.0 / 60.0,
+            // Global outbound `POST /v1/checkout/sessions` cap (<= 10% of Stripe's 100 req/s live limit)
+            checkout_global_burst: 25.0,
+            checkout_global_refill_per_sec: 10.0,
+            // 60 req/min sustained (burst 30) per IP on `GET /api/order-status` & `POST /api/*`
+            order_status_per_ip_burst: 30.0,
+            order_status_per_ip_refill_per_sec: 1.0,
+            // 15 req/min sustained (burst 10) per IP on `POST /welcome/claim-secret` (protects `.results.lock` LOCK_EX)
+            claim_secret_per_ip_burst: 10.0,
+            claim_secret_per_ip_refill_per_sec: 0.25,
+            // Exponential backoff on `InvalidKey`: 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, 300s max
+            invalid_key_base_backoff: Duration::from_secs(2),
+            invalid_key_max_backoff: Duration::from_secs(300),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ExponentialBackoffEntry {
+    failures: u32,
+    backoff_until: Instant,
+    last_updated: Instant,
+}
+
+impl ExponentialBackoffEntry {
+    fn active_retry_after_secs(&self, now: Instant) -> Option<u64> {
+        if self.backoff_until > now {
+            let rem = self.backoff_until.saturating_duration_since(now).as_secs_f64();
+            Some(rem.ceil().max(1.0) as u64)
+        } else {
+            None
+        }
+    }
+}
+
+fn evict_backoff_map_if_needed(
+    map: &mut HashMap<String, ExponentialBackoffEntry>,
+    key: &str,
+    now: Instant,
+) {
+    if map.len() >= MAX_IP_BUCKETS && !map.contains_key(key) {
+        map.retain(|_, b| {
+            b.backoff_until > now
+                || now.saturating_duration_since(b.last_updated) < IP_BUCKET_IDLE_TTL
+        });
+        if map.len() >= MAX_IP_BUCKETS
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, b)| b.last_updated)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+}
+
+fn record_backoff_failure(
+    map: &mut HashMap<String, ExponentialBackoffEntry>,
+    key: &str,
+    base: Duration,
+    max_backoff: Duration,
+    now: Instant,
+) -> Duration {
+    if base.is_zero() || max_backoff.is_zero() {
+        return Duration::ZERO;
+    }
+    evict_backoff_map_if_needed(map, key, now);
+    let next_failures = match map.get(key) {
+        Some(prev) if now.saturating_duration_since(prev.last_updated) < IP_BUCKET_IDLE_TTL => {
+            prev.failures.saturating_add(1)
+        }
+        _ => 1,
+    };
+    let shift = next_failures.saturating_sub(1).min(16);
+    let factor = 1u64 << shift;
+    let delay = base
+        .checked_mul(u32::try_from(factor).unwrap_or(u32::MAX))
+        .unwrap_or(max_backoff)
+        .min(max_backoff);
+    map.insert(
+        key.to_owned(),
+        ExponentialBackoffEntry {
+            failures: next_failures,
+            backoff_until: now + delay,
+            last_updated: now,
+        },
+    );
+    delay
+}
+
+struct EndpointRateLimiterInner {
+    limits: EndpointRateLimits,
+    checkout_ip_buckets: HashMap<String, TokenBucket>,
+    topup_ip_buckets: HashMap<String, TokenBucket>,
+    topup_key_buckets: HashMap<String, TokenBucket>,
+    topup_ip_backoff: HashMap<String, ExponentialBackoffEntry>,
+    topup_key_secret_backoff: HashMap<String, ExponentialBackoffEntry>,
+    order_status_ip_buckets: HashMap<String, TokenBucket>,
+    claim_secret_ip_buckets: HashMap<String, TokenBucket>,
+    checkout_global: TokenBucket,
+}
+
+/// Bounded in-memory HTTP rate limiter and brute-force backoff guard protecting `/checkout`,
+/// `/checkout/topup`, `/api/order-status`, `/api/*`, and `/welcome/claim-secret`.
+#[derive(Clone)]
+pub struct EndpointRateLimiter {
+    inner: Arc<Mutex<EndpointRateLimiterInner>>,
+}
+
+impl Default for EndpointRateLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EndpointRateLimiter {
+    pub fn new() -> Self {
+        Self::with_limits(EndpointRateLimits::default())
+    }
+
+    pub fn with_limits(limits: EndpointRateLimits) -> Self {
+        let now = Instant::now();
+        Self {
+            inner: Arc::new(Mutex::new(EndpointRateLimiterInner {
+                limits,
+                checkout_ip_buckets: HashMap::new(),
+                topup_ip_buckets: HashMap::new(),
+                topup_key_buckets: HashMap::new(),
+                topup_ip_backoff: HashMap::new(),
+                topup_key_secret_backoff: HashMap::new(),
+                order_status_ip_buckets: HashMap::new(),
+                claim_secret_ip_buckets: HashMap::new(),
+                checkout_global: TokenBucket::new(limits.checkout_global_burst, now),
+            })),
+        }
+    }
+
+    /// Gates `POST /checkout` against both per-IP (`5 req/min`) and global outbound Stripe session creation budgets.
+    pub fn check_checkout(&self, client_key: &str) -> Result<(), u64> {
+        let ip = client_key.trim();
+        let ip_key = if ip.is_empty() { "global" } else { ip };
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let lim = g.limits;
+
+        evict_ip_bucket_map_if_needed(&mut g.checkout_ip_buckets, ip_key, now);
+        let ip_retry = {
+            let b = g
+                .checkout_ip_buckets
+                .entry(ip_key.to_owned())
+                .or_insert_with(|| TokenBucket::new(lim.checkout_per_ip_burst, now));
+            b.refill(lim.checkout_per_ip_burst, lim.checkout_per_ip_refill_per_sec, now);
+            b.retry_after_secs(lim.checkout_per_ip_refill_per_sec)
+        };
+        g.checkout_global.refill(
+            lim.checkout_global_burst,
+            lim.checkout_global_refill_per_sec,
+            now,
+        );
+        let global_retry = g
+            .checkout_global
+            .retry_after_secs(lim.checkout_global_refill_per_sec);
+        if ip_retry > 0 || global_retry > 0 {
+            return Err(ip_retry.max(global_retry).max(1));
+        }
+        if let Some(b) = g.checkout_ip_buckets.get_mut(ip_key) {
+            b.tokens -= 1.0;
+        }
+        g.checkout_global.tokens -= 1.0;
+        Ok(())
+    }
+
+    /// Pre-body gate for `POST /checkout/topup`: rejects callers currently under `InvalidKey`
+    /// exponential backoff or exceeding the strict per-IP `5 req/min` token bucket before reading
+    /// the form body or contacting local `s3nomi`.
+    pub fn check_topup_pre_body(&self, client_key: &str) -> Result<(), u64> {
+        let ip = client_key.trim();
+        let ip_key = if ip.is_empty() { "global" } else { ip };
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = g.topup_ip_backoff.get(ip_key)
+            && let Some(retry) = entry.active_retry_after_secs(now)
+        {
+            return Err(retry);
+        }
+        let lim = g.limits;
+        try_consume_ip_bucket(
+            &mut g.topup_ip_buckets,
+            ip_key,
+            lim.topup_per_ip_burst,
+            lim.topup_per_ip_refill_per_sec,
+            now,
+        )
+    }
+
+    /// Post-form-parse gate for `POST /checkout/topup` on a syntactically valid `AKIA...`:
+    /// 1. When `has_secret == true`, enforces per-`AKIA` exponential backoff against distributed
+    ///    multi-IP `secret_access_key` brute-forcing (without locking out secretless top-ups!),
+    /// 2. Enforces per-`AKIA` top-up rate limiting (`3/min`) + global checkout creation budget so
+    ///    a botnet cannot spam `s3nomi` `lock_tenants()` or Stripe Checkout Sessions on a valid key.
+    pub fn check_topup_target_and_global(
+        &self,
+        access_key_id: &str,
+        has_secret: bool,
+    ) -> Result<(), u64> {
+        let ak_key = access_key_id.trim().to_ascii_uppercase();
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if has_secret
+            && let Some(entry) = g.topup_key_secret_backoff.get(&ak_key)
+            && let Some(retry) = entry.active_retry_after_secs(now)
+        {
+            return Err(retry);
+        }
+        let lim = g.limits;
+        evict_ip_bucket_map_if_needed(&mut g.topup_key_buckets, &ak_key, now);
+        let key_retry = {
+            let b = g
+                .topup_key_buckets
+                .entry(ak_key.clone())
+                .or_insert_with(|| TokenBucket::new(lim.topup_per_key_burst, now));
+            b.refill(lim.topup_per_key_burst, lim.topup_per_key_refill_per_sec, now);
+            b.retry_after_secs(lim.topup_per_key_refill_per_sec)
+        };
+        g.checkout_global.refill(
+            lim.checkout_global_burst,
+            lim.checkout_global_refill_per_sec,
+            now,
+        );
+        let global_retry = g
+            .checkout_global
+            .retry_after_secs(lim.checkout_global_refill_per_sec);
+        if key_retry > 0 || global_retry > 0 {
+            return Err(key_retry.max(global_retry).max(1));
+        }
+        if let Some(b) = g.topup_key_buckets.get_mut(&ak_key) {
+            b.tokens -= 1.0;
+        }
+        g.checkout_global.tokens -= 1.0;
+        Ok(())
+    }
+
+    /// Records an `InvalidKey` outcome on `POST /checkout/topup`, escalating exponential backoff
+    /// (`2s, 4s, 8s, 16s, ..., 300s`) per client IP and (when `secret_failed_access_key` is `Some`)
+    /// per target `AKIA...` secret-verification key.
+    pub fn record_topup_invalid_key(
+        &self,
+        client_key: &str,
+        secret_failed_access_key: Option<&str>,
+    ) -> Duration {
+        let ip = client_key.trim();
+        let ip_key = if ip.is_empty() { "global" } else { ip };
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let lim = g.limits;
+        let ip_delay = record_backoff_failure(
+            &mut g.topup_ip_backoff,
+            ip_key,
+            lim.invalid_key_base_backoff,
+            lim.invalid_key_max_backoff,
+            now,
+        );
+        if let Some(ak) = secret_failed_access_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let ak_upper = ak.to_ascii_uppercase();
+            let _ = record_backoff_failure(
+                &mut g.topup_key_secret_backoff,
+                &ak_upper,
+                lim.invalid_key_base_backoff,
+                lim.invalid_key_max_backoff,
+                now,
+            );
+        }
+        ip_delay
+    }
+
+    /// Clears `InvalidKey` exponential backoff state upon a successful key validation.
+    pub fn record_topup_valid_key(
+        &self,
+        client_key: &str,
+        secret_verified_access_key: Option<&str>,
+    ) {
+        let ip = client_key.trim();
+        let ip_key = if ip.is_empty() { "global" } else { ip };
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.topup_ip_backoff.remove(ip_key);
+        if let Some(ak) = secret_verified_access_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            g.topup_key_secret_backoff.remove(&ak.to_ascii_uppercase());
+        }
+    }
+
+    /// Gates `GET /api/order-status` and `POST /api/*` per client IP.
+    pub fn check_order_status(&self, client_key: &str) -> Result<(), u64> {
+        let ip = client_key.trim();
+        let ip_key = if ip.is_empty() { "global" } else { ip };
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let lim = g.limits;
+        try_consume_ip_bucket(
+            &mut g.order_status_ip_buckets,
+            ip_key,
+            lim.order_status_per_ip_burst,
+            lim.order_status_per_ip_refill_per_sec,
+            now,
+        )
+    }
+
+    /// Gates `POST /welcome/claim-secret` per client IP so a single IP cannot starve exclusive
+    /// `flock(LOCK_EX)` acquisition on `<orders_path>.results.lock`.
+    pub fn check_claim_secret(&self, client_key: &str) -> Result<(), u64> {
+        let ip = client_key.trim();
+        let ip_key = if ip.is_empty() { "global" } else { ip };
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let lim = g.limits;
+        try_consume_ip_bucket(
+            &mut g.claim_secret_ip_buckets,
+            ip_key,
+            lim.claim_secret_per_ip_burst,
+            lim.claim_secret_per_ip_refill_per_sec,
+            now,
+        )
     }
 }
 
@@ -2340,6 +2774,24 @@ pub fn extract_webhook_order_record_with_cfg(
     }
 }
 
+/// Fast O(1) pre-body structural and replay-window check on `Stripe-Signature` so unauthenticated
+/// or expired `POST /stripe/webhook` requests are rejected before reading up to 256 KiB of body.
+pub fn has_plausible_signature_header(header: &str, now_unix: i64) -> bool {
+    let mut ts: Option<i64> = None;
+    let mut has_hex_v1 = false;
+    for part in header.split(',') {
+        match part.trim().split_once('=') {
+            Some(("t", v)) => ts = v.parse().ok(),
+            Some(("v1", v)) if v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                has_hex_v1 = true;
+            }
+            _ => {}
+        }
+    }
+    let Some(ts) = ts else { return false };
+    has_hex_v1 && ts > 0 && now_unix.abs_diff(ts) <= 300
+}
+
 /// Verifies a `Stripe-Signature` header (scheme v1) with a 5 minute tolerance.
 pub fn verify_signature(secret: &str, header: &str, payload: &[u8], now_unix: i64) -> bool {
     let mut ts: Option<i64> = None;
@@ -3393,5 +3845,159 @@ mod tests {
         }
 
         srv.abort();
+    }
+
+    #[test]
+    fn extract_client_rate_key_resists_multi_header_spoofing_and_non_ip_xff_hops() {
+        use axum::http::HeaderValue;
+
+        // 1. Direct non-loopback peer ALWAYS uses socket IP regardless of X-Real-IP / X-Forwarded-For
+        let mut spoofed = HeaderMap::new();
+        spoofed.append("x-real-ip", HeaderValue::from_static("198.51.100.1"));
+        spoofed.append("x-forwarded-for", HeaderValue::from_static("198.51.100.2"));
+        let direct_peer: SocketAddr = "203.0.113.44:54321".parse().unwrap();
+        assert_eq!(
+            extract_client_rate_key(&spoofed, Some(direct_peer)),
+            "203.0.113.44"
+        );
+
+        // 2. Regression test for 2.5.1: When a client sends a spoofed first `X-Forwarded-For`
+        //    header and a local loopback proxy appends a second `X-Forwarded-For` header,
+        //    `extract_client_rate_key` MUST use the last header's rightmost hop (NOT the first header)!
+        let loopback_peer: SocketAddr = "127.0.0.1:41234".parse().unwrap();
+        let mut multi_xff = HeaderMap::new();
+        multi_xff.append("x-forwarded-for", HeaderValue::from_static("198.51.100.99"));
+        multi_xff.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("192.0.2.1, 203.0.113.77"),
+        );
+        assert_eq!(
+            extract_client_rate_key(&multi_xff, Some(loopback_peer)),
+            "203.0.113.77"
+        );
+
+        // 3. Multi-header `X-Real-IP` also uses the last proxy-set header, not an earlier injected one
+        let mut multi_xrip = HeaderMap::new();
+        multi_xrip.append("x-real-ip", HeaderValue::from_static("198.51.100.88"));
+        multi_xrip.append(
+            "x-real-ip",
+            HeaderValue::from_static("2001:db8:abcd:1234:ffff::9"),
+        );
+        assert_eq!(
+            extract_client_rate_key(&multi_xrip, Some(loopback_peer)),
+            "2001:db8:abcd:1234::/64"
+        );
+
+        // 4. Malformed rightmost `X-Forwarded-For` hop (`unknown`) MUST NOT skip backward to trust
+        //    an attacker-supplied left-hand IP!
+        let mut malformed_xff = HeaderMap::new();
+        malformed_xff.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.55, unknown"),
+        );
+        assert_eq!(
+            extract_client_rate_key(&malformed_xff, Some(loopback_peer)),
+            "127.0.0.1"
+        );
+    }
+
+    #[test]
+    fn endpoint_rate_limiter_enforces_token_buckets_exponential_backoff_and_secret_isolation() {
+        let limiter = EndpointRateLimiter::with_limits(EndpointRateLimits {
+            checkout_per_ip_burst: 2.0,
+            checkout_per_ip_refill_per_sec: 0.1,
+            topup_per_ip_burst: 5.0,
+            topup_per_ip_refill_per_sec: 5.0 / 60.0,
+            topup_per_key_burst: 2.0,
+            topup_per_key_refill_per_sec: 0.05,
+            checkout_global_burst: 10.0,
+            checkout_global_refill_per_sec: 5.0,
+            order_status_per_ip_burst: 3.0,
+            order_status_per_ip_refill_per_sec: 0.5,
+            claim_secret_per_ip_burst: 2.0,
+            claim_secret_per_ip_refill_per_sec: 0.2,
+            invalid_key_base_backoff: Duration::from_secs(2),
+            invalid_key_max_backoff: Duration::from_secs(16),
+        });
+
+        // 1. Per-IP `POST /checkout` bucket allows 2, rejects 3rd without blocking other IPs
+        assert!(limiter.check_checkout("203.0.113.1").is_ok());
+        assert!(limiter.check_checkout("203.0.113.1").is_ok());
+        assert!(limiter.check_checkout("203.0.113.1").is_err());
+        assert!(limiter.check_checkout("203.0.113.2").is_ok());
+
+        // 2. Per-IP `InvalidKey` exponential backoff escalates 2s -> 4s -> 8s -> 16s (capped),
+        //    blocks `check_topup_pre_body` immediately, and clears on `record_topup_valid_key`
+        assert!(limiter.check_topup_pre_body("198.51.100.10").is_ok());
+        assert_eq!(
+            limiter.record_topup_invalid_key("198.51.100.10", None),
+            Duration::from_secs(2)
+        );
+        let retry1 = limiter.check_topup_pre_body("198.51.100.10").unwrap_err();
+        assert!((1..=2).contains(&retry1));
+        assert_eq!(
+            limiter.record_topup_invalid_key("198.51.100.10", None),
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            limiter.record_topup_invalid_key("198.51.100.10", None),
+            Duration::from_secs(8)
+        );
+        assert_eq!(
+            limiter.record_topup_invalid_key("198.51.100.10", None),
+            Duration::from_secs(16)
+        );
+        assert_eq!(
+            limiter.record_topup_invalid_key("198.51.100.10", None),
+            Duration::from_secs(16)
+        );
+        limiter.record_topup_valid_key("198.51.100.10", None);
+        assert!(limiter.check_topup_pre_body("198.51.100.10").is_ok());
+
+        // 3. Distributed botnet secret brute-force against `AKIAVICTIM1234567890`:
+        //    - Failing with `secret_access_key` locks out subsequent secret-bearing attempts from ANY IP,
+        //    - Yet a legitimate secretless top-up (`has_secret = false`) still succeeds up to `topup_per_key_burst`!
+        let _ = limiter.record_topup_invalid_key("198.51.100.21", Some("akiavictim1234567890"));
+        assert!(
+            limiter
+                .check_topup_target_and_global("AKIAVICTIM1234567890", true)
+                .is_err(),
+            "secret-bearing attempt from another IP must be blocked during per-AKIA secret backoff"
+        );
+        assert!(
+            limiter
+                .check_topup_target_and_global("AKIAVICTIM1234567890", false)
+                .is_ok(),
+            "secretless top-up must not be DoS'd by attacker secret guesses"
+        );
+        assert!(
+            limiter
+                .check_topup_target_and_global("AKIAVICTIM1234567890", false)
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .check_topup_target_and_global("AKIAVICTIM1234567890", false)
+                .is_err(),
+            "per-AKIA valid-key top-up burst cap must block botnet session spam"
+        );
+
+        // 4. `order_status` and `claim_secret` per-IP buckets enforce configured bursts
+        for _ in 0..3 {
+            assert!(limiter.check_order_status("203.0.113.50").is_ok());
+        }
+        assert!(limiter.check_order_status("203.0.113.50").is_err());
+
+        for _ in 0..2 {
+            assert!(limiter.check_claim_secret("203.0.113.50").is_ok());
+        }
+        assert!(limiter.check_claim_secret("203.0.113.50").is_err());
+
+        // 5. Pre-body `Stripe-Signature` header validation
+        let valid_sig = sign("whsec_test", 1_700_000_000, b"{}");
+        assert!(has_plausible_signature_header(&valid_sig, 1_700_000_100));
+        assert!(!has_plausible_signature_header(&valid_sig, 1_700_000_500));
+        assert!(!has_plausible_signature_header("t=1700000000,v1=nothex", 1_700_000_000));
+        assert!(!has_plausible_signature_header("", 1_700_000_000));
     }
 }

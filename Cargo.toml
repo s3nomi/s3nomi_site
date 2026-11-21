@@ -12,8 +12,12 @@ leptos_meta = { version = "0.8" }
 leptos_router = { version = "0.8" }
 leptos_axum = { version = "0.8", optional = true }
 axum = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"], optional = true }
-tower-http = { version = "0.6", features = ["set-header"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net"], optional = true }
+tower = { version = "0.5", features = ["limit", "util"], optional = true }
+tower-http = { version = "0.6", features = ["set-header", "timeout"], optional = true }
+hyper = { version = "1", features = ["http1", "http2", "server"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "http1", "http2", "service"], optional = true }
+http-body-util = { version = "0.1", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 serde_json = { version = "1", optional = true }
 hmac = { version = "0.12", optional = true }
@@ -32,7 +36,11 @@ hydrate = ["leptos/hydrate"]
 ssr = [
     "dep:axum",
     "dep:tokio",
+    "dep:tower",
     "dep:tower-http",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
     "dep:leptos_axum",
     "dep:reqwest",
     "dep:serde_json",

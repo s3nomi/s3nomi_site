@@ -209,16 +209,16 @@ Severity levels:
 
 ## 2. General Security, Legal & Engineering Bugs (`s3nomi_site`)
 
-- [ ] **2.1 [P1 HIGH] Zero Rate Limiting, HTTP Timeouts, or CSRF / `Sec-Fetch-Site` Protections — Public `AKIA...` Key Enumeration & Session Flood**
+- [x] **2.1 [P1 HIGH] Zero Rate Limiting, HTTP Timeouts, or CSRF / `Sec-Fetch-Site` Protections — Public `AKIA...` Key Enumeration & Session Flood**
   - **Location**: `src/main.rs:232-296, 562-605`, `../s3nomi/Caddyfile:16-37`
   - **Bug**:
     1. **Public key-enumeration & secret brute-force oracle (`POST /checkout/topup`, `src/main.rs:243-296`)**: `POST /checkout/topup` proxies unauthenticated public internet requests straight to local loopback `POST /_s3nomi/admin/onboard` (`order_type: "validate_key"`) with **zero per-IP rate limiting** in either `s3nomi_site` or `Caddyfile`. Attackers can probe whether arbitrary `AKIA...` keys exist and are active (`303 -> /pricing?topup_error=invalid_key` vs `303 -> https://checkout.stripe.com/...`), brute-force `secret_access_key` against a known `AKIA...`, and spam Stripe Customer + Checkout Session creation on valid keys.
     2. **No CSRF / cross-origin form submission check (`POST /checkout` & `POST /checkout/topup`)**: Cross-site pages can auto-submit `<form method="post" action="https://s3nomi.com/checkout">` to trigger unwanted Stripe session creation and exhaust Stripe API rate limits.
     3. **No HTTP server timeouts or concurrency limits (`src/main.rs:599-604`)**: Bare `axum::serve(listener, app.into_make_service())` sets no header read timeout, slowloris body timeout, or max-connection limit.
   - **Fix**:
-    1. Add per-IP token-bucket rate limiting on `POST /checkout`, `POST /checkout/topup` (strict, e.g., `5 req/min` per IP + exponential backoff on `InvalidKey`), and `GET /api/order-status`.
-    2. Enforce `Origin` / `Sec-Fetch-Site` (`same-origin`) validation on `POST /checkout` and `POST /checkout/topup`.
-    3. Configure bounded HTTP timeouts / `ConcurrencyLimitLayer` on the Axum server.
+    1. Added `EndpointRateLimiter` (`src/stripe.rs`) enforcing bounded per-IP token buckets on `POST /checkout` (`5 req/min`), `POST /checkout/topup` (`5 req/min`), `GET /api/order-status` & `POST /api/*` (`60 req/min`, burst `30`, plus `StripeLookupGuard::check_local_probe_rate` on `GET /welcome`), and `POST /welcome/claim-secret` (`15 req/min`, burst `10`), combined with per-IP exponential backoff (`2s..=300s`) on `InvalidKey`, global per-`AKIA` exponential backoff (`2s..=300s`) on failed `secret_access_key` verifications (without locking out secretless top-ups), per-`AKIA` top-up rate caps (`3/min`), and a global outbound Stripe Checkout Session creation bucket (`429 Too Many Requests` + `Retry-After`).
+    2. Enforced `verify_same_origin_post` (`Origin` / `Sec-Fetch-Site: same-origin` / `Referer` validation returning `403 Forbidden` with `Cache-Control: no-store` before reading the request body) on both `POST /checkout` and `POST /checkout/topup`.
+    3. Replaced bare `axum::serve` with `serve_http_with_limits` (`HyperAutoBuilder` with `TokioTimer`, HTTP/1 `header_read_timeout`, pre-preface `ReadVersion` deadline, HTTP/2 keep-alive ping timeouts, idle keep-alive socket eviction, `max_connections = 512` semaphore, and bounded `5s` graceful-shutdown drain) paired with router-level `GlobalConcurrencyLimitLayer` + fast-shedding concurrency guard (`max_concurrent_requests = 256`, `503` + `Retry-After`), `TimeoutLayer` (`25s`), and bounded request-body read timeouts (`5s` forms / `10s` webhooks; sibling `../s3nomi/Caddyfile` timeouts tracked in `5.11`).
 
 - [ ] **2.2 [P1 HIGH — LAUNCH BLOCKER] Unfilled Legal Placeholders (`[Company Legal Name]`, `[Company Physical Address]`, `[State/Province]`) & `s3nomi.io` vs `s3nomi.com` Email Domain Mismatch**
   - **Location**: `src/legal.rs:11-15, 70, 291-295, 374, 382-386`, `src/app.rs:1180`, `src/docs.rs:292`
@@ -253,6 +253,27 @@ Severity levels:
   - **Fix**:
     1. Make `run()` build on `build_api_router`, add full SSR integration tests covering `/welcome` headers + No-JS HTML + all routes + `NotFound` (`404`), and add a GitHub Actions CI workflow.
     2. Remove `nots` and unused `public/s3nomi_snake_icon*.svg` (or wire the animated icon intentionally if desired), add dark-mode support to `public/favicon.svg`, and add `public/robots.txt`.
+
+- [x] **2.5 [P1 HIGH] Multi-Header `X-Forwarded-For` / `X-Real-IP` Rate-Limit Bypass, Duplicate-Header CSRF Smuggling, & Missing `S3NOMI_DEVNET=false` Runtime Production Guard**
+  - **Location**: `src/stripe.rs:488-511`, `src/main.rs:702, 850, 897-1020, 1365`, `src/app.rs:917-923`
+  - **Bug**:
+    1. **`HeaderMap::get` multi-header IP spoofing (`src/stripe.rs:494-507`) & missing `ConnectInfo` fallback in `get_welcome_order_view` (`src/app.rs:922`)**: `extract_client_rate_key` read `headers.get("x-real-ip")` and `headers.get("x-forwarded-for")` (which return the **first** header entry rather than the **last**). When a client sent a spoofed first `X-Forwarded-For` header and a reverse proxy appended a second `X-Forwarded-For` header (RFC 9110 §5.3 / HTTP/2 multi-frame headers), `extract_client_rate_key` trusted the attacker's first header and bypassed all per-IP rate limits; additionally, `.rsplit(',').find_map(...)` skipped non-IP rightmost tokens (`"unknown"`) to trust attacker-supplied left-hand hops, and `get_welcome_order_view` passed `peer_addr = None` instead of `ConnectInfo<SocketAddr>`.
+    2. **Duplicate `Origin` / `Sec-Fetch-Site` / `Referer` header smuggling, unvalidated authority ports, & broad `X-S3nomi-Claim` acceptance (`src/main.rs:897-1020`)**: `verify_same_origin_post` checked only the first header value via `headers.get(...)` (ignoring conflicting duplicate headers), accepted `X-S3nomi-Claim: 1` outside `/welcome/claim-secret`, and did not validate port ranges or reject backslashes/control characters in `normalize_origin_scheme_authority` / `is_loopback_authority`.
+    3. **Runtime `production` checks omitted `S3NOMI_DEVNET=false` (`src/main.rs:702, 850, 1365` vs `376-384`)**: Startup `is_effective_production` treated `S3NOMI_DEVNET=false` as production, whereas runtime CSRF and staging-webhook guards only checked `!matches!(st.leptos.env, Env::DEV) || st.stripe.is_live_key()`.
+  - **Fix**:
+    1. Hardened `extract_client_rate_key` to inspect the **last** `X-Real-IP` / `X-Forwarded-For` header entry (`get_all` reverse iteration) and strictly parse only the immediate rightmost `X-Forwarded-For` hop, and passed `ConnectInfo<SocketAddr>` in `get_welcome_order_view`.
+    2. Updated `verify_same_origin_post` / `verify_same_origin_post_ext` to reject duplicate `Sec-Fetch-Site`, `Origin`, `Referer`, `Host`, and `X-S3nomi-Claim` headers, validated `u16` ports and control/backslash characters in origin authorities, scoped `X-S3nomi-Claim: 1` strictly to `/welcome/claim-secret`, and unified runtime checks on `AppState::is_production()` (preserving `effective_production` from `S3NOMI_DEVNET=false`).
+
+- [x] **2.6 [P1 HIGH] Unthrottled Local Queue Probes & `.results.lock` `LOCK_EX` Starvation, Pre-Auth Slowloris Body Buffering, Inverted Security-Header Layering, & Unbounded Shutdown Drain**
+  - **Location**: `src/orders.rs:4750-4828`, `src/main.rs:615-720, 849-885, 1348-1605, 1801-1886`
+  - **Bug**:
+    1. **Zero per-IP rate limiting on local `resolve_order_status` probes & `POST /welcome/claim-secret` (`src/orders.rs:4764-4828`, `src/main.rs:1348-1449`)**: `resolve_order_status` acquired `run_queue_blocking_io` (`Semaphore(8)`) *before* any per-IP rate check, and `POST /welcome/claim-secret` acquired exclusive `flock(LOCK_EX)` on `.results.lock` with zero per-IP rate limit — allowing a single IP to saturate blocking queue permits (`503`) or starve `.results.lock` across `s3nomi_site` and `s3nomi-onboard`.
+    2. **Pre-CSRF / pre-rate-limit / pre-signature body buffering, chunk-trickle Slowloris bypass, & inverted response-header layers (`src/main.rs:615, 628, 693-720, 871-877, 1348-1374, 1801-1811`)**: `checkout`, `checkout_topup`, `claim_welcome_secret`, and `webhook` extracted `Bytes` *before* checking CSRF, per-IP rate limits, or `Stripe-Signature` header validity/freshness; `apply_sensitive_route_headers` mapped body-read timeouts to `413` instead of `408`; and placing `apply_sensitive_route_headers` outside `SetResponseHeaderLayer` omitted `x-content-type-options: nosniff`, `x-frame-options: DENY`, and `permissions-policy` on early `403`/`413` responses.
+    3. **Inert Hyper HTTP/1 `header_read_timeout`, unbounded pre-preface `ReadVersion` wait, & unbounded `with_graceful_shutdown` drain starving `OrderQueue::flush()` (`src/main.rs:1879-1886`)**: `axum::serve` did not configure `TokioTimer` on Hyper's `auto::Builder` (leaving `header_read_timeout` and 0–23 byte `ReadVersion` sockets unbounded) and waited forever for open sockets on `SIGTERM`, preventing `orders_for_shutdown.flush().await` from running before `runit`'s 7-second `SIGKILL`.
+  - **Fix**:
+    1. Gated `resolve_order_status` with `StripeLookupGuard::check_local_probe_rate` before `run_queue_blocking_io` and gated `POST /welcome/claim-secret` with `EndpointRateLimiter::check_claim_secret` before reading bodies or acquiring `.results.lock`.
+    2. Enforced `Content-Length` -> CSRF / `has_plausible_signature_header` -> rate-limit checks *before* reading any body bytes, added `read_bounded_body_with_timeout` (`413` on `LengthLimitError`, `408` on total deadline expiry), and moved `SetResponseHeaderLayer::if_not_present` outermost on `build_app_router`.
+    3. Built `PrefaceAndIdleTimeoutIo` + `serve_http_with_limits` with `TokioTimer`, pre-preface & header read timeouts, idle keep-alive timeouts, and a hard `5s` `shutdown_drain_timeout` that aborts stalled sockets so `OrderQueue::flush()` always completes before `SIGKILL`.
 
 ---
 
@@ -447,3 +468,10 @@ Severity levels:
   - **Fix**:
     1. Wire `"deactivate"` (idempotently setting `tenant.is_active = false` by `access_key`, `email`, `tenant_id`/`customer`, or `payment_ref` while leaving renewal recovery open for `invoice.paid`) and `"revoke_topup"` (idempotently clawing back `quota_gb` from `topup_remaining_bytes`, `monthly_quota_bytes`, `yearly_quota_bytes`, and `topup_yearly_added_bytes` down to base plan floors, keyed by `revocation_id` / `payment_ref`) in `../s3nomi/src/main.rs` and `../s3nomi/src/quota.rs`.
     2. Update `../s3nomi/src/bin/onboard.rs` to deduplicate on `revocation_id`, scrub any matching unclaimed `secret_key` in `<orders_path>.results.jsonl` on `"deactivate"` instead of appending a positive `results.jsonl` record, and suppress positive onboarding confirmation emails on `"deactivate"` / `"revoke_topup"`.
+
+- [ ] **5.11 [P2 MEDIUM] `../s3nomi/Caddyfile` Uses `300s` `response_header_timeout` on `s3nomi.com` & Omits Edge `servers.timeouts` (`read_timeout` / `read_header_timeout` / `idle_timeout`)**
+  - **Location**: `../s3nomi/Caddyfile:5-10, 16-37`
+  - **Error**:
+    1. While `s3nomi_site` (`2.1`, `2.6`) now enforces strict internal header/body/request/idle timeouts and connection limits on `127.0.0.1:3000`, `../s3nomi/Caddyfile` still configures `response_header_timeout 300s` (5 minutes, copied from `s3.s3nomi.com`'s large object upload block) on `s3nomi.com` (`reverse_proxy 127.0.0.1:3000`) and omits global `servers { timeouts { read_header 10s; read_body 15s; write 30s; idle 60s } }` TLS-edge socket limits.
+  - **Fix**:
+    1. Tighten `s3nomi.com`'s `response_header_timeout` in `../s3nomi/Caddyfile:34` to `30s` and configure explicit `timeouts` in `../s3nomi/Caddyfile` (`servers` block, keeping `read_body` / `write` generous for `s3.s3nomi.com` streaming uploads or scoping tighter edge timeouts to `s3nomi.com`).

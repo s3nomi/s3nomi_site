@@ -4750,6 +4750,9 @@ pub async fn resolve_order_status(
     if !is_valid_checkout_session_id(sid) {
         return OrderStatusResolution::InvalidSessionId;
     }
+    if let Err(retry_after_secs) = lookup_guard.check_local_probe_rate(client_rate_key) {
+        return OrderStatusResolution::RateLimited { retry_after_secs };
+    }
 
     enum LocalProbe {
         Resolved(OrderStatusResolution),

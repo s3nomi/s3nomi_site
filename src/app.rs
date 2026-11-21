@@ -919,7 +919,13 @@ pub async fn get_welcome_order_view(
             .extensions
             .get::<crate::stripe::ClientRateKey>()
             .map(|k| k.0.clone())
-            .unwrap_or_else(|| crate::stripe::extract_client_rate_key(&parts.headers, None))
+            .unwrap_or_else(|| {
+                let peer = parts
+                    .extensions
+                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                    .map(|c| c.0);
+                crate::stripe::extract_client_rate_key(&parts.headers, peer)
+            })
     });
 
     let view = match crate::orders::resolve_order_status(
