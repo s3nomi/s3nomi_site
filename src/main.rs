@@ -340,10 +340,11 @@ mod server {
             };
         if let Some((sid, order_type, async_state)) = async_update {
             let orders_path = st.stripe.orders_path.clone();
+            let orders_path_inner = orders_path.clone();
             let sid_for_log = sid.clone();
-            match tokio::task::spawn_blocking(move || {
+            match orders::run_queue_blocking_io(&orders_path, move || {
                 orders::record_awaiting_async_order(
-                    &orders_path,
+                    &orders_path_inner,
                     &sid,
                     &order_type,
                     async_state,
@@ -351,16 +352,10 @@ mod server {
             })
             .await
             {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    tracing::error!(
-                        "cannot record async checkout state for {sid_for_log}: {e}"
-                    );
-                    return StatusCode::INTERNAL_SERVER_ERROR;
-                }
+                Ok(()) => {}
                 Err(e) => {
                     tracing::error!(
-                        "async checkout state task panicked for {sid_for_log}: {e}"
+                        "cannot record async checkout state for {sid_for_log}: {e}"
                     );
                     return StatusCode::INTERNAL_SERVER_ERROR;
                 }
@@ -1018,15 +1013,21 @@ mod server {
         }
 
         let orders_path = st.stripe.orders_path.clone();
+        let orders_path_claim = orders_path.clone();
         let sid_for_claim = sid.to_owned();
         let allow_admin = st.admin.admin_token.is_some();
-        let claim_attempt = tokio::task::spawn_blocking(move || {
-            orders::attempt_claim_provisioned_secret(&orders_path, &sid_for_claim, allow_admin)
+        let claim_attempt = match orders::run_queue_blocking_io(&orders_path, move || {
+            Ok(orders::attempt_claim_provisioned_secret(
+                &orders_path_claim,
+                &sid_for_claim,
+                allow_admin,
+            ))
         })
         .await
-        .unwrap_or_else(|e| {
-            SecretClaimAttempt::StorageError(format!("secret claim task panicked: {e}"))
-        });
+        {
+            Ok(res) => res,
+            Err(e) => SecretClaimAttempt::StorageError(e.to_string()),
+        };
 
         match claim_attempt {
             SecretClaimAttempt::Claimed(creds) => {
@@ -1041,13 +1042,14 @@ mod server {
                 {
                     Ok(mut secret_key) => {
                         let orders_path = st.stripe.orders_path.clone();
+                        let orders_path_fin = orders_path.clone();
                         let sid_fin = sid.to_owned();
-                        let fin_res = tokio::task::spawn_blocking(move || {
-                            orders::finalize_admin_secret_claim(&orders_path, &sid_fin)
+                        let fin_res = orders::run_queue_blocking_io(&orders_path, move || {
+                            orders::finalize_admin_secret_claim(&orders_path_fin, &sid_fin)
                         })
                         .await;
                         match fin_res {
-                            Ok(Ok(true)) => render_claimed_credentials_response(
+                            Ok(true) => render_claimed_credentials_response(
                                 ClaimedCredentials {
                                     metadata: ProvisionedOrderMetadata {
                                         secret_claimable: false,
@@ -1059,7 +1061,7 @@ mod server {
                                 },
                                 output_mode,
                             ),
-                            Ok(Ok(false)) => {
+                            Ok(false) => {
                                 secret_key.zeroize();
                                 render_claim_error_response(
                                     StatusCode::GONE,
@@ -1069,7 +1071,7 @@ mod server {
                                     output_mode,
                                 )
                             }
-                            Ok(Err(e)) => {
+                            Err(e) => {
                                 secret_key.zeroize();
                                 let reference = error_ref();
                                 tracing::error!(
@@ -1086,25 +1088,16 @@ mod server {
                                     output_mode,
                                 )
                             }
-                            Err(e) => {
-                                secret_key.zeroize();
-                                tracing::error!("secret claim finalizer task failed for {sid}: {e}");
-                                render_claim_error_response(
-                                    StatusCode::INTERNAL_SERVER_ERROR,
-                                    "internal_error",
-                                    "Temporary Error",
-                                    "Please return to your Welcome link and try again.",
-                                    output_mode,
-                                )
-                            }
                         }
                     }
                     Err(AdminRecoverFailure::Permanent(reason)) => {
                         tracing::warn!("permanent failure recovering unclaimed secret for {sid}: {reason}");
                         let orders_path = st.stripe.orders_path.clone();
+                        let orders_path_ab = orders_path.clone();
                         let sid_ab = sid.to_owned();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            orders::abort_admin_secret_claim(&orders_path, &sid_ab, true);
+                        let _ = orders::run_queue_blocking_io(&orders_path, move || {
+                            orders::abort_admin_secret_claim(&orders_path_ab, &sid_ab, true);
+                            Ok(())
                         })
                         .await;
                         render_claim_error_response(
@@ -1122,9 +1115,11 @@ mod server {
                             "transient failure recovering unclaimed secret for {sid}: {reason}"
                         );
                         let orders_path = st.stripe.orders_path.clone();
+                        let orders_path_ab = orders_path.clone();
                         let sid_ab = sid.to_owned();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            orders::abort_admin_secret_claim(&orders_path, &sid_ab, false);
+                        let _ = orders::run_queue_blocking_io(&orders_path, move || {
+                            orders::abort_admin_secret_claim(&orders_path_ab, &sid_ab, false);
+                            Ok(())
                         })
                         .await;
                         let sid_esc = escape_html_zeroizing(sid);
@@ -2578,6 +2573,82 @@ mod server {
                 r_404.headers().get("referrer-policy").unwrap(),
                 "strict-origin-when-cross-origin"
             );
+
+            // 7. Regression test for 1.4.3 / 1.16.1: When `results.jsonl` is unreadable/symlinked,
+            //    `GET /api/order-status` and `GET /welcome` return HTTP `503 Service Unavailable`
+            //    (`"temporarily_unavailable"`) instead of falling through to `orders.jsonl` and
+            //    trapping an already-provisioned customer in infinite `200 OK "pending"`!
+            #[cfg(unix)]
+            {
+                let res_file = format!("{orders_path}.results.jsonl");
+                let res_bak = format!("{orders_path}.results.jsonl.bak_1_4");
+                std::fs::rename(&res_file, &res_bak).unwrap();
+                std::os::unix::fs::symlink(&res_bak, &res_file).unwrap();
+
+                let api_err = client
+                    .get(format!("http://{site_addr}/api/order-status?session_id=cs_sepa_11"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(api_err.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(
+                    api_err.json::<serde_json::Value>().await.unwrap()["status"],
+                    "temporarily_unavailable"
+                );
+
+                let welcome_err = client
+                    .get(format!("http://{site_addr}/welcome?session_id=cs_sepa_11"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    welcome_err.status(),
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE
+                );
+                let welcome_err_html = welcome_err.text().await.unwrap();
+                assert!(welcome_err_html.contains("Verifying your S3nomi checkout"));
+                assert!(!welcome_err_html.contains("Provisioning your S3nomi account"));
+
+                std::fs::remove_file(&res_file).unwrap();
+                std::fs::rename(&res_bak, &res_file).unwrap();
+            }
+
+            // 8. Regression test for 1.4.4: Compacted historical tombstone in `results.jsonl` renders
+            //    cleanly on `GET /welcome` (`200 OK`, no empty `<code></code>` tags) and returns `410 Gone` on claim!
+            let tomb_rec = serde_json::json!({
+                "event_id": "evt_tomb_hist_1",
+                "session_id": "cs_tomb_hist_1",
+                "order_type": "subscription",
+                "provisioned_at": orders::current_unix_secs().saturating_sub(86400 * 60),
+                "secret_key_burned": true,
+                "secret_key_claimed": true,
+                "tombstone": true
+            });
+            std::fs::write(
+                format!("{orders_path}.results.jsonl"),
+                format!("{tomb_rec}\n"),
+            )
+            .unwrap();
+            let tomb_resp = client
+                .get(format!("http://{site_addr}/welcome?session_id=cs_tomb_hist_1"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(tomb_resp.status(), reqwest::StatusCode::OK);
+            let tomb_html = tomb_resp.text().await.unwrap();
+            assert!(tomb_html.contains("Your S3nomi Account Is Active"));
+            assert!(tomb_html.contains("archived from the web server"));
+            assert!(!tomb_html.contains("<code></code>"));
+
+            let tomb_claim = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_tomb_hist_1&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(tomb_claim.status(), reqwest::StatusCode::GONE);
 
             site_srv.abort();
             admin_srv.abort();

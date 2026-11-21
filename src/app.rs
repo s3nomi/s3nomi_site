@@ -1135,6 +1135,9 @@ fn Welcome() -> impl IntoView {
                             } else {
                                 "was not claimed within the one-time security window and has been permanently wiped from our server."
                             };
+                            let has_full_meta = !order.access_key.is_empty()
+                                || !order.bucket.is_empty()
+                                || !order.tenant_id.is_empty();
                             view! {
                                 <h1>"Your S3nomi Account Is Active"</h1>
                                 <p class="alert" role="alert">
@@ -1143,22 +1146,44 @@ fn Welcome() -> impl IntoView {
                                 </p>
                                 <div class="creds-card">
                                     <h2>"S3 Account Metadata"</h2>
-                                    <dl class="creds-grid">
-                                        <dt>"AWS_ACCESS_KEY_ID"</dt>
-                                        <dd><code>{order.access_key.clone()}</code></dd>
-                                        <dt>"Default Bucket"</dt>
-                                        <dd><code>{order.bucket.clone()}</code></dd>
-                                        <dt>"S3 Endpoint URL"</dt>
-                                        <dd><code>{order.endpoint_url.clone()}</code></dd>
-                                        <dt>"S3 Region"</dt>
-                                        <dd><code>"us-east-1"</code></dd>
-                                        <dt>"Tenant ID"</dt>
-                                        <dd><code>{order.tenant_id.clone()}</code></dd>
-                                        <dt>"Monthly Quota Cap"</dt>
-                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
-                                        <dt>"Annual Quota Cap"</dt>
-                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
-                                    </dl>
+                                    {if has_full_meta {
+                                        view! {
+                                            <dl class="creds-grid">
+                                                {(!order.access_key.is_empty()).then(|| view! {
+                                                    <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                                    <dd><code>{order.access_key.clone()}</code></dd>
+                                                })}
+                                                {(!order.bucket.is_empty()).then(|| view! {
+                                                    <dt>"Default Bucket"</dt>
+                                                    <dd><code>{order.bucket.clone()}</code></dd>
+                                                })}
+                                                {(!order.endpoint_url.is_empty()).then(|| view! {
+                                                    <dt>"S3 Endpoint URL"</dt>
+                                                    <dd><code>{order.endpoint_url.clone()}</code></dd>
+                                                })}
+                                                <dt>"S3 Region"</dt>
+                                                <dd><code>"us-east-1"</code></dd>
+                                                {(!order.tenant_id.is_empty()).then(|| view! {
+                                                    <dt>"Tenant ID"</dt>
+                                                    <dd><code>{order.tenant_id.clone()}</code></dd>
+                                                })}
+                                                {(order.monthly_quota_bytes > 0).then(|| view! {
+                                                    <dt>"Monthly Quota Cap"</dt>
+                                                    <dd>{format_gib(order.monthly_quota_bytes)}</dd>
+                                                })}
+                                                {(order.yearly_quota_bytes > 0).then(|| view! {
+                                                    <dt>"Annual Quota Cap"</dt>
+                                                    <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                                })}
+                                            </dl>
+                                        }.into_any()
+                                    } else {
+                                        view! {
+                                            <p class="fine">
+                                                "Detailed onboarding metadata for this historical checkout session has been archived from the web server. Your S3 bucket and existing credentials remain active on the gateway."
+                                            </p>
+                                        }.into_any()
+                                    }}
                                 </div>
                                 <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
                             }.into_any()
