@@ -29,32 +29,404 @@ mod server {
     const MAX_CHECKOUT_FORM_BYTES: usize = 8 * 1024;
     const MAX_STRIPE_WEBHOOK_BYTES: usize = 256 * 1024;
 
+    /// Publicly-known Void VM demo bearer token seeded by `../s3nomi/deploy.sh`;
+    /// MUST NEVER be accepted in production (`LEPTOS_ENV=PROD` or live Stripe key).
+    pub(crate) const INSECURE_DEMO_ADMIN_TOKEN: &str =
+        "void_vm_metrics_bearer_token_9f8e7d6c5b4a3928";
+
+    const INVALID_UTF8_SENTINEL: &str = "\0<invalid-non-utf8>";
+
+    /// Resolves the default local `s3nomi` admin URL from `S3NOMI_BIND` when `S3NOMI_ADMIN_URL`
+    /// is unset, translating wildcard bind addresses (`0.0.0.0:PORT` -> `http://127.0.0.1:PORT`,
+    /// `[::]:PORT` -> `http://[::1]:PORT`) to match `s3nomi-onboard` (`../s3nomi/src/bin/onboard.rs`).
+    pub(crate) fn resolve_default_admin_url_from_bind(s3nomi_bind: Option<&str>) -> String {
+        let Some(raw) = s3nomi_bind.map(str::trim).filter(|s| !s.is_empty()) else {
+            return "http://127.0.0.1:8080".to_string();
+        };
+        if let Ok(sock) = raw.parse::<std::net::SocketAddr>() {
+            let port = sock.port();
+            if port == 0 {
+                return "http://127.0.0.1:8080".to_string();
+            }
+            return match sock {
+                std::net::SocketAddr::V4(v4) => {
+                    let ip = if v4.ip().is_unspecified() {
+                        std::net::Ipv4Addr::LOCALHOST
+                    } else {
+                        *v4.ip()
+                    };
+                    format!("http://{ip}:{port}")
+                }
+                std::net::SocketAddr::V6(v6) => {
+                    let ip = if v6.ip().is_unspecified() {
+                        std::net::Ipv6Addr::LOCALHOST
+                    } else {
+                        *v6.ip()
+                    };
+                    format!("http://[{ip}]:{port}")
+                }
+            };
+        }
+        if let Some(port_str) = raw.strip_prefix(':').or_else(|| raw.strip_prefix(":::"))
+            && let Ok(port) = port_str.parse::<u16>()
+            && port > 0
+        {
+            return format!("http://127.0.0.1:{port}");
+        }
+        "http://127.0.0.1:8080".to_string()
+    }
+
+    /// Validates that `raw_url` is a clean `http://` base origin pointing strictly to a loopback,
+    /// RFC 1918 / IPv6 ULA private IP, `localhost`, or single-label/`.internal`/`.local` private
+    /// service hostname with a valid non-zero port and no userinfo, path suffix, query, or fragment.
+    ///
+    /// Refuses public domains/IPs, `https://`, and wildcard bind addresses (`0.0.0.0`, `[::]`) so
+    /// `S3NOMI_ADMIN_TOKEN` and customer `AWS_SECRET_ACCESS_KEY` values are never transmitted over
+    /// cleartext HTTP to external hosts or misrouted by path/query concatenation.
+    pub(crate) fn validate_local_admin_base_url(raw_url: &str) -> Result<String, String> {
+        if raw_url == INVALID_UTF8_SENTINEL {
+            return Err("S3NOMI_ADMIN_URL contains invalid non-UTF-8 bytes".into());
+        }
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            return Err("S3NOMI_ADMIN_URL must not be empty".into());
+        }
+        if trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(
+                "S3NOMI_ADMIN_URL must not contain whitespace or control characters".into(),
+            );
+        }
+        let Some((scheme, rest)) = trimmed.split_once("://") else {
+            return Err(
+                "S3NOMI_ADMIN_URL must start with http:// (e.g. http://127.0.0.1:8080)".into(),
+            );
+        };
+        if !scheme.eq_ignore_ascii_case("http") {
+            return Err(format!(
+                "S3NOMI_ADMIN_URL must use http:// for local loopback/private admin calls (got {}://)",
+                scheme.to_ascii_lowercase()
+            ));
+        }
+        if rest.contains('?') || rest.contains('#') {
+            return Err("S3NOMI_ADMIN_URL must not contain query parameters or fragments".into());
+        }
+        let (authority, path_rest) = match rest.split_once('/') {
+            Some((a, p)) => (a, p),
+            None => (rest, ""),
+        };
+        if !path_rest.trim_matches('/').is_empty() {
+            return Err(
+                "S3NOMI_ADMIN_URL must be a base origin without a path suffix (s3nomi_site appends /_s3nomi/admin/onboard)"
+                    .into(),
+            );
+        }
+        if authority.is_empty() {
+            return Err("S3NOMI_ADMIN_URL is missing a host".into());
+        }
+        if authority.contains('@') {
+            return Err("S3NOMI_ADMIN_URL must not contain userinfo (@)".into());
+        }
+
+        if let Some(after_bracket) = authority.strip_prefix('[') {
+            let Some((v6_str, rem)) = after_bracket.split_once(']') else {
+                return Err("S3NOMI_ADMIN_URL has an unclosed IPv6 bracket".into());
+            };
+            let v6: std::net::Ipv6Addr = v6_str
+                .parse()
+                .map_err(|_| "S3NOMI_ADMIN_URL contains an invalid IPv6 address".to_string())?;
+            if v6.is_unspecified() {
+                return Err(
+                    "S3NOMI_ADMIN_URL must not use wildcard bind address [::]; use [::1]".into(),
+                );
+            }
+            let is_local_or_private_v6 = v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_private());
+            if !is_local_or_private_v6 {
+                return Err(
+                    "S3NOMI_ADMIN_URL must point to a loopback or private IPv6 address (refusing to send bearer token over cleartext HTTP to a public address)"
+                        .into(),
+                );
+            }
+            if rem.is_empty() {
+                return Ok(format!("http://[{v6}]"));
+            }
+            let Some(port_str) = rem.strip_prefix(':') else {
+                return Err("S3NOMI_ADMIN_URL has an invalid IPv6 port suffix".into());
+            };
+            let port: u16 = port_str
+                .parse()
+                .map_err(|_| format!("S3NOMI_ADMIN_URL has an invalid port '{port_str}'"))?;
+            if port == 0 {
+                return Err("S3NOMI_ADMIN_URL port must be non-zero".into());
+            }
+            return Ok(format!("http://[{v6}]:{port}"));
+        }
+
+        let colon_count = authority.bytes().filter(|&b| b == b':').count();
+        let (host_part, port_opt) = if colon_count == 0 {
+            (authority, None)
+        } else if colon_count == 1 {
+            let (h, p_str) = authority.split_once(':').unwrap();
+            if h.is_empty() {
+                return Err("S3NOMI_ADMIN_URL is missing a host".into());
+            }
+            let port: u16 = p_str
+                .parse()
+                .map_err(|_| format!("S3NOMI_ADMIN_URL has an invalid port '{p_str}'"))?;
+            if port == 0 {
+                return Err("S3NOMI_ADMIN_URL port must be non-zero".into());
+            }
+            (h, Some(port))
+        } else {
+            return Err(
+                "S3NOMI_ADMIN_URL contains an unbracketed IPv6 address; wrap IPv6 literal in [...]"
+                    .into(),
+            );
+        };
+
+        let normalized_host = if let Ok(v4) = host_part.parse::<std::net::Ipv4Addr>() {
+            if v4.is_unspecified() {
+                return Err(
+                    "S3NOMI_ADMIN_URL must not use wildcard bind address 0.0.0.0; use 127.0.0.1"
+                        .into(),
+                );
+            }
+            if !(v4.is_loopback() || v4.is_private()) {
+                return Err(
+                    "S3NOMI_ADMIN_URL must point to a loopback or RFC 1918 private IP (refusing to send bearer token over cleartext HTTP to a public IP)"
+                        .into(),
+                );
+            }
+            v4.to_string()
+        } else {
+            let host_lc = host_part.to_ascii_lowercase();
+            let valid_hostname = !host_lc.is_empty()
+                && host_lc.len() <= 253
+                && !host_lc.starts_with('.')
+                && !host_lc.ends_with('.')
+                && host_lc.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+                && !host_lc
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()));
+            if !valid_hostname {
+                return Err(format!("S3NOMI_ADMIN_URL contains an invalid host '{host_part}'"));
+            }
+            let is_local_service_name = host_lc == "localhost"
+                || host_lc.ends_with(".localhost")
+                || !host_lc.contains('.')
+                || host_lc.ends_with(".internal")
+                || host_lc.ends_with(".local");
+            if !is_local_service_name {
+                return Err(
+                    "S3NOMI_ADMIN_URL must point to localhost, a private container hostname, or a loopback/private IP (refusing to send bearer token over cleartext HTTP to a public domain)"
+                        .into(),
+                );
+            }
+            host_lc
+        };
+
+        match port_opt {
+            Some(port) => Ok(format!("http://{normalized_host}:{port}")),
+            None => Ok(format!("http://{normalized_host}")),
+        }
+    }
+
     #[derive(Clone)]
     pub(crate) struct AdminAuthConfig {
         pub(crate) admin_url: String,
         pub(crate) admin_token: Option<Zeroizing<String>>,
+        pub(crate) admin_token_error: Option<String>,
     }
 
     impl AdminAuthConfig {
         pub(crate) fn from_env() -> Self {
-            let admin_url = std::env::var("S3NOMI_ADMIN_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "http://127.0.0.1:8080".into());
-            let admin_token = std::env::var("S3NOMI_ADMIN_TOKEN")
-                .ok()
-                .map(Zeroizing::new)
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    std::env::var("S3NOMI_METRICS_TOKEN")
-                        .ok()
-                        .map(Zeroizing::new)
-                        .filter(|s| !s.trim().is_empty())
-                });
+            Self::from_env_with(orders::read_utf8_env_zeroizing)
+        }
+
+        pub(crate) fn from_env_with<F>(mut lookup: F) -> Self
+        where
+            F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+        {
+            let admin_url = match lookup("S3NOMI_ADMIN_URL") {
+                Err(_) => INVALID_UTF8_SENTINEL.to_string(),
+                Ok(Some(v)) if !v.trim().is_empty() => v.trim().to_string(),
+                Ok(_) => {
+                    let bind_opt = lookup("S3NOMI_BIND").ok().flatten();
+                    resolve_default_admin_url_from_bind(bind_opt.as_deref().map(String::as_str))
+                }
+            };
+
+            // Fail closed on non-UTF-8 `S3NOMI_ADMIN_TOKEN`: NEVER silently downgrade to
+            // `S3NOMI_METRICS_TOKEN`, matching `s3nomi::resolve_required_admin_token`.
+            let (admin_token, admin_token_error) = match lookup("S3NOMI_ADMIN_TOKEN") {
+                Err(e) => (None, Some(e)),
+                Ok(Some(tok)) if !tok.trim().is_empty() => {
+                    (Some(Zeroizing::new(tok.trim().to_owned())), None)
+                }
+                Ok(_) => match lookup("S3NOMI_METRICS_TOKEN") {
+                    Err(e) => (None, Some(e)),
+                    Ok(Some(mtok)) if !mtok.trim().is_empty() => {
+                        (Some(Zeroizing::new(mtok.trim().to_owned())), None)
+                    }
+                    Ok(_) => (None, None),
+                },
+            };
+
             Self {
                 admin_url,
                 admin_token,
+                admin_token_error,
             }
+        }
+
+        pub(crate) fn validated_bearer_token(&self) -> Result<&str, String> {
+            if let Some(ref err) = self.admin_token_error {
+                return Err(err.clone());
+            }
+            let Some(ref raw_tok) = self.admin_token else {
+                return Err(
+                    "S3NOMI_ADMIN_TOKEN (or S3NOMI_METRICS_TOKEN) is not set".into(),
+                );
+            };
+            let trimmed = raw_tok.trim();
+            if trimmed.is_empty() {
+                return Err(
+                    "S3NOMI_ADMIN_TOKEN (or S3NOMI_METRICS_TOKEN) is not set".into(),
+                );
+            }
+            if !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+                return Err(
+                    "S3NOMI_ADMIN_TOKEN / S3NOMI_METRICS_TOKEN must contain only visible ASCII characters without whitespace or control characters"
+                        .into(),
+                );
+            }
+            Ok(trimmed)
+        }
+
+        pub(crate) fn normalized_local_endpoint(&self) -> Result<String, String> {
+            let base = validate_local_admin_base_url(&self.admin_url)?;
+            Ok(format!("{base}/_s3nomi/admin/onboard"))
+        }
+
+        pub(crate) fn can_talk_to_local_admin(&self) -> bool {
+            self.validated_bearer_token().is_ok() && self.normalized_local_endpoint().is_ok()
+        }
+
+        pub(crate) fn validate(&self) -> Vec<String> {
+            let mut problems = Vec::new();
+            if let Err(e) = self.validated_bearer_token() {
+                problems.push(format!(
+                    "{e} (top-up key validation and delayed-payment secret recovery will fail closed)"
+                ));
+            }
+            if let Err(e) = self.normalized_local_endpoint() {
+                problems.push(e);
+            }
+            problems
+        }
+
+        pub(crate) fn validate_production(&self) -> Vec<String> {
+            let mut problems = self.validate();
+            if let Ok(tok) = self.validated_bearer_token() {
+                if tok == INSECURE_DEMO_ADMIN_TOKEN {
+                    problems.push(
+                        "S3NOMI_ADMIN_TOKEN / S3NOMI_METRICS_TOKEN uses the hardcoded Void VM demo token in production"
+                            .into(),
+                    );
+                } else if tok.chars().all(|c| c == '.')
+                    || tok.contains("...")
+                    || (tok.starts_with('<') && tok.ends_with('>'))
+                    || (tok.starts_with('[') && tok.ends_with(']'))
+                    || tok.eq_ignore_ascii_case("changeme")
+                    || tok.eq_ignore_ascii_case("replace_me")
+                    || tok.starts_with("REPLACE_WITH_")
+                {
+                    problems.push(
+                        "S3NOMI_ADMIN_TOKEN / S3NOMI_METRICS_TOKEN uses a placeholder value in production"
+                            .into(),
+                    );
+                }
+            }
+            problems
+        }
+    }
+
+    pub(crate) fn is_explicit_mainnet_devnet_env(raw_devnet: Option<&str>) -> bool {
+        raw_devnet.map(str::trim).is_some_and(|v| {
+            v.eq_ignore_ascii_case("false")
+                || v == "0"
+                || v.eq_ignore_ascii_case("no")
+                || v.eq_ignore_ascii_case("off")
+        })
+    }
+
+    pub(crate) fn is_effective_production(
+        leptos_env: &Env,
+        stripe_cfg: &StripeConfig,
+        raw_s3nomi_devnet: Option<&str>,
+    ) -> bool {
+        !matches!(leptos_env, Env::DEV)
+            || stripe_cfg.is_live_key()
+            || is_explicit_mainnet_devnet_env(raw_s3nomi_devnet)
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) struct StartupValidationReport {
+        pub(crate) effective_production: bool,
+        pub(crate) problems: Vec<String>,
+        pub(crate) warnings: Vec<String>,
+        pub(crate) secret_ttl_secs: u64,
+    }
+
+    pub(crate) fn evaluate_startup_config(
+        leptos_env: &Env,
+        stripe_cfg: &StripeConfig,
+        admin_cfg: &AdminAuthConfig,
+        raw_s3nomi_devnet: Option<&str>,
+        ttl_resolution: orders::SecretKeyTtlResolution,
+    ) -> StartupValidationReport {
+        let effective_production =
+            is_effective_production(leptos_env, stripe_cfg, raw_s3nomi_devnet);
+        let mut problems = if effective_production {
+            let mut p = stripe_cfg.validate_production();
+            p.extend(admin_cfg.validate_production());
+            if matches!(leptos_env, Env::DEV) {
+                p.push(
+                    "LEPTOS_ENV must be set to PROD when STRIPE_SECRET_KEY is a live key or S3NOMI_DEVNET=false"
+                        .into(),
+                );
+            }
+            p
+        } else {
+            let mut p = stripe_cfg.validate();
+            p.extend(admin_cfg.validate());
+            p
+        };
+        let mut seen = std::collections::HashSet::new();
+        problems.retain(|m| seen.insert(m.clone()));
+
+        let mut warnings = Vec::new();
+        if let Some(ttl_warn) = ttl_resolution.warning {
+            warnings.push(ttl_warn);
+        }
+        StartupValidationReport {
+            effective_production,
+            problems,
+            warnings,
+            secret_ttl_secs: ttl_resolution.ttl_secs,
         }
     }
 
@@ -81,6 +453,8 @@ mod server {
                 reqwest::Client::builder()
                     .connect_timeout(Duration::from_secs(3))
                     .timeout(Duration::from_secs(5))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .no_proxy()
                     .build()
                     .map_err(|e| format!("cannot initialize admin HTTP client: {e}"))
             })
@@ -160,15 +534,14 @@ mod server {
         access_key_id: &str,
         secret_access_key: Option<&str>,
     ) -> KeyValidationOutcome {
-        let Some(ref token) = admin.admin_token else {
-            return KeyValidationOutcome::ServiceUnavailable(
-                "S3NOMI_ADMIN_TOKEN / S3NOMI_METRICS_TOKEN is not configured".into(),
-            );
+        let token = match admin.validated_bearer_token() {
+            Ok(t) => t,
+            Err(reason) => return KeyValidationOutcome::ServiceUnavailable(reason),
         };
-        let endpoint = format!(
-            "{}/_s3nomi/admin/onboard",
-            admin.admin_url.trim().trim_end_matches('/')
-        );
+        let endpoint = match admin.normalized_local_endpoint() {
+            Ok(ep) => ep,
+            Err(reason) => return KeyValidationOutcome::ServiceUnavailable(reason),
+        };
         let mut payload = serde_json::json!({
             "order_type": "validate_key",
             "access_key": access_key_id.trim(),
@@ -191,7 +564,7 @@ mod server {
         };
         let resp = match client
             .post(&endpoint)
-            .bearer_auth(token.trim())
+            .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body_str.as_bytes().to_vec())
             .send()
@@ -316,6 +689,14 @@ mod server {
         let Some(secret) = st.stripe.webhook_secret.as_deref() else {
             return StatusCode::SERVICE_UNAVAILABLE;
         };
+        if secret == stripe::INSECURE_STAGING_WEBHOOK_SECRET
+            && (!matches!(st.leptos.env, Env::DEV) || st.stripe.is_live_key())
+        {
+            tracing::error!(
+                "refusing webhook verification with hardcoded staging secret in production/live mode"
+            );
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
         let sig = headers
             .get("stripe-signature")
             .and_then(|v| v.to_str().ok())
@@ -425,7 +806,7 @@ mod server {
             );
 
         if is_api_mutation {
-            let production = !matches!(st.leptos.env, Env::DEV);
+            let production = !matches!(st.leptos.env, Env::DEV) || st.stripe.is_live_key();
             if !verify_same_origin_post(req.headers(), &st.stripe.site_url, production) {
                 let mut resp = (
                     StatusCode::FORBIDDEN,
@@ -637,15 +1018,12 @@ mod server {
         meta: &ProvisionedOrderMetadata,
         payment_ref: &str,
     ) -> Result<Zeroizing<String>, AdminRecoverFailure> {
-        let Some(ref token) = admin.admin_token else {
-            return Err(AdminRecoverFailure::Transient(
-                "S3NOMI_ADMIN_TOKEN / S3NOMI_METRICS_TOKEN is not configured".into(),
-            ));
-        };
-        let endpoint = format!(
-            "{}/_s3nomi/admin/onboard",
-            admin.admin_url.trim().trim_end_matches('/')
-        );
+        let token = admin
+            .validated_bearer_token()
+            .map_err(AdminRecoverFailure::Transient)?;
+        let endpoint = admin
+            .normalized_local_endpoint()
+            .map_err(AdminRecoverFailure::Transient)?;
         let mut payload = serde_json::json!({
             "order_type": "subscription",
             "tenant_id": meta.tenant_id,
@@ -658,7 +1036,7 @@ mod server {
         let client = admin_http_client().map_err(AdminRecoverFailure::Transient)?;
         let resp = client
             .post(&endpoint)
-            .bearer_auth(token.trim())
+            .bearer_auth(token)
             .json(&payload)
             .send()
             .await
@@ -943,7 +1321,7 @@ mod server {
         let prefers_json = is_json_body
             || (accept.contains("application/json") && !accept.contains("text/html"));
 
-        let production = !matches!(st.leptos.env, Env::DEV);
+        let production = !matches!(st.leptos.env, Env::DEV) || st.stripe.is_live_key();
         if !verify_same_origin_post(&headers, &st.stripe.site_url, production) {
             return render_claim_error_response(
                 StatusCode::FORBIDDEN,
@@ -1015,7 +1393,7 @@ mod server {
         let orders_path = st.stripe.orders_path.clone();
         let orders_path_claim = orders_path.clone();
         let sid_for_claim = sid.to_owned();
-        let allow_admin = st.admin.admin_token.is_some();
+        let allow_admin = st.admin.can_talk_to_local_admin();
         let claim_attempt = match orders::run_queue_blocking_io(&orders_path, move || {
             Ok(orders::attempt_claim_provisioned_secret(
                 &orders_path_claim,
@@ -1213,7 +1591,7 @@ mod server {
             &st.stripe,
             &st.orders,
             &st.stripe_lookup_guard,
-            st.admin.admin_token.is_some(),
+            st.admin.can_talk_to_local_admin(),
             &sid_owned,
             Some(&client_rate_key),
         )
@@ -1337,7 +1715,7 @@ mod server {
         let orders_ctx = state.orders.clone();
         let stripe_ctx = state.stripe.clone();
         let lookup_guard_ctx = state.stripe_lookup_guard.clone();
-        let admin_cap = WelcomeAdminRecoveryCap(state.admin.admin_token.is_some());
+        let admin_cap = WelcomeAdminRecoveryCap(state.admin.can_talk_to_local_admin());
         let provide_ssr_ctx = move || {
             provide_context(orders_ctx.clone());
             provide_context(stripe_ctx.clone());
@@ -1406,24 +1784,35 @@ mod server {
         let leptos_options = conf.leptos_options;
         let stripe_cfg = StripeConfig::from_env();
         let admin_cfg = AdminAuthConfig::from_env();
-        let production = !matches!(leptos_options.env, Env::DEV);
-        let problems = if production {
-            stripe_cfg.validate_production()
-        } else {
-            stripe_cfg.validate()
-        };
-        if !problems.is_empty() {
-            for p in &problems {
-                if production {
+        let s3nomi_devnet_env = orders::read_utf8_env_zeroizing("S3NOMI_DEVNET")
+            .ok()
+            .flatten();
+        let ttl_resolution = orders::inspect_secret_key_ttl_env();
+        let report = evaluate_startup_config(
+            &leptos_options.env,
+            &stripe_cfg,
+            &admin_cfg,
+            s3nomi_devnet_env.as_deref().map(String::as_str),
+            ttl_resolution,
+        );
+        for w in &report.warnings {
+            tracing::warn!("configuration warning: {w}");
+        }
+        // Prime `resolve_secret_key_ttl_secs()` deduplication state so startup warnings aren't logged twice.
+        let _ = orders::resolve_secret_key_ttl_secs();
+        if !report.problems.is_empty() {
+            for p in &report.problems {
+                if report.effective_production {
                     tracing::error!("configuration error: {p}");
+                    eprintln!("configuration error: {p}");
                 } else {
                     tracing::warn!("configuration (dev mode, continuing): {p}");
                 }
             }
-            if production {
+            if report.effective_production {
                 eprintln!(
                     "refusing to start: fix the configuration errors above \
-                     (set LEPTOS_ENV=DEV to run locally without Stripe)"
+                     (set LEPTOS_ENV=DEV without live Stripe keys to run locally in development mode)"
                 );
                 std::process::exit(1);
             }
@@ -1494,6 +1883,7 @@ mod server {
                 admin: AdminAuthConfig {
                     admin_url: admin_url.into(),
                     admin_token: admin_token.map(|s| Zeroizing::new(s.into())),
+                    admin_token_error: None,
                 },
             }
         }
@@ -1504,6 +1894,7 @@ mod server {
             let missing_cfg = AdminAuthConfig {
                 admin_url: "http://127.0.0.1:9".into(),
                 admin_token: None,
+                admin_token_error: None,
             };
             assert!(matches!(
                 validate_key_against_s3nomi(&missing_cfg, "AKIA1234567890ABCDEF", None).await,
@@ -1514,6 +1905,7 @@ mod server {
             let dead_cfg = AdminAuthConfig {
                 admin_url: "http://127.0.0.1:9".into(),
                 admin_token: Some(Zeroizing::new("tok_test".into())),
+                admin_token_error: None,
             };
             assert!(matches!(
                 validate_key_against_s3nomi(&dead_cfg, "AKIA1234567890ABCDEF", None).await,
@@ -1555,6 +1947,7 @@ mod server {
             let live_cfg = AdminAuthConfig {
                 admin_url: format!("http://{addr}"),
                 admin_token: Some(Zeroizing::new("tok_test".into())),
+                admin_token_error: None,
             };
             for code in [401u16, 403, 500, 503] {
                 next_status.store(code, std::sync::atomic::Ordering::SeqCst);
@@ -2652,6 +3045,225 @@ mod server {
 
             site_srv.abort();
             admin_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn admin_auth_config_and_startup_validation_enforce_token_local_url_and_no_downgrade() {
+            // 1. Valid production configuration passes cleanly
+            let valid_stripe = StripeConfig {
+                secret_key: Some("sk_live_prod_secret_123".into()),
+                webhook_secret: Some("whsec_prod_secret_123".into()),
+                site_url: "https://s3nomi.com".into(),
+                api_base: "https://api.stripe.com".into(),
+                price_id: None,
+                topup_price_id: None,
+                orders_path: "data/orders.jsonl".into(),
+            };
+            let valid_admin = AdminAuthConfig::from_env_with(|k| match k {
+                "S3NOMI_ADMIN_TOKEN" => Ok(Some(Zeroizing::new("  live_admin_bearer_tok_123  ".into()))),
+                "S3NOMI_BIND" => Ok(Some(Zeroizing::new("0.0.0.0:9080".into()))),
+                _ => Ok(None),
+            });
+            assert_eq!(valid_admin.admin_url, "http://127.0.0.1:9080");
+            assert!(valid_admin.can_talk_to_local_admin());
+            let ok_report = evaluate_startup_config(
+                &Env::PROD,
+                &valid_stripe,
+                &valid_admin,
+                Some("false"),
+                orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+            );
+            assert!(ok_report.effective_production);
+            assert!(ok_report.problems.is_empty(), "got: {:?}", ok_report.problems);
+            assert!(ok_report.warnings.is_empty());
+            assert_eq!(ok_report.secret_ttl_secs, 900);
+
+            // 2. Regression test for 1.5.1: Missing `S3NOMI_ADMIN_TOKEN` / `S3NOMI_METRICS_TOKEN`
+            //    is flagged in both PROD (fatal) and DEV (warning), while `S3NOMI_METRICS_TOKEN`
+            //    fallback works ONLY when `S3NOMI_ADMIN_TOKEN` is unset/blank (NEVER on non-UTF-8 `S3NOMI_ADMIN_TOKEN`!)
+            let missing_admin = AdminAuthConfig::from_env_with(|_| Ok(None));
+            assert!(!missing_admin.can_talk_to_local_admin());
+            let prod_missing = evaluate_startup_config(
+                &Env::PROD,
+                &valid_stripe,
+                &missing_admin,
+                None,
+                orders::resolve_secret_key_ttl_from_env_result(Ok(Some("0"))),
+            );
+            assert!(prod_missing.effective_production);
+            assert!(
+                prod_missing
+                    .problems
+                    .iter()
+                    .any(|p| p.contains("S3NOMI_ADMIN_TOKEN")),
+                "PROD must fail startup when admin token is missing: {:?}",
+                prod_missing.problems
+            );
+            assert_eq!(prod_missing.secret_ttl_secs, 60);
+            assert_eq!(prod_missing.warnings.len(), 1);
+
+            let metrics_fallback = AdminAuthConfig::from_env_with(|k| match k {
+                "S3NOMI_ADMIN_TOKEN" => Ok(Some(Zeroizing::new("   ".into()))),
+                "S3NOMI_METRICS_TOKEN" => Ok(Some(Zeroizing::new("metrics_tok_fallback_99".into()))),
+                "S3NOMI_BIND" => Ok(Some(Zeroizing::new("[::]:9090".into()))),
+                _ => Ok(None),
+            });
+            assert_eq!(metrics_fallback.admin_url, "http://[::1]:9090");
+            assert_eq!(
+                metrics_fallback.validated_bearer_token().unwrap(),
+                "metrics_tok_fallback_99"
+            );
+
+            // Regression test for 1.17.2: Non-UTF-8 `S3NOMI_ADMIN_TOKEN` MUST NOT silently downgrade to `S3NOMI_METRICS_TOKEN`!
+            let non_utf8_admin = AdminAuthConfig::from_env_with(|k| match k {
+                "S3NOMI_ADMIN_TOKEN" => Err("S3NOMI_ADMIN_TOKEN contains invalid non-UTF-8 bytes".into()),
+                "S3NOMI_METRICS_TOKEN" => Ok(Some(Zeroizing::new("metrics_tok_should_not_be_used".into()))),
+                _ => Ok(None),
+            });
+            assert!(!non_utf8_admin.can_talk_to_local_admin());
+            assert!(
+                non_utf8_admin
+                    .validate_production()
+                    .iter()
+                    .any(|m| m.contains("S3NOMI_ADMIN_TOKEN contains invalid non-UTF-8"))
+            );
+
+            // 3. Regression test for 1.17.1: Rejects public domains, public IPs, `https://`, wildcard `0.0.0.0`/`[::]`,
+            //    path suffixes, queries, fragments, userinfo, and header-invalid tokens both at startup AND before any HTTP send!
+            for valid_url in [
+                "http://127.0.0.1:8080",
+                "http://127.0.0.1:8080/",
+                "http://[::1]:8080",
+                "http://localhost:8080",
+                "http://10.0.1.5:8080",
+                "http://172.18.0.2:8080",
+                "http://192.168.1.20:8080",
+                "http://[fd00::1]:8080",
+                "http://s3nomi:8080",
+                "http://s3nomi.internal:8080",
+            ] {
+                assert!(
+                    validate_local_admin_base_url(valid_url).is_ok(),
+                    "expected valid local admin URL for {valid_url}"
+                );
+            }
+            for bad_url in [
+                "",
+                "127.0.0.1:8080",
+                "https://127.0.0.1:8080",
+                "http://0.0.0.0:8080",
+                "http://[::]:8080",
+                "http://::1:8080",
+                "http://127.0.0.1:0",
+                "http://127.0.0.1:99999",
+                "http://127.0.0.1:8080/_s3nomi/admin/onboard",
+                "http://127.0.0.1:8080?x=1",
+                "http://127.0.0.1:8080#frag",
+                "http://user@127.0.0.1:8080",
+                "http://s3.s3nomi.com:8080",
+                "http://203.0.113.10:8080",
+                "http://[2001:db8::1]:8080",
+            ] {
+                assert!(
+                    validate_local_admin_base_url(bad_url).is_err(),
+                    "expected error for malformed/non-local S3NOMI_ADMIN_URL={bad_url:?}"
+                );
+            }
+
+            let public_url_cfg = AdminAuthConfig {
+                admin_url: "http://s3.s3nomi.com:8080".into(),
+                admin_token: Some(Zeroizing::new("secret_admin_tok".into())),
+                admin_token_error: None,
+            };
+            assert!(!public_url_cfg.can_talk_to_local_admin());
+            match validate_key_against_s3nomi(
+                &public_url_cfg,
+                "AKIA1234567890ABCDEF",
+                Some("CUSTOMER_SECRET_MUST_NOT_LEAVE_HOST"),
+            )
+            .await
+            {
+                KeyValidationOutcome::ServiceUnavailable(msg) => {
+                    assert!(msg.contains("S3NOMI_ADMIN_URL"));
+                }
+                other => panic!("expected ServiceUnavailable for public admin_url, got {other:?}"),
+            }
+
+            // 4. Regression test for 1.17.3 & 1.18: Demo token (`void_vm_metrics_bearer_token_9f8e7d6c5b4a3928`) is rejected in PROD,
+            //    `LEPTOS_ENV=DEV` with a live `sk_live_*` key or `S3NOMI_DEVNET=false` forces `effective_production == true`,
+            //    and `webhook` rejects `whsec_staging_void_vm_secret_key_0123456789` with 503 in live/prod mode!
+            let demo_tok_admin = AdminAuthConfig {
+                admin_url: "http://127.0.0.1:8080".into(),
+                admin_token: Some(Zeroizing::new(INSECURE_DEMO_ADMIN_TOKEN.into())),
+                admin_token_error: None,
+            };
+            assert!(demo_tok_admin.validate().is_empty());
+            assert!(
+                demo_tok_admin
+                    .validate_production()
+                    .iter()
+                    .any(|p| p.contains("hardcoded Void VM demo token"))
+            );
+
+            let live_in_dev = evaluate_startup_config(
+                &Env::DEV,
+                &valid_stripe,
+                &valid_admin,
+                None,
+                orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+            );
+            assert!(live_in_dev.effective_production);
+            assert!(
+                live_in_dev
+                    .problems
+                    .iter()
+                    .any(|p| p.contains("LEPTOS_ENV must be set to PROD"))
+            );
+
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("s3nomi_site_1_18_wh_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let mut st_staging =
+                make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_ok")).await;
+            st_staging.stripe.secret_key = Some("sk_live_prod_123".into());
+            st_staging.stripe.webhook_secret =
+                Some(stripe::INSECURE_STAGING_WEBHOOK_SECRET.into());
+            let now = orders::current_unix_secs() as i64;
+            let forged_payload = serde_json::to_vec(&serde_json::json!({
+                "id": "evt_forged_staging_secret",
+                "type": "checkout.session.completed",
+                "livemode": true,
+                "data": {
+                    "object": {
+                        "id": "cs_live_forged_12345678901234",
+                        "payment_status": "paid",
+                        "customer": "cus_attacker",
+                        "subscription": "sub_attacker",
+                        "metadata": { "order_type": "subscription" }
+                    }
+                }
+            }))
+            .unwrap();
+            let mut forged_hdrs = HeaderMap::new();
+            forged_hdrs.insert(
+                "stripe-signature",
+                sign_webhook(
+                    stripe::INSECURE_STAGING_WEBHOOK_SECRET,
+                    now,
+                    &forged_payload,
+                )
+                .parse()
+                .unwrap(),
+            );
+            assert_eq!(
+                webhook(State(st_staging), forged_hdrs, Bytes::from(forged_payload)).await,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "webhook handler must refuse forged payloads signed with the public staging secret in live/prod mode"
+            );
+            assert_eq!(std::fs::read_to_string(&orders_path).unwrap().lines().count(), 0);
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }

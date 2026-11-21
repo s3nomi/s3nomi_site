@@ -1,0 +1,277 @@
+#![cfg(feature = "ssr")]
+
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+fn bin_path() -> &'static str {
+    env!("CARGO_BIN_EXE_s3nomi_site")
+}
+
+async fn run_expecting_startup_exit(vars: &[(&str, &str)]) -> (Option<i32>, String) {
+    let owned_vars: Vec<(String, String)> = vars
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || {
+            let mut cmd = Command::new(bin_path());
+            cmd.env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("LEPTOS_OUTPUT_NAME", "s3nomi_site")
+                .env("LEPTOS_SITE_ADDR", "127.0.0.1:0")
+                .env("LEPTOS_SITE_ROOT", "target/site")
+                .env("LEPTOS_SITE_PKG_DIR", "pkg")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            for (k, v) in &owned_vars {
+                cmd.env(k, v);
+            }
+            cmd.output().expect("spawn s3nomi_site")
+        }),
+    )
+    .await
+    .expect("s3nomi_site must exit promptly on invalid production config")
+    .expect("join blocking task");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code(), combined)
+}
+
+#[tokio::test]
+async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_secrets_and_live_key_in_dev()
+ {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("s3nomi_site_boot_1_5_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+    // 1. Regression test for 1.5.1: PROD with valid Stripe vars but MISSING `S3NOMI_ADMIN_TOKEN` refuses to start!
+    let (code_no_tok, out_no_tok) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.com"),
+        ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_real_webhook_secret_12345"),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_no_tok, Some(1), "output:\n{out_no_tok}");
+    assert!(
+        out_no_tok.contains("S3NOMI_ADMIN_TOKEN"),
+        "output:\n{out_no_tok}"
+    );
+    assert!(
+        out_no_tok.contains("refusing to start"),
+        "output:\n{out_no_tok}"
+    );
+
+    // 2. Regression test for 1.5.1 & 1.17.1: PROD with malformed / public `S3NOMI_ADMIN_URL` refuses to start!
+    let (code_bad_url, out_bad_url) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.com"),
+        ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_real_webhook_secret_12345"),
+        ("S3NOMI_ADMIN_TOKEN", "live_admin_tok_12345"),
+        ("S3NOMI_ADMIN_URL", "http://s3.s3nomi.com:8080"),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_bad_url, Some(1), "output:\n{out_bad_url}");
+    assert!(
+        out_bad_url.contains("S3NOMI_ADMIN_URL"),
+        "output:\n{out_bad_url}"
+    );
+
+    // 3. Regression test for 1.18.1: PROD with `whsec_staging_void_vm_secret_key_0123456789` or demo admin token refuses to start!
+    let (code_staging_wh, out_staging_wh) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.com"),
+        ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
+        (
+            "STRIPE_WEBHOOK_SECRET",
+            "whsec_staging_void_vm_secret_key_0123456789",
+        ),
+        (
+            "S3NOMI_ADMIN_TOKEN",
+            "void_vm_metrics_bearer_token_9f8e7d6c5b4a3928",
+        ),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_staging_wh, Some(1), "output:\n{out_staging_wh}");
+    assert!(
+        out_staging_wh.contains("hardcoded staging secret"),
+        "output:\n{out_staging_wh}"
+    );
+    assert!(
+        out_staging_wh.contains("hardcoded Void VM demo token"),
+        "output:\n{out_staging_wh}"
+    );
+
+    // 4. Regression test for 1.18.3: `LEPTOS_ENV=DEV` with a live `sk_live_*` key cannot bypass `validate_production()`!
+    let (code_live_dev, out_live_dev) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "DEV"),
+        ("SITE_URL", "http://127.0.0.1:3000"),
+        ("STRIPE_SECRET_KEY", "sk_live_accidental_live_key_in_dev"),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_live_dev, Some(1), "output:\n{out_live_dev}");
+    assert!(
+        out_live_dev.contains("LEPTOS_ENV must be set to PROD"),
+        "output:\n{out_live_dev}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn dev_startup_logs_warnings_clamps_zero_secret_ttl_to_60s_and_preserves_fresh_secrets() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("s3nomi_site_dev_ttl_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+    let results_path = format!("{orders_path}.results.jsonl");
+
+    // Pick a free loopback port for the child server process
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let site_addr = format!("127.0.0.1:{port}");
+    let site_url = format!("http://127.0.0.1:{port}");
+
+    // Seed a newly provisioned subscription (`provisioned_at = now - 5s`).
+    // Prior to 1.5.2, `S3NOMI_SECRET_TTL_SECS=0` immediately scrubbed this secret on first status check!
+    let now = s3nomi_site::orders::current_unix_secs();
+    let rec = serde_json::json!({
+        "event_id": "evt_ttl0_boot",
+        "session_id": "cs_ttl0_boot_12345",
+        "order_type": "subscription",
+        "tenant_id": "cus_ttl0_boot",
+        "bucket": "s3nomi-cus-ttl0",
+        "access_key": "AKIATTL0BOOT12345678",
+        "secret_key": "CLAMPED_60S_SECRET_SURVIVES_ZERO_TTL_ENV",
+        "endpoint_url": "https://s3.s3nomi.com",
+        "quota_gb": 100,
+        "provisioned_at": now.saturating_sub(5)
+    });
+    std::fs::write(&results_path, format!("{rec}\n")).unwrap();
+
+    let child = Command::new(bin_path())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
+        .env("LEPTOS_ENV", "DEV")
+        .env("LEPTOS_OUTPUT_NAME", "s3nomi_site")
+        .env("LEPTOS_SITE_ADDR", &site_addr)
+        .env("LEPTOS_SITE_ROOT", "target/site")
+        .env("LEPTOS_SITE_PKG_DIR", "pkg")
+        .env("SITE_URL", &site_url)
+        .env("ORDERS_FILE", &orders_path)
+        .env("S3NOMI_SECRET_TTL_SECS", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn s3nomi_site in DEV mode");
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+
+    let mut healthy = false;
+    for _ in 0..50 {
+        if let Ok(r) = client.get(format!("{site_url}/healthz")).send().await
+            && r.status() == reqwest::StatusCode::OK
+        {
+            healthy = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(healthy, "DEV server failed to become healthy on {site_url}");
+
+    // Passive `GET /api/order-status` with `S3NOMI_SECRET_TTL_SECS=0` MUST keep `secret_claimable == true`
+    // because `0` was clamped to `60s`!
+    let status_json: serde_json::Value = client
+        .get(format!(
+            "{site_url}/api/order-status?session_id=cs_ttl0_boot_12345"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status_json["status"], "provisioned");
+    assert_eq!(status_json["secret_claimable"], true);
+    assert_eq!(status_json["secret_key_burned"], false);
+
+    // Claiming via `POST /welcome/claim-secret` succeeds and returns the preserved secret!
+    let claim_resp = client
+        .post(format!("{site_url}/welcome/claim-secret"))
+        .header("origin", &site_url)
+        .header("sec-fetch-site", "same-origin")
+        .body("session_id=cs_ttl0_boot_12345&format=json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim_resp.status(), reqwest::StatusCode::OK);
+    let claim_json: serde_json::Value = claim_resp.json().await.unwrap();
+    assert_eq!(
+        claim_json["secret_key"],
+        "CLAMPED_60S_SECRET_SURVIVES_ZERO_TTL_ENV"
+    );
+
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        unsafe {
+            let _ = libc::kill(pid as i32, libc::SIGTERM);
+        }
+    }
+
+    let out = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || {
+            #[cfg(not(unix))]
+            let mut child = child;
+            #[cfg(not(unix))]
+            let _ = child.kill();
+            child.wait_with_output()
+        }),
+    )
+    .await
+    .expect("graceful SIGTERM exit")
+    .expect("join wait_with_output")
+    .unwrap();
+
+    let logs = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    #[cfg(unix)]
+    assert!(
+        out.status.success(),
+        "expected clean 0 exit on SIGTERM, logs:\n{logs}"
+    );
+    assert!(
+        logs.contains("S3NOMI_ADMIN_TOKEN"),
+        "DEV boot logs must warn about missing S3NOMI_ADMIN_TOKEN:\n{logs}"
+    );
+    assert!(
+        logs.contains("clamping to 60s"),
+        "DEV boot logs must warn about clamping S3NOMI_SECRET_TTL_SECS=0 to 60s:\n{logs}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

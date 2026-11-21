@@ -26,9 +26,18 @@ use crate::stripe::{
     self, CheckoutSessionLookup, StripeConfig, StripeLookupGate, StripeLookupGuard,
 };
 
+/// Minimum allowed time-to-live (60 seconds) before unclaimed plaintext `secret_key` fields
+/// in `<orders_path>.results.jsonl` can expire, preventing `S3NOMI_SECRET_TTL_SECS=0` from
+/// immediately scrubbing newly provisioned secrets before a customer can claim them.
+pub const MIN_SECRET_KEY_TTL_SECS: u64 = 60;
+
 /// Default time-to-live (15 minutes) before unclaimed plaintext `secret_key` fields
 /// in `<orders_path>.results.jsonl` expire and are scrubbed from disk.
 pub const DEFAULT_SECRET_KEY_TTL_SECS: u64 = 900;
+
+/// Maximum allowed time-to-live (24 hours) before unclaimed plaintext `secret_key` fields
+/// in `<orders_path>.results.jsonl` expire, preventing `u64::MAX` from disabling disk scrubbing.
+pub const MAX_SECRET_KEY_TTL_SECS: u64 = 86_400;
 
 /// Maximum window (30 days) during which an *unclaimed* subscription (`secret_key_claimed != true`)
 /// whose plaintext `secret_key` was scrubbed from `results.jsonl` (e.g. delayed SEPA/ACH
@@ -644,11 +653,133 @@ pub fn current_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Converts an `OsString` (such as from `std::env::var_os`) into a `Zeroizing<String>`,
+/// zeroizing the raw OS byte buffer on Unix if it contains invalid non-UTF-8 bytes.
+pub fn os_string_into_zeroizing_utf8(
+    raw: std::ffi::OsString,
+    var_name: &str,
+) -> Result<Zeroizing<String>, String> {
+    match raw.into_string() {
+        Ok(s) => Ok(Zeroizing::new(s)),
+        Err(bad_os) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStringExt;
+                let mut bytes = bad_os.into_vec();
+                bytes.zeroize();
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = bad_os;
+            }
+            Err(format!("{var_name} contains invalid non-UTF-8 bytes"))
+        }
+    }
+}
+
+/// Reads an environment variable via `std::env::var_os` into a `Zeroizing<String>`,
+/// returning `Ok(None)` when unset and `Err(...)` (after zeroizing raw bytes) on non-UTF-8 data.
+pub fn read_utf8_env_zeroizing(var_name: &str) -> Result<Option<Zeroizing<String>>, String> {
+    match std::env::var_os(var_name) {
+        None => Ok(None),
+        Some(os) => os_string_into_zeroizing_utf8(os, var_name).map(Some),
+    }
+}
+
+/// Result of parsing and clamping `S3NOMI_SECRET_TTL_SECS` (`60..=86_400`, default `900`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretKeyTtlResolution {
+    pub ttl_secs: u64,
+    pub warning: Option<String>,
+}
+
+/// Pure helper that parses and clamps `S3NOMI_SECRET_TTL_SECS` to
+/// `MIN_SECRET_KEY_TTL_SECS..=MAX_SECRET_KEY_TTL_SECS` (`60..=86_400`), returning a configuration
+/// warning when the value is out-of-range, unparseable, or non-UTF-8.
+pub fn resolve_secret_key_ttl_from_env_result(
+    env_res: Result<Option<&str>, &str>,
+) -> SecretKeyTtlResolution {
+    match env_res {
+        Ok(None) => SecretKeyTtlResolution {
+            ttl_secs: DEFAULT_SECRET_KEY_TTL_SECS,
+            warning: None,
+        },
+        Ok(Some(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return SecretKeyTtlResolution {
+                    ttl_secs: DEFAULT_SECRET_KEY_TTL_SECS,
+                    warning: None,
+                };
+            }
+            match trimmed.parse::<u64>() {
+                Ok(parsed) if parsed < MIN_SECRET_KEY_TTL_SECS => SecretKeyTtlResolution {
+                    ttl_secs: MIN_SECRET_KEY_TTL_SECS,
+                    warning: Some(format!(
+                        "S3NOMI_SECRET_TTL_SECS={trimmed} is below minimum {MIN_SECRET_KEY_TTL_SECS}s; clamping to {MIN_SECRET_KEY_TTL_SECS}s"
+                    )),
+                },
+                Ok(parsed) if parsed > MAX_SECRET_KEY_TTL_SECS => SecretKeyTtlResolution {
+                    ttl_secs: MAX_SECRET_KEY_TTL_SECS,
+                    warning: Some(format!(
+                        "S3NOMI_SECRET_TTL_SECS={trimmed} exceeds maximum {MAX_SECRET_KEY_TTL_SECS}s; clamping to {MAX_SECRET_KEY_TTL_SECS}s"
+                    )),
+                },
+                Ok(valid) => SecretKeyTtlResolution {
+                    ttl_secs: valid,
+                    warning: None,
+                },
+                Err(_) => {
+                    let preview = if trimmed.chars().count() > 32 {
+                        let short: String = trimmed.chars().take(32).collect();
+                        format!("{short:?}…")
+                    } else {
+                        format!("{trimmed:?}")
+                    };
+                    SecretKeyTtlResolution {
+                        ttl_secs: DEFAULT_SECRET_KEY_TTL_SECS,
+                        warning: Some(format!(
+                            "S3NOMI_SECRET_TTL_SECS={preview} is not a valid integer in {MIN_SECRET_KEY_TTL_SECS}..={MAX_SECRET_KEY_TTL_SECS}; falling back to default {DEFAULT_SECRET_KEY_TTL_SECS}s"
+                        )),
+                    }
+                }
+            }
+        }
+        Err(err) => SecretKeyTtlResolution {
+            ttl_secs: DEFAULT_SECRET_KEY_TTL_SECS,
+            warning: Some(format!(
+                "{err}; falling back to default S3NOMI_SECRET_TTL_SECS={DEFAULT_SECRET_KEY_TTL_SECS}s"
+            )),
+        },
+    }
+}
+
+/// Inspects `S3NOMI_SECRET_TTL_SECS` from the process environment without logging.
+pub fn inspect_secret_key_ttl_env() -> SecretKeyTtlResolution {
+    let raw_res = read_utf8_env_zeroizing("S3NOMI_SECRET_TTL_SECS");
+    let borrowed = match &raw_res {
+        Ok(opt) => Ok(opt.as_deref().map(String::as_str)),
+        Err(e) => Err(e.as_str()),
+    };
+    resolve_secret_key_ttl_from_env_result(borrowed)
+}
+
+/// Resolves the effective disk plaintext `secret_key` TTL in seconds, clamping to `60..=86_400`
+/// and emitting a deduplicated `tracing::warn!` on out-of-range or unparseable values.
 pub fn resolve_secret_key_ttl_secs() -> u64 {
-    std::env::var("S3NOMI_SECRET_TTL_SECS")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_SECRET_KEY_TTL_SECS)
+    static LAST_WARNED: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    let res = inspect_secret_key_ttl_env();
+    if let Some(ref warn_msg) = res.warning {
+        let mut guard = LAST_WARNED
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.as_deref() != Some(warn_msg.as_str()) {
+            tracing::warn!("configuration warning: {warn_msg}");
+            *guard = Some(warn_msg.clone());
+        }
+    }
+    res.ttl_secs
 }
 
 /// Recursively zeroizes all `String` values inside a `serde_json::Value` in place.
@@ -5992,5 +6123,89 @@ mod tests {
 
         drop(q);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secret_key_ttl_clamps_bounds_and_warns_on_out_of_range_or_unparseable_values() {
+        // 1. Unset or whitespace-only -> default 900s, no warning
+        assert_eq!(
+            resolve_secret_key_ttl_from_env_result(Ok(None)),
+            SecretKeyTtlResolution {
+                ttl_secs: 900,
+                warning: None,
+            }
+        );
+        assert_eq!(
+            resolve_secret_key_ttl_from_env_result(Ok(Some("   "))),
+            SecretKeyTtlResolution {
+                ttl_secs: 900,
+                warning: None,
+            }
+        );
+
+        // 2. Exact boundary and interior values (60, 900, 86400) -> accepted without warning
+        for valid in ["60", " 900 ", "86400"] {
+            let r = resolve_secret_key_ttl_from_env_result(Ok(Some(valid)));
+            assert_eq!(r.ttl_secs, valid.trim().parse::<u64>().unwrap());
+            assert!(r.warning.is_none(), "unexpected warning for {valid}: {:?}", r.warning);
+        }
+
+        // 3. Below minimum (0, 1, 59) -> clamped to 60s with warning!
+        for low in ["0", "1", "59"] {
+            let r = resolve_secret_key_ttl_from_env_result(Ok(Some(low)));
+            assert_eq!(r.ttl_secs, MIN_SECRET_KEY_TTL_SECS);
+            assert!(
+                r.warning
+                    .as_deref()
+                    .is_some_and(|w| w.contains("below minimum") && w.contains("clamping to 60s")),
+                "expected low-clamp warning for {low}, got {:?}",
+                r.warning
+            );
+        }
+
+        // 4. Above maximum (86401, u64::MAX) -> clamped to 86_400s with warning!
+        let max_u64_str = u64::MAX.to_string();
+        for high in ["86401", max_u64_str.as_str()] {
+            let r = resolve_secret_key_ttl_from_env_result(Ok(Some(high)));
+            assert_eq!(r.ttl_secs, MAX_SECRET_KEY_TTL_SECS);
+            assert!(
+                r.warning
+                    .as_deref()
+                    .is_some_and(|w| w.contains("exceeds maximum") && w.contains("clamping to 86400s")),
+                "expected high-clamp warning for {high}, got {:?}",
+                r.warning
+            );
+        }
+
+        // 5. Non-numeric / negative / u64 overflow / non-UTF-8 -> default 900s with warning!
+        for bad in ["15m", "-10", "abc", "99999999999999999999999999999"] {
+            let r = resolve_secret_key_ttl_from_env_result(Ok(Some(bad)));
+            assert_eq!(r.ttl_secs, DEFAULT_SECRET_KEY_TTL_SECS);
+            assert!(
+                r.warning
+                    .as_deref()
+                    .is_some_and(|w| w.contains("not a valid integer") && w.contains("900s")),
+                "expected unparseable warning for {bad}, got {:?}",
+                r.warning
+            );
+        }
+        let non_utf8 = resolve_secret_key_ttl_from_env_result(Err(
+            "S3NOMI_SECRET_TTL_SECS contains invalid non-UTF-8 bytes",
+        ));
+        assert_eq!(non_utf8.ttl_secs, DEFAULT_SECRET_KEY_TTL_SECS);
+        assert!(
+            non_utf8
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("invalid non-UTF-8"))
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let bad_os = std::ffi::OsString::from_vec(vec![0xff, 0xfe, b'x']);
+            let err = os_string_into_zeroizing_utf8(bad_os, "S3NOMI_ADMIN_TOKEN").unwrap_err();
+            assert!(err.contains("S3NOMI_ADMIN_TOKEN contains invalid non-UTF-8 bytes"));
+        }
     }
 }

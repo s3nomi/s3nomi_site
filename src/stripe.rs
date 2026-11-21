@@ -18,6 +18,13 @@ const STRIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const STRIPE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_STRIPE_API_BASE: &str = "https://api.stripe.com";
 
+/// Publicly-known Void VM staging webhook secret seeded by `../s3nomi/deploy.sh`;
+/// MUST NEVER be accepted in production (`LEPTOS_ENV=PROD` or live Stripe key).
+pub const INSECURE_STAGING_WEBHOOK_SECRET: &str =
+    "whsec_staging_void_vm_secret_key_0123456789";
+
+const INVALID_UTF8_SENTINEL: &str = "\0<invalid-non-utf8>";
+
 /// Negative-cache TTL (5 minutes) for `cs_*` IDs that Stripe explicitly reports as HTTP `404 Not Found`.
 pub const NEGATIVE_NONEXISTENT_TTL: Duration = Duration::from_secs(300);
 /// Short negative-cache TTL (5 seconds) for `cs_*` sessions that are still `"open"` or foreign,
@@ -37,6 +44,7 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
             reqwest::Client::builder()
                 .connect_timeout(STRIPE_CONNECT_TIMEOUT)
                 .timeout(STRIPE_REQUEST_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| format!("cannot initialize Stripe HTTP client: {e}"))
         })
@@ -58,20 +66,197 @@ pub struct StripeConfig {
     pub orders_path: String,
 }
 
+fn trim_origin_trailing_slashes(s: &str) -> String {
+    if let Some((scheme, rest)) = s.split_once("://")
+        && (rest.is_empty() || rest.chars().all(|c| c == '/'))
+    {
+        return format!("{scheme}://");
+    }
+    s.trim_end_matches('/').to_string()
+}
+
+fn is_visible_ascii_token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
+fn is_placeholder_token_body(body: &str) -> bool {
+    body.is_empty()
+        || body.chars().all(|c| c == '.')
+        || body.contains("...")
+        || body.starts_with('<')
+        || body.starts_with('[')
+        || body.eq_ignore_ascii_case("changeme")
+        || body.eq_ignore_ascii_case("replace_me")
+        || body.eq_ignore_ascii_case("your_key_here")
+}
+
+/// Validates that `raw` is a clean `http://` or `https://` origin base URL (with non-empty host,
+/// valid optional non-zero `u16` port, and no userinfo `@`, path suffix, query `?`, or fragment `#`).
+/// Returns the parsed lowercase host string on success.
+pub(crate) fn validate_origin_base_url(raw: &str, var_name: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(format!(
+            "{var_name} must not contain whitespace or control characters"
+        ));
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(format!("{var_name} must start with http:// or https://"));
+    };
+    if scheme != "http" && scheme != "https" {
+        return Err(format!("{var_name} must start with http:// or https://"));
+    }
+    if rest.contains('?') || rest.contains('#') {
+        return Err(format!(
+            "{var_name} must not contain query parameters or fragments"
+        ));
+    }
+    let (authority, path_rest) = match rest.split_once('/') {
+        Some((a, p)) => (a, p),
+        None => (rest, ""),
+    };
+    if !path_rest.trim_matches('/').is_empty() {
+        return Err(format!(
+            "{var_name} must be a base origin without a path suffix"
+        ));
+    }
+    if authority.is_empty() {
+        return Err(format!("{var_name} is missing a host"));
+    }
+    if authority.contains('@') {
+        return Err(format!("{var_name} must not contain userinfo (@)"));
+    }
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((v6_str, rem)) = after_bracket.split_once(']') else {
+            return Err(format!("{var_name} has an unclosed IPv6 bracket"));
+        };
+        if v6_str.is_empty() || v6_str.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(format!("{var_name} contains an invalid IPv6 literal"));
+        }
+        if !rem.is_empty() {
+            let Some(port_str) = rem.strip_prefix(':') else {
+                return Err(format!("{var_name} has an invalid port suffix"));
+            };
+            let port: u16 = port_str
+                .parse()
+                .map_err(|_| format!("{var_name} has an invalid port"))?;
+            if port == 0 {
+                return Err(format!("{var_name} port must be non-zero"));
+            }
+        }
+        return Ok(format!("[{}]", v6_str.to_ascii_lowercase()));
+    }
+    let colons = authority.bytes().filter(|&b| b == b':').count();
+    let host_part = if colons == 0 {
+        authority
+    } else if colons == 1 {
+        let (h, p) = authority.split_once(':').unwrap();
+        if h.is_empty() {
+            return Err(format!("{var_name} is missing a host"));
+        }
+        let port: u16 = p
+            .parse()
+            .map_err(|_| format!("{var_name} has an invalid port"))?;
+        if port == 0 {
+            return Err(format!("{var_name} port must be non-zero"));
+        }
+        h
+    } else {
+        return Err(format!(
+            "{var_name} contains an unbracketed IPv6 address; wrap IPv6 literal in [...]"
+        ));
+    };
+    if host_part.parse::<std::net::Ipv4Addr>().is_ok() {
+        return Ok(host_part.to_ascii_lowercase());
+    }
+    let host_lc = host_part.to_ascii_lowercase();
+    if host_lc.len() > 253
+        || host_lc.starts_with('.')
+        || host_lc.ends_with('.')
+        || !host_lc.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        || host_lc
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(format!("{var_name} contains an invalid host '{host_part}'"));
+    }
+    Ok(host_lc)
+}
+
+fn site_url_points_to_local_or_private(site_url: &str) -> bool {
+    let lower = site_url.to_ascii_lowercase();
+    if lower.contains("127.0.0.1") || lower.contains("localhost") {
+        return true;
+    }
+    let Ok(host) = validate_origin_base_url(site_url, "SITE_URL") else {
+        return false;
+    };
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || !host.contains('.')
+    {
+        return true;
+    }
+    if let Some(v6_str) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && let Ok(v6) = v6_str.parse::<std::net::Ipv6Addr>()
+    {
+        return v6.is_loopback()
+            || v6.is_unspecified()
+            || (v6.segments()[0] & 0xfe00) == 0xfc00
+            || v6.to_ipv4_mapped().is_some_and(|v4| {
+                v4.is_loopback() || v4.is_private() || v4.is_unspecified() || v4.is_link_local()
+            });
+    }
+    if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
+        return v4.is_loopback() || v4.is_private() || v4.is_unspecified() || v4.is_link_local();
+    }
+    false
+}
+
 impl StripeConfig {
     pub fn from_env() -> Self {
-        let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        Self::from_env_with(crate::orders::read_utf8_env_zeroizing)
+    }
+
+    pub fn from_env_with<F>(mut lookup: F) -> Self
+    where
+        F: FnMut(&str) -> Result<Option<zeroize::Zeroizing<String>>, String>,
+    {
+        let mut get = |k: &str| -> Option<String> {
+            match lookup(k) {
+                Err(_) => Some(INVALID_UTF8_SENTINEL.to_string()),
+                Ok(None) => None,
+                Ok(Some(v)) => {
+                    let trimmed = v.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+            }
+        };
         Self {
             secret_key: get("STRIPE_SECRET_KEY"),
             webhook_secret: get("STRIPE_WEBHOOK_SECRET"),
             site_url: get("SITE_URL")
-                .unwrap_or_else(|| "http://127.0.0.1:3000".into())
-                .trim_end_matches('/')
-                .to_string(),
+                .map(|s| trim_origin_trailing_slashes(&s))
+                .unwrap_or_else(|| "http://127.0.0.1:3000".into()),
             api_base: get("STRIPE_API_BASE")
-                .unwrap_or_else(|| DEFAULT_STRIPE_API_BASE.into())
-                .trim_end_matches('/')
-                .to_string(),
+                .map(|s| trim_origin_trailing_slashes(&s))
+                .unwrap_or_else(|| DEFAULT_STRIPE_API_BASE.into()),
             price_id: get("STRIPE_PRICE_ID"),
             topup_price_id: get("STRIPE_TOPUP_PRICE_ID"),
             orders_path: get("ORDERS_FILE").unwrap_or_else(|| "data/orders.jsonl".into()),
@@ -79,15 +264,19 @@ impl StripeConfig {
     }
 
     pub fn is_live_key(&self) -> bool {
-        self.secret_key
-            .as_deref()
-            .is_some_and(|k| k.starts_with("sk_live_") || k.starts_with("rk_live_"))
+        self.secret_key.as_deref().is_some_and(|k| {
+            let trimmed = k.trim();
+            is_visible_ascii_token(trimmed)
+                && (trimmed.starts_with("sk_live_") || trimmed.starts_with("rk_live_"))
+        })
     }
 
     pub fn is_test_key(&self) -> bool {
-        self.secret_key
-            .as_deref()
-            .is_some_and(|k| k.starts_with("sk_test_") || k.starts_with("rk_test_"))
+        self.secret_key.as_deref().is_some_and(|k| {
+            let trimmed = k.trim();
+            is_visible_ascii_token(trimmed)
+                && (trimmed.starts_with("sk_test_") || trimmed.starts_with("rk_test_"))
+        })
     }
 }
 
@@ -99,33 +288,104 @@ impl StripeConfig {
         let mut problems = Vec::new();
         match self.secret_key.as_deref() {
             None => problems.push("STRIPE_SECRET_KEY is not set".into()),
+            Some(k) if k == INVALID_UTF8_SENTINEL => {
+                problems.push("STRIPE_SECRET_KEY contains invalid non-UTF-8 bytes".into())
+            }
+            Some(k) if !is_visible_ascii_token(k) => problems.push(
+                "STRIPE_SECRET_KEY must contain only visible ASCII characters without whitespace"
+                    .into(),
+            ),
             Some(k) if !(k.starts_with("sk_") || k.starts_with("rk_")) => {
                 problems.push("STRIPE_SECRET_KEY must start with sk_ or rk_".into())
             }
-            _ => {}
+            Some(k) => {
+                let body = k
+                    .strip_prefix("sk_live_")
+                    .or_else(|| k.strip_prefix("rk_live_"))
+                    .or_else(|| k.strip_prefix("sk_test_"))
+                    .or_else(|| k.strip_prefix("rk_test_"))
+                    .or_else(|| k.strip_prefix("sk_"))
+                    .or_else(|| k.strip_prefix("rk_"))
+                    .unwrap_or("");
+                if is_placeholder_token_body(body) {
+                    problems.push(
+                        "STRIPE_SECRET_KEY is incomplete or uses a placeholder value".into(),
+                    );
+                }
+            }
         }
         match self.webhook_secret.as_deref() {
             None => problems.push("STRIPE_WEBHOOK_SECRET is not set".into()),
+            Some(k) if k == INVALID_UTF8_SENTINEL => {
+                problems.push("STRIPE_WEBHOOK_SECRET contains invalid non-UTF-8 bytes".into())
+            }
+            Some(k) if !is_visible_ascii_token(k) => problems.push(
+                "STRIPE_WEBHOOK_SECRET must contain only visible ASCII characters without whitespace"
+                    .into(),
+            ),
             Some(k) if !k.starts_with("whsec_") => {
                 problems.push("STRIPE_WEBHOOK_SECRET must start with whsec_".into())
             }
-            _ => {}
+            Some(k) => {
+                let body = k.strip_prefix("whsec_").unwrap_or("");
+                if is_placeholder_token_body(body) {
+                    problems.push(
+                        "STRIPE_WEBHOOK_SECRET is incomplete or uses a placeholder value".into(),
+                    );
+                }
+            }
         }
-        if let Some(id) = self.price_id.as_deref()
-            && !id.starts_with("price_")
+        if let Some(id) = self.price_id.as_deref() {
+            if id == INVALID_UTF8_SENTINEL {
+                problems.push("STRIPE_PRICE_ID contains invalid non-UTF-8 bytes".into());
+            } else if !is_visible_ascii_token(id) {
+                problems.push(
+                    "STRIPE_PRICE_ID must contain only visible ASCII characters without whitespace"
+                        .into(),
+                );
+            } else if !id.starts_with("price_") {
+                problems.push("STRIPE_PRICE_ID must start with price_".into());
+            } else if is_placeholder_token_body(id.strip_prefix("price_").unwrap_or("")) {
+                problems
+                    .push("STRIPE_PRICE_ID is incomplete or uses a placeholder value".into());
+            }
+        }
+        if let Some(id) = self.topup_price_id.as_deref() {
+            if id == INVALID_UTF8_SENTINEL {
+                problems.push("STRIPE_TOPUP_PRICE_ID contains invalid non-UTF-8 bytes".into());
+            } else if !is_visible_ascii_token(id) {
+                problems.push(
+                    "STRIPE_TOPUP_PRICE_ID must contain only visible ASCII characters without whitespace"
+                        .into(),
+                );
+            } else if !id.starts_with("price_") {
+                problems.push("STRIPE_TOPUP_PRICE_ID must start with price_".into());
+            } else if is_placeholder_token_body(id.strip_prefix("price_").unwrap_or("")) {
+                problems.push(
+                    "STRIPE_TOPUP_PRICE_ID is incomplete or uses a placeholder value".into(),
+                );
+            }
+        }
+        if self.site_url == INVALID_UTF8_SENTINEL {
+            problems.push("SITE_URL contains invalid non-UTF-8 bytes".into());
+        } else if !(self.site_url.starts_with("http://") || self.site_url.starts_with("https://"))
         {
-            problems.push("STRIPE_PRICE_ID must start with price_".into());
-        }
-        if let Some(id) = self.topup_price_id.as_deref()
-            && !id.starts_with("price_")
-        {
-            problems.push("STRIPE_TOPUP_PRICE_ID must start with price_".into());
-        }
-        if !(self.site_url.starts_with("http://") || self.site_url.starts_with("https://")) {
             problems.push("SITE_URL must start with http:// or https://".into());
+        } else if let Err(e) = validate_origin_base_url(&self.site_url, "SITE_URL") {
+            problems.push(e);
         }
-        if !(self.api_base.starts_with("http://") || self.api_base.starts_with("https://")) {
+        if self.api_base == INVALID_UTF8_SENTINEL {
+            problems.push("STRIPE_API_BASE contains invalid non-UTF-8 bytes".into());
+        } else if !(self.api_base.starts_with("http://") || self.api_base.starts_with("https://"))
+        {
             problems.push("STRIPE_API_BASE must start with http:// or https://".into());
+        } else if let Err(e) = validate_origin_base_url(&self.api_base, "STRIPE_API_BASE") {
+            problems.push(e);
+        }
+        if self.orders_path == INVALID_UTF8_SENTINEL {
+            problems.push("ORDERS_FILE contains invalid non-UTF-8 bytes".into());
+        } else if self.orders_path.trim().is_empty() || self.orders_path.contains('\0') {
+            problems.push("ORDERS_FILE must be a non-empty file path".into());
         }
         problems
     }
@@ -136,16 +396,27 @@ impl StripeConfig {
         if !self.site_url.starts_with("https://") {
             problems.push("SITE_URL must be https:// in production".into());
         }
-        if self.site_url.contains("127.0.0.1") || self.site_url.contains("localhost") {
-            problems.push("SITE_URL points at localhost in production".into());
+        if site_url_points_to_local_or_private(&self.site_url) {
+            problems.push("SITE_URL points at localhost or a non-public address in production".into());
         }
         if self.api_base.trim_end_matches('/') != DEFAULT_STRIPE_API_BASE {
             problems.push("STRIPE_API_BASE must be https://api.stripe.com in production".into());
         }
         if let Some(k) = self.secret_key.as_deref()
-            && (k.starts_with("sk_test_") || k.starts_with("rk_test_"))
+            && k != INVALID_UTF8_SENTINEL
         {
-            problems.push("STRIPE_SECRET_KEY is a test-mode key in production".into());
+            if k.starts_with("sk_test_") || k.starts_with("rk_test_") {
+                problems.push("STRIPE_SECRET_KEY is a test-mode key in production".into());
+            } else if !(k.starts_with("sk_live_") || k.starts_with("rk_live_")) {
+                problems.push(
+                    "STRIPE_SECRET_KEY must start with sk_live_ or rk_live_ in production".into(),
+                );
+            }
+        }
+        if self.webhook_secret.as_deref() == Some(INSECURE_STAGING_WEBHOOK_SECRET) {
+            problems.push(
+                "STRIPE_WEBHOOK_SECRET uses the hardcoded staging secret in production".into(),
+            );
         }
         problems
     }
@@ -662,9 +933,12 @@ pub async fn fetch_checkout_session_status(
     if !is_valid_stripe_checkout_session_id(cfg, sid) {
         return Ok(CheckoutSessionLookup::NotFound);
     }
-    let Some(key) = cfg.secret_key.as_ref() else {
+    let Some(key) = cfg.secret_key.as_deref().map(str::trim) else {
         return Ok(CheckoutSessionLookup::NotFound);
     };
+    if !is_visible_ascii_token(key) {
+        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+    }
     let url = format!(
         "{}/v1/checkout/sessions/{sid}",
         cfg.api_base.trim_end_matches('/')
@@ -741,6 +1015,10 @@ async fn send_checkout_form(
     form: &[(String, String)],
     guard: Option<&StripeLookupGuard>,
 ) -> Result<String, String> {
+    let key = key.trim();
+    if !is_visible_ascii_token(key) {
+        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+    }
     let endpoint = format!(
         "{}/v1/checkout/sessions",
         cfg.api_base.trim_end_matches('/')
@@ -1585,5 +1863,73 @@ mod tests {
             normalize_rate_limit_ip("2001:db8:abcd:0012:9999:8888:7777:6666".parse().unwrap()),
             "2001:db8:abcd:12::/64"
         );
+    }
+
+    #[test]
+    fn stripe_config_rejects_staging_secrets_placeholders_whitespace_and_malformed_origins() {
+        // 1. `from_env_with` trims outer whitespace, treats blank as unset, and preserves non-UTF-8 error markers
+        let env_cfg = StripeConfig::from_env_with(|k| match k {
+            "STRIPE_SECRET_KEY" => Ok(Some(zeroize::Zeroizing::new("  sk_live_trimmed_123  \n".into()))),
+            "STRIPE_WEBHOOK_SECRET" => Ok(Some(zeroize::Zeroizing::new("   ".into()))),
+            "SITE_URL" => Ok(Some(zeroize::Zeroizing::new(" https://s3nomi.com/// ".into()))),
+            "STRIPE_PRICE_ID" => Err("STRIPE_PRICE_ID contains invalid non-UTF-8 bytes".into()),
+            _ => Ok(None),
+        });
+        assert_eq!(env_cfg.secret_key.as_deref(), Some("sk_live_trimmed_123"));
+        assert!(env_cfg.webhook_secret.is_none());
+        assert_eq!(env_cfg.site_url, "https://s3nomi.com");
+        let env_probs = env_cfg.validate();
+        assert!(env_probs.iter().any(|m| m.contains("STRIPE_WEBHOOK_SECRET is not set")));
+        assert!(env_probs.iter().any(|m| m.contains("STRIPE_PRICE_ID contains invalid non-UTF-8")));
+
+        // 2. Rejects git-committed Void VM staging webhook secret (`whsec_staging_void_vm_secret_key_0123456789`) in production!
+        let mut staging_wh = cfg();
+        staging_wh.webhook_secret = Some(INSECURE_STAGING_WEBHOOK_SECRET.into());
+        let p_staging = staging_wh.validate_production();
+        assert!(
+            p_staging.iter().any(|m| m.contains("hardcoded staging secret")),
+            "production must reject whsec_staging_void_vm_secret_key_0123456789, got {p_staging:?}"
+        );
+
+        // 3. Rejects README copy-paste placeholders (`sk_live_...`, `whsec_...`, `price_...`), bare prefixes,
+        //    non-live `sk_custom` keys, and control/whitespace chars!
+        for bad_sk in ["sk_live_", "sk_live_...", "sk_live_<key>", "sk_custom_nonlive", "sk_live_a b", "sk_live_a\rb"] {
+            let mut c = cfg();
+            c.secret_key = Some(bad_sk.into());
+            assert!(
+                !c.validate_production().is_empty(),
+                "expected validate_production failure for secret_key={bad_sk:?}"
+            );
+        }
+        for bad_wh in ["whsec_", "whsec_...", "whsec_[secret]", "whsec_a\nb"] {
+            let mut c = cfg();
+            c.webhook_secret = Some(bad_wh.into());
+            assert!(
+                !c.validate().is_empty(),
+                "expected validate failure for webhook_secret={bad_wh:?}"
+            );
+        }
+
+        // 4. Rejects malformed/local/private `SITE_URL` values that would break `verify_same_origin_post` or redirects!
+        for bad_site in [
+            "https://",
+            "https://[::1]:3000",
+            "https://0.0.0.0:3000",
+            "https://10.0.0.5",
+            "https://192.168.1.50",
+            "https://user@s3nomi.com",
+            "https://s3nomi.com/subpath",
+            "https://s3nomi.com?x=1",
+            "https://s3nomi.com#frag",
+            "https://s3nomi.com:0",
+        ] {
+            let mut c = cfg();
+            c.site_url = bad_site.into();
+            let probs = c.validate_production();
+            assert!(
+                !probs.is_empty(),
+                "expected validate_production failure for SITE_URL={bad_site:?}"
+            );
+        }
     }
 }

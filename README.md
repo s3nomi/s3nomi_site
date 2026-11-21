@@ -16,11 +16,11 @@ Built in Rust (Edition 2024) using **[Leptos 0.8](https://leptos.dev)** and **[A
   - Verifies `POST /stripe/webhook` requests using HMAC-SHA256 (`Stripe-Signature` v1 scheme) with constant-time equality (`subtle::ConstantTimeEq`), strict positive timestamp validation, and a 5-minute replay tolerance window.
   - Processes verified S3nomi `checkout.session.completed` (`payment_status` `"paid"` or `"no_payment_required"`), `checkout.session.async_payment_succeeded`, and recurring `invoice.paid` / `invoice.payment_succeeded` annual renewal webhooks (`"order_type": "renewal"`), ignoring foreign non-S3nomi sessions and Year-1 `subscription_create` invoices while rejecting live/test mode mismatches.
   - Protects Stripe's live API rate limit (`100 req/s`) against unauthenticated polling amplification via strict `cs_live_` / `cs_test_` prefix & mode validation, bounded 48h minted-session tracking, bounded negative caching, and spoof-resistant per-IP (`/64`-masked IPv6) + isolated minted/un-minted global token buckets (`StripeLookupGuard`).
-  - Strict startup configuration validation in production (`validate_production`) refuses to boot if `SITE_URL` is not `https://`, points to `localhost`/`127.0.0.1`, or uses a Stripe test key (`sk_test_*` / `rk_test_*`).
+  - Strict startup configuration validation in production (`validate_production` — enforced whenever `LEPTOS_ENV=PROD`, a live `sk_live_*`/`rk_live_*` key is set, or `S3NOMI_DEVNET=false`) refuses to boot if `SITE_URL` is not a clean public `https://` origin, `STRIPE_SECRET_KEY` or `STRIPE_WEBHOOK_SECRET` is missing/test-mode/placeholder, or `S3NOMI_ADMIN_TOKEN` / local `S3NOMI_ADMIN_URL` is missing or malformed.
 - **Idempotent Mode-`0600` Single-Writer Order Queue & One-Time Secret Burn (`src/orders.rs`):**
   - Serializes all verified webhook and Stripe fallback order records through a single shared MPSC writer task into mode-`0600` (`O_NOFOLLOW`) `data/orders.jsonl` with `sync_data()`, flushing cleanly on both `SIGTERM` (`runit` `sv stop`) and `SIGINT`.
   - Deduplicates Stripe event IDs (`event_id`), Checkout Session IDs (`session_id`), and renewal Invoice IDs (`invoice_id`) in memory and across server restarts.
-  - Protects newly provisioned `AWS_SECRET_ACCESS_KEY` credentials against speculative prefetching, link scanners, and inline hydration script leaks: `GET /welcome` (`SsrMode::Async`, No-JS compatible) and `GET /api/order-status` are strictly non-destructive (`secret_claimable: true`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Pragma: no-cache`), while same-origin-verified `POST /welcome/claim-secret` reveals (or downloads `s3nomi-credentials.env`) and burns `secret_key` **at most once** under an advisory `flock(LOCK_EX)` lockfile, enforcing `S3NOMI_SECRET_TTL_SECS` (default `900`s) for disk plaintext and supporting one-time loopback recovery of unclaimed delayed/async-payment subscriptions.
+  - Protects newly provisioned `AWS_SECRET_ACCESS_KEY` credentials against speculative prefetching, link scanners, and inline hydration script leaks: `GET /welcome` (`SsrMode::Async`, No-JS compatible) and `GET /api/order-status` are strictly non-destructive (`secret_claimable: true`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Pragma: no-cache`), while same-origin-verified `POST /welcome/claim-secret` reveals (or downloads `s3nomi-credentials.env`) and burns `secret_key` **at most once** under an advisory `flock(LOCK_EX)` lockfile, enforcing `S3NOMI_SECRET_TTL_SECS` (default `900`s, clamped to `60`–`86400`s) for disk plaintext and supporting one-time loopback recovery of unclaimed delayed/async-payment subscriptions.
 
 ---
 
@@ -70,13 +70,18 @@ To build the optimized server binary and size-optimized WebAssembly bundle (`was
 cargo leptos build --release
 ```
 
-Run in production mode (requires valid live Stripe keys and an `https://` `SITE_URL`):
+Run in production mode (requires valid live Stripe keys, a public `https://` `SITE_URL`, and the local `s3nomi` admin token):
 
 ```bash
 export LEPTOS_ENV=PROD
-export SITE_URL="https://s3nomi.example.com"
-export STRIPE_SECRET_KEY="sk_live_..."
-export STRIPE_WEBHOOK_SECRET="whsec_..."
+export LEPTOS_SITE_ADDR="0.0.0.0:3000"
+export LEPTOS_SITE_ROOT="/var/www/s3nomi_site/target/site"
+export LEPTOS_SITE_PKG_DIR="pkg"
+export SITE_URL="https://s3nomi.com"
+export STRIPE_SECRET_KEY="sk_live_REPLACE_WITH_LIVE_KEY"
+export STRIPE_WEBHOOK_SECRET="whsec_REPLACE_WITH_LIVE_WEBHOOK_SECRET"
+export S3NOMI_ADMIN_URL="http://127.0.0.1:8080"
+export S3NOMI_ADMIN_TOKEN="REPLACE_WITH_SHARED_ADMIN_BEARER_TOKEN"
 export ORDERS_FILE="/var/lib/s3nomi_site/orders.jsonl"
 
 ./target/release/s3nomi_site
@@ -103,15 +108,19 @@ cargo check --lib --target wasm32-unknown-unknown --no-default-features --featur
 | Variable | Default | Required in Prod | Description |
 | :--- | :--- | :---: | :--- |
 | `LEPTOS_ENV` | `DEV` | Yes (`PROD`) | Set to `DEV` for local development or `PROD` to enforce strict production checks |
-| `SITE_URL` | `http://127.0.0.1:3000` | Yes (`https://...`) | Public base URL used for Stripe Checkout `success_url` and `cancel_url` redirects |
+| `LEPTOS_SITE_ADDR` | `127.0.0.1:3000` | Optional | Socket address the Axum HTTP server binds to (e.g., `0.0.0.0:3000` behind Caddy) |
+| `LEPTOS_SITE_ROOT` | `target/site` | Optional | Directory containing compiled static assets and WASM/CSS bundles |
+| `LEPTOS_SITE_PKG_DIR` | `pkg` | Optional | Subdirectory inside `LEPTOS_SITE_ROOT` holding `wasm-bindgen` output |
+| `SITE_URL` | `http://127.0.0.1:3000` | Yes (`https://...`) | Public base origin URL used for Stripe Checkout redirects and same-origin CSRF checks |
 | `STRIPE_SECRET_KEY` | None | Yes (`sk_live_...` / `rk_live_...`) | Stripe API secret or restricted key for creating Checkout Sessions |
 | `STRIPE_WEBHOOK_SECRET`| None | Yes (`whsec_...`) | Stripe Webhook signing secret for verifying `POST /stripe/webhook` payloads |
 | `STRIPE_PRICE_ID` | None | Optional (`price_...`) | Optional pre-created Stripe Price ID for the annual plan; if omitted, inline `price_data` ($89/yr for 100 GB/yr, 8.4 GB/mo) is used |
 | `STRIPE_TOPUP_PRICE_ID`| None | Optional (`price_...`) | Optional pre-created Stripe Price ID for the 10 GB top-up; if omitted, inline `price_data` ($10 per 10 GB top-up) is used |
-| `S3NOMI_ADMIN_URL` | `http://127.0.0.1:9000` | Yes (for top-ups) | Base URL of the local `s3nomi` admin server used to fail-closed validate `access_key` / `secret_key` before creating top-up sessions |
-| `S3NOMI_ADMIN_TOKEN` | None | Yes (for top-ups) | Shared bearer token (`/_s3nomi/admin/onboard`) for fail-closed pre-checkout key validation |
+| `S3NOMI_ADMIN_URL` | `http://127.0.0.1:8080` | Yes (`http://...` local/private) | Base origin URL of the local `s3nomi` admin server (falls back to `S3NOMI_BIND` port when unset) |
+| `S3NOMI_ADMIN_TOKEN` | None | Yes | Shared bearer token (`/_s3nomi/admin/onboard`) for fail-closed top-up key validation and 30-day unclaimed async secret recovery (falls back to `S3NOMI_METRICS_TOKEN` when unset) |
+| `S3NOMI_METRICS_TOKEN` | None | Fallback | Optional fallback bearer token used when `S3NOMI_ADMIN_TOKEN` is unset |
 | `ORDERS_FILE` | `data/orders.jsonl` | Optional | File path where verified subscription, top-up, and annual renewal order records are appended (`0600`) |
-| `S3NOMI_SECRET_TTL_SECS` | `900` | Optional | Maximum lifetime in seconds (`60`–`86400`) before unretrieved `secret_key` entries in `orders.jsonl.results.jsonl` are scrubbed |
+| `S3NOMI_SECRET_TTL_SECS` | `900` | Optional | Maximum lifetime in seconds (clamped to `60`–`86400`) before unclaimed `secret_key` entries in `orders.jsonl.results.jsonl` are scrubbed |
 | `RUST_LOG` | `info` | Optional | Tracing log filter directive (e.g., `info,s3nomi_site=debug`) |
 
 ---
