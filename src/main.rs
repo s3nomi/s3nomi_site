@@ -441,7 +441,7 @@ mod server {
 
     #[derive(Debug, PartialEq, Eq)]
     pub(crate) enum KeyValidationOutcome {
-        Valid,
+        Valid { tenant_id: Option<String> },
         InvalidKey,
         ServiceUnavailable(String),
     }
@@ -583,9 +583,14 @@ mod server {
             match resp.json::<serde_json::Value>().await {
                 Ok(mut json) => {
                     let is_ok = json["status"].as_str() == Some("ok");
+                    let tenant_id = json["tenant_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
                     orders::zeroize_json_value(&mut json);
                     if is_ok {
-                        KeyValidationOutcome::Valid
+                        KeyValidationOutcome::Valid { tenant_id }
                     } else {
                         KeyValidationOutcome::ServiceUnavailable(
                             "unexpected JSON payload from /_s3nomi/admin/onboard".into(),
@@ -650,8 +655,8 @@ mod server {
         if let Some(ref mut s) = sk {
             s.zeroize();
         }
-        match validation {
-            KeyValidationOutcome::Valid => {}
+        let validated_tenant_id = match validation {
+            KeyValidationOutcome::Valid { tenant_id } => tenant_id,
             KeyValidationOutcome::InvalidKey => {
                 return Redirect::to("/pricing?topup_error=invalid_key");
             }
@@ -663,11 +668,15 @@ mod server {
                 );
                 return Redirect::to(&format!("/pricing?error=1&ref={reference}"));
             }
-        }
+        };
 
-        match stripe::create_topup_checkout_session_tracked(
+        let stripe_customer_id = validated_tenant_id
+            .as_deref()
+            .filter(|id| stripe::is_valid_stripe_customer_id(id));
+        match stripe::create_topup_checkout_session_for_customer_tracked(
             &st.stripe,
             ak_trimmed,
+            stripe_customer_id,
             Some(&st.stripe_lookup_guard),
         )
         .await
@@ -708,7 +717,7 @@ mod server {
         if !stripe::verify_signature(secret, sig, &body, now) {
             return StatusCode::BAD_REQUEST;
         }
-        let Ok(event) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        let Ok(mut event) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return StatusCode::BAD_REQUEST;
         };
         let async_update =
@@ -742,6 +751,12 @@ mod server {
                 }
             }
         }
+        if stripe::dispute_event_needs_charge_hydration(&event, Some(&st.stripe))
+            && let Err(e) = stripe::hydrate_dispute_webhook_charge(&st.stripe, &mut event).await
+        {
+            tracing::error!("cannot hydrate disputed charge on Stripe webhook: {e}");
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
         let extracted = match stripe::extract_webhook_order_record_with_cfg(&event, Some(&st.stripe))
         {
             Ok(v) => v,
@@ -755,8 +770,34 @@ mod server {
                 tracing::error!("cannot record order {event_id}: {e}");
                 return StatusCode::INTERNAL_SERVER_ERROR; // Stripe will retry
             }
+            if record["order_type"].as_str() == Some("deactivate") {
+                let orders_path = st.stripe.orders_path.clone();
+                let orders_path_inner = orders_path.clone();
+                let cid = record["customer"].as_str().map(ToOwned::to_owned);
+                let ak = record["access_key_id"].as_str().map(ToOwned::to_owned);
+                let tsid = record["target_session_id"].as_str().map(ToOwned::to_owned);
+                if let Err(e) = orders::run_queue_blocking_io(&orders_path, move || {
+                    orders::revoke_provisioned_secrets_for_deactivation(
+                        &orders_path_inner,
+                        cid.as_deref(),
+                        ak.as_deref(),
+                        tsid.as_deref(),
+                    )
+                    .map(|_| ())
+                })
+                .await
+                {
+                    tracing::error!(
+                        "cannot scrub revoked credentials for deactivation event {event_id}: {e}"
+                    );
+                    return StatusCode::INTERNAL_SERVER_ERROR;
+                }
+            }
             if let Some(sid) = record["session_id"].as_str() {
                 st.stripe_lookup_guard.clear_session(sid);
+            }
+            if let Some(tsid) = record["target_session_id"].as_str() {
+                st.stripe_lookup_guard.clear_session(tsid);
             }
         }
         StatusCode::OK
@@ -1974,7 +2015,9 @@ mod server {
                     Some("0123456789abcdef0123456789abcdef01234567")
                 )
                 .await,
-                KeyValidationOutcome::Valid
+                KeyValidationOutcome::Valid {
+                    tenant_id: Some("cus_1".into()),
+                }
             );
 
             // Verify `/checkout/topup` redirects to `/pricing?error=1&ref=...` on 503 and `/pricing?topup_error=invalid_key` on 400
@@ -3264,6 +3307,254 @@ mod server {
                 "webhook handler must refuse forged payloads signed with the public staging secret in live/prod mode"
             );
             assert_eq!(std::fs::read_to_string(&orders_path).unwrap().lines().count(), 0);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn end_to_end_webhook_dispute_hydration_secret_revocation_and_topup_customer_binding()
+         {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi_site_1_6_e2e_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+
+            // 1. Mock local `s3nomi` admin server (`validate_key` returning `tenant_id = "cus_existing_sub_1"`)
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(|| async {
+                        (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "order_type": "validate_key",
+                                "tenant_id": "cus_existing_sub_1",
+                                "access_key": "AKIA1234567890ABCDEF",
+                                "monthly_quota_bytes": 9_019_431_321i64,
+                                "yearly_quota_bytes": 107_374_182_400i64
+                            })),
+                        )
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            // 2. Mock Stripe API server (`POST /v1/checkout/sessions` & `GET /v1/charges/ch_disputed_1`)
+            let charge_status = std::sync::Arc::new(std::sync::atomic::AtomicU16::new(503));
+            let cs_srv = charge_status.clone();
+            let captured_checkout_body = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let ccb_srv = captured_checkout_body.clone();
+
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new()
+                    .route(
+                        "/v1/checkout/sessions",
+                        post(move |body: Bytes| {
+                            let ccb = ccb_srv.clone();
+                            async move {
+                                *ccb.lock().unwrap() =
+                                    String::from_utf8_lossy(&body).into_owned();
+                                (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": "cs_test_topup_bound_1234567890",
+                                        "url": "https://checkout.stripe.com/c/pay/cs_test_topup_bound_1234567890"
+                                    })),
+                                )
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/charges/{id}",
+                        get(move || {
+                            let code = StatusCode::from_u16(
+                                cs_srv.load(std::sync::atomic::Ordering::SeqCst),
+                            )
+                            .unwrap();
+                            async move {
+                                if code == StatusCode::OK {
+                                    (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "id": "ch_disputed_1",
+                                            "object": "charge",
+                                            "customer": "cus_fraud_victim_99",
+                                            "billing_details": { "email": "fraud99@example.com" },
+                                            "invoice": {
+                                                "id": "in_fraud_99",
+                                                "subscription": "sub_fraud_99",
+                                                "subscription_details": {
+                                                    "metadata": { "order_type": "subscription" }
+                                                }
+                                            },
+                                            "metadata": {}
+                                        })),
+                                    )
+                                } else {
+                                    (
+                                        code,
+                                        axum::Json(serde_json::json!({
+                                            "error": { "message": "temporary upstream error" }
+                                        })),
+                                    )
+                                }
+                            }
+                        }),
+                    );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_1_6"),
+            )
+            .await;
+            st.stripe.secret_key = Some("sk_test_1_6_key".into());
+            st.stripe.api_base = format!("http://{stripe_addr}");
+
+            let router = build_app_router(st.clone());
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(site_listener, router).await;
+            });
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // A. `POST /checkout/topup` binds `customer=cus_existing_sub_1` from `validate_key` without `customer_creation=always`!
+            let topup_resp = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .body("access_key_id=AKIA1234567890ABCDEF")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(topup_resp.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                topup_resp.headers().get("location").unwrap(),
+                "https://checkout.stripe.com/c/pay/cs_test_topup_bound_1234567890"
+            );
+            {
+                let posted = captured_checkout_body.lock().unwrap().clone();
+                assert!(posted.contains("customer=cus_existing_sub_1"));
+                assert!(!posted.contains("customer_creation"));
+                assert!(posted.contains("payment_intent_data%5Bmetadata%5D%5Border_type%5D=topup"));
+            }
+
+            // B. Seed an unclaimed subscription secret for `cus_fraud_victim_99` (`cs_fraud_99`)
+            let now_u64 = orders::current_unix_secs();
+            let prov_rec = serde_json::json!({
+                "event_id": "evt_prov_fraud_99",
+                "session_id": "cs_fraud_99",
+                "order_type": "subscription",
+                "tenant_id": "cus_fraud_victim_99",
+                "bucket": "s3nomi-cus-fraud-99",
+                "access_key": "AKIAFRAUD99KEYABCDEF",
+                "secret_key": "STOLEN_CARD_SECRET_KEY_MUST_NEVER_LEAK",
+                "endpoint_url": "https://s3.s3nomi.com",
+                "quota_gb": 100,
+                "provisioned_at": now_u64
+            });
+            std::fs::write(&results_path, format!("{prov_rec}\n")).unwrap();
+
+            // C. Send realistic unexpanded `charge.dispute.created` webhook (`charge: "ch_disputed_1"`, NO top-level `customer`!):
+            //    - Attempt 1 (Stripe `/v1/charges/ch_disputed_1` returns 503): webhook returns 500 so Stripe retries!
+            let dispute_payload = serde_json::to_vec(&serde_json::json!({
+                "id": "evt_dispute_live_99",
+                "type": "charge.dispute.created",
+                "livemode": false,
+                "data": {
+                    "object": {
+                        "id": "dp_unexpanded_99",
+                        "object": "dispute",
+                        "amount": 8900,
+                        "charge": "ch_disputed_1",
+                        "payment_intent": "pi_disputed_1",
+                        "reason": "fraudulent",
+                        "status": "needs_response",
+                        "metadata": {}
+                    }
+                }
+            }))
+            .unwrap();
+            let sig = sign_webhook("whsec_test_secret_821", now_u64 as i64, &dispute_payload);
+
+            let wh_503 = client
+                .post(format!("http://{site_addr}/stripe/webhook"))
+                .header("stripe-signature", &sig)
+                .body(dispute_payload.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                wh_503.status(),
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                "transient charge hydration failure must return 500 so Stripe retries"
+            );
+
+            //    - Attempt 2 (Stripe `/v1/charges/ch_disputed_1` returns 200): webhook returns 200, queues `"deactivate"`,
+            //      AND immediately wipes `STOLEN_CARD_SECRET_KEY_MUST_NEVER_LEAK` from `results.jsonl`!
+            charge_status.store(200, std::sync::atomic::Ordering::SeqCst);
+            let wh_200 = client
+                .post(format!("http://{site_addr}/stripe/webhook"))
+                .header("stripe-signature", &sig)
+                .body(dispute_payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(wh_200.status(), reqwest::StatusCode::OK);
+
+            let queued: Vec<serde_json::Value> = std::fs::read_to_string(&orders_path)
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0]["order_type"], "deactivate");
+            assert_eq!(queued[0]["reason"], "dispute_created");
+            assert_eq!(queued[0]["customer"], "cus_fraud_victim_99");
+            assert_eq!(queued[0]["subscription"], "sub_fraud_99");
+
+            // Fraudster trying to claim `cs_fraud_99` gets `410 Gone` (`expired`), and `/api/order-status` reports `"failed"`!
+            let claim_denied = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_fraud_99&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(claim_denied.status(), reqwest::StatusCode::GONE);
+            let denied_body = claim_denied.text().await.unwrap();
+            assert!(!denied_body.contains("STOLEN_CARD_SECRET_KEY_MUST_NEVER_LEAK"));
+
+            let status_after: serde_json::Value = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id=cs_fraud_99"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(status_after["status"], "failed");
+
+            site_srv.abort();
+            stripe_srv.abort();
+            admin_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }

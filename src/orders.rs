@@ -202,6 +202,7 @@ enum Job {
         event_id: String,
         session_id: Option<String>,
         invoice_id: Option<String>,
+        revocation_id: Option<String>,
         line: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -224,6 +225,7 @@ struct CachedSessionEntry {
     is_subscription: bool,
     is_tombstone: bool,
     any_claimed: bool,
+    any_revoked: bool,
     has_tenant_and_ref: bool,
     latest_prov_at: u64,
     latest_disk_secret_prov_at: Option<u64>,
@@ -254,6 +256,7 @@ impl ResultsCacheState {
     ) -> Option<ProvisionedOrderMetadata> {
         let entry = self.by_session_id.get(sid)?;
         let has_unexpired_disk_secret = !entry.any_claimed
+            && !entry.any_revoked
             && entry
                 .latest_disk_secret_prov_at
                 .is_some_and(|ts| now_secs.saturating_sub(ts) <= ttl_secs);
@@ -261,17 +264,20 @@ impl ResultsCacheState {
             && entry.is_subscription
             && !entry.is_tombstone
             && !entry.any_claimed
+            && !entry.any_revoked
             && entry.has_tenant_and_ref
             && now_secs.saturating_sub(entry.latest_prov_at) <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
         let secret_claimable = entry.is_subscription
             && !entry.is_tombstone
             && !entry.any_claimed
+            && !entry.any_revoked
             && (has_unexpired_disk_secret || recoverable_via_admin);
         let secret_key_burned = !has_unexpired_disk_secret;
         Some(ProvisionedOrderMetadata {
             secret_claimable,
             secret_key_burned,
-            secret_key_claimed: entry.any_claimed,
+            secret_key_claimed: entry.any_claimed || entry.any_revoked,
+            revoked: entry.any_revoked,
             ..entry.base_meta.clone()
         })
     }
@@ -1116,6 +1122,7 @@ fn is_complete_jsonl_record(s: &str, require_order_key: bool) -> bool {
         val["event_id"].as_str().is_some_and(|v| !v.trim().is_empty())
             || val["session_id"].as_str().is_some_and(|v| !v.trim().is_empty())
             || val["invoice_id"].as_str().is_some_and(|v| !v.trim().is_empty())
+            || val["revocation_id"].as_str().is_some_and(|v| !v.trim().is_empty())
     } else {
         true
     };
@@ -1529,7 +1536,7 @@ where
 
 fn extract_ids_from_json_val(
     v: &serde_json::Value,
-) -> (Option<String>, Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
     let evt = v["event_id"]
         .as_str()
         .map(str::trim)
@@ -1545,24 +1552,32 @@ fn extract_ids_from_json_val(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    (evt, sid, inv)
+    let rev = v["revocation_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    (evt, sid, inv, rev)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_seen_markers_from_json_line(
     line: &str,
     seen: &mut BoundedDedupSet,
     seen_sessions: &mut BoundedDedupSet,
     seen_invoices: &mut BoundedDedupSet,
+    seen_revocations: &mut BoundedDedupSet,
     pinned_events: Option<&HashSet<String>>,
     pinned_sessions: Option<&HashSet<String>>,
     pinned_invoices: Option<&HashSet<String>>,
+    pinned_revocations: Option<&HashSet<String>>,
 ) {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return;
     }
     if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        let (evt, sid, inv) = extract_ids_from_json_val(&v);
+        let (evt, sid, inv, rev) = extract_ids_from_json_val(&v);
         zeroize_json_value(&mut v);
         if let Some(id) = evt {
             seen.insert_with_pinned(id, pinned_events);
@@ -1572,6 +1587,9 @@ fn record_seen_markers_from_json_line(
         }
         if let Some(i) = inv {
             seen_invoices.insert_with_pinned(i, pinned_invoices);
+        }
+        if let Some(r) = rev {
+            seen_revocations.insert_with_pinned(r, pinned_revocations);
         }
     } else if !trimmed.starts_with('{') {
         seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
@@ -1606,6 +1624,7 @@ struct CompletedMarkers {
     events: HashSet<String>,
     sessions: HashSet<String>,
     invoices: HashSet<String>,
+    revocations: HashSet<String>,
 }
 
 impl CompletedMarkers {
@@ -1614,10 +1633,12 @@ impl CompletedMarkers {
         evt: Option<&str>,
         sid: Option<&str>,
         inv: Option<&str>,
+        rev: Option<&str>,
     ) -> bool {
         evt.is_some_and(|e| self.events.contains(e))
             || sid.is_some_and(|s| self.sessions.contains(s))
             || inv.is_some_and(|i| self.invoices.contains(i))
+            || rev.is_some_and(|r| self.revocations.contains(r))
     }
 }
 
@@ -1642,7 +1663,7 @@ fn load_completed_markers_from_aux_files(orders_path: &str) -> CompletedMarkers 
             let trimmed = s.trim();
             if trimmed.starts_with('{') {
                 if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                    let (evt, sid, inv) = extract_ids_from_json_val(&v);
+                    let (evt, sid, inv, rev) = extract_ids_from_json_val(&v);
                     zeroize_json_value(&mut v);
                     if let Some(e) = evt {
                         done.events.insert(e);
@@ -1652,6 +1673,9 @@ fn load_completed_markers_from_aux_files(orders_path: &str) -> CompletedMarkers 
                     }
                     if let Some(iv) = inv {
                         done.invoices.insert(iv);
+                    }
+                    if let Some(rv) = rev {
+                        done.revocations.insert(rv);
                     }
                 }
             } else if !trimmed.is_empty() {
@@ -1668,7 +1692,13 @@ fn build_results_tombstone_json(
     claimed: bool,
 ) -> serde_json::Value {
     let mut map = serde_json::Map::new();
-    for key in ["event_id", "session_id", "invoice_id", "order_type"] {
+    for key in [
+        "event_id",
+        "session_id",
+        "invoice_id",
+        "revocation_id",
+        "order_type",
+    ] {
         if let Some(s) = disk_val[key].as_str().map(str::trim).filter(|v| !v.is_empty()) {
             map.insert(key.to_string(), serde_json::Value::String(s.to_owned()));
         }
@@ -1682,6 +1712,13 @@ fn build_results_tombstone_json(
         "secret_key_claimed".to_string(),
         serde_json::Value::Bool(claimed),
     );
+    if disk_val
+        .get("revoked")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        map.insert("revoked".to_string(), serde_json::Value::Bool(true));
+    }
     map.insert("tombstone".to_string(), serde_json::Value::Bool(true));
     serde_json::Value::Object(map)
 }
@@ -1756,11 +1793,12 @@ fn compact_results_jsonl_locked(
             continue;
         };
 
-        let (evt, sid, inv) = extract_ids_from_json_val(&val);
+        let (evt, sid, inv, rev) = extract_ids_from_json_val(&val);
         let dedup_key = sid
             .as_ref()
             .map(|s| format!("s:{s}"))
             .or_else(|| inv.as_ref().map(|i| format!("i:{i}")))
+            .or_else(|| rev.as_ref().map(|r| format!("r:{r}")))
             .or_else(|| evt.as_ref().map(|e| format!("e:{e}")));
 
         let prov_at = match val.get("provisioned_at").and_then(serde_json::Value::as_u64) {
@@ -1789,10 +1827,15 @@ fn compact_results_jsonl_locked(
             line_mod = true;
             dirty = true;
         }
+        let is_revoked = val
+            .get("revoked")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         let claimed = val
             .get("secret_key_claimed")
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || is_revoked;
         if let Some(ref dk) = dedup_key
             && claimed
         {
@@ -1814,11 +1857,16 @@ fn compact_results_jsonl_locked(
             .eq_ignore_ascii_case("subscription");
         let unclaimed_recoverable_sub = is_sub
             && !claimed
+            && !is_revoked
             && !is_tombstone
             && now_secs.saturating_sub(prov_at) <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
         let protect_full_meta = has_secret || has_active_lease || unclaimed_recoverable_sub;
-        let pinned_in_orders =
-            active_orders.is_order_completed(evt.as_deref(), sid.as_deref(), inv.as_deref());
+        let pinned_in_orders = active_orders.is_order_completed(
+            evt.as_deref(),
+            sid.as_deref(),
+            inv.as_deref(),
+            rev.as_deref(),
+        );
 
         records.push(ParsedRes {
             raw_clean: clean,
@@ -2012,15 +2060,17 @@ fn compact_processed_and_failed_locked(
                 let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s) else {
                     continue;
                 };
-                let (evt, sid, inv) = extract_ids_from_json_val(&v);
+                let (evt, sid, inv, rev) = extract_ids_from_json_val(&v);
                 zeroize_json_value(&mut v);
                 let pinned = active_orders.is_order_completed(
                     evt.as_deref(),
                     sid.as_deref(),
                     inv.as_deref(),
+                    rev.as_deref(),
                 );
                 let dk = sid
                     .map(|x| format!("s:{x}"))
+                    .or_else(|| rev.map(|x| format!("r:{x}")))
                     .or_else(|| evt.map(|x| format!("e:{x}")));
                 let idx = parsed.len();
                 if let Some(ref k) = dk {
@@ -2251,6 +2301,7 @@ fn compact_all_queue_files_blocking(
                     evt: Option<String>,
                     sid: Option<String>,
                     inv: Option<String>,
+                    rev: Option<String>,
                     completed: bool,
                 }
                 let mut parsed: Vec<OrderEntry> = Vec::with_capacity(lines.len());
@@ -2266,12 +2317,13 @@ fn compact_all_queue_files_blocking(
                     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s) else {
                         continue;
                     };
-                    let (evt, sid, inv) = extract_ids_from_json_val(&v);
+                    let (evt, sid, inv, rev) = extract_ids_from_json_val(&v);
                     zeroize_json_value(&mut v);
                     let is_comp = done.is_order_completed(
                         evt.as_deref(),
                         sid.as_deref(),
                         inv.as_deref(),
+                        rev.as_deref(),
                     );
                     let pos = parsed.len();
                     if is_comp {
@@ -2282,6 +2334,7 @@ fn compact_all_queue_files_blocking(
                         evt,
                         sid,
                         inv,
+                        rev,
                         completed: is_comp,
                     });
                 }
@@ -2322,6 +2375,9 @@ fn compact_all_queue_files_blocking(
                                 if let Some(ref i) = entry.inv {
                                     pending_pins.invoices.insert(i.clone());
                                 }
+                                if let Some(ref r) = entry.rev {
+                                    pending_pins.revocations.insert(r.clone());
+                                }
                             }
                             if let Some(e) = entry.evt {
                                 active_markers.events.insert(e);
@@ -2331,6 +2387,9 @@ fn compact_all_queue_files_blocking(
                             }
                             if let Some(i) = entry.inv {
                                 active_markers.invoices.insert(i);
+                            }
+                            if let Some(r) = entry.rev {
+                                active_markers.revocations.insert(r);
                             }
                             kept_buf.extend_from_slice(&entry.clean_bytes);
                             kept_buf.push(b'\n');
@@ -2360,6 +2419,9 @@ fn compact_all_queue_files_blocking(
                             if let Some(ref i) = entry.inv {
                                 pending_pins.invoices.insert(i.clone());
                             }
+                            if let Some(ref r) = entry.rev {
+                                pending_pins.revocations.insert(r.clone());
+                            }
                         }
                         if let Some(e) = entry.evt {
                             active_markers.events.insert(e);
@@ -2369,6 +2431,9 @@ fn compact_all_queue_files_blocking(
                         }
                         if let Some(i) = entry.inv {
                             active_markers.invoices.insert(i);
+                        }
+                        if let Some(r) = entry.rev {
+                            active_markers.revocations.insert(r);
                         }
                     }
                 }
@@ -2452,7 +2517,15 @@ impl OrderQueue {
         }
 
         let path_for_open = path_owned.clone();
-        let (std_file, initial_len, mut seen, mut seen_sessions, mut seen_invoices, mut pending_pins) =
+        let (
+            std_file,
+            initial_len,
+            mut seen,
+            mut seen_sessions,
+            mut seen_invoices,
+            mut seen_revocations,
+            mut pending_pins,
+        ) =
             tokio::task::spawn_blocking(move || -> Result<_, String> {
                 if std::fs::symlink_metadata(&path_for_open)
                     .is_ok_and(|m| m.file_type().is_symlink())
@@ -2524,6 +2597,7 @@ impl OrderQueue {
                 let mut seen = BoundedDedupSet::new(policy.max_seen_ids);
                 let mut seen_sessions = BoundedDedupSet::new(policy.max_seen_ids);
                 let mut seen_invoices = BoundedDedupSet::new(policy.max_seen_ids);
+                let mut seen_revocations = BoundedDedupSet::new(policy.max_seen_ids);
 
                 // Hydrate auxiliary files first, then active `orders.jsonl` last so active/recent orders
                 // sit at the newest end of the bounded FIFO ring (with pending orders pinned).
@@ -2548,9 +2622,11 @@ impl OrderQueue {
                                     &mut seen,
                                     &mut seen_sessions,
                                     &mut seen_invoices,
+                                    &mut seen_revocations,
                                     Some(&pending_pins.events),
                                     Some(&pending_pins.sessions),
                                     Some(&pending_pins.invoices),
+                                    Some(&pending_pins.revocations),
                                 );
                             }
                         }
@@ -2558,7 +2634,15 @@ impl OrderQueue {
                 }
 
                 let (f, len) = open_orders_append_file(&path_for_open, existed_before)?;
-                Ok((f, len, seen, seen_sessions, seen_invoices, pending_pins))
+                Ok((
+                    f,
+                    len,
+                    seen,
+                    seen_sessions,
+                    seen_invoices,
+                    seen_revocations,
+                    pending_pins,
+                ))
             })
             .await
             .map_err(|e| format!("orders queue startup task panicked for {path}: {e}"))??;
@@ -2595,6 +2679,7 @@ impl OrderQueue {
                         event_id,
                         session_id,
                         invoice_id,
+                        revocation_id,
                         mut line,
                         reply,
                     } => {
@@ -2607,7 +2692,10 @@ impl OrderQueue {
                                 .is_some_and(|sid| seen_sessions.contains(sid))
                             || invoice_id
                                 .as_deref()
-                                .is_some_and(|inv| seen_invoices.contains(inv));
+                                .is_some_and(|inv| seen_invoices.contains(inv))
+                            || revocation_id
+                                .as_deref()
+                                .is_some_and(|rev| seen_revocations.contains(rev));
                         let mut should_check_compact = false;
                         let result = if already_seen {
                             Ok(())
@@ -2653,6 +2741,13 @@ impl OrderQueue {
                                             seen_invoices.insert_with_pinned(
                                                 inv,
                                                 Some(&pending_pins.invoices),
+                                            );
+                                        }
+                                        if let Some(rev) = revocation_id {
+                                            pending_pins.revocations.insert(rev.clone());
+                                            seen_revocations.insert_with_pinned(
+                                                rev,
+                                                Some(&pending_pins.revocations),
                                             );
                                         }
                                         appends_since_compact_check += 1;
@@ -2762,12 +2857,18 @@ impl OrderQueue {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
+        let revocation_id = record["revocation_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
         let line = format!("{record}\n");
         self.tx
             .send(Job::Append {
                 event_id,
                 session_id,
                 invoice_id,
+                revocation_id,
                 line,
                 reply,
             })
@@ -2827,6 +2928,7 @@ pub struct ProvisionedOrderMetadata {
     pub secret_claimable: bool,
     pub secret_key_burned: bool,
     pub secret_key_claimed: bool,
+    pub revoked: bool,
 }
 
 /// One-time claimed credentials returned only by `POST /welcome/claim-secret`.
@@ -2950,6 +3052,10 @@ fn extract_metadata_from_disk_val(
         secret_claimable,
         secret_key_burned,
         secret_key_claimed,
+        revoked: disk_val
+            .get("revoked")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -3011,6 +3117,10 @@ fn ingest_val_into_cache_state(
         .get("secret_key_claimed")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
+    let revoked = disk_val
+        .get("revoked")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     let is_tombstone = disk_val
         .get("tombstone")
         .and_then(serde_json::Value::as_bool)
@@ -3037,7 +3147,7 @@ fn ingest_val_into_cache_state(
             .filter(|s| !s.is_empty())
             .unwrap_or("subscription")
             .eq_ignore_ascii_case("subscription");
-        if claimed || !is_sub {
+        if claimed || revoked || !is_sub {
             cache.earliest_full_burned_prov_at = Some(
                 cache
                     .earliest_full_burned_prov_at
@@ -3065,7 +3175,7 @@ fn ingest_val_into_cache_state(
         .as_str()
         .is_some_and(|s| !s.trim().is_empty())
         && payment_ref_from_disk_val(disk_val).is_some();
-    let new_meta = extract_metadata_from_disk_val(disk_val, false, true, claimed);
+    let new_meta = extract_metadata_from_disk_val(disk_val, false, true, claimed || revoked);
 
     match cache.by_session_id.get_mut(&sid) {
         Some(existing) => {
@@ -3077,11 +3187,12 @@ fn ingest_val_into_cache_state(
                 existing.has_tenant_and_ref |= has_tenant_and_ref;
             }
             existing.any_claimed |= claimed;
+            existing.any_revoked |= revoked;
             existing.latest_prov_at = prov_at;
             if has_secret {
                 existing.latest_disk_secret_prov_at = Some(prov_at);
             }
-            if existing.any_claimed {
+            if existing.any_claimed || existing.any_revoked {
                 existing.latest_disk_secret_prov_at = None;
             }
         }
@@ -3093,9 +3204,10 @@ fn ingest_val_into_cache_state(
                     is_subscription,
                     is_tombstone,
                     any_claimed: claimed,
+                    any_revoked: revoked,
                     has_tenant_and_ref,
                     latest_prov_at: prov_at,
-                    latest_disk_secret_prov_at: if has_secret && !claimed {
+                    latest_disk_secret_prov_at: if has_secret && !claimed && !revoked {
                         Some(prov_at)
                     } else {
                         None
@@ -3475,7 +3587,7 @@ pub fn try_peek_provisioned_result_with_ttl(
                     if let Ok(s) = std::str::from_utf8(trim_nul_and_ascii_ws_bytes(l))
                         && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s)
                     {
-                        let (evt, si, iv) = extract_ids_from_json_val(&v);
+                        let (evt, si, iv, rv) = extract_ids_from_json_val(&v);
                         zeroize_json_value(&mut v);
                         if let Some(e) = evt {
                             active_orders.events.insert(e);
@@ -3485,6 +3597,9 @@ pub fn try_peek_provisioned_result_with_ttl(
                         }
                         if let Some(x) = iv {
                             active_orders.invoices.insert(x);
+                        }
+                        if let Some(x) = rv {
+                            active_orders.revocations.insert(x);
                         }
                     }
                 }
@@ -3634,6 +3749,7 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
         let is_cache_verified = cache.fingerprint == Some((raw.len(), fnv1a64(&raw)));
         let mut matched_indices: Vec<usize> = Vec::new();
         let mut any_claimed = false;
+        let mut any_revoked = false;
         let mut active_lease = false;
         let mut claimed_secret: Option<Zeroizing<String>> = None;
 
@@ -3654,6 +3770,13 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
                         .unwrap_or(false)
                     {
                         any_claimed = true;
+                    }
+                    if val
+                        .get("revoked")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        any_revoked = true;
                     }
                     if let Some(lease_ts) = val
                         .get("secret_key_claiming_at")
@@ -3679,7 +3802,7 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
             }
         }
 
-        if any_claimed || active_lease {
+        if any_claimed || any_revoked || active_lease {
             claimed_secret = None;
         }
 
@@ -3799,7 +3922,18 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
                         }));
                     }
                 } else if idx == target_idx {
-                    if !is_subscription || any_claimed {
+                    if any_revoked {
+                        if has_secret
+                            && let Some(obj) = disk_val.as_object_mut()
+                        {
+                            scrub_secret_field_in_obj(obj, true);
+                            line_mod = true;
+                            dirty = true;
+                        }
+                        let metadata =
+                            extract_metadata_from_disk_val(&disk_val, false, true, true);
+                        out_attempt = Some(SecretClaimAttempt::Expired(metadata));
+                    } else if !is_subscription || any_claimed {
                         if has_secret
                             && let Some(obj) = disk_val.as_object_mut()
                         {
@@ -3853,7 +3987,7 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
                             out_attempt = Some(SecretClaimAttempt::Expired(metadata));
                         }
                     }
-                } else if any_claimed && has_secret {
+                } else if (any_claimed || any_revoked) && has_secret {
                     if let Some(obj) = disk_val.as_object_mut() {
                         scrub_secret_field_in_obj(obj, true);
                     }
@@ -3907,7 +4041,11 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
                 cache.earliest_unburned_secret_prov_at = cache
                     .by_session_id
                     .values()
-                    .filter_map(|e| (!e.any_claimed).then_some(e.latest_disk_secret_prov_at).flatten())
+                    .filter_map(|e| {
+                        (!e.any_claimed && !e.any_revoked)
+                            .then_some(e.latest_disk_secret_prov_at)
+                            .flatten()
+                    })
                     .min();
                 cache.fingerprint = Some((out_bytes.len(), fnv1a64(&out_bytes)));
             } else {
@@ -4143,6 +4281,187 @@ pub fn abort_admin_secret_claim(
     }) {
         tracing::error!("failed to release in-flight secret claim lease for {sid}: {e}");
     }
+}
+
+/// Immediately burns and marks `"revoked": true` across all provisioned records in
+/// `<orders_path>.results.jsonl` matching a deactivated tenant (`customer_id`), `access_key_id`,
+/// or `target_session_id` (and transitions any matching `"awaiting_payment"` session in
+/// `<orders_path>.awaiting.jsonl` to `"failed"`).
+///
+/// Ensures that disputed, refunded, or canceled subscriptions can never have their unclaimed
+/// `AWS_SECRET_ACCESS_KEY` revealed via `POST /welcome/claim-secret` or `NeedsAdminRecovery`
+/// even before `s3nomi-onboard` polls `orders.jsonl`.
+pub fn revoke_provisioned_secrets_for_deactivation(
+    orders_path: &str,
+    customer_id: Option<&str>,
+    access_key_id: Option<&str>,
+    target_session_id: Option<&str>,
+) -> std::io::Result<usize> {
+    let cid = customer_id.map(str::trim).filter(|s| !s.is_empty());
+    let ak = access_key_id.map(str::trim).filter(|s| !s.is_empty());
+    let tsid = target_session_id
+        .map(str::trim)
+        .filter(|s| is_valid_checkout_session_id(s));
+    if cid.is_none() && ak.is_none() && tsid.is_none() {
+        return Ok(0);
+    }
+
+    if let Some(sid) = tsid
+        && let Ok(Some((AsyncOrderState::AwaitingPayment, _, ot))) =
+            try_find_awaiting_async_order_details(orders_path, sid)
+    {
+        record_awaiting_async_order(orders_path, sid, &ot, "failed")?;
+    }
+
+    let results_path = format!("{orders_path}.results.jsonl");
+    match std::fs::symlink_metadata(&results_path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to write symlink at {results_path}"),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    }
+
+    with_results_file_lock(orders_path, |cache| {
+        let meta = match std::fs::symlink_metadata(&results_path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to write symlink at {results_path}"),
+                ));
+            }
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                cache.invalidate();
+                return Ok(0);
+            }
+            Err(e) => return Err(e),
+        };
+        let fallback_mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or_else(current_unix_secs);
+
+        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
+        if raw.is_empty() {
+            cache.fingerprint = Some((0, fnv1a64(b"")));
+            return Ok(0);
+        }
+        let raw_lines = split_nonempty_byte_lines(&raw);
+        let mut dirty = !raw.ends_with(b"\n");
+        let mut revoked_count = 0usize;
+        let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
+
+        for (idx, line) in raw_lines.into_iter().enumerate() {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            let may_match = clean.contains(&b'\\')
+                || cid.is_some_and(|c| contains_bytes(clean, c.as_bytes()))
+                || ak.is_some_and(|a| {
+                    clean
+                        .windows(a.len())
+                        .any(|w| w.eq_ignore_ascii_case(a.as_bytes()))
+                })
+                || tsid.is_some_and(|s| contains_bytes(clean, s.as_bytes()));
+            if clean.len() == line.len()
+                && !clean.is_empty()
+                && !clean.contains(&0)
+                && !may_match
+                && std::str::from_utf8(clean).is_ok()
+            {
+                out_lines.push(OutLine::Borrowed(clean));
+                continue;
+            }
+            let mut line_mod = clean.len() != line.len();
+            if line_mod {
+                dirty = true;
+            }
+            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+                None
+            } else {
+                std::str::from_utf8(clean)
+                    .ok()
+                    .and_then(|s| parse_results_json_line(orders_path, s))
+            };
+            let Some(mut disk_val) = parsed_opt else {
+                tracing::warn!(
+                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
+                    idx + 1,
+                    line.len()
+                );
+                dirty = true;
+                continue;
+            };
+
+            let ot = disk_val["order_type"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("subscription");
+            let sid_matches = tsid.is_some_and(|s| matches_session_id(&disk_val, s));
+            let tenant_matches = cid.is_some_and(|c| {
+                disk_val["tenant_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|t| t == c)
+            });
+            let ak_matches = ak.is_some_and(|a| {
+                disk_val["access_key"]
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|k| k.eq_ignore_ascii_case(a))
+            });
+            let is_sub_or_renewal = !ot.eq_ignore_ascii_case("topup");
+
+            if sid_matches || (is_sub_or_renewal && (tenant_matches || ak_matches)) {
+                let already_revoked = disk_val
+                    .get("revoked")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let had_secret_or_lease = disk_val
+                    .get("secret_key")
+                    .is_some_and(|v| !v.is_null())
+                    || disk_val.get("secret_key_claiming_at").is_some();
+                if !already_revoked || had_secret_or_lease {
+                    if let Some(obj) = disk_val.as_object_mut() {
+                        scrub_secret_field_in_obj(obj, true);
+                        obj.insert("revoked".to_string(), serde_json::Value::Bool(true));
+                    }
+                    line_mod = true;
+                    dirty = true;
+                    revoked_count += 1;
+                }
+            }
+
+            if line_mod {
+                if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
+                    out_lines.push(OutLine::Owned(ser));
+                }
+            } else {
+                out_lines.push(OutLine::Borrowed(clean));
+            }
+            zeroize_json_value(&mut disk_val);
+        }
+
+        if dirty {
+            let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
+            for item in &out_lines {
+                match item {
+                    OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
+                    OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
+                }
+                out_bytes.push(b'\n');
+            }
+            write_mode_0600_atomic(&results_path, &out_bytes)?;
+            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
+        }
+        Ok(revoked_count)
+    })
 }
 
 /// Legacy test/helper wrapper: atomically claims and returns the raw JSON result once.
@@ -4450,6 +4769,9 @@ pub async fn resolve_order_status(
             now_secs,
             allow_admin_recovery,
         )? {
+            if meta.revoked {
+                return Ok(LocalProbe::Resolved(OrderStatusResolution::Failed));
+            }
             return Ok(LocalProbe::Resolved(OrderStatusResolution::Provisioned(
                 Box::new(meta),
             )));
@@ -6207,5 +6529,196 @@ mod tests {
             let err = os_string_into_zeroizing_utf8(bad_os, "S3NOMI_ADMIN_TOKEN").unwrap_err();
             assert!(err.contains("S3NOMI_ADMIN_TOKEN contains invalid non-UTF-8 bytes"));
         }
+    }
+
+    #[tokio::test]
+    async fn revocation_dedup_preserves_post_failure_renewals_compaction_pins_and_revokes_unclaimed_secrets()
+     {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "s3nomi_site_orders_1_19_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+
+        let policy = QueueRetentionPolicy {
+            max_completed_orders_in_queue: 2,
+            keep_completed_orders_in_queue: 1,
+            results_full_metadata_retention_secs: 1,
+            ..Default::default()
+        };
+        let q = OrderQueue::spawn_with_policy(&orders_path, policy)
+            .await
+            .unwrap();
+
+        // 1. Seed 3 completed positive purchases (`cs_done_1`, `cs_done_2`, `cs_topup_done`) so compaction will run.
+        for (eid, sid, ot) in [
+            ("evt_done_1", "cs_done_1", "subscription"),
+            ("evt_done_2", "cs_done_2", "subscription"),
+            ("evt_topup_done", "cs_topup_done", "topup"),
+        ] {
+            let rec = serde_json::json!({
+                "event_id": eid,
+                "session_id": sid,
+                "order_type": ot,
+                "customer": format!("cus_{sid}"),
+                "status": "pending_provisioning"
+            });
+            q.append(eid.into(), &rec).await.unwrap();
+        }
+        let now = current_unix_secs();
+        let r1 = serde_json::json!({
+            "event_id": "evt_done_1",
+            "session_id": "cs_done_1",
+            "order_type": "subscription",
+            "tenant_id": "cus_cs_done_1",
+            "bucket": "bkt-1",
+            "access_key": "AKIADONE111111111111",
+            "secret_key": "UNCLAIMED_SECRET_MUST_BE_BURNED_ON_DISPUTE",
+            "provisioned_at": now.saturating_sub(10)
+        });
+        let r2 = serde_json::json!({
+            "event_id": "evt_done_2",
+            "session_id": "cs_done_2",
+            "order_type": "subscription",
+            "tenant_id": "cus_cs_done_2",
+            "bucket": "bkt-2",
+            "access_key": "AKIADONE222222222222",
+            "secret_key": null,
+            "secret_key_burned": true,
+            "secret_key_claimed": true,
+            "provisioned_at": now.saturating_sub(10)
+        });
+        let r3 = serde_json::json!({
+            "event_id": "evt_topup_done",
+            "session_id": "cs_topup_done",
+            "order_type": "topup",
+            "tenant_id": "cus_cs_done_2",
+            "access_key": "AKIADONE222222222222",
+            "quota_gb": 10,
+            "provisioned_at": now.saturating_sub(10)
+        });
+        std::fs::write(&results_path, format!("{r1}\n{r2}\n{r3}\n")).unwrap();
+
+        // 2. Append a `revoke_topup` referencing `target_session_id: "cs_topup_done"` — MUST NOT collide with `seen_sessions`!
+        let rev_topup = serde_json::json!({
+            "event_id": "evt_rev_topup_1",
+            "revocation_id": "refund:ch_topup_done",
+            "session_id": null,
+            "invoice_id": null,
+            "order_type": "revoke_topup",
+            "reason": "charge_refunded",
+            "access_key_id": "AKIADONE222222222222",
+            "quota_gb": "10",
+            "target_session_id": "cs_topup_done",
+            "status": "pending_provisioning"
+        });
+        q.append("evt_rev_topup_1".into(), &rev_topup)
+            .await
+            .unwrap();
+        // Duplicate delivery under a different `event_id` for the same `revocation_id` IS deduplicated!
+        let rev_topup_dup = serde_json::json!({
+            "event_id": "evt_rev_topup_dup",
+            "revocation_id": "refund:ch_topup_done",
+            "session_id": null,
+            "invoice_id": null,
+            "order_type": "revoke_topup",
+            "status": "pending_provisioning"
+        });
+        q.append("evt_rev_topup_dup".into(), &rev_topup_dup)
+            .await
+            .unwrap();
+
+        // 3. Append `invoice.payment_failed` (`target_invoice_id: "in_yr2_recover"`) followed by `invoice.paid`
+        //    (`invoice_id: "in_yr2_recover"`) — paid recovery renewal MUST NOT be dropped by `seen_invoices`!
+        let inv_fail = serde_json::json!({
+            "event_id": "evt_inv_fail_rec",
+            "revocation_id": "invoice_failed:in_yr2_recover:attempt_1",
+            "session_id": null,
+            "invoice_id": null,
+            "order_type": "deactivate",
+            "reason": "invoice_payment_failed",
+            "customer": "cus_cs_done_2",
+            "target_invoice_id": "in_yr2_recover",
+            "status": "pending_provisioning"
+        });
+        q.append("evt_inv_fail_rec".into(), &inv_fail)
+            .await
+            .unwrap();
+
+        let inv_paid = serde_json::json!({
+            "event_id": "evt_inv_paid_rec",
+            "invoice_id": "in_yr2_recover",
+            "order_type": "renewal",
+            "customer": "cus_cs_done_2",
+            "status": "pending_provisioning"
+        });
+        q.append("evt_inv_paid_rec".into(), &inv_paid)
+            .await
+            .unwrap();
+
+        // 4. Compact queue: completed orders (`cs_done_1`, `cs_done_2`) rotate to `.archive.jsonl`, while ALL
+        //    unprocessed revocation & recovery-renewal records remain intact in `orders.jsonl`!
+        q.compact_now().await.unwrap();
+        let active_orders: Vec<serde_json::Value> = std::fs::read_to_string(&orders_path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let active_evts: Vec<&str> = active_orders
+            .iter()
+            .filter_map(|v| v["event_id"].as_str())
+            .collect();
+        assert!(active_evts.contains(&"evt_rev_topup_1"));
+        assert!(!active_evts.contains(&"evt_rev_topup_dup"));
+        assert!(active_evts.contains(&"evt_inv_fail_rec"));
+        assert!(active_evts.contains(&"evt_inv_paid_rec"));
+
+        // 5. `revoke_provisioned_secrets_for_deactivation` immediately burns `UNCLAIMED_SECRET_...` on disk,
+        //    blocks `attempt_claim_provisioned_secret` (even with `allow_admin_recovery = true`), and transitions
+        //    `resolve_order_status` to `Failed` (surviving tombstone compaction too!).
+        let count = revoke_provisioned_secrets_for_deactivation(
+            &orders_path,
+            Some("cus_cs_done_1"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        let raw_results = std::fs::read_to_string(&results_path).unwrap();
+        assert!(
+            !raw_results.contains("UNCLAIMED_SECRET_MUST_BE_BURNED_ON_DISPUTE"),
+            "revoked secret must be wiped from results.jsonl immediately"
+        );
+        assert!(matches!(
+            attempt_claim_provisioned_secret(&orders_path, "cs_done_1", true),
+            SecretClaimAttempt::Expired(_)
+        ));
+
+        let stripe_cfg = StripeConfig {
+            secret_key: None,
+            webhook_secret: None,
+            site_url: "https://s3nomi.com".into(),
+            api_base: "https://api.stripe.com".into(),
+            price_id: None,
+            topup_price_id: None,
+            orders_path: orders_path.clone(),
+        };
+        let guard = StripeLookupGuard::new();
+        assert_eq!(
+            resolve_order_status(&stripe_cfg, &q, &guard, true, "cs_done_1", None).await,
+            OrderStatusResolution::Failed
+        );
+
+        // Force tombstone compaction (`results_full_metadata_retention_secs = 1`) and verify `cs_done_1` stays `Failed`!
+        q.compact_now().await.unwrap();
+        assert_eq!(
+            resolve_order_status(&stripe_cfg, &q, &guard, true, "cs_done_1", None).await,
+            OrderStatusResolution::Failed
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

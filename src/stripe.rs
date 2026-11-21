@@ -807,6 +807,7 @@ pub async fn create_checkout_session_tracked(
         Some(id) => {
             form.push(("line_items[0][price]".into(), id.clone()));
             form.push(("metadata[price_id]".into(), id.clone()));
+            form.push(("subscription_data[metadata][price_id]".into(), id.clone()));
         }
         None => {
             let p = "line_items[0][price_data]";
@@ -838,12 +839,38 @@ pub fn is_valid_access_key_id(access_key_id: &str) -> bool {
         && trimmed.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
+/// Validates that `customer_id` is a syntactically well-formed Stripe Customer ID
+/// (`cus_` followed by 1..=124 ASCII `[A-Za-z0-9_]` characters).
+/// Rejects local/synthetic tenant identifiers such as `tenant-...` or `cus-storm-...`.
+pub fn is_valid_stripe_customer_id(customer_id: &str) -> bool {
+    let trimmed = customer_id.trim();
+    trimmed.len() >= 5
+        && trimmed.len() <= 128
+        && trimmed.starts_with("cus_")
+        && trimmed[4..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Validates that `charge_id` is a syntactically well-formed Stripe Charge ID
+/// (`ch_` or `py_` followed by 1..=124 ASCII `[A-Za-z0-9_]` characters).
+pub fn is_valid_stripe_charge_id(charge_id: &str) -> bool {
+    let trimmed = charge_id.trim();
+    let rest = trimmed
+        .strip_prefix("ch_")
+        .or_else(|| trimmed.strip_prefix("py_"));
+    trimmed.len() <= 128
+        && rest.is_some_and(|r| {
+            !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
 /// Creates a one-time top-up Checkout Session ($10 for 10 GB) associated with `access_key_id` and returns its hosted URL.
 pub async fn create_topup_checkout_session(
     cfg: &StripeConfig,
     access_key_id: &str,
 ) -> Result<String, String> {
-    create_topup_checkout_session_tracked(cfg, access_key_id, None).await
+    create_topup_checkout_session_for_customer_tracked(cfg, access_key_id, None, None).await
 }
 
 /// Creates a one-time top-up Checkout Session and registers its minted `cs_*` ID in `guard`.
@@ -852,15 +879,28 @@ pub async fn create_topup_checkout_session_tracked(
     access_key_id: &str,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<String, String> {
+    create_topup_checkout_session_for_customer_tracked(cfg, access_key_id, None, guard).await
+}
+
+/// Creates a one-time top-up Checkout Session ($10 for 10 GB) bound to `access_key_id` (and to the
+/// subscriber's existing Stripe `Customer` when `customer_id` is a valid `cus_*` ID, automatically
+/// falling back to guest payment mode without `customer_creation=always` if the local `cus_*` ID
+/// does not exist in Stripe) and stamps `payment_intent_data[metadata]` so downstream `Charge`
+/// refund/dispute webhooks retain full S3nomi top-up ownership metadata.
+pub async fn create_topup_checkout_session_for_customer_tracked(
+    cfg: &StripeConfig,
+    access_key_id: &str,
+    customer_id: Option<&str>,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<String, String> {
     let ak = access_key_id.trim();
     if !is_valid_access_key_id(ak) {
         return Err("invalid access_key_id: must start with AKIA and contain 16..=36 alphanumeric characters".into());
     }
     let key = cfg.secret_key.as_ref().ok_or("STRIPE_SECRET_KEY not set")?;
 
-    let mut form: Vec<(String, String)> = vec![
+    let mut base_form: Vec<(String, String)> = vec![
         ("mode".into(), "payment".into()),
-        ("customer_creation".into(), "always".into()),
         ("client_reference_id".into(), ak.to_string()),
         (
             "success_url".into(),
@@ -880,15 +920,22 @@ pub async fn create_topup_checkout_session_tracked(
         ("metadata[order_type]".into(), "topup".into()),
         ("metadata[access_key_id]".into(), ak.to_string()),
         ("metadata[quota_gb]".into(), TOPUP_QUOTA_GB.to_string()),
+        ("payment_intent_data[metadata][order_type]".into(), "topup".into()),
+        ("payment_intent_data[metadata][access_key_id]".into(), ak.to_string()),
+        (
+            "payment_intent_data[metadata][quota_gb]".into(),
+            TOPUP_QUOTA_GB.to_string(),
+        ),
     ];
     match &cfg.topup_price_id {
         Some(id) => {
-            form.push(("line_items[0][price]".into(), id.clone()));
-            form.push(("metadata[price_id]".into(), id.clone()));
+            base_form.push(("line_items[0][price]".into(), id.clone()));
+            base_form.push(("metadata[price_id]".into(), id.clone()));
+            base_form.push(("payment_intent_data[metadata][price_id]".into(), id.clone()));
         }
         None => {
             let p = "line_items[0][price_data]";
-            form.extend([
+            base_form.extend([
                 (format!("{p}[currency]"), "usd".into()),
                 (format!("{p}[unit_amount]"), (TOPUP_PRICE_USD * 100).to_string()),
                 (
@@ -903,7 +950,24 @@ pub async fn create_topup_checkout_session_tracked(
         }
     }
 
-    send_checkout_form(cfg, key, &form, guard).await
+    if let Some(cid) = customer_id
+        .map(str::trim)
+        .filter(|c| is_valid_stripe_customer_id(c))
+    {
+        let mut with_customer = base_form.clone();
+        with_customer.push(("customer".into(), cid.to_owned()));
+        match send_checkout_form_inner(cfg, key, &with_customer, guard).await {
+            Ok(url) => return Ok(url),
+            Err(CheckoutFormSubmitError::MissingStripeCustomer) => {
+                tracing::warn!(
+                    "Stripe customer '{cid}' not found during top-up checkout for {ak}; retrying checkout without customer binding"
+                );
+            }
+            Err(CheckoutFormSubmitError::Other(e)) => return Err(e),
+        }
+    }
+
+    send_checkout_form(cfg, key, &base_form, guard).await
 }
 
 /// Outcome of inspecting a Checkout Session via Stripe's REST API.
@@ -1009,34 +1073,60 @@ pub async fn fetch_paid_checkout_session(
     }
 }
 
-async fn send_checkout_form(
+enum CheckoutFormSubmitError {
+    MissingStripeCustomer,
+    Other(String),
+}
+
+fn is_missing_stripe_customer_error(status: reqwest::StatusCode, body: &serde_json::Value) -> bool {
+    if status != reqwest::StatusCode::BAD_REQUEST && status != reqwest::StatusCode::NOT_FOUND {
+        return false;
+    }
+    let err = &body["error"];
+    let param = err["param"].as_str().unwrap_or("");
+    let code = err["code"].as_str().unwrap_or("");
+    let msg = err["message"].as_str().unwrap_or("");
+    (param == "customer" && (code == "resource_missing" || msg.contains("No such customer")))
+        || msg.starts_with("No such customer:")
+}
+
+async fn send_checkout_form_inner(
     cfg: &StripeConfig,
     key: &str,
     form: &[(String, String)],
     guard: Option<&StripeLookupGuard>,
-) -> Result<String, String> {
+) -> Result<String, CheckoutFormSubmitError> {
     let key = key.trim();
     if !is_visible_ascii_token(key) {
-        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+        return Err(CheckoutFormSubmitError::Other(
+            "STRIPE_SECRET_KEY contains invalid characters".into(),
+        ));
     }
     let endpoint = format!(
         "{}/v1/checkout/sessions",
         cfg.api_base.trim_end_matches('/')
     );
-    let resp = http_client()?
+    let resp = http_client()
+        .map_err(CheckoutFormSubmitError::Other)?
         .post(&endpoint)
         .bearer_auth(key)
         .form(form)
         .send()
         .await
-        .map_err(|e| format!("stripe request failed: {e}"))?;
+        .map_err(|e| CheckoutFormSubmitError::Other(format!("stripe request failed: {e}")))?;
     let status = resp.status();
     let body: serde_json::Value = resp
         .json()
         .await
-        .map_err(|e| format!("bad stripe response: {e}"))?;
+        .map_err(|e| CheckoutFormSubmitError::Other(format!("bad stripe response: {e}")))?;
     if !status.is_success() {
-        return Err(format!("stripe error {status}: {}", body["error"]["message"]));
+        if is_missing_stripe_customer_error(status, &body) {
+            return Err(CheckoutFormSubmitError::MissingStripeCustomer);
+        }
+        return Err(CheckoutFormSubmitError::Other(format!(
+            "stripe error {status}: {}",
+            body["error"]["message"]
+        )));
     }
     if let (Some(g), Some(sid)) = (guard, body["id"].as_str()) {
         g.record_minted_session(sid);
@@ -1044,7 +1134,22 @@ async fn send_checkout_form(
     body["url"]
         .as_str()
         .map(str::to_owned)
-        .ok_or_else(|| "no url in session".into())
+        .ok_or_else(|| CheckoutFormSubmitError::Other("no url in session".into()))
+}
+
+async fn send_checkout_form(
+    cfg: &StripeConfig,
+    key: &str,
+    form: &[(String, String)],
+    guard: Option<&StripeLookupGuard>,
+) -> Result<String, String> {
+    match send_checkout_form_inner(cfg, key, form, guard).await {
+        Ok(url) => Ok(url),
+        Err(CheckoutFormSubmitError::MissingStripeCustomer) => {
+            Err("stripe error: missing customer".into())
+        }
+        Err(CheckoutFormSubmitError::Other(e)) => Err(e),
+    }
 }
 
 fn str_or_obj_id(v: &serde_json::Value) -> Option<&str> {
@@ -1301,6 +1406,332 @@ pub fn extract_async_checkout_payment_state_with_cfg(
     Ok(Some((session_id, order_type.to_owned(), async_state)))
 }
 
+/// Returns `true` when `event` is a `charge.dispute.created` webhook carrying an unexpanded
+/// `charge: "ch_..."` ID without inline tenant identifiers (`customer` / `access_key_id`),
+/// and `cfg` has a configured `STRIPE_SECRET_KEY` (with no live/test `livemode` mismatch) so
+/// `POST /stripe/webhook` can hydrate `event["data"]["object"]["charge"]` from Stripe's REST API.
+pub fn dispute_event_needs_charge_hydration(
+    event: &serde_json::Value,
+    cfg: Option<&StripeConfig>,
+) -> bool {
+    let Some(c) = cfg else {
+        return false;
+    };
+    if c.secret_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).is_none() {
+        return false;
+    }
+    if let Some(live) = event.get("livemode").and_then(serde_json::Value::as_bool) {
+        if c.is_live_key() && !live {
+            return false;
+        }
+        if c.is_test_key() && live {
+            return false;
+        }
+    }
+    if event["type"].as_str() != Some("charge.dispute.created") {
+        return false;
+    }
+    let d = &event["data"]["object"];
+    let Some(ch_id) = d.get("charge").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    if !is_valid_stripe_charge_id(ch_id) {
+        return false;
+    }
+    let has_inline_tenant = str_or_obj_id(&d["customer"]).is_some()
+        || str_or_obj_id(&d["payment_intent"]["customer"]).is_some()
+        || non_empty_field(
+            &[&d["metadata"], &d["payment_intent"]["metadata"]],
+            "access_key_id",
+        )
+        .is_some();
+    !has_inline_tenant
+}
+
+/// Hydrates `event["data"]["object"]["charge"]` on an HMAC-verified `charge.dispute.created` webhook
+/// via `GET {api_base}/v1/charges/{charge_id}?expand[]=invoice` so `customer`, `billing_details.email`,
+/// `invoice`, and `metadata` (`order_type`, `access_key_id`, `quota_gb`) are populated even when Stripe
+/// delivers `charge` unexpanded.
+///
+/// Returns `Err(...)` on transient HTTP/network/`429`/`5xx` failures so `POST /stripe/webhook` responds
+/// with HTTP `500` and Stripe retries automatically.
+pub async fn hydrate_dispute_webhook_charge(
+    cfg: &StripeConfig,
+    event: &mut serde_json::Value,
+) -> Result<(), String> {
+    let Some(ch_id) = event["data"]["object"]["charge"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_charge_id(id))
+        .map(ToOwned::to_owned)
+    else {
+        return Ok(());
+    };
+    let Some(key) = cfg.secret_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) else {
+        return Ok(());
+    };
+    if !is_visible_ascii_token(key) {
+        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+    }
+    let url = format!(
+        "{}/v1/charges/{ch_id}?expand[]=invoice",
+        cfg.api_base.trim_end_matches('/')
+    );
+    let resp = http_client()?
+        .get(&url)
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|e| format!("stripe charge fetch failed for {ch_id}: {e}"))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        tracing::warn!("disputed charge {ch_id} returned 404 Not Found from Stripe");
+        return Ok(());
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "stripe charge fetch for {ch_id} returned HTTP {status}"
+        ));
+    }
+    let charge_body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("bad stripe charge response for {ch_id}: {e}"))?;
+    if let Some(obj) = event["data"]["object"].as_object_mut() {
+        obj.insert("charge".to_string(), charge_body);
+    }
+    Ok(())
+}
+
+fn select_primary_subscription_invoice_line(inv: &serde_json::Value) -> Option<&serde_json::Value> {
+    let lines = inv["lines"]["data"].as_array()?;
+    if lines.is_empty() {
+        return None;
+    }
+    lines
+        .iter()
+        .find(|l| {
+            let is_proration = l.get("proration").and_then(serde_json::Value::as_bool) == Some(true)
+                || l["parent"]["subscription_item_details"]["proration"]
+                    .as_bool()
+                    .unwrap_or(false);
+            let is_sub_line = l["type"].as_str() == Some("subscription")
+                || l.get("subscription").is_some_and(|v| !v.is_null())
+                || l["parent"]["type"].as_str() == Some("subscription_item_details");
+            let non_negative = l["amount"].as_i64().unwrap_or(1) >= 0;
+            !is_proration && is_sub_line && non_negative
+        })
+        .or_else(|| {
+            lines.iter().find(|l| {
+                l.get("proration").and_then(serde_json::Value::as_bool) != Some(true)
+            })
+        })
+        .or_else(|| lines.first())
+}
+
+/// Scales a JSON quota value (`"100"`, `"8.4"`, `100`, `8.4`) by `quantity` using exact `u128`
+/// fixed-point decimal arithmetic so multi-seat/multi-unit renewals never suffer IEEE-754 drift.
+fn scale_quota_json_value(val: &serde_json::Value, quantity: u64) -> serde_json::Value {
+    if quantity <= 1 || val.is_null() {
+        return val.clone();
+    }
+    if let Some(n) = val.as_u64() {
+        return serde_json::json!(n.saturating_mul(quantity));
+    }
+    let raw_str_owned: String;
+    let raw_str = if let Some(s) = val.as_str() {
+        s.trim()
+    } else if let Some(f) = val.as_f64().filter(|f| f.is_finite() && *f > 0.0) {
+        raw_str_owned = format!("{f}");
+        raw_str_owned.as_str()
+    } else {
+        return val.clone();
+    };
+    if raw_str.is_empty() {
+        return val.clone();
+    }
+    let (whole_str, frac_str) = match raw_str.split_once('.') {
+        Some((w, f)) if !w.is_empty() && !f.is_empty() => (w, f),
+        None => (raw_str, ""),
+        _ => return val.clone(),
+    };
+    if !whole_str.bytes().all(|b| b.is_ascii_digit())
+        || !frac_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return val.clone();
+    }
+    let frac_trimmed = frac_str.trim_end_matches('0');
+    if frac_trimmed.is_empty() {
+        let Ok(w) = whole_str.parse::<u64>() else {
+            return val.clone();
+        };
+        let prod = w.saturating_mul(quantity);
+        return if val.is_string() {
+            serde_json::Value::String(prod.to_string())
+        } else {
+            serde_json::json!(prod)
+        };
+    }
+    let frac_capped = &frac_trimmed[..frac_trimmed.len().min(18)];
+    let digits = frac_capped.len();
+    let scale = 10u128.pow(digits as u32);
+    let (Ok(whole), Ok(frac)) = (whole_str.parse::<u128>(), frac_capped.parse::<u128>()) else {
+        return val.clone();
+    };
+    let Some(total_scaled) = whole
+        .checked_mul(scale)
+        .and_then(|v| v.checked_add(frac))
+        .and_then(|v| v.checked_mul(u128::from(quantity)))
+    else {
+        return val.clone();
+    };
+    let out_whole = total_scaled / scale;
+    let out_rem = total_scaled % scale;
+    let formatted = if out_rem == 0 {
+        out_whole.to_string()
+    } else {
+        let rem_padded = format!("{out_rem:0width$}", width = digits);
+        let rem_clean = rem_padded.trim_end_matches('0');
+        format!("{out_whole}.{rem_clean}")
+    };
+    serde_json::Value::String(formatted)
+}
+
+/// Resolves `(quota_gb, monthly_quota_gb)` on a recurring renewal invoice with strict tier isolation:
+/// 1. `line["metadata"]` (subscription-item / invoice-line explicit override, verbatim),
+/// 2. `line["price"]["metadata"]` / `line["pricing"]["price_details"]["metadata"]` / `line["plan"]["metadata"]`
+///    (per-unit Stripe Price tier metadata, scaled by `line["quantity"]`),
+/// 3. `inv["metadata"]` (invoice-level explicit override, verbatim),
+/// 4. `inv["subscription_details"]["metadata"]` / `inv["parent"]["subscription_details"]["metadata"]`
+///    (Year-1 checkout metadata, scaled by `line["quantity"]`, **skipped** if `cfg.price_id` is set and the
+///    renewal line's Price ID changed to a different tier so stale Year-1 `"100"`/`"8.4"` values never overwrite upgrades).
+///
+/// Crucially, `quota_gb` and `monthly_quota_gb` are always resolved from the **same** winning tier so
+/// upgrading `line.price.metadata.quota_gb = "500"` (without setting `monthly_quota_gb`) never mixes
+/// `"500"` with stale Year-1 `subscription_details.metadata.monthly_quota_gb = "8.4"`.
+fn resolve_renewal_invoice_quotas(
+    inv: &serde_json::Value,
+    primary_line: Option<&serde_json::Value>,
+    cfg: Option<&StripeConfig>,
+) -> (serde_json::Value, serde_json::Value) {
+    let line_qty = primary_line
+        .and_then(|l| l["quantity"].as_u64())
+        .filter(|&q| q > 0)
+        .unwrap_or(1);
+    let line_meta = primary_line
+        .map(|l| &l["metadata"])
+        .unwrap_or(&serde_json::Value::Null);
+    if non_empty_field(&[line_meta], "quota_gb").is_some()
+        || non_empty_field(&[line_meta], "monthly_quota_gb").is_some()
+    {
+        return (
+            non_empty_field(&[line_meta], "quota_gb")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+            non_empty_field(&[line_meta], "monthly_quota_gb")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        );
+    }
+
+    if let Some(line) = primary_line {
+        let price_meta_sources = [
+            &line["price"]["metadata"],
+            &line["pricing"]["price_details"]["metadata"],
+            &line["plan"]["metadata"],
+        ];
+        if non_empty_field(&price_meta_sources, "quota_gb").is_some()
+            || non_empty_field(&price_meta_sources, "monthly_quota_gb").is_some()
+        {
+            let q = non_empty_field(&price_meta_sources, "quota_gb")
+                .map(|v| scale_quota_json_value(v, line_qty))
+                .unwrap_or(serde_json::Value::Null);
+            let mq = non_empty_field(&price_meta_sources, "monthly_quota_gb")
+                .map(|v| scale_quota_json_value(v, line_qty))
+                .unwrap_or(serde_json::Value::Null);
+            return (q, mq);
+        }
+    }
+
+    let inv_meta = &inv["metadata"];
+    if non_empty_field(&[inv_meta], "quota_gb").is_some()
+        || non_empty_field(&[inv_meta], "monthly_quota_gb").is_some()
+    {
+        return (
+            non_empty_field(&[inv_meta], "quota_gb")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+            non_empty_field(&[inv_meta], "monthly_quota_gb")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        );
+    }
+
+    let line_price_id = primary_line.and_then(|l| {
+        str_or_obj_id(&l["price"])
+            .or_else(|| str_or_obj_id(&l["pricing"]["price_details"]["price"]))
+            .or_else(|| str_or_obj_id(&l["plan"]))
+    });
+    let price_upgraded_away_from_default = cfg
+        .and_then(|c| c.price_id.as_deref())
+        .zip(line_price_id)
+        .is_some_and(|(expected, actual)| expected.trim() != actual.trim());
+    if price_upgraded_away_from_default {
+        return (serde_json::Value::Null, serde_json::Value::Null);
+    }
+
+    let sub_meta_sources = [
+        &inv["subscription_details"]["metadata"],
+        &inv["parent"]["subscription_details"]["metadata"],
+    ];
+    let q = non_empty_field(&sub_meta_sources, "quota_gb")
+        .map(|v| scale_quota_json_value(v, line_qty))
+        .unwrap_or(serde_json::Value::Null);
+    let mq = non_empty_field(&sub_meta_sources, "monthly_quota_gb")
+        .map(|v| scale_quota_json_value(v, line_qty))
+        .unwrap_or(serde_json::Value::Null);
+    (q, mq)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_revocation_order_record(
+    event_id: &str,
+    revocation_id: String,
+    order_type: &'static str,
+    reason: &'static str,
+    access_key_id: Option<&str>,
+    email: Option<&str>,
+    customer: Option<&str>,
+    subscription: Option<&str>,
+    quota_gb: serde_json::Value,
+    charge_id: Option<&str>,
+    payment_intent_id: Option<&str>,
+    dispute_id: Option<&str>,
+    target_invoice_id: Option<&str>,
+    target_session_id: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "event_id": event_id,
+        "revocation_id": revocation_id,
+        "session_id": serde_json::Value::Null,
+        "invoice_id": serde_json::Value::Null,
+        "order_type": order_type,
+        "reason": reason,
+        "access_key_id": access_key_id,
+        "email": email,
+        "customer": customer,
+        "subscription": subscription,
+        "quota_gb": quota_gb,
+        "monthly_quota_gb": serde_json::Value::Null,
+        "charge_id": charge_id,
+        "payment_intent_id": payment_intent_id,
+        "dispute_id": dispute_id,
+        "target_invoice_id": target_invoice_id,
+        "target_session_id": target_session_id,
+        "status": "pending_provisioning",
+    })
+}
+
 /// Extracts an `(event_id, order_record)` pair from a verified Stripe webhook event payload.
 ///
 /// Supported events:
@@ -1308,7 +1739,13 @@ pub fn extract_async_checkout_payment_state_with_cfg(
 ///   `checkout.session.async_payment_succeeded`)
 /// - `checkout.session.async_payment_succeeded`
 /// - `invoice.paid` / `invoice.payment_succeeded` for recurring annual subscription renewals (`billing_reason == "subscription_cycle"`,
-///   ignoring Year-1 `"subscription_create"` and mid-term `"subscription_update"` / `"upcoming"` / `"manual"` invoices)
+///   ignoring Year-1 `"subscription_create"` and mid-term `"subscription_update"` / `"upcoming"` / `"manual"` invoices, prioritizing
+///   invoice line-item / Price metadata & quantity over Year-1 `subscription_details.metadata`)
+/// - `charge.dispute.created` -> `"deactivate"` (subscription/renewal/account chargeback) or `"revoke_topup"` (top-up chargeback)
+/// - `charge.refunded` (full refunds only; partial courtesy refunds are ignored) -> `"deactivate"` or `"revoke_topup"`
+/// - `customer.subscription.deleted` (excluding never-paid `incomplete_expired` / `incomplete` sessions) -> `"deactivate"`
+/// - `invoice.payment_failed` (recurring `"subscription_cycle"` renewals only) -> `"deactivate"` (preserving `seen_invoices` so a later
+///   `invoice.paid` on the same invoice still renews and reactivates the tenant)
 pub fn extract_webhook_order_record(
     event: &serde_json::Value,
 ) -> Result<Option<(String, serde_json::Value)>, &'static str> {
@@ -1387,16 +1824,41 @@ pub fn extract_webhook_order_record_with_cfg(
                 return Ok(None);
             }
 
+            let primary_line = select_primary_subscription_invoice_line(inv);
             let subscription = str_or_obj_id(&inv["subscription"])
                 .or_else(|| {
                     str_or_obj_id(&inv["parent"]["subscription_details"]["subscription"])
                 })
-                .or_else(|| {
-                    inv["lines"]["data"]
-                        .get(0)
-                        .and_then(|line| str_or_obj_id(&line["subscription"]))
-                });
+                .or_else(|| primary_line.and_then(|line| str_or_obj_id(&line["subscription"])));
             if subscription.is_none() && billing_reason != Some("subscription_cycle") {
+                return Ok(None);
+            }
+
+            let line_meta = primary_line
+                .map(|l| &l["metadata"])
+                .unwrap_or(&serde_json::Value::Null);
+            let line_price_meta = primary_line
+                .map(|l| &l["price"]["metadata"])
+                .unwrap_or(&serde_json::Value::Null);
+            let line_pricing_meta = primary_line
+                .map(|l| &l["pricing"]["price_details"]["metadata"])
+                .unwrap_or(&serde_json::Value::Null);
+            let all_meta_sources = [
+                line_meta,
+                line_price_meta,
+                line_pricing_meta,
+                &inv["metadata"],
+                &inv["subscription_details"]["metadata"],
+                &inv["parent"]["subscription_details"]["metadata"],
+            ];
+            if let Some(raw_ot) = non_empty_field(&all_meta_sources, "order_type")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !raw_ot.eq_ignore_ascii_case("subscription")
+                && !raw_ot.eq_ignore_ascii_case("renewal")
+                && !raw_ot.eq_ignore_ascii_case("renew")
+            {
                 return Ok(None);
             }
 
@@ -1411,26 +1873,12 @@ pub fn extract_webhook_order_record_with_cfg(
                 return Err("renewal invoice missing both customer and customer_email");
             }
 
-            let line0_meta = inv["lines"]["data"]
-                .get(0)
-                .map(|l| &l["metadata"])
-                .unwrap_or(&serde_json::Value::Null);
-            let meta_sources = [
-                &inv["subscription_details"]["metadata"],
-                &inv["parent"]["subscription_details"]["metadata"],
-                line0_meta,
-                &inv["metadata"],
-            ];
-            let access_key_id = non_empty_field(&meta_sources, "access_key_id")
+            let access_key_id = non_empty_field(&all_meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let quota_gb = non_empty_field(&meta_sources, "quota_gb")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            let monthly_quota_gb = non_empty_field(&meta_sources, "monthly_quota_gb")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
+            let (quota_gb, monthly_quota_gb) =
+                resolve_renewal_invoice_quotas(inv, primary_line, cfg);
 
             let record = serde_json::json!({
                 "event_id": event_id,
@@ -1445,6 +1893,448 @@ pub fn extract_webhook_order_record_with_cfg(
                 "status": "pending_provisioning",
             });
             Ok(Some((event_id.to_owned(), record)))
+        }
+        "charge.dispute.created" => {
+            let d = &event["data"]["object"];
+            let dispute_id = str_or_obj_id(d);
+            let ch = &d["charge"];
+            let pi = &d["payment_intent"];
+            let ch_inv = &ch["invoice"];
+            let charge_id = str_or_obj_id(ch);
+            if dispute_id.is_none() && charge_id.is_none() {
+                return Err("dispute event missing both dispute id and charge id");
+            }
+            let payment_intent_id =
+                str_or_obj_id(pi).or_else(|| str_or_obj_id(&ch["payment_intent"]));
+            let meta_sources = [
+                &ch["metadata"],
+                &pi["metadata"],
+                &ch_inv["subscription_details"]["metadata"],
+                &ch_inv["parent"]["subscription_details"]["metadata"],
+                &ch_inv["metadata"],
+                &d["metadata"],
+            ];
+            let raw_ot = non_empty_field(&meta_sources, "order_type")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let is_topup = match raw_ot {
+                Some(ot) if ot.eq_ignore_ascii_case("topup") => true,
+                Some(ot)
+                    if ot.eq_ignore_ascii_case("subscription")
+                        || ot.eq_ignore_ascii_case("renewal")
+                        || ot.eq_ignore_ascii_case("renew") =>
+                {
+                    false
+                }
+                Some(_) => return Ok(None),
+                None => false,
+            };
+
+            if let Some(c) = cfg
+                && let Some(actual_pid) = non_empty_field(&meta_sources, "price_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let expected = if is_topup {
+                    c.topup_price_id.as_deref()
+                } else {
+                    c.price_id.as_deref()
+                };
+                if let Some(exp) = expected
+                    && exp != actual_pid
+                {
+                    return if raw_ot.is_some() {
+                        Err("disputed charge price_id mismatch")
+                    } else {
+                        Ok(None)
+                    };
+                }
+            }
+
+            let access_key_id = non_empty_field(&meta_sources, "access_key_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if is_topup
+                && let Some(ak) = access_key_id
+                && !is_valid_access_key_id(ak)
+            {
+                return Err("disputed topup charge has invalid access_key_id");
+            }
+            let customer = str_or_obj_id(&d["customer"])
+                .or_else(|| str_or_obj_id(&ch["customer"]))
+                .or_else(|| str_or_obj_id(&pi["customer"]))
+                .or_else(|| str_or_obj_id(&ch_inv["customer"]));
+            let email = ch["billing_details"]["email"]
+                .as_str()
+                .or_else(|| ch["receipt_email"].as_str())
+                .or_else(|| ch_inv["customer_email"].as_str())
+                .or_else(|| d["customer_email"].as_str())
+                .or_else(|| d["email"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let subscription = str_or_obj_id(&d["subscription"])
+                .or_else(|| str_or_obj_id(&ch_inv["subscription"]))
+                .or_else(|| {
+                    str_or_obj_id(&ch_inv["parent"]["subscription_details"]["subscription"])
+                });
+            let target_invoice_id =
+                str_or_obj_id(&d["invoice"]).or_else(|| str_or_obj_id(ch_inv));
+            let target_session_id = non_empty_field(&meta_sources, "session_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|id| is_valid_checkout_session_id(id));
+
+            if is_topup {
+                if access_key_id.is_none() && customer.is_none() {
+                    return Err("disputed topup charge missing access_key_id and customer");
+                }
+            } else if customer.is_none() && access_key_id.is_none() && email.is_none() {
+                return Err(
+                    "dispute webhook missing tenant identifier (customer, access_key_id, or email)",
+                );
+            }
+
+            let revocation_id = match dispute_id {
+                Some(dp) => format!("dispute:{dp}"),
+                None => format!("dispute_charge:{}", charge_id.unwrap_or(event_id)),
+            };
+            let (out_order_type, quota_gb) = if is_topup {
+                let q = non_empty_field(&meta_sources, "quota_gb")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!(TOPUP_QUOTA_GB.to_string()));
+                ("revoke_topup", q)
+            } else {
+                ("deactivate", serde_json::Value::Null)
+            };
+            let rec = build_revocation_order_record(
+                event_id,
+                revocation_id,
+                out_order_type,
+                "dispute_created",
+                access_key_id,
+                email,
+                customer,
+                subscription,
+                quota_gb,
+                charge_id,
+                payment_intent_id,
+                dispute_id,
+                target_invoice_id,
+                target_session_id,
+            );
+            Ok(Some((event_id.to_owned(), rec)))
+        }
+        "charge.refunded" => {
+            let ch = &event["data"]["object"];
+            // Ignore partial courtesy refunds: require a full refund (`refunded == true` and `amount_refunded >= amount > 0` when present).
+            if ch.get("refunded") == Some(&serde_json::Value::Bool(false)) {
+                return Ok(None);
+            }
+            let amt = ch.get("amount").and_then(serde_json::Value::as_i64);
+            let amt_ref = ch
+                .get("amount_refunded")
+                .and_then(serde_json::Value::as_i64);
+            match (amt, amt_ref) {
+                (Some(a), Some(r)) if a <= 0 || r < a => return Ok(None),
+                (None, _) | (_, None)
+                    if ch.get("refunded") != Some(&serde_json::Value::Bool(true)) =>
+                {
+                    return Ok(None);
+                }
+                _ => {}
+            }
+
+            let Some(charge_id) = str_or_obj_id(ch) else {
+                return Err("refunded charge missing id");
+            };
+            let ch_inv = &ch["invoice"];
+            let target_invoice_id = str_or_obj_id(ch_inv);
+            let meta_sources = [
+                &ch["metadata"],
+                &ch_inv["subscription_details"]["metadata"],
+                &ch_inv["parent"]["subscription_details"]["metadata"],
+                &ch_inv["metadata"],
+            ];
+            let raw_ot = non_empty_field(&meta_sources, "order_type")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let is_topup = match raw_ot {
+                Some(ot) if ot.eq_ignore_ascii_case("topup") => true,
+                Some(ot)
+                    if ot.eq_ignore_ascii_case("subscription")
+                        || ot.eq_ignore_ascii_case("renewal")
+                        || ot.eq_ignore_ascii_case("renew") =>
+                {
+                    false
+                }
+                Some(_) => return Ok(None),
+                None => {
+                    // Subscription/renewal charges always carry an `invoice` reference; untagged one-time charges
+                    // lacking both `metadata.order_type` and `invoice` belong to foreign products on shared accounts.
+                    if target_invoice_id.is_none() {
+                        return Ok(None);
+                    }
+                    false
+                }
+            };
+
+            if let Some(c) = cfg
+                && let Some(actual_pid) = non_empty_field(&meta_sources, "price_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let expected = if is_topup {
+                    c.topup_price_id.as_deref()
+                } else {
+                    c.price_id.as_deref()
+                };
+                if let Some(exp) = expected
+                    && exp != actual_pid
+                {
+                    return if raw_ot.is_some() {
+                        Err("refunded charge price_id mismatch")
+                    } else {
+                        Ok(None)
+                    };
+                }
+            }
+
+            let access_key_id = non_empty_field(&meta_sources, "access_key_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if is_topup
+                && let Some(ak) = access_key_id
+                && !is_valid_access_key_id(ak)
+            {
+                return Err("refunded topup charge has invalid access_key_id");
+            }
+            let customer =
+                str_or_obj_id(&ch["customer"]).or_else(|| str_or_obj_id(&ch_inv["customer"]));
+            let email = ch["billing_details"]["email"]
+                .as_str()
+                .or_else(|| ch["receipt_email"].as_str())
+                .or_else(|| ch_inv["customer_email"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let subscription = str_or_obj_id(&ch["subscription"])
+                .or_else(|| str_or_obj_id(&ch_inv["subscription"]))
+                .or_else(|| {
+                    str_or_obj_id(&ch_inv["parent"]["subscription_details"]["subscription"])
+                });
+            let payment_intent_id = str_or_obj_id(&ch["payment_intent"]);
+            let target_session_id = non_empty_field(&meta_sources, "session_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|id| is_valid_checkout_session_id(id));
+
+            if is_topup {
+                if access_key_id.is_none() && customer.is_none() {
+                    return Err("refunded topup charge missing access_key_id and customer");
+                }
+            } else if customer.is_none() && access_key_id.is_none() && email.is_none() {
+                return Err("refunded charge missing tenant identifier");
+            }
+
+            let (out_order_type, quota_gb) = if is_topup {
+                let q = non_empty_field(&meta_sources, "quota_gb")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!(TOPUP_QUOTA_GB.to_string()));
+                ("revoke_topup", q)
+            } else {
+                ("deactivate", serde_json::Value::Null)
+            };
+            let rec = build_revocation_order_record(
+                event_id,
+                format!("refund:{charge_id}"),
+                out_order_type,
+                "charge_refunded",
+                access_key_id,
+                email,
+                customer,
+                subscription,
+                quota_gb,
+                Some(charge_id),
+                payment_intent_id,
+                None,
+                target_invoice_id,
+                target_session_id,
+            );
+            Ok(Some((event_id.to_owned(), rec)))
+        }
+        "customer.subscription.deleted" => {
+            let sub = &event["data"]["object"];
+            // Never deactivate an active customer when an abandoned never-paid Checkout subscription (`incomplete` -> `incomplete_expired`) expires!
+            if matches!(
+                sub.get("status").and_then(serde_json::Value::as_str),
+                Some("incomplete_expired" | "incomplete" | "active" | "trialing")
+            ) {
+                return Ok(None);
+            }
+            if event["data"]["previous_attributes"]["status"].as_str() == Some("incomplete") {
+                return Ok(None);
+            }
+
+            let raw_ot = sub["metadata"]["order_type"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(ot) = raw_ot
+                && !ot.eq_ignore_ascii_case("subscription")
+                && !ot.eq_ignore_ascii_case("renewal")
+                && !ot.eq_ignore_ascii_case("renew")
+            {
+                return Ok(None);
+            }
+            if raw_ot.is_none()
+                && let Some(c) = cfg
+                && let Some(expected_pid) = c.price_id.as_deref()
+            {
+                let item_pid = sub["items"]["data"]
+                    .get(0)
+                    .and_then(|item| {
+                        str_or_obj_id(&item["price"]).or_else(|| str_or_obj_id(&item["plan"]))
+                    });
+                if let Some(actual_pid) = item_pid
+                    && expected_pid != actual_pid.trim()
+                {
+                    return Ok(None);
+                }
+            }
+
+            let Some(subscription_id) = str_or_obj_id(sub) else {
+                return Err("deleted subscription missing id");
+            };
+            let customer = str_or_obj_id(&sub["customer"]);
+            let access_key_id = sub["metadata"]["access_key_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let email = sub["customer_email"]
+                .as_str()
+                .or_else(|| sub["metadata"]["email"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if customer.is_none() && access_key_id.is_none() && email.is_none() {
+                return Err("deleted subscription missing tenant identifier");
+            }
+            let target_invoice_id = str_or_obj_id(&sub["latest_invoice"]);
+            let target_session_id = sub["metadata"]["session_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| is_valid_checkout_session_id(id));
+
+            let rec = build_revocation_order_record(
+                event_id,
+                format!("sub_deleted:{subscription_id}"),
+                "deactivate",
+                "subscription_deleted",
+                access_key_id,
+                email,
+                customer,
+                Some(subscription_id),
+                serde_json::Value::Null,
+                None,
+                None,
+                None,
+                target_invoice_id,
+                target_session_id,
+            );
+            Ok(Some((event_id.to_owned(), rec)))
+        }
+        "invoice.payment_failed" => {
+            let inv = &event["data"]["object"];
+            if inv.get("paid") == Some(&serde_json::Value::Bool(true))
+                || inv.get("status").and_then(serde_json::Value::as_str) == Some("paid")
+            {
+                return Ok(None);
+            }
+            let billing_reason = inv["billing_reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            // Strictly restrict to recurring annual renewal failures (`subscription_cycle`); never deactivate
+            // an account on Year-1 checkout card declines (`subscription_create`) or manual/update invoices!
+            if billing_reason != Some("subscription_cycle") {
+                return Ok(None);
+            }
+
+            let primary_line = select_primary_subscription_invoice_line(inv);
+            let line_meta = primary_line
+                .map(|l| &l["metadata"])
+                .unwrap_or(&serde_json::Value::Null);
+            let line_price_meta = primary_line
+                .map(|l| &l["price"]["metadata"])
+                .unwrap_or(&serde_json::Value::Null);
+            let line_pricing_meta = primary_line
+                .map(|l| &l["pricing"]["price_details"]["metadata"])
+                .unwrap_or(&serde_json::Value::Null);
+            let all_meta_sources = [
+                line_meta,
+                line_price_meta,
+                line_pricing_meta,
+                &inv["metadata"],
+                &inv["subscription_details"]["metadata"],
+                &inv["parent"]["subscription_details"]["metadata"],
+            ];
+            if let Some(raw_ot) = non_empty_field(&all_meta_sources, "order_type")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !raw_ot.eq_ignore_ascii_case("subscription")
+                && !raw_ot.eq_ignore_ascii_case("renewal")
+                && !raw_ot.eq_ignore_ascii_case("renew")
+            {
+                return Ok(None);
+            }
+
+            let Some(target_invoice_id) = str_or_obj_id(inv) else {
+                return Err("failed renewal invoice missing id");
+            };
+            let subscription = str_or_obj_id(&inv["subscription"])
+                .or_else(|| {
+                    str_or_obj_id(&inv["parent"]["subscription_details"]["subscription"])
+                })
+                .or_else(|| primary_line.and_then(|line| str_or_obj_id(&line["subscription"])));
+            let customer = str_or_obj_id(&inv["customer"]);
+            let email = inv["customer_email"]
+                .as_str()
+                .or_else(|| inv["customer_details"]["email"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let access_key_id = non_empty_field(&all_meta_sources, "access_key_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if customer.is_none() && access_key_id.is_none() && email.is_none() {
+                return Err("failed renewal invoice missing both customer and customer_email");
+            }
+            let attempt_count = inv["attempt_count"].as_u64().unwrap_or(1);
+            let charge_id = str_or_obj_id(&inv["charge"]);
+            let payment_intent_id = str_or_obj_id(&inv["payment_intent"]);
+
+            let rec = build_revocation_order_record(
+                event_id,
+                format!("invoice_failed:{target_invoice_id}:attempt_{attempt_count}"),
+                "deactivate",
+                "invoice_payment_failed",
+                access_key_id,
+                email,
+                customer,
+                subscription,
+                serde_json::Value::Null,
+                charge_id,
+                payment_intent_id,
+                None,
+                Some(target_invoice_id),
+                None,
+            );
+            Ok(Some((event_id.to_owned(), rec)))
         }
         _ => Ok(None),
     }
@@ -1931,5 +2821,577 @@ mod tests {
                 "expected validate_production failure for SITE_URL={bad_site:?}"
             );
         }
+    }
+
+    #[test]
+    fn extracts_disputes_full_refunds_subscription_deletions_and_renewal_failures_safely() {
+        let mut live_cfg = cfg();
+        live_cfg.price_id = Some("price_annual_std".into());
+        live_cfg.topup_price_id = Some("price_topup_std".into());
+
+        // 1. `charge.dispute.created`:
+        //    (a) Unexpanded `ch_*` / `py_*` dispute needs hydration when `secret_key` is set (and NOT on `livemode` mismatch!)
+        let unexp_dispute = serde_json::json!({
+            "id": "evt_dp_unexp",
+            "type": "charge.dispute.created",
+            "livemode": true,
+            "data": { "object": { "id": "dp_unexp_1", "charge": "ch_unexp_123", "amount": 8900 } }
+        });
+        assert!(dispute_event_needs_charge_hydration(
+            &unexp_dispute,
+            Some(&live_cfg)
+        ));
+        let test_dispute_in_live = serde_json::json!({
+            "id": "evt_dp_test_mismatch",
+            "type": "charge.dispute.created",
+            "livemode": false,
+            "data": { "object": { "id": "dp_test_1", "charge": "ch_test_123", "amount": 8900 } }
+        });
+        assert!(!dispute_event_needs_charge_hydration(
+            &test_dispute_in_live,
+            Some(&live_cfg)
+        ));
+        assert!(extract_webhook_order_record_with_cfg(&test_dispute_in_live, Some(&live_cfg)).is_err());
+
+        //    (b) Hydrated/expanded subscription dispute -> `"order_type": "deactivate"`
+        let sub_dispute = serde_json::json!({
+            "id": "evt_dp_sub_1",
+            "type": "charge.dispute.created",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "dp_sub_1",
+                    "amount": 8900,
+                    "payment_intent": "pi_sub_1",
+                    "charge": {
+                        "id": "ch_sub_1",
+                        "customer": "cus_fraud_1",
+                        "billing_details": { "email": "thief@example.com" },
+                        "invoice": {
+                            "id": "in_sub_1",
+                            "subscription": "sub_fraud_1",
+                            "subscription_details": { "metadata": { "order_type": "subscription" } }
+                        }
+                    }
+                }
+            }
+        });
+        let (_, dp_rec) = extract_webhook_order_record_with_cfg(&sub_dispute, Some(&live_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(dp_rec["order_type"], "deactivate");
+        assert_eq!(dp_rec["reason"], "dispute_created");
+        assert_eq!(dp_rec["revocation_id"], "dispute:dp_sub_1");
+        assert_eq!(dp_rec["customer"], "cus_fraud_1");
+        assert_eq!(dp_rec["email"], "thief@example.com");
+        assert_eq!(dp_rec["subscription"], "sub_fraud_1");
+        assert_eq!(dp_rec["charge_id"], "ch_sub_1");
+        assert_eq!(dp_rec["target_invoice_id"], "in_sub_1");
+        assert!(dp_rec["session_id"].is_null());
+        assert!(dp_rec["invoice_id"].is_null());
+
+        //    (c) Disputed `$10` top-up -> `"order_type": "revoke_topup"` (prevents third-party `AKIA` griefing!)
+        let topup_dispute = serde_json::json!({
+            "id": "evt_dp_topup_1",
+            "type": "charge.dispute.created",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "dp_topup_1",
+                    "charge": {
+                        "id": "ch_topup_1",
+                        "customer": "cus_victim_1",
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIA1234567890ABCDEF",
+                            "quota_gb": "10",
+                            "price_id": "price_topup_std"
+                        }
+                    }
+                }
+            }
+        });
+        let (_, dp_top_rec) =
+            extract_webhook_order_record_with_cfg(&topup_dispute, Some(&live_cfg))
+                .unwrap()
+                .unwrap();
+        assert_eq!(dp_top_rec["order_type"], "revoke_topup");
+        assert_eq!(dp_top_rec["reason"], "dispute_created");
+        assert_eq!(dp_top_rec["access_key_id"], "AKIA1234567890ABCDEF");
+        assert_eq!(dp_top_rec["quota_gb"], "10");
+        assert_eq!(dp_top_rec["revocation_id"], "dispute:dp_topup_1");
+
+        // 2. `charge.refunded`:
+        //    (a) Partial courtesy refund (`refunded: false`, `amount_refunded < amount`) is ignored!
+        let partial_refund = serde_json::json!({
+            "id": "evt_ref_partial",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_partial_1",
+                    "amount": 8900,
+                    "amount_refunded": 500,
+                    "refunded": false,
+                    "customer": "cus_good_1",
+                    "invoice": "in_good_1"
+                }
+            }
+        });
+        assert!(
+            extract_webhook_order_record_with_cfg(&partial_refund, Some(&live_cfg))
+                .unwrap()
+                .is_none()
+        );
+
+        //    (b) Foreign one-time charge (no `invoice` and no `metadata.order_type`) is ignored!
+        let foreign_refund = serde_json::json!({
+            "id": "evt_ref_foreign",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_foreign_1",
+                    "amount": 2500,
+                    "amount_refunded": 2500,
+                    "refunded": true,
+                    "customer": "cus_other_product",
+                    "metadata": {}
+                }
+            }
+        });
+        assert!(
+            extract_webhook_order_record_with_cfg(&foreign_refund, Some(&live_cfg))
+                .unwrap()
+                .is_none()
+        );
+
+        //    (c) Full subscription refund -> `"deactivate"` & full top-up refund -> `"revoke_topup"`
+        let full_sub_refund = serde_json::json!({
+            "id": "evt_ref_sub_full",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_sub_ref_1",
+                    "amount": 8900,
+                    "amount_refunded": 8900,
+                    "refunded": true,
+                    "customer": "cus_ref_1",
+                    "invoice": "in_ref_1"
+                }
+            }
+        });
+        let (_, ref_sub_rec) =
+            extract_webhook_order_record_with_cfg(&full_sub_refund, Some(&live_cfg))
+                .unwrap()
+                .unwrap();
+        assert_eq!(ref_sub_rec["order_type"], "deactivate");
+        assert_eq!(ref_sub_rec["reason"], "charge_refunded");
+        assert_eq!(ref_sub_rec["revocation_id"], "refund:ch_sub_ref_1");
+        assert_eq!(ref_sub_rec["target_invoice_id"], "in_ref_1");
+        assert!(ref_sub_rec["invoice_id"].is_null());
+
+        let full_topup_refund = serde_json::json!({
+            "id": "evt_ref_topup_full",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_topup_ref_1",
+                    "amount": 1000,
+                    "amount_refunded": 1000,
+                    "refunded": true,
+                    "customer": "cus_ref_1",
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIA9876543210FEDCBA",
+                        "quota_gb": "10",
+                        "price_id": "price_topup_std"
+                    }
+                }
+            }
+        });
+        let (_, ref_top_rec) =
+            extract_webhook_order_record_with_cfg(&full_topup_refund, Some(&live_cfg))
+                .unwrap()
+                .unwrap();
+        assert_eq!(ref_top_rec["order_type"], "revoke_topup");
+        assert_eq!(ref_top_rec["access_key_id"], "AKIA9876543210FEDCBA");
+        assert_eq!(ref_top_rec["quota_gb"], "10");
+
+        // 3. `customer.subscription.deleted`:
+        //    (a) Abandoned `incomplete_expired` / `previous_attributes.status == "incomplete"` MUST be ignored!
+        for abandoned in [
+            serde_json::json!({
+                "id": "evt_sub_inc_exp",
+                "type": "customer.subscription.deleted",
+                "livemode": true,
+                "data": {
+                    "object": {
+                        "id": "sub_abandoned_1",
+                        "status": "incomplete_expired",
+                        "customer": "cus_active_subscriber",
+                        "metadata": { "order_type": "subscription" }
+                    }
+                }
+            }),
+            serde_json::json!({
+                "id": "evt_sub_prev_inc",
+                "type": "customer.subscription.deleted",
+                "livemode": true,
+                "data": {
+                    "previous_attributes": { "status": "incomplete" },
+                    "object": {
+                        "id": "sub_abandoned_2",
+                        "status": "canceled",
+                        "customer": "cus_active_subscriber",
+                        "metadata": { "order_type": "subscription" }
+                    }
+                }
+            }),
+        ] {
+            assert!(
+                extract_webhook_order_record_with_cfg(&abandoned, Some(&live_cfg))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        //    (b) Terminated paid subscription -> `"deactivate"`
+        let sub_del = serde_json::json!({
+            "id": "evt_sub_del_1",
+            "type": "customer.subscription.deleted",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "sub_canceled_1",
+                    "status": "canceled",
+                    "customer": "cus_canceled_1",
+                    "metadata": { "order_type": "subscription" }
+                }
+            }
+        });
+        let (_, sub_del_rec) =
+            extract_webhook_order_record_with_cfg(&sub_del, Some(&live_cfg))
+                .unwrap()
+                .unwrap();
+        assert_eq!(sub_del_rec["order_type"], "deactivate");
+        assert_eq!(sub_del_rec["reason"], "subscription_deleted");
+        assert_eq!(sub_del_rec["subscription"], "sub_canceled_1");
+        assert_eq!(sub_del_rec["revocation_id"], "sub_deleted:sub_canceled_1");
+
+        // 4. `invoice.payment_failed`:
+        //    (a) Year-1 checkout card decline (`subscription_create`) & `subscription_update` are ignored!
+        for non_cycle in ["subscription_create", "subscription_update", "manual", "upcoming"] {
+            let ev = serde_json::json!({
+                "id": format!("evt_inv_fail_{non_cycle}"),
+                "type": "invoice.payment_failed",
+                "livemode": true,
+                "data": {
+                    "object": {
+                        "id": "in_non_cycle",
+                        "status": "open",
+                        "paid": false,
+                        "billing_reason": non_cycle,
+                        "customer": "cus_1",
+                        "subscription": "sub_1"
+                    }
+                }
+            });
+            assert!(
+                extract_webhook_order_record_with_cfg(&ev, Some(&live_cfg))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        //    (b) Recurring `subscription_cycle` renewal failure -> `"deactivate"` with `invoice_id: null`!
+        let cycle_fail = serde_json::json!({
+            "id": "evt_inv_fail_cycle",
+            "type": "invoice.payment_failed",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "in_yr2_failed_1",
+                    "status": "open",
+                    "paid": false,
+                    "billing_reason": "subscription_cycle",
+                    "attempt_count": 2,
+                    "customer": "cus_past_due_1",
+                    "customer_email": "pastdue@example.com",
+                    "subscription": "sub_past_due_1"
+                }
+            }
+        });
+        let (_, inv_fail_rec) =
+            extract_webhook_order_record_with_cfg(&cycle_fail, Some(&live_cfg))
+                .unwrap()
+                .unwrap();
+        assert_eq!(inv_fail_rec["order_type"], "deactivate");
+        assert_eq!(inv_fail_rec["reason"], "invoice_payment_failed");
+        assert!(inv_fail_rec["invoice_id"].is_null());
+        assert_eq!(inv_fail_rec["target_invoice_id"], "in_yr2_failed_1");
+        assert_eq!(
+            inv_fail_rec["revocation_id"],
+            "invoice_failed:in_yr2_failed_1:attempt_2"
+        );
+    }
+
+    #[test]
+    fn renewal_metadata_prioritizes_line_and_price_tiers_and_scales_quantity_without_float_drift() {
+        let mut live_cfg = cfg();
+        live_cfg.price_id = Some("price_100gb_base".into());
+
+        // 1. Upgraded `line.price.metadata` (`quota_gb = "500"`, `monthly_quota_gb` omitted) overrides
+        //    stale Year-1 `subscription_details.metadata` (`100` / `8.4`) WITHOUT mixing stale `8.4`!
+        //    Also skips proration credit line at index 0 to pick the primary subscription line at index 1.
+        let upgraded_price_inv = serde_json::json!({
+            "id": "evt_inv_upg_price",
+            "type": "invoice.paid",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "in_upg_price_1",
+                    "status": "paid",
+                    "paid": true,
+                    "billing_reason": "subscription_cycle",
+                    "customer": "cus_upg_1",
+                    "subscription": "sub_upg_1",
+                    "subscription_details": {
+                        "metadata": {
+                            "order_type": "subscription",
+                            "quota_gb": "100",
+                            "monthly_quota_gb": "8.4"
+                        }
+                    },
+                    "lines": {
+                        "data": [
+                            {
+                                "id": "il_proration_credit",
+                                "proration": true,
+                                "amount": -1200,
+                                "metadata": { "quota_gb": "100", "monthly_quota_gb": "8.4" }
+                            },
+                            {
+                                "id": "il_sub_500gb",
+                                "type": "subscription",
+                                "subscription": "sub_upg_1",
+                                "amount": 39900,
+                                "quantity": 1,
+                                "price": {
+                                    "id": "price_500gb_pro",
+                                    "metadata": { "quota_gb": "500" }
+                                },
+                                "metadata": {}
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+        let (_, rec_upg) =
+            extract_webhook_order_record_with_cfg(&upgraded_price_inv, Some(&live_cfg))
+                .unwrap()
+                .unwrap();
+        assert_eq!(rec_upg["order_type"], "renewal");
+        assert_eq!(rec_upg["quota_gb"], "500");
+        assert!(
+            rec_upg["monthly_quota_gb"].is_null(),
+            "must not mix upgraded quota_gb=500 with stale Year-1 monthly_quota_gb=8.4"
+        );
+
+        // 2. Multi-unit quantity upgrade (`quantity: 3` on standard `100` / `8.4` plan) scales with exact
+        //    fixed-point arithmetic (`"300"` and `"25.2"`, zero IEEE-754 drift!).
+        let qty3_inv = serde_json::json!({
+            "id": "evt_inv_qty3",
+            "type": "invoice.paid",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "in_qty3_1",
+                    "status": "paid",
+                    "paid": true,
+                    "billing_reason": "subscription_cycle",
+                    "customer": "cus_qty3",
+                    "subscription": "sub_qty3",
+                    "subscription_details": {
+                        "metadata": {
+                            "order_type": "subscription",
+                            "quota_gb": "100",
+                            "monthly_quota_gb": "8.4"
+                        }
+                    },
+                    "lines": {
+                        "data": [{
+                            "type": "subscription",
+                            "subscription": "sub_qty3",
+                            "quantity": 3,
+                            "price": { "id": "price_100gb_base" },
+                            "metadata": {}
+                        }]
+                    }
+                }
+            }
+        });
+        let (_, rec_qty3) = extract_webhook_order_record_with_cfg(&qty3_inv, Some(&live_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec_qty3["quota_gb"], "300");
+        assert_eq!(rec_qty3["monthly_quota_gb"], "25.2");
+
+        // 3. Upgraded `line.price.id != cfg.price_id` with unexpanded Price metadata skips stale Year-1
+        //    `subscription_details.metadata` (`100`/`8.4`), emitting `(null, null)` so `s3nomi` preserves custom quotas!
+        let custom_price_inv = serde_json::json!({
+            "id": "evt_inv_custom_price",
+            "type": "invoice.paid",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "in_custom_price_1",
+                    "status": "paid",
+                    "paid": true,
+                    "billing_reason": "subscription_cycle",
+                    "customer": "cus_ent_1",
+                    "subscription": "sub_ent_1",
+                    "subscription_details": {
+                        "metadata": {
+                            "order_type": "subscription",
+                            "quota_gb": "100",
+                            "monthly_quota_gb": "8.4"
+                        }
+                    },
+                    "lines": {
+                        "data": [{
+                            "type": "subscription",
+                            "subscription": "sub_ent_1",
+                            "quantity": 1,
+                            "price": "price_enterprise_2tb",
+                            "metadata": {}
+                        }]
+                    }
+                }
+            }
+        });
+        let (_, rec_ent) =
+            extract_webhook_order_record_with_cfg(&custom_price_inv, Some(&live_cfg))
+                .unwrap()
+                .unwrap();
+        assert!(rec_ent["quota_gb"].is_null());
+        assert!(rec_ent["monthly_quota_gb"].is_null());
+    }
+
+    #[tokio::test]
+    async fn topup_checkout_omits_customer_creation_binds_existing_cus_and_falls_back_on_missing_customer()
+     {
+        let recorded_forms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let rf_srv = recorded_forms.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock_stripe = axum::Router::new().route(
+            "/v1/checkout/sessions",
+            axum::routing::post(move |body: axum::body::Bytes| {
+                let rf = rf_srv.clone();
+                async move {
+                    let s = String::from_utf8_lossy(&body).into_owned();
+                    rf.lock().unwrap().push(s.clone());
+                    if s.contains("customer=cus_deleted_in_stripe") {
+                        (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            axum::Json(serde_json::json!({
+                                "error": {
+                                    "code": "resource_missing",
+                                    "param": "customer",
+                                    "message": "No such customer: 'cus_deleted_in_stripe'"
+                                }
+                            })),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "cs_live_topup_session_1234567890",
+                                "url": "https://checkout.stripe.com/c/pay/cs_live_topup_session_1234567890"
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_stripe).await;
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.api_base = format!("http://{addr}");
+        test_cfg.topup_price_id = Some("price_topup_10gb".into());
+        let guard = StripeLookupGuard::new();
+
+        // 1. Existing Stripe customer `cus_existing_42` -> passes `customer=cus_existing_42` + `payment_intent_data[metadata]`,
+        //    and NEVER passes `customer_creation=always`!
+        let url_1 = create_topup_checkout_session_for_customer_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            Some("cus_existing_42"),
+            Some(&guard),
+        )
+        .await
+        .unwrap();
+        assert!(url_1.starts_with("https://checkout.stripe.com/"));
+        assert!(guard.is_minted_session("cs_live_topup_session_1234567890"));
+        {
+            let forms = recorded_forms.lock().unwrap();
+            assert_eq!(forms.len(), 1);
+            let f0 = &forms[0];
+            assert!(!f0.contains("customer_creation"));
+            assert!(f0.contains("customer=cus_existing_42"));
+            assert!(f0.contains("payment_intent_data%5Bmetadata%5D%5Border_type%5D=topup"));
+            assert!(
+                f0.contains(
+                    "payment_intent_data%5Bmetadata%5D%5Baccess_key_id%5D=AKIA1234567890ABCDEF"
+                )
+            );
+            assert!(f0.contains("payment_intent_data%5Bmetadata%5D%5Bquota_gb%5D=10"));
+            assert!(
+                f0.contains("payment_intent_data%5Bmetadata%5D%5Bprice_id%5D=price_topup_10gb")
+            );
+        }
+
+        // 2. Non-Stripe local tenant ID (`cus-storm-tenant-1`) -> skips `customer=`, still no `customer_creation=always`!
+        recorded_forms.lock().unwrap().clear();
+        create_topup_checkout_session_for_customer_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            Some("cus-storm-tenant-1"),
+            None,
+        )
+        .await
+        .unwrap();
+        {
+            let forms = recorded_forms.lock().unwrap();
+            assert_eq!(forms.len(), 1);
+            assert!(!forms[0].contains("customer="));
+            assert!(!forms[0].contains("customer_creation"));
+        }
+
+        // 3. Stale/deleted `cus_deleted_in_stripe` -> automatically retries once without `customer=` and succeeds!
+        recorded_forms.lock().unwrap().clear();
+        create_topup_checkout_session_for_customer_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            Some("cus_deleted_in_stripe"),
+            None,
+        )
+        .await
+        .unwrap();
+        {
+            let forms = recorded_forms.lock().unwrap();
+            assert_eq!(forms.len(), 2);
+            assert!(forms[0].contains("customer=cus_deleted_in_stripe"));
+            assert!(!forms[1].contains("customer="));
+            assert!(!forms[1].contains("customer_creation"));
+        }
+
+        srv.abort();
     }
 }
