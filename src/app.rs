@@ -3,7 +3,7 @@ use crate::legal::{Privacy, Terms};
 use leptos::prelude::*;
 use leptos_meta::{Link, Meta, MetaTags, Stylesheet, Title, provide_meta_context};
 use leptos_router::{
-    StaticSegment,
+    SsrMode, StaticSegment,
     components::{A, Route, Router, Routes},
     hooks::use_query_map,
 };
@@ -57,7 +57,7 @@ pub fn App() -> impl IntoView {
                     <Route path=StaticSegment("mission") view=Mission />
                     <Route path=StaticSegment("faq") view=Faq />
                     <Route path=StaticSegment("docs") view=Docs />
-                    <Route path=StaticSegment("welcome") view=Welcome />
+                    <Route path=StaticSegment("welcome") view=Welcome ssr=SsrMode::Async />
                     <Route path=StaticSegment("terms") view=Terms />
                     <Route path=StaticSegment("privacy") view=Privacy />
                 </Routes>
@@ -832,7 +832,8 @@ pub struct WelcomeOrderView {
     pub tenant_id: String,
     pub bucket: String,
     pub access_key: String,
-    pub secret_key: String,
+    pub secret_claimable: bool,
+    pub secret_key_claimed: bool,
     pub endpoint_url: String,
     pub quota_gb: u64,
     pub monthly_quota_bytes: i64,
@@ -848,7 +849,8 @@ impl WelcomeOrderView {
             self.tenant_id,
             self.bucket,
             self.access_key,
-            self.secret_key,
+            if self.secret_claimable { "1" } else { "0" }.into(),
+            if self.secret_key_claimed { "1" } else { "0" }.into(),
             self.endpoint_url,
             self.quota_gb.to_string(),
             self.monthly_quota_bytes.to_string(),
@@ -863,15 +865,16 @@ impl WelcomeOrderView {
             tenant_id: v.get(2).cloned().unwrap_or_default(),
             bucket: v.get(3).cloned().unwrap_or_default(),
             access_key: v.get(4).cloned().unwrap_or_default(),
-            secret_key: v.get(5).cloned().unwrap_or_default(),
-            endpoint_url: v.get(6).cloned().unwrap_or_default(),
-            quota_gb: v.get(7).and_then(|s| s.parse().ok()).unwrap_or(100),
+            secret_claimable: v.get(5).is_some_and(|s| s == "1"),
+            secret_key_claimed: v.get(6).is_some_and(|s| s == "1"),
+            endpoint_url: v.get(7).cloned().unwrap_or_default(),
+            quota_gb: v.get(8).and_then(|s| s.parse().ok()).unwrap_or(100),
             monthly_quota_bytes: v
-                .get(8)
+                .get(9)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0),
             yearly_quota_bytes: v
-                .get(9)
+                .get(10)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0),
         }
@@ -890,114 +893,68 @@ pub async fn get_welcome_order_view(
             ),
         );
         resp.insert_header(
+            axum::http::header::PRAGMA,
+            axum::http::HeaderValue::from_static("no-cache"),
+        );
+        resp.insert_header(
             axum::http::header::REFERRER_POLICY,
             axum::http::HeaderValue::from_static("no-referrer"),
         );
     }
-    let sid = session_id.trim();
-    if sid.is_empty() {
-        return Ok(WelcomeOrderView {
-            status: "missing".into(),
-            ..Default::default()
-        }
-        .into_vec());
-    }
-    if !crate::orders::is_valid_lookup_id(sid) {
-        return Ok(WelcomeOrderView {
-            status: "not_found".into(),
-            ..Default::default()
-        }
-        .into_vec());
-    }
     let cfg = use_context::<crate::stripe::StripeConfig>()
         .unwrap_or_else(crate::stripe::StripeConfig::from_env);
-    if let Some(mut res) =
-        crate::orders::find_provisioned_result(&cfg.orders_path, sid)
+    let queue = use_context::<crate::orders::OrderQueue>();
+    let allow_admin_recovery = use_context::<crate::orders::WelcomeAdminRecoveryCap>()
+        .map(|c| c.0)
+        .unwrap_or(false);
+
+    let view = match crate::orders::resolve_order_status(
+        &cfg,
+        queue.as_ref(),
+        allow_admin_recovery,
+        &session_id,
+    )
+    .await
     {
-        let view = WelcomeOrderView {
+        crate::orders::OrderStatusResolution::MissingSessionId => WelcomeOrderView {
+            status: "missing".into(),
+            ..Default::default()
+        },
+        crate::orders::OrderStatusResolution::InvalidSessionId
+        | crate::orders::OrderStatusResolution::NotFound => WelcomeOrderView {
+            status: "not_found".into(),
+            ..Default::default()
+        },
+        crate::orders::OrderStatusResolution::Provisioned(meta) => WelcomeOrderView {
             status: "provisioned".into(),
-            order_type: res["order_type"]
-                .as_str()
-                .unwrap_or("subscription")
-                .to_string(),
-            tenant_id: res["tenant_id"].as_str().unwrap_or("").to_string(),
-            bucket: res["bucket"].as_str().unwrap_or("").to_string(),
-            access_key: res["access_key"].as_str().unwrap_or("").to_string(),
-            secret_key: res["secret_key"].as_str().unwrap_or("").to_string(),
-            endpoint_url: res["endpoint_url"]
-                .as_str()
-                .unwrap_or("https://s3.s3nomi.com")
-                .to_string(),
-            quota_gb: res["quota_gb"].as_u64().unwrap_or(100),
-            monthly_quota_bytes: res["monthly_quota_bytes"]
-                .as_i64()
-                .unwrap_or(0),
-            yearly_quota_bytes: res["yearly_quota_bytes"].as_i64().unwrap_or(0),
-        };
-        crate::orders::zeroize_json_value(&mut res);
-        return Ok(view.into_vec());
-    }
-    // Check `.failed` BEFORE `orders.jsonl` because `orders.jsonl` is append-only!
-    if crate::orders::find_failed_order(&cfg.orders_path, sid).is_some() {
-        return Ok(WelcomeOrderView {
+            order_type: meta.order_type,
+            tenant_id: meta.tenant_id,
+            bucket: meta.bucket,
+            access_key: meta.access_key,
+            secret_claimable: meta.secret_claimable,
+            secret_key_claimed: meta.secret_key_claimed,
+            endpoint_url: meta.endpoint_url,
+            quota_gb: meta.quota_gb,
+            monthly_quota_bytes: meta.monthly_quota_bytes,
+            yearly_quota_bytes: meta.yearly_quota_bytes,
+        },
+        crate::orders::OrderStatusResolution::Failed => WelcomeOrderView {
             status: "failed".into(),
             ..Default::default()
-        }
-        .into_vec());
-    }
-    if crate::orders::find_pending_order(&cfg.orders_path, sid).is_some() {
-        return Ok(WelcomeOrderView {
+        },
+        crate::orders::OrderStatusResolution::Pending => WelcomeOrderView {
             status: "pending".into(),
             ..Default::default()
-        }
-        .into_vec());
-    }
-    if let Ok(Some(s)) =
-        crate::stripe::fetch_paid_checkout_session(&cfg, sid).await
-    {
-        let order_type = s["metadata"]["order_type"]
-            .as_str()
-            .unwrap_or("subscription");
-        let access_key_id = s["metadata"]["access_key_id"]
-            .as_str()
-            .or_else(|| s["client_reference_id"].as_str())
-            .filter(|v| !v.trim().is_empty());
-        let evt_id = format!("evt_sync_{sid}");
-        let record = serde_json::json!({
-            "event_id": evt_id,
-            "session_id": sid,
-            "order_type": order_type,
-            "access_key_id": access_key_id,
-            "email": s["customer_details"]["email"],
-            "customer": s["customer"],
-            "subscription": s["subscription"],
-            "quota_gb": s["metadata"]["quota_gb"],
-            "monthly_quota_gb": s["metadata"]["monthly_quota_gb"],
-            "status": "pending_provisioning",
-        });
-        let queue_opt = match use_context::<crate::orders::OrderQueue>() {
-            Some(q) => Some(q),
-            None => crate::orders::OrderQueue::spawn(&cfg.orders_path)
-                .await
-                .ok(),
-        };
-        if let Some(q) = queue_opt {
-            let _ = q.append(evt_id, &record).await;
-        }
-        return Ok(WelcomeOrderView {
-            status: "pending".into(),
+        },
+        crate::orders::OrderStatusResolution::AwaitingAsyncPayment => WelcomeOrderView {
+            status: "awaiting_payment".into(),
             ..Default::default()
-        }
-        .into_vec());
-    }
-    Ok(WelcomeOrderView {
-        status: "not_found".into(),
-        ..Default::default()
-    }
-    .into_vec())
+        },
+    };
+    Ok(view.into_vec())
 }
 
-fn format_gib(bytes: i64) -> String {
+pub fn format_gib(bytes: i64) -> String {
     let gib = (bytes.max(0) as f64) / (1024.0 * 1024.0 * 1024.0);
     format!("{gib:.1} GB ({bytes} bytes)")
 }
@@ -1087,12 +1044,60 @@ fn Welcome() -> impl IntoView {
                                 <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
                             }.into_any()
                         }
-                        Some(Ok(order)) if order.status == "provisioned" && order.secret_key.is_empty() => {
+                        Some(Ok(order)) if order.status == "provisioned" && order.secret_claimable => {
+                            view! {
+                                <h1>"Your S3nomi Account Is Ready"</h1>
+                                <p class="lead">
+                                    "Your S3 bucket and access key are active. To protect your credentials from browser prefetching and link scanners, your "
+                                    <code>"AWS_SECRET_ACCESS_KEY"</code>
+                                    " is held until you explicitly reveal it below."
+                                </p>
+                                <div class="creds-card">
+                                    <h2>"S3 Account Metadata"</h2>
+                                    <dl class="creds-grid">
+                                        <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                        <dd><code>{order.access_key.clone()}</code></dd>
+                                        <dt>"Default Bucket"</dt>
+                                        <dd><code>{order.bucket.clone()}</code></dd>
+                                        <dt>"S3 Endpoint URL"</dt>
+                                        <dd><code>{order.endpoint_url.clone()}</code></dd>
+                                        <dt>"S3 Region"</dt>
+                                        <dd><code>"us-east-1"</code></dd>
+                                        <dt>"Tenant ID"</dt>
+                                        <dd><code>{order.tenant_id.clone()}</code></dd>
+                                        <dt>"Monthly Quota Cap"</dt>
+                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
+                                        <dt>"Annual Quota Cap"</dt>
+                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                    </dl>
+                                    <h3>"One-Time Secret Key Claim"</h3>
+                                    <form class="checkout" method="post" action="/welcome/claim-secret">
+                                        <input type="hidden" name="session_id" value=sid.clone() />
+                                        <input type="hidden" name="format" value="html" />
+                                        <button class="btn btn-primary btn-lg" type="submit">
+                                            "Reveal One-Time Secret Key"
+                                        </button>
+                                        <p class="fine">
+                                            "Clicking this button displays your "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                            " once and permanently erases it from our server. Have your password manager or "
+                                            <code>".env"</code>" file ready before clicking."
+                                        </p>
+                                    </form>
+                                </div>
+                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                            }.into_any()
+                        }
+                        Some(Ok(order)) if order.status == "provisioned" => {
+                            let wipe_reason = if order.secret_key_claimed {
+                                "has already been claimed and permanently wiped from our server."
+                            } else {
+                                "was not claimed within the one-time security window and has been permanently wiped from our server."
+                            };
                             view! {
                                 <h1>"Your S3nomi Account Is Active"</h1>
                                 <p class="alert" role="alert">
                                     "For zero-knowledge security, your "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                    " is displayed only once immediately after provisioning and has already been permanently wiped from our server."
+                                    " is revealed only once and "{wipe_reason}
                                 </p>
                                 <div class="creds-card">
                                     <h2>"S3 Account Metadata"</h2>
@@ -1116,61 +1121,28 @@ fn Welcome() -> impl IntoView {
                                 <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
                             }.into_any()
                         }
-                        Some(Ok(order)) if order.status == "provisioned" => {
-                            let cli_snippet = format!(
-                                "export AWS_ACCESS_KEY_ID=\"{}\"\n\
-                                 export AWS_SECRET_ACCESS_KEY=\"{}\"\n\
-                                 export AWS_ENDPOINT_URL=\"{}\"\n\
-                                 export AWS_DEFAULT_REGION=\"us-east-1\"\n\n\
-                                 # Encrypt client-side first (plaintext uploads are rejected with HTTP 403)\n\
-                                 age -p -o backup.tar.enc backup.tar\n\
-                                 aws --endpoint-url {} s3 cp backup.tar.enc s3://{}/backup.tar.enc",
-                                order.access_key,
-                                order.secret_key,
-                                order.endpoint_url,
-                                order.endpoint_url,
-                                order.bucket
-                            );
+                        Some(Ok(order)) if order.status == "awaiting_payment" => {
+                            let refresh_href = format!("/welcome?session_id={sid}");
                             view! {
-                                <h1>"Your S3nomi Credentials"</h1>
+                                <h1>"Bank Payment Processing — Bookmark This Page"</h1>
                                 <p class="alert" role="alert">
-                                    "Save your "<code>"AWS_ACCESS_KEY_ID"</code>" and "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                    " now—this secret key is shown only once and has now been erased from the server. S3nomi is zero-knowledge and never emails your secret key. Keep your "
-                                    <code>"AWS_ACCESS_KEY_ID"</code>" handy—you will also use it whenever you purchase a 10 GB quota top-up."
+                                    "Stripe has recorded your checkout ("<code>{sid.clone()}</code>
+                                    ") and is waiting for your bank transfer or debit settlement to clear. Because S3nomi is zero-knowledge and never emails your "
+                                    <code>"AWS_SECRET_ACCESS_KEY"</code>
+                                    ", please bookmark this exact page URL now and return once your payment settles to reveal your one-time secret key."
                                 </p>
-                                <div class="creds-card">
-                                    <h2>"S3 Account & Access Keys"</h2>
-                                    <dl class="creds-grid">
-                                        <dt>"AWS_ACCESS_KEY_ID"</dt>
-                                        <dd><code>{order.access_key.clone()}</code></dd>
-                                        <dt>"AWS_SECRET_ACCESS_KEY"</dt>
-                                        <dd><code>{order.secret_key.clone()}</code></dd>
-                                        <dt>"Default Bucket"</dt>
-                                        <dd><code>{order.bucket.clone()}</code></dd>
-                                        <dt>"S3 Endpoint URL"</dt>
-                                        <dd><code>{order.endpoint_url.clone()}</code></dd>
-                                        <dt>"S3 Region"</dt>
-                                        <dd><code>"us-east-1"</code></dd>
-                                        <dt>"Tenant ID"</dt>
-                                        <dd><code>{order.tenant_id.clone()}</code></dd>
-                                        <dt>"Monthly Quota Cap"</dt>
-                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
-                                        <dt>"Annual Quota Cap"</dt>
-                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
-                                    </dl>
-                                    <h3>"Quickstart with AWS CLI"</h3>
-                                    <pre tabindex="0" aria-label="AWS CLI environment variables and upload command">
-                                        <code>{cli_snippet}</code>
-                                    </pre>
-                                </div>
-                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                                <p>
+                                    <a class="btn btn-primary" href=refresh_href rel="external">"Check payment status"</a>
+                                    " "
+                                    <a class="btn btn-ghost" href="/">"Back to home"</a>
+                                </p>
                             }.into_any()
                         }
                         Some(Ok(order)) if order.status == "failed" => {
                             view! {
                                 <h1>"Account Provisioning Could Not Complete"</h1>
                                 <p class="alert" role="alert">
-                                    "We were unable to apply this order automatically (for example, if a top-up referenced an inactive or mismatched access key). Please quote session ID "
+                                    "We were unable to apply this order automatically (for example, if a payment failed to settle or a top-up referenced an inactive access key). Please quote session ID "
                                     <code>{sid}</code>
                                     " to support so we can resolve or refund your order promptly."
                                 </p>
@@ -1190,7 +1162,7 @@ fn Welcome() -> impl IntoView {
                                     "Stripe has approved your purchase. We are generating your S3 credentials and bucket now—this page refreshes automatically every 2 seconds."
                                 </p>
                                 <p>
-                                    <a class="btn btn-primary" href=refresh_href>"Refresh credentials now"</a>
+                                    <a class="btn btn-primary" href=refresh_href rel="external">"Refresh credentials now"</a>
                                 </p>
                             }.into_any()
                         }
@@ -1199,7 +1171,7 @@ fn Welcome() -> impl IntoView {
                                 <h1>"Thank you"</h1>
                                 <p class="lead">
                                     "After completing Stripe Checkout, you are redirected here with your "
-                                    <code>"session_id"</code>" to view and copy your "<code>"AWS_ACCESS_KEY_ID"</code>
+                                    <code>"session_id"</code>" to reveal and copy your "<code>"AWS_ACCESS_KEY_ID"</code>
                                     " and "<code>"AWS_SECRET_ACCESS_KEY"</code>" directly on screen."
                                 </p>
                                 <p>

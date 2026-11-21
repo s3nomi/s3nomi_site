@@ -19,7 +19,7 @@ Built in Rust (Edition 2024) using **[Leptos 0.8](https://leptos.dev)** and **[A
 - **Idempotent Mode-`0600` Single-Writer Order Queue & One-Time Secret Burn (`src/orders.rs`):**
   - Serializes all verified webhook and Stripe fallback order records through a single shared MPSC writer task into mode-`0600` (`O_NOFOLLOW`) `data/orders.jsonl` with `sync_data()`, flushing cleanly on both `SIGTERM` (`runit` `sv stop`) and `SIGINT`.
   - Deduplicates Stripe event IDs (`event_id`), Checkout Session IDs (`session_id`), and renewal Invoice IDs (`invoice_id`) in memory and across server restarts.
-  - Delivers newly provisioned `AWS_SECRET_ACCESS_KEY` credentials **at most once** over `/welcome` / `GET /api/order-status` (`Referrer-Policy: no-referrer`, `Cache-Control: no-store`), immediately burning and zeroizing `secret_key` in `orders.jsonl.results.jsonl` under an advisory `flock(LOCK_EX)` lockfile and enforcing a bounded `S3NOMI_SECRET_TTL_SECS` (default `900`s) window.
+  - Protects newly provisioned `AWS_SECRET_ACCESS_KEY` credentials against speculative prefetching, link scanners, and inline hydration script leaks: `GET /welcome` (`SsrMode::Async`, No-JS compatible) and `GET /api/order-status` are strictly non-destructive (`secret_claimable: true`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Pragma: no-cache`), while same-origin-verified `POST /welcome/claim-secret` reveals (or downloads `s3nomi-credentials.env`) and burns `secret_key` **at most once** under an advisory `flock(LOCK_EX)` lockfile, enforcing `S3NOMI_SECRET_TTL_SECS` (default `900`s) for disk plaintext and supporting one-time loopback recovery of unclaimed delayed/async-payment subscriptions.
 
 ---
 

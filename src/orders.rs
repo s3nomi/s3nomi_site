@@ -1,8 +1,9 @@
 //! Provisioning queue: a single writer task per orders file appends paid orders
 //! to a mode-`0600` JSONL file. All webhook handlers and fallback polls share
-//! the same channel, so concurrent appends never interleave or duplicate events,
-//! and provisioned `AWS_SECRET_ACCESS_KEY` values in `<orders_path>.results.jsonl`
-//! are burned on first read and scrubbed after a bounded TTL.
+//! the same channel, so concurrent appends never interleave or duplicate events.
+//! Provisioned `AWS_SECRET_ACCESS_KEY` values in `<orders_path>.results.jsonl`
+//! are never returned or burned on passive `GET` requests: they are scrubbed from
+//! disk after a bounded TTL and burned only upon an explicit `POST /welcome/claim-secret`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,9 +13,26 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::stripe::{self, CheckoutSessionLookup, StripeConfig};
+
 /// Default time-to-live (15 minutes) before unclaimed plaintext `secret_key` fields
 /// in `<orders_path>.results.jsonl` expire and are scrubbed from disk.
 pub const DEFAULT_SECRET_KEY_TTL_SECS: u64 = 900;
+
+/// Maximum window (30 days) during which an *unclaimed* subscription (`secret_key_claimed != true`)
+/// whose plaintext `secret_key` was scrubbed from `results.jsonl` (e.g. delayed SEPA/ACH
+/// `checkout.session.async_payment_succeeded` webhooks) can still be claimed once over local
+/// loopback `POST /_s3nomi/admin/onboard`.
+pub const UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// Crash-safe lease duration (30 seconds) held in `results.jsonl` while an async loopback
+/// secret-recovery request to `s3nomi` is in flight.
+const CLAIM_IN_FLIGHT_LEASE_SECS: u64 = 30;
+
+/// Leptos SSR context flag indicating whether `s3nomi_site` has local admin credentials configured
+/// to recover TTL-scrubbed unclaimed subscription secrets on first `POST /welcome/claim-secret`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WelcomeAdminRecoveryCap(pub bool);
 
 enum Job {
     Append {
@@ -433,15 +451,198 @@ fn matches_lookup_id(val: &serde_json::Value, sid: &str) -> bool {
         || val["invoice_id"].as_str().map(str::trim) == Some(sid)
 }
 
-/// Atomically looks up a provisioned order result in `<orders_path>.results.jsonl`, scrubbing
-/// any TTL-expired `secret_key` values and burning `secret_key` on disk upon first retrieval
-/// so plaintext `AWS_SECRET_ACCESS_KEY` values cannot be replayed or retained indefinitely.
-pub fn consume_provisioned_result_with_ttl(
+/// Parses `quota_gb` from either a JSON integer (`100`) or numeric string (`"10"`).
+pub fn parse_json_quota_gb(val: &serde_json::Value, default_gb: u64) -> u64 {
+    val.as_u64()
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        .filter(|&q| q > 0)
+        .unwrap_or(default_gb)
+}
+
+/// Non-secret metadata for a provisioned order in `<orders_path>.results.jsonl`.
+/// Intentionally omits `secret_key` so passive `GET` handlers and SSR hydration scripts
+/// can never serialize or leak `AWS_SECRET_ACCESS_KEY`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProvisionedOrderMetadata {
+    pub event_id: String,
+    pub session_id: String,
+    pub invoice_id: String,
+    pub order_type: String,
+    pub tenant_id: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub endpoint_url: String,
+    pub quota_gb: u64,
+    pub monthly_quota_bytes: i64,
+    pub yearly_quota_bytes: i64,
+    pub secret_claimable: bool,
+    pub secret_key_burned: bool,
+    pub secret_key_claimed: bool,
+}
+
+/// One-time claimed credentials returned only by `POST /welcome/claim-secret`.
+#[derive(Debug)]
+pub struct ClaimedCredentials {
+    pub metadata: ProvisionedOrderMetadata,
+    pub secret_key: Zeroizing<String>,
+}
+
+/// Result of an explicit `POST /welcome/claim-secret` attempt on `results.jsonl`.
+#[derive(Debug)]
+pub enum SecretClaimAttempt {
+    /// Plaintext `secret_key` was present within TTL and has now been atomically burned & marked claimed.
+    Claimed(ClaimedCredentials),
+    /// Disk plaintext `secret_key` was TTL-scrubbed prior to first claim; an exclusive `secret_key_claiming_at`
+    /// lease was recorded so the caller can recover the key once via `POST /_s3nomi/admin/onboard`.
+    NeedsAdminRecovery {
+        metadata: ProvisionedOrderMetadata,
+        payment_ref: String,
+    },
+    /// Another concurrent claim request holds an active `secret_key_claiming_at` lease.
+    ClaimInProgress,
+    /// `secret_key` was already claimed (`secret_key_claimed == true`), or order is not a subscription.
+    AlreadyClaimed(ProvisionedOrderMetadata),
+    /// Disk `secret_key` expired and admin recovery is unavailable or past the recovery window.
+    Expired(ProvisionedOrderMetadata),
+    /// No provisioned order matching `session_id` was found.
+    NotFound,
+}
+
+/// Asynchronous checkout settlement state recorded in `<orders_path>.awaiting.jsonl`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsyncOrderState {
+    AwaitingPayment,
+    PaymentFailed,
+}
+
+/// Unified non-destructive order status lookup result shared by `GET /api/order-status` and `GET /welcome`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrderStatusResolution {
+    MissingSessionId,
+    InvalidSessionId,
+    Provisioned(Box<ProvisionedOrderMetadata>),
+    Failed,
+    Pending,
+    AwaitingAsyncPayment,
+    NotFound,
+}
+
+fn extract_metadata_from_disk_val(
+    disk_val: &serde_json::Value,
+    secret_claimable: bool,
+    secret_key_burned: bool,
+    secret_key_claimed: bool,
+) -> ProvisionedOrderMetadata {
+    let order_type = disk_val["order_type"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("subscription")
+        .to_string();
+    let default_q = if order_type.eq_ignore_ascii_case("topup") {
+        10
+    } else {
+        100
+    };
+    ProvisionedOrderMetadata {
+        event_id: disk_val["event_id"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
+        session_id: disk_val["session_id"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
+        invoice_id: disk_val["invoice_id"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
+        order_type,
+        tenant_id: disk_val["tenant_id"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
+        bucket: disk_val["bucket"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
+        access_key: disk_val["access_key"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
+        endpoint_url: disk_val["endpoint_url"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://s3.s3nomi.com")
+            .to_string(),
+        quota_gb: parse_json_quota_gb(&disk_val["quota_gb"], default_q),
+        monthly_quota_bytes: disk_val["monthly_quota_bytes"].as_i64().unwrap_or(0),
+        yearly_quota_bytes: disk_val["yearly_quota_bytes"].as_i64().unwrap_or(0),
+        secret_claimable,
+        secret_key_burned,
+        secret_key_claimed,
+    }
+}
+
+fn payment_ref_from_disk_val(disk_val: &serde_json::Value) -> Option<String> {
+    disk_val["session_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            disk_val["invoice_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            disk_val["event_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(ToOwned::to_owned)
+}
+
+fn scrub_secret_field_in_obj(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    mark_claimed: bool,
+) {
+    if let Some(sk_v) = obj.get_mut("secret_key") {
+        zeroize_json_value(sk_v);
+        *sk_v = serde_json::Value::Null;
+    }
+    obj.insert(
+        "secret_key_burned".to_string(),
+        serde_json::Value::Bool(true),
+    );
+    if mark_claimed {
+        obj.insert(
+            "secret_key_claimed".to_string(),
+            serde_json::Value::Bool(true),
+        );
+        obj.remove("secret_key_claiming_at");
+    }
+}
+
+/// Non-destructively inspects `<orders_path>.results.jsonl` for `session_id`:
+/// - Scrubs any TTL-expired plaintext `secret_key` values on disk (without setting `secret_key_claimed`),
+/// - Stamps missing `provisioned_at` fields once so file `mtime` updates never extend TTL indefinitely,
+/// - **Never** burns or returns an unexpired `secret_key`.
+pub fn peek_provisioned_result_with_ttl(
     orders_path: &str,
     session_id: &str,
     ttl_secs: u64,
     now_secs: u64,
-) -> Option<serde_json::Value> {
+    allow_admin_recovery: bool,
+) -> Option<ProvisionedOrderMetadata> {
     let sid = session_id.trim();
     if !is_valid_lookup_id(sid) {
         return None;
@@ -454,7 +655,7 @@ pub fn consume_provisioned_result_with_ttl(
         return None;
     }
 
-    with_results_file_lock(orders_path, || {
+    match with_results_file_lock(orders_path, || {
         let meta = std::fs::symlink_metadata(&results_path)?;
         if meta.file_type().is_symlink() {
             return Ok(None);
@@ -473,33 +674,39 @@ pub fn consume_provisioned_result_with_ttl(
 
         let raw_lines: Vec<&str> = raw.lines().collect();
         let mut target_idx: Option<usize> = None;
+        let mut any_matched_claimed = false;
         for (idx, line) in raw_lines.iter().enumerate().rev() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
             if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                let matched = matches_lookup_id(&val, sid);
-                zeroize_json_value(&mut val);
-                if matched {
-                    target_idx = Some(idx);
-                    break;
+                if matches_lookup_id(&val, sid) {
+                    if target_idx.is_none() {
+                        target_idx = Some(idx);
+                    }
+                    if val
+                        .get("secret_key_claimed")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        any_matched_claimed = true;
+                    }
                 }
+                zeroize_json_value(&mut val);
             }
         }
 
         let mut dirty = false;
-        let mut found_out: Option<serde_json::Value> = None;
-        let mut out_buf = Zeroizing::new(String::with_capacity(raw.len()));
+        let mut found_meta: Option<ProvisionedOrderMetadata> = None;
+        let mut out_buf = Zeroizing::new(String::with_capacity(raw.len() + 64));
 
         for (idx, line) in raw_lines.iter().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            let Ok(mut disk_val) =
-                serde_json::from_str::<serde_json::Value>(trimmed)
-            else {
+            let Ok(mut disk_val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
                 out_buf.push_str(trimmed);
                 out_buf.push('\n');
                 continue;
@@ -509,43 +716,63 @@ pub fn consume_provisioned_result_with_ttl(
                 .get("secret_key")
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|s| !s.is_empty());
-            let prov_at = disk_val
+            let prov_at = match disk_val
                 .get("provisioned_at")
                 .and_then(serde_json::Value::as_u64)
-                .unwrap_or(fallback_mtime);
+            {
+                Some(ts) => ts,
+                None => {
+                    if let Some(obj) = disk_val.as_object_mut() {
+                        obj.insert(
+                            "provisioned_at".to_string(),
+                            serde_json::Value::Number(fallback_mtime.into()),
+                        );
+                        dirty = true;
+                    }
+                    fallback_mtime
+                }
+            };
             let is_expired = now_secs.saturating_sub(prov_at) > ttl_secs;
 
             if has_secret && is_expired {
                 if let Some(obj) = disk_val.as_object_mut() {
-                    if let Some(sk_v) = obj.get_mut("secret_key") {
-                        zeroize_json_value(sk_v);
-                        *sk_v = serde_json::Value::Null;
-                    }
-                    obj.insert(
-                        "secret_key_burned".to_string(),
-                        serde_json::Value::Bool(true),
-                    );
+                    scrub_secret_field_in_obj(obj, false);
                 }
                 dirty = true;
             }
 
             if Some(idx) == target_idx {
-                let ret_val = disk_val.clone();
-                if has_secret && !is_expired {
-                    // Burn secret_key on disk immediately so it can only be retrieved once!
-                    if let Some(obj) = disk_val.as_object_mut() {
-                        if let Some(sk_v) = obj.get_mut("secret_key") {
-                            zeroize_json_value(sk_v);
-                            *sk_v = serde_json::Value::Null;
-                        }
-                        obj.insert(
-                            "secret_key_burned".to_string(),
-                            serde_json::Value::Bool(true),
-                        );
-                    }
-                    dirty = true;
-                }
-                found_out = Some(ret_val);
+                let order_type = disk_val["order_type"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("subscription");
+                let is_subscription = order_type.eq_ignore_ascii_case("subscription");
+                let already_claimed = any_matched_claimed
+                    || disk_val
+                        .get("secret_key_claimed")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                let has_unexpired_disk_secret = has_secret && !is_expired && !already_claimed;
+                let has_tenant_and_ref = disk_val["tenant_id"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+                    && payment_ref_from_disk_val(&disk_val).is_some();
+                let recoverable_via_admin = allow_admin_recovery
+                    && is_subscription
+                    && !already_claimed
+                    && has_tenant_and_ref
+                    && now_secs.saturating_sub(prov_at) <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
+                let secret_claimable =
+                    is_subscription && !already_claimed && (has_unexpired_disk_secret || recoverable_via_admin);
+                let secret_burned = !has_unexpired_disk_secret;
+
+                found_meta = Some(extract_metadata_from_disk_val(
+                    &disk_val,
+                    secret_claimable,
+                    secret_burned,
+                    already_claimed,
+                ));
             }
 
             if let Ok(serialized) = serde_json::to_string(&disk_val) {
@@ -560,33 +787,640 @@ pub fn consume_provisioned_result_with_ttl(
             zeroize_json_value(&mut disk_val);
         }
 
-        if dirty
-            && let Err(e) = write_mode_0600_atomic(&results_path, out_buf.as_bytes())
-        {
-            if let Some(ref mut v) = found_out {
-                zeroize_json_value(v);
-            }
-            return Err(e);
+        if dirty {
+            write_mode_0600_atomic(&results_path, out_buf.as_bytes())?;
         }
-        Ok(found_out)
-    })
-    .ok()
-    .flatten()
+        Ok(found_meta)
+    }) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("failed to inspect provisioned results for {sid}: {e}");
+            None
+        }
+    }
 }
 
-/// Looks up and claims a provisioned order result in `<orders_path>.results.jsonl` by
-/// `session_id` (or `event_id` / `invoice_id`), burning `secret_key` after the first read
-/// and enforcing `S3NOMI_SECRET_TTL_SECS` (default 900s).
-pub fn find_provisioned_result(
+/// Non-destructively inspects `<orders_path>.results.jsonl` using configured TTL and current time.
+pub fn peek_provisioned_result(
     orders_path: &str,
     session_id: &str,
-) -> Option<serde_json::Value> {
-    consume_provisioned_result_with_ttl(
+    allow_admin_recovery: bool,
+) -> Option<ProvisionedOrderMetadata> {
+    peek_provisioned_result_with_ttl(
         orders_path,
         session_id,
         resolve_secret_key_ttl_secs(),
         current_unix_secs(),
+        allow_admin_recovery,
     )
+}
+
+/// Atomically claims a provisioned subscription's `secret_key` in `<orders_path>.results.jsonl`
+/// across **all** lines matching `session_id`:
+/// - If an unexpired `secret_key` is on disk, burns `secret_key: null` + `secret_key_burned: true` +
+///   `secret_key_claimed: true` across every matching record and returns `Claimed`.
+/// - If the disk `secret_key` was TTL-scrubbed before ever being claimed (`secret_key_claimed != true`)
+///   and `allow_admin_recovery` is enabled within `UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS`, records a
+///   short `secret_key_claiming_at` lease and returns `NeedsAdminRecovery`.
+pub fn attempt_claim_provisioned_secret_with_ttl(
+    orders_path: &str,
+    session_id: &str,
+    ttl_secs: u64,
+    now_secs: u64,
+    allow_admin_recovery: bool,
+) -> SecretClaimAttempt {
+    let sid = session_id.trim();
+    if !is_valid_lookup_id(sid) {
+        return SecretClaimAttempt::NotFound;
+    }
+    let results_path = format!("{orders_path}.results.jsonl");
+    if std::fs::symlink_metadata(&results_path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+    {
+        return SecretClaimAttempt::NotFound;
+    }
+
+    match with_results_file_lock(orders_path, || {
+        let meta = std::fs::symlink_metadata(&results_path)?;
+        if meta.file_type().is_symlink() {
+            return Ok(SecretClaimAttempt::NotFound);
+        }
+        let fallback_mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(now_secs);
+
+        let raw = read_non_symlink_zeroizing(&results_path)?;
+        if raw.trim().is_empty() {
+            return Ok(SecretClaimAttempt::NotFound);
+        }
+
+        let raw_lines: Vec<&str> = raw.lines().collect();
+        let mut matched_indices: Vec<usize> = Vec::new();
+        let mut any_claimed = false;
+        let mut active_lease = false;
+        for (idx, line) in raw_lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                if matches_lookup_id(&val, sid) {
+                    matched_indices.push(idx);
+                    if val
+                        .get("secret_key_claimed")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        any_claimed = true;
+                    }
+                    if let Some(lease_ts) = val
+                        .get("secret_key_claiming_at")
+                        .and_then(serde_json::Value::as_u64)
+                        && now_secs.saturating_sub(lease_ts) < CLAIM_IN_FLIGHT_LEASE_SECS
+                    {
+                        active_lease = true;
+                    }
+                }
+                zeroize_json_value(&mut val);
+            }
+        }
+
+        let Some(&target_idx) = matched_indices.last() else {
+            return Ok(SecretClaimAttempt::NotFound);
+        };
+
+        // Pre-scan whether any matching line holds an unexpired plaintext secret (preferring latest).
+        let mut claimed_secret: Option<Zeroizing<String>> = None;
+        if !any_claimed && !active_lease {
+            for &idx in matched_indices.iter().rev() {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw_lines[idx].trim())
+                {
+                    let prov_at = val
+                        .get("provisioned_at")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(fallback_mtime);
+                    let is_expired = now_secs.saturating_sub(prov_at) > ttl_secs;
+                    if !is_expired
+                        && let Some(sk) = val
+                            .get("secret_key")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    {
+                        claimed_secret = Some(Zeroizing::new(sk.to_owned()));
+                        zeroize_json_value(&mut val);
+                        break;
+                    }
+                    zeroize_json_value(&mut val);
+                }
+            }
+        }
+
+        let mut dirty = false;
+        let mut out_attempt: Option<SecretClaimAttempt> = None;
+        let mut out_buf = Zeroizing::new(String::with_capacity(raw.len() + 128));
+
+        for (idx, line) in raw_lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(mut disk_val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                out_buf.push_str(trimmed);
+                out_buf.push('\n');
+                continue;
+            };
+
+            let is_match = matched_indices.binary_search(&idx).is_ok();
+            let has_secret = disk_val
+                .get("secret_key")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let prov_at = match disk_val
+                .get("provisioned_at")
+                .and_then(serde_json::Value::as_u64)
+            {
+                Some(ts) => ts,
+                None => {
+                    if let Some(obj) = disk_val.as_object_mut() {
+                        obj.insert(
+                            "provisioned_at".to_string(),
+                            serde_json::Value::Number(fallback_mtime.into()),
+                        );
+                        dirty = true;
+                    }
+                    fallback_mtime
+                }
+            };
+            let is_expired = now_secs.saturating_sub(prov_at) > ttl_secs;
+
+            if has_secret && is_expired {
+                if let Some(obj) = disk_val.as_object_mut() {
+                    scrub_secret_field_in_obj(obj, false);
+                }
+                dirty = true;
+            }
+
+            if is_match {
+                let order_type = disk_val["order_type"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("subscription");
+                let is_subscription = order_type.eq_ignore_ascii_case("subscription");
+
+                if claimed_secret.is_some() && is_subscription {
+                    // Scrub EVERY matching line so duplicate results.jsonl lines never leave plaintext on disk!
+                    if let Some(obj) = disk_val.as_object_mut() {
+                        scrub_secret_field_in_obj(obj, true);
+                    }
+                    dirty = true;
+                    if idx == target_idx
+                        && let Some(sk) = claimed_secret.take()
+                    {
+                        let metadata =
+                            extract_metadata_from_disk_val(&disk_val, false, true, true);
+                        out_attempt = Some(SecretClaimAttempt::Claimed(ClaimedCredentials {
+                            metadata,
+                            secret_key: sk,
+                        }));
+                    }
+                } else if idx == target_idx {
+                    if !is_subscription || any_claimed {
+                        let metadata = extract_metadata_from_disk_val(
+                            &disk_val,
+                            false,
+                            true,
+                            any_claimed,
+                        );
+                        out_attempt = Some(SecretClaimAttempt::AlreadyClaimed(metadata));
+                    } else if active_lease {
+                        out_attempt = Some(SecretClaimAttempt::ClaimInProgress);
+                    } else {
+                        let pref_opt = payment_ref_from_disk_val(&disk_val);
+                        let has_tid = disk_val["tenant_id"]
+                            .as_str()
+                            .is_some_and(|s| !s.trim().is_empty());
+                        let within_recovery =
+                            now_secs.saturating_sub(prov_at) <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
+                        if allow_admin_recovery
+                            && has_tid
+                            && within_recovery
+                            && let Some(payment_ref) = pref_opt
+                        {
+                            if let Some(obj) = disk_val.as_object_mut() {
+                                scrub_secret_field_in_obj(obj, false);
+                                obj.insert(
+                                    "secret_key_claiming_at".to_string(),
+                                    serde_json::Value::Number(now_secs.into()),
+                                );
+                            }
+                            dirty = true;
+                            let metadata =
+                                extract_metadata_from_disk_val(&disk_val, false, true, false);
+                            out_attempt = Some(SecretClaimAttempt::NeedsAdminRecovery {
+                                metadata,
+                                payment_ref,
+                            });
+                        } else {
+                            let metadata =
+                                extract_metadata_from_disk_val(&disk_val, false, true, false);
+                            out_attempt = Some(SecretClaimAttempt::Expired(metadata));
+                        }
+                    }
+                } else if !any_claimed && !active_lease && allow_admin_recovery && is_subscription {
+                    // Also stamp lease on any earlier duplicate lines for the same session_id
+                    if let Some(obj) = disk_val.as_object_mut() {
+                        scrub_secret_field_in_obj(obj, false);
+                        obj.insert(
+                            "secret_key_claiming_at".to_string(),
+                            serde_json::Value::Number(now_secs.into()),
+                        );
+                    }
+                    dirty = true;
+                }
+            }
+
+            if let Ok(serialized) = serde_json::to_string(&disk_val) {
+                let mut ser = Zeroizing::new(serialized);
+                out_buf.push_str(&ser);
+                out_buf.push('\n');
+                ser.zeroize();
+            } else {
+                out_buf.push_str(trimmed);
+                out_buf.push('\n');
+            }
+            zeroize_json_value(&mut disk_val);
+        }
+
+        if dirty {
+            write_mode_0600_atomic(&results_path, out_buf.as_bytes())?;
+        }
+        Ok(out_attempt.unwrap_or(SecretClaimAttempt::NotFound))
+    }) {
+        Ok(res) => res,
+        Err(e) => {
+            tracing::error!("failed to claim provisioned secret for {sid}: {e}");
+            SecretClaimAttempt::NotFound
+        }
+    }
+}
+
+/// Atomically claims a provisioned subscription's `secret_key` using configured TTL and current time.
+pub fn attempt_claim_provisioned_secret(
+    orders_path: &str,
+    session_id: &str,
+    allow_admin_recovery: bool,
+) -> SecretClaimAttempt {
+    attempt_claim_provisioned_secret_with_ttl(
+        orders_path,
+        session_id,
+        resolve_secret_key_ttl_secs(),
+        current_unix_secs(),
+        allow_admin_recovery,
+    )
+}
+
+/// Marks an admin-recovered subscription secret as permanently claimed (`secret_key_claimed: true`)
+/// across all matching records in `<orders_path>.results.jsonl`. Returns `Ok(false)` if another
+/// caller already finalized the claim.
+pub fn finalize_admin_secret_claim(
+    orders_path: &str,
+    session_id: &str,
+) -> std::io::Result<bool> {
+    let sid = session_id.trim();
+    if !is_valid_lookup_id(sid) {
+        return Ok(false);
+    }
+    let results_path = format!("{orders_path}.results.jsonl");
+    with_results_file_lock(orders_path, || {
+        let raw = read_non_symlink_zeroizing(&results_path)?;
+        let mut matched_any = false;
+        let mut already_claimed = false;
+        let mut out_buf = Zeroizing::new(String::with_capacity(raw.len() + 64));
+
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(mut disk_val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                out_buf.push_str(trimmed);
+                out_buf.push('\n');
+                continue;
+            };
+            if matches_lookup_id(&disk_val, sid) {
+                matched_any = true;
+                if disk_val
+                    .get("secret_key_claimed")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    already_claimed = true;
+                }
+                if let Some(obj) = disk_val.as_object_mut() {
+                    scrub_secret_field_in_obj(obj, true);
+                }
+            }
+            if let Ok(serialized) = serde_json::to_string(&disk_val) {
+                let mut ser = Zeroizing::new(serialized);
+                out_buf.push_str(&ser);
+                out_buf.push('\n');
+                ser.zeroize();
+            } else {
+                out_buf.push_str(trimmed);
+                out_buf.push('\n');
+            }
+            zeroize_json_value(&mut disk_val);
+        }
+
+        if !matched_any || already_claimed {
+            return Ok(false);
+        }
+        write_mode_0600_atomic(&results_path, out_buf.as_bytes())?;
+        Ok(true)
+    })
+}
+
+/// Releases an in-flight `secret_key_claiming_at` lease after a failed admin-recovery attempt
+/// (optionally marking `secret_key_claimed: true` on permanent deactivation/rejection).
+pub fn abort_admin_secret_claim(
+    orders_path: &str,
+    session_id: &str,
+    mark_unrecoverable: bool,
+) {
+    let sid = session_id.trim();
+    if !is_valid_lookup_id(sid) {
+        return;
+    }
+    let results_path = format!("{orders_path}.results.jsonl");
+    let _ = with_results_file_lock(orders_path, || {
+        let raw = read_non_symlink_zeroizing(&results_path)?;
+        let mut dirty = false;
+        let mut out_buf = Zeroizing::new(String::with_capacity(raw.len() + 64));
+
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(mut disk_val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                out_buf.push_str(trimmed);
+                out_buf.push('\n');
+                continue;
+            };
+            if matches_lookup_id(&disk_val, sid)
+                && let Some(obj) = disk_val.as_object_mut()
+            {
+                if obj.remove("secret_key_claiming_at").is_some() {
+                    dirty = true;
+                }
+                if mark_unrecoverable {
+                    obj.insert(
+                        "secret_key_claimed".to_string(),
+                        serde_json::Value::Bool(true),
+                    );
+                    dirty = true;
+                }
+            }
+            if let Ok(serialized) = serde_json::to_string(&disk_val) {
+                let mut ser = Zeroizing::new(serialized);
+                out_buf.push_str(&ser);
+                out_buf.push('\n');
+                ser.zeroize();
+            } else {
+                out_buf.push_str(trimmed);
+                out_buf.push('\n');
+            }
+            zeroize_json_value(&mut disk_val);
+        }
+
+        if dirty {
+            write_mode_0600_atomic(&results_path, out_buf.as_bytes())?;
+        }
+        Ok(())
+    });
+}
+
+/// Legacy test/helper wrapper: atomically claims and returns the raw JSON result once.
+pub fn consume_provisioned_result_with_ttl(
+    orders_path: &str,
+    session_id: &str,
+    ttl_secs: u64,
+    now_secs: u64,
+) -> Option<serde_json::Value> {
+    match attempt_claim_provisioned_secret_with_ttl(
+        orders_path,
+        session_id,
+        ttl_secs,
+        now_secs,
+        false,
+    ) {
+        SecretClaimAttempt::Claimed(creds) => Some(serde_json::json!({
+            "event_id": creds.metadata.event_id,
+            "session_id": creds.metadata.session_id,
+            "invoice_id": creds.metadata.invoice_id,
+            "order_type": creds.metadata.order_type,
+            "tenant_id": creds.metadata.tenant_id,
+            "bucket": creds.metadata.bucket,
+            "access_key": creds.metadata.access_key,
+            "secret_key": creds.secret_key.as_str(),
+            "secret_key_burned": false,
+            "secret_key_claimed": true,
+            "endpoint_url": creds.metadata.endpoint_url,
+            "quota_gb": creds.metadata.quota_gb,
+            "monthly_quota_bytes": creds.metadata.monthly_quota_bytes,
+            "yearly_quota_bytes": creds.metadata.yearly_quota_bytes,
+        })),
+        SecretClaimAttempt::AlreadyClaimed(meta) | SecretClaimAttempt::Expired(meta) => {
+            Some(serde_json::json!({
+                "event_id": meta.event_id,
+                "session_id": meta.session_id,
+                "invoice_id": meta.invoice_id,
+                "order_type": meta.order_type,
+                "tenant_id": meta.tenant_id,
+                "bucket": meta.bucket,
+                "access_key": meta.access_key,
+                "secret_key": serde_json::Value::Null,
+                "secret_key_burned": true,
+                "secret_key_claimed": meta.secret_key_claimed,
+                "endpoint_url": meta.endpoint_url,
+                "quota_gb": meta.quota_gb,
+                "monthly_quota_bytes": meta.monthly_quota_bytes,
+                "yearly_quota_bytes": meta.yearly_quota_bytes,
+            }))
+        }
+        SecretClaimAttempt::NeedsAdminRecovery { .. }
+        | SecretClaimAttempt::ClaimInProgress
+        | SecretClaimAttempt::NotFound => None,
+    }
+}
+
+/// Records an asynchronous-payment checkout session state (`"awaiting_payment"` or `"failed"`)
+/// in `<orders_path>.awaiting.jsonl` (mode `0600`, `O_NOFOLLOW`), separate from `orders.jsonl`
+/// so `s3nomi-onboard` never prematurely provisions an unpaid session.
+pub fn record_awaiting_async_order(
+    orders_path: &str,
+    session_id: &str,
+    order_type: &str,
+    status: &str,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let sid = session_id.trim();
+    if !is_valid_lookup_id(sid) {
+        return Ok(());
+    }
+    let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+    with_results_file_lock(orders_path, || {
+        if std::fs::symlink_metadata(&awaiting_path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to write symlink at {awaiting_path}"),
+            ));
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut f = opts.open(&awaiting_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        let line = serde_json::json!({
+            "session_id": sid,
+            "order_type": order_type,
+            "status": status,
+            "updated_at": current_unix_secs(),
+        });
+        writeln!(f, "{line}")?;
+        f.sync_data()
+    })
+}
+
+/// Looks up the latest asynchronous payment state in `<orders_path>.awaiting.jsonl` for `session_id`.
+pub fn find_awaiting_async_order(
+    orders_path: &str,
+    session_id: &str,
+) -> Option<AsyncOrderState> {
+    let sid = session_id.trim();
+    if !is_valid_lookup_id(sid) {
+        return None;
+    }
+    let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+    let text = read_non_symlink_zeroizing(&awaiting_path).ok()?;
+    for line in text.lines().rev() {
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+            continue;
+        };
+        let matched = val["session_id"].as_str().map(str::trim) == Some(sid);
+        let st = val["status"].as_str().map(str::trim).unwrap_or("").to_owned();
+        zeroize_json_value(&mut val);
+        if matched {
+            return match st.as_str() {
+                "failed" => Some(AsyncOrderState::PaymentFailed),
+                "awaiting_payment" => Some(AsyncOrderState::AwaitingPayment),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+/// Resolves the current non-destructive status of `session_id` without blocking Tokio async worker
+/// threads on `flock` or `sync_data`, falling back to Stripe's Checkout Session API when not yet local.
+pub async fn resolve_order_status(
+    stripe_cfg: &StripeConfig,
+    queue: Option<&OrderQueue>,
+    allow_admin_recovery: bool,
+    session_id: &str,
+) -> OrderStatusResolution {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return OrderStatusResolution::MissingSessionId;
+    }
+    if !is_valid_lookup_id(sid) {
+        return OrderStatusResolution::InvalidSessionId;
+    }
+
+    let orders_path = stripe_cfg.orders_path.clone();
+    let sid_owned = sid.to_owned();
+    let local_lookup = tokio::task::spawn_blocking(move || {
+        if let Some(meta) = peek_provisioned_result(&orders_path, &sid_owned, allow_admin_recovery)
+        {
+            return Some(OrderStatusResolution::Provisioned(Box::new(meta)));
+        }
+        // Check `.failed` BEFORE `orders.jsonl` since `orders.jsonl` is append-only!
+        if find_failed_order(&orders_path, &sid_owned).is_some() {
+            return Some(OrderStatusResolution::Failed);
+        }
+        if find_pending_order(&orders_path, &sid_owned).is_some() {
+            return Some(OrderStatusResolution::Pending);
+        }
+        match find_awaiting_async_order(&orders_path, &sid_owned) {
+            Some(AsyncOrderState::PaymentFailed) => Some(OrderStatusResolution::Failed),
+            Some(AsyncOrderState::AwaitingPayment) => {
+                Some(OrderStatusResolution::AwaitingAsyncPayment)
+            }
+            None => None,
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(resolved) = local_lookup {
+        return resolved;
+    }
+
+    match stripe::fetch_checkout_session_status(stripe_cfg, sid).await {
+        Ok(CheckoutSessionLookup::Paid(s)) => {
+            let evt_id = format!("evt_sync_{sid}");
+            let record = stripe::normalize_checkout_session_order_record(&evt_id, &s, Some(sid));
+            let append_res = match queue {
+                Some(q) => q.append(evt_id, &record).await,
+                None => match OrderQueue::spawn(&stripe_cfg.orders_path).await {
+                    Ok(q) => q.append(evt_id, &record).await,
+                    Err(e) => Err(e),
+                },
+            };
+            match append_res {
+                Ok(()) => OrderStatusResolution::Pending,
+                Err(e) => {
+                    tracing::error!("failed to queue paid fallback session {sid}: {e}");
+                    OrderStatusResolution::NotFound
+                }
+            }
+        }
+        Ok(CheckoutSessionLookup::AwaitingAsyncPayment(s)) => {
+            let order_type = s["metadata"]["order_type"]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or("subscription")
+                .to_owned();
+            let orders_path = stripe_cfg.orders_path.clone();
+            let sid_owned = sid.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                record_awaiting_async_order(
+                    &orders_path,
+                    &sid_owned,
+                    &order_type,
+                    "awaiting_payment",
+                )
+            })
+            .await;
+            OrderStatusResolution::AwaitingAsyncPayment
+        }
+        Ok(CheckoutSessionLookup::NotFound) | Err(_) => OrderStatusResolution::NotFound,
+    }
 }
 
 /// Looks up a dead-lettered order in `<orders_path>.failed` by `session_id` (or `event_id` / `invoice_id`).
@@ -648,6 +1482,7 @@ mod tests {
         let _ = std::fs::remove_file(format!("{}.results.lock", p.display()));
         let _ = std::fs::remove_file(format!("{}.failed", p.display()));
         let _ = std::fs::remove_file(format!("{}.processed", p.display()));
+        let _ = std::fs::remove_file(format!("{}.awaiting.jsonl", p.display()));
         p.to_string_lossy().into_owned()
     }
 
@@ -724,7 +1559,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn finds_pending_failed_and_one_time_burned_provisioned_orders() {
+    async fn passive_peek_never_burns_secret_and_explicit_claim_burns_all_duplicates() {
         let path = tmp("lookup");
         let results_path = format!("{path}.results.jsonl");
         let failed_path = format!("{path}.failed");
@@ -738,9 +1573,22 @@ mod tests {
 
         assert!(find_pending_order(&path, "cs_lookup_1").is_some());
         assert!(find_failed_order(&path, "cs_lookup_1").is_none());
-        assert!(find_provisioned_result(&path, "cs_lookup_1").is_none());
+        assert!(peek_provisioned_result(&path, "cs_lookup_1", false).is_none());
 
         let now = current_unix_secs();
+        // Write TWO duplicate entries for `cs_lookup_1` (regression test for duplicate results.jsonl lines)
+        // AND omit `provisioned_at` on the first line to verify missing `provisioned_at` gets stamped!
+        let prov_rec_dup_old = serde_json::json!({
+            "event_id": "evt_lookup_1_dup",
+            "session_id": "cs_lookup_1",
+            "order_type": "subscription",
+            "tenant_id": "cus_lookup_1",
+            "bucket": "s3nomi-cus-lookup-1",
+            "access_key": "AKIA1234567890ABCDEF",
+            "secret_key": "0123456789abcdef0123456789abcdef01234567",
+            "endpoint_url": "https://s3.s3nomi.com",
+            "quota_gb": "100"
+        });
         let prov_rec = serde_json::json!({
             "event_id": "evt_lookup_1",
             "session_id": "cs_lookup_1",
@@ -753,29 +1601,62 @@ mod tests {
             "quota_gb": 100,
             "provisioned_at": now
         });
-        write_mode_0600_atomic(&results_path, format!("{prov_rec}\n").as_bytes()).unwrap();
+        write_mode_0600_atomic(
+            &results_path,
+            format!("{prov_rec_dup_old}\n{prov_rec}\n").as_bytes(),
+        )
+        .unwrap();
 
-        // First read returns the plaintext secret_key AND burns it from disk!
-        let found1 = find_provisioned_result(&path, "cs_lookup_1").unwrap();
-        assert_eq!(found1["access_key"], "AKIA1234567890ABCDEF");
+        // Repeated passive peeks NEVER burn `secret_key` on disk and report `secret_claimable: true`!
+        for _ in 0..5 {
+            let peeked = peek_provisioned_result(&path, "cs_lookup_1", false).unwrap();
+            assert_eq!(peeked.access_key, "AKIA1234567890ABCDEF");
+            assert_eq!(peeked.quota_gb, 100);
+            assert!(peeked.secret_claimable);
+            assert!(!peeked.secret_key_burned);
+            assert!(!peeked.secret_key_claimed);
+        }
+        let disk_after_peeks = std::fs::read_to_string(&results_path).unwrap();
+        assert!(
+            disk_after_peeks.contains("0123456789abcdef0123456789abcdef01234567"),
+            "passive peeks must never wipe secret_key before explicit claim"
+        );
+        // Verify missing `provisioned_at` on line 0 was stamped so mtime updates cannot extend TTL forever
+        let line0: serde_json::Value =
+            serde_json::from_str(disk_after_peeks.lines().next().unwrap()).unwrap();
+        assert!(line0["provisioned_at"].as_u64().is_some());
+
+        // Explicit claim returns `secret_key` ONCE and scrubs ALL matching lines in `results.jsonl`!
+        let claim1 = attempt_claim_provisioned_secret(&path, "cs_lookup_1", true);
+        let SecretClaimAttempt::Claimed(creds) = claim1 else {
+            panic!("expected Claimed, got {claim1:?}");
+        };
+        assert_eq!(creds.metadata.access_key, "AKIA1234567890ABCDEF");
         assert_eq!(
-            found1["secret_key"],
+            creds.secret_key.as_str(),
             "0123456789abcdef0123456789abcdef01234567"
         );
         assert!(
             !std::fs::read_to_string(&results_path)
                 .unwrap()
                 .contains("0123456789abcdef0123456789abcdef01234567"),
-            "results.jsonl on disk must immediately scrub secret_key after first read"
+            "explicit claim must scrub secret_key across ALL matching lines on disk"
         );
 
-        // Second read (replay) still finds the provisioned account metadata, but secret_key is null/burned!
-        let found2 = find_provisioned_result(&path, "cs_lookup_1").unwrap();
-        assert_eq!(found2["access_key"], "AKIA1234567890ABCDEF");
-        assert!(found2["secret_key"].is_null());
-        assert_eq!(found2["secret_key_burned"], true);
+        // Second claim attempt is rejected as AlreadyClaimed (even with `allow_admin_recovery = true`!)
+        assert!(matches!(
+            attempt_claim_provisioned_secret(&path, "cs_lookup_1", true),
+            SecretClaimAttempt::AlreadyClaimed(_)
+        ));
+        let peek_after = peek_provisioned_result(&path, "cs_lookup_1", true).unwrap();
+        assert!(!peek_after.secret_claimable);
+        assert!(peek_after.secret_key_burned);
+        assert!(peek_after.secret_key_claimed);
 
-        // Unclaimed secret older than TTL is scrubbed without ever returning plaintext secret_key!
+        // Unclaimed secret older than disk TTL:
+        // - Scrubs plaintext from disk immediately,
+        // - Without admin recovery (`false`) -> Expired (`secret_claimable: false`),
+        // - With admin recovery (`true`, e.g. delayed SEPA/ACH webhook) -> `secret_claimable: true` & `NeedsAdminRecovery` lease!
         let expired_rec = serde_json::json!({
             "event_id": "evt_lookup_exp",
             "session_id": "cs_lookup_exp",
@@ -789,15 +1670,45 @@ mod tests {
             "provisioned_at": now.saturating_sub(1000)
         });
         write_mode_0600_atomic(&results_path, format!("{expired_rec}\n").as_bytes()).unwrap();
-        let exp_found =
-            consume_provisioned_result_with_ttl(&path, "cs_lookup_exp", 900, now).unwrap();
-        assert!(exp_found["secret_key"].is_null());
-        assert_eq!(exp_found["secret_key_burned"], true);
+        let peek_no_admin =
+            peek_provisioned_result_with_ttl(&path, "cs_lookup_exp", 900, now, false).unwrap();
+        assert!(!peek_no_admin.secret_claimable);
+        assert!(peek_no_admin.secret_key_burned);
+        assert!(!peek_no_admin.secret_key_claimed);
         assert!(
             !std::fs::read_to_string(&results_path)
                 .unwrap()
                 .contains("EXPIRED_SECRET_MUST_NEVER_BE_RETURNED_99")
         );
+
+        // With admin recovery enabled (unclaimed async payment), peek reports claimable and claim acquires lease!
+        let peek_with_admin =
+            peek_provisioned_result_with_ttl(&path, "cs_lookup_exp", 900, now, true).unwrap();
+        assert!(peek_with_admin.secret_claimable);
+        match attempt_claim_provisioned_secret_with_ttl(&path, "cs_lookup_exp", 900, now, true) {
+            SecretClaimAttempt::NeedsAdminRecovery { payment_ref, .. } => {
+                assert_eq!(payment_ref, "cs_lookup_exp");
+            }
+            other => panic!("expected NeedsAdminRecovery, got {other:?}"),
+        }
+        // Concurrent claim while lease is active returns ClaimInProgress
+        assert!(matches!(
+            attempt_claim_provisioned_secret_with_ttl(&path, "cs_lookup_exp", 900, now + 5, true),
+            SecretClaimAttempt::ClaimInProgress
+        ));
+        // Aborting transient failure releases lease so retry succeeds
+        abort_admin_secret_claim(&path, "cs_lookup_exp", false);
+        assert!(matches!(
+            attempt_claim_provisioned_secret_with_ttl(&path, "cs_lookup_exp", 900, now + 6, true),
+            SecretClaimAttempt::NeedsAdminRecovery { .. }
+        ));
+        // Finalizing claim permanently marks `secret_key_claimed: true`
+        assert!(finalize_admin_secret_claim(&path, "cs_lookup_exp").unwrap());
+        assert!(!finalize_admin_secret_claim(&path, "cs_lookup_exp").unwrap());
+        assert!(matches!(
+            attempt_claim_provisioned_secret_with_ttl(&path, "cs_lookup_exp", 900, now + 7, true),
+            SecretClaimAttempt::AlreadyClaimed(_)
+        ));
 
         // Dead-lettered order in `.failed` is detected by `find_failed_order`
         let fail_rec = serde_json::json!({

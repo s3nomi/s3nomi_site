@@ -227,12 +227,24 @@ pub async fn create_topup_checkout_session(
     send_checkout_form(key, &form).await
 }
 
+/// Outcome of inspecting a Checkout Session via Stripe's REST API.
+#[derive(Debug, Clone)]
+pub enum CheckoutSessionLookup {
+    /// Session is paid (`"paid"` or `"no_payment_required"`, e.g. 100% promo code) and ready to provision.
+    Paid(serde_json::Value),
+    /// Checkout completed (`status == "complete"`), but asynchronous bank/SEPA/ACH settlement is still `"unpaid"`.
+    AwaitingAsyncPayment(serde_json::Value),
+    /// Session does not exist, was abandoned/open, or `STRIPE_SECRET_KEY` is unconfigured.
+    NotFound,
+}
+
 /// Fetches a Checkout Session by `session_id` from Stripe's REST API when `STRIPE_SECRET_KEY` is configured,
-/// returning `Some(session_json)` only if `payment_status == "paid"`.
-pub async fn fetch_paid_checkout_session(
+/// distinguishing settled sessions (`"paid"` / `"no_payment_required"`) from completed async-payment sessions
+/// (`status == "complete"` with `payment_status == "unpaid"`).
+pub async fn fetch_checkout_session_status(
     cfg: &StripeConfig,
     session_id: &str,
-) -> Result<Option<serde_json::Value>, String> {
+) -> Result<CheckoutSessionLookup, String> {
     let sid = session_id.trim();
     if sid.is_empty()
         || sid.len() > 128
@@ -240,10 +252,10 @@ pub async fn fetch_paid_checkout_session(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
-        return Ok(None);
+        return Ok(CheckoutSessionLookup::NotFound);
     }
     let Some(key) = cfg.secret_key.as_ref() else {
-        return Ok(None);
+        return Ok(CheckoutSessionLookup::NotFound);
     };
     let url = format!("https://api.stripe.com/v1/checkout/sessions/{sid}");
     let resp = http_client()?
@@ -253,16 +265,38 @@ pub async fn fetch_paid_checkout_session(
         .await
         .map_err(|e| format!("stripe session fetch failed: {e}"))?;
     if !resp.status().is_success() {
-        return Ok(None);
+        return Ok(CheckoutSessionLookup::NotFound);
     }
     let body: serde_json::Value = resp
         .json()
         .await
         .map_err(|e| format!("bad stripe session response: {e}"))?;
-    if body["payment_status"].as_str() == Some("paid") {
-        Ok(Some(body))
-    } else {
-        Ok(None)
+    classify_checkout_session_json(body)
+}
+
+pub(crate) fn classify_checkout_session_json(
+    body: serde_json::Value,
+) -> Result<CheckoutSessionLookup, String> {
+    match body["payment_status"].as_str() {
+        Some("paid") | Some("no_payment_required") => Ok(CheckoutSessionLookup::Paid(body)),
+        Some("unpaid") if body["status"].as_str() == Some("complete") => {
+            Ok(CheckoutSessionLookup::AwaitingAsyncPayment(body))
+        }
+        _ => Ok(CheckoutSessionLookup::NotFound),
+    }
+}
+
+/// Fetches a Checkout Session by `session_id` from Stripe's REST API when `STRIPE_SECRET_KEY` is configured,
+/// returning `Some(session_json)` only if `payment_status` is `"paid"` or `"no_payment_required"`.
+pub async fn fetch_paid_checkout_session(
+    cfg: &StripeConfig,
+    session_id: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    match fetch_checkout_session_status(cfg, session_id).await? {
+        CheckoutSessionLookup::Paid(body) => Ok(Some(body)),
+        CheckoutSessionLookup::AwaitingAsyncPayment(_) | CheckoutSessionLookup::NotFound => {
+            Ok(None)
+        }
     }
 }
 
@@ -311,10 +345,74 @@ fn non_empty_field<'a>(
     None
 }
 
+/// Normalizes a Stripe Checkout Session JSON object into a `pending_provisioning` order queue record.
+pub fn normalize_checkout_session_order_record(
+    event_id: &str,
+    s: &serde_json::Value,
+    fallback_session_id: Option<&str>,
+) -> serde_json::Value {
+    let order_type = s["metadata"]["order_type"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("subscription");
+    let access_key_id = s["metadata"]["access_key_id"]
+        .as_str()
+        .or_else(|| s["client_reference_id"].as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let email = s["customer_details"]["email"]
+        .as_str()
+        .or_else(|| s["customer_email"].as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let customer = str_or_obj_id(&s["customer"]);
+    let subscription = str_or_obj_id(&s["subscription"]);
+    let session_id = str_or_obj_id(s).or(fallback_session_id);
+    serde_json::json!({
+        "event_id": event_id,
+        "session_id": session_id,
+        "order_type": order_type,
+        "access_key_id": access_key_id,
+        "email": email,
+        "customer": customer,
+        "subscription": subscription,
+        "quota_gb": s["metadata"]["quota_gb"],
+        "monthly_quota_gb": s["metadata"]["monthly_quota_gb"],
+        "status": "pending_provisioning",
+    })
+}
+
+/// Extracts delayed/asynchronous checkout session state changes that should NOT yet trigger provisioning:
+/// - `checkout.session.completed` with `payment_status == "unpaid"` -> `("cs_...", order_type, "awaiting_payment")`
+/// - `checkout.session.async_payment_failed` -> `("cs_...", order_type, "failed")`
+pub fn extract_async_checkout_payment_state(
+    event: &serde_json::Value,
+) -> Option<(String, String, &'static str)> {
+    let event_type = event["type"].as_str()?;
+    let s = &event["data"]["object"];
+    let session_id = str_or_obj_id(s)?.to_owned();
+    let order_type = s["metadata"]["order_type"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("subscription")
+        .to_owned();
+    match event_type {
+        "checkout.session.completed"
+            if s.get("payment_status").and_then(serde_json::Value::as_str) == Some("unpaid") =>
+        {
+            Some((session_id, order_type, "awaiting_payment"))
+        }
+        "checkout.session.async_payment_failed" => Some((session_id, order_type, "failed")),
+        _ => None,
+    }
+}
+
 /// Extracts an `(event_id, order_record)` pair from a verified Stripe webhook event payload.
 ///
 /// Supported events:
-/// - `checkout.session.completed` (only when `payment_status == "paid"`; deferred/unpaid sessions wait for
+/// - `checkout.session.completed` (only when `payment_status` is `"paid"` or `"no_payment_required"`; deferred/unpaid sessions wait for
 ///   `checkout.session.async_payment_succeeded`)
 /// - `checkout.session.async_payment_succeeded`
 /// - `invoice.paid` / `invoice.payment_succeeded` for recurring annual subscription renewals (`billing_reason == "subscription_cycle"`,
@@ -342,35 +440,7 @@ pub fn extract_webhook_order_record(
                     _ => return Ok(None),
                 }
             }
-            let order_type = s["metadata"]["order_type"]
-                .as_str()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .unwrap_or("subscription");
-            let access_key_id = s["metadata"]["access_key_id"]
-                .as_str()
-                .or_else(|| s["client_reference_id"].as_str())
-                .map(str::trim)
-                .filter(|v| !v.is_empty());
-            let email = s["customer_details"]["email"]
-                .as_str()
-                .or_else(|| s["customer_email"].as_str())
-                .map(str::trim)
-                .filter(|v| !v.is_empty());
-            let customer = str_or_obj_id(&s["customer"]);
-            let subscription = str_or_obj_id(&s["subscription"]);
-            let record = serde_json::json!({
-                "event_id": event_id,
-                "session_id": s["id"],
-                "order_type": order_type,
-                "access_key_id": access_key_id,
-                "email": email,
-                "customer": customer,
-                "subscription": subscription,
-                "quota_gb": s["metadata"]["quota_gb"],
-                "monthly_quota_gb": s["metadata"]["monthly_quota_gb"],
-                "status": "pending_provisioning",
-            });
+            let record = normalize_checkout_session_order_record(event_id, s, None);
             Ok(Some((event_id.to_owned(), record)))
         }
         "invoice.paid" | "invoice.payment_succeeded" => {
@@ -641,5 +711,55 @@ mod tests {
         assert!(!is_valid_access_key_id("AKIAshort"));
         assert!(!is_valid_access_key_id("NOTAKIA1234567890ABCDEF"));
         assert!(!is_valid_access_key_id("AKIA1234567890ABCD-!"));
+    }
+
+    #[test]
+    fn classifies_no_payment_required_and_awaiting_async_payment_sessions() {
+        let promo_paid = classify_checkout_session_json(serde_json::json!({
+            "id": "cs_promo_100",
+            "status": "complete",
+            "payment_status": "no_payment_required"
+        }))
+        .unwrap();
+        assert!(matches!(promo_paid, CheckoutSessionLookup::Paid(_)));
+
+        let sepa_unpaid = classify_checkout_session_json(serde_json::json!({
+            "id": "cs_sepa_1",
+            "status": "complete",
+            "payment_status": "unpaid"
+        }))
+        .unwrap();
+        assert!(matches!(
+            sepa_unpaid,
+            CheckoutSessionLookup::AwaitingAsyncPayment(_)
+        ));
+
+        let open_unpaid = classify_checkout_session_json(serde_json::json!({
+            "id": "cs_open_1",
+            "status": "open",
+            "payment_status": "unpaid"
+        }))
+        .unwrap();
+        assert!(matches!(open_unpaid, CheckoutSessionLookup::NotFound));
+
+        let async_unpaid_ev = serde_json::json!({
+            "id": "evt_sepa_unpaid",
+            "type": "checkout.session.completed",
+            "data": { "object": { "id": "cs_sepa_1", "payment_status": "unpaid", "metadata": { "order_type": "subscription" } } }
+        });
+        assert_eq!(
+            extract_async_checkout_payment_state(&async_unpaid_ev),
+            Some(("cs_sepa_1".into(), "subscription".into(), "awaiting_payment"))
+        );
+
+        let async_fail_ev = serde_json::json!({
+            "id": "evt_sepa_fail",
+            "type": "checkout.session.async_payment_failed",
+            "data": { "object": { "id": "cs_sepa_1", "metadata": { "order_type": "subscription" } } }
+        });
+        assert_eq!(
+            extract_async_checkout_payment_state(&async_fail_ev),
+            Some(("cs_sepa_1".into(), "subscription".into(), "failed"))
+        );
     }
 }

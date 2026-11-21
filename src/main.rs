@@ -5,18 +5,22 @@ mod server {
 
     use axum::{
         Router,
-        body::Bytes,
-        extract::{DefaultBodyLimit, State},
+        body::{Body, Bytes},
+        extract::{DefaultBodyLimit, Request, State},
         http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
-        response::Redirect,
+        middleware::{self, Next},
+        response::{Html, IntoResponse, Redirect, Response},
         routing::{get, post},
     };
     use leptos::config::Env;
     use leptos::prelude::*;
-    use leptos_axum::{LeptosRoutes, generate_route_list};
+    use leptos_axum::{LeptosRoutes, file_and_error_handler_with_context, generate_route_list};
     use s3nomi_site::{
-        app::{App, shell},
-        orders::{self, OrderQueue},
+        app::{App, format_gib, shell},
+        orders::{
+            self, ClaimedCredentials, OrderQueue, OrderStatusResolution,
+            ProvisionedOrderMetadata, SecretClaimAttempt, WelcomeAdminRecoveryCap,
+        },
         stripe::{self, StripeConfig},
     };
     use tower_http::set_header::SetResponseHeaderLayer;
@@ -317,6 +321,20 @@ mod server {
         let Ok(event) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return StatusCode::BAD_REQUEST;
         };
+        if let Some((sid, order_type, async_state)) =
+            stripe::extract_async_checkout_payment_state(&event)
+        {
+            let orders_path = st.stripe.orders_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                orders::record_awaiting_async_order(
+                    &orders_path,
+                    &sid,
+                    &order_type,
+                    async_state,
+                )
+            })
+            .await;
+        }
         let extracted = match stripe::extract_webhook_order_record(&event) {
             Ok(v) => v,
             Err(reason) => {
@@ -333,108 +351,811 @@ mod server {
         StatusCode::OK
     }
 
-    pub(crate) async fn order_status_api(
-        State(st): State<AppState>,
-        uri: axum::http::Uri,
-    ) -> (StatusCode, HeaderMap, axum::Json<serde_json::Value>) {
-        let mut headers = HeaderMap::new();
+    fn insert_no_store_no_referrer_headers(headers: &mut HeaderMap) {
         headers.insert(
             HeaderName::from_static("cache-control"),
             HeaderValue::from_static("no-store, no-cache, must-revalidate"),
         );
         headers.insert(
+            HeaderName::from_static("pragma"),
+            HeaderValue::from_static("no-cache"),
+        );
+        headers.insert(
             HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("no-referrer"),
         );
+    }
+
+    fn is_sensitive_no_store_path(path: &str) -> bool {
+        let trimmed = path.trim_end_matches('/');
+        trimmed == "/welcome"
+            || path.starts_with("/welcome/")
+            || trimmed == "/api"
+            || path.starts_with("/api/")
+    }
+
+    async fn apply_sensitive_route_headers(req: Request, next: Next) -> Response {
+        let sensitive = is_sensitive_no_store_path(req.uri().path());
+        let mut resp = next.run(req).await;
+        if sensitive {
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+        }
+        resp
+    }
+
+    async fn redirect_welcome_trailing_slash(uri: axum::http::Uri) -> Response {
+        let target = match uri.query() {
+            Some(q) if !q.is_empty() => format!("/welcome?{q}"),
+            _ => "/welcome".to_string(),
+        };
+        let mut resp = Redirect::permanent(&target).into_response();
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    fn normalize_origin_scheme_authority(raw_url: &str) -> Option<String> {
+        let trimmed = raw_url.trim();
+        let (scheme, rest) = trimmed.split_once("://")?;
+        let scheme_lc = scheme.to_ascii_lowercase();
+        if scheme_lc != "http" && scheme_lc != "https" {
+            return None;
+        }
+        let authority = rest.split(['/', '?', '#']).next()?.trim();
+        if authority.is_empty()
+            || authority.contains('@')
+            || authority.chars().any(char::is_whitespace)
+        {
+            return None;
+        }
+        let authority_lc = authority.to_ascii_lowercase();
+        let normalized_auth = if scheme_lc == "http" {
+            authority_lc
+                .strip_suffix(":80")
+                .unwrap_or(&authority_lc)
+                .to_string()
+        } else {
+            authority_lc
+                .strip_suffix(":443")
+                .unwrap_or(&authority_lc)
+                .to_string()
+        };
+        if normalized_auth.is_empty() {
+            return None;
+        }
+        Some(format!("{scheme_lc}://{normalized_auth}"))
+    }
+
+    fn is_loopback_authority(auth: &str) -> bool {
+        let host = if let Some(bracketed) = auth.strip_prefix('[') {
+            bracketed.split(']').next().unwrap_or("")
+        } else {
+            auth.split(':').next().unwrap_or("")
+        };
+        matches!(host, "127.0.0.1" | "localhost" | "::1")
+    }
+
+    pub(crate) fn verify_same_origin_post(
+        headers: &HeaderMap,
+        site_url: &str,
+        production: bool,
+    ) -> bool {
+        let site_origin = normalize_origin_scheme_authority(site_url);
+        let has_proxy_headers = headers.contains_key("forwarded")
+            || headers.contains_key("x-forwarded-for")
+            || headers.contains_key("x-real-ip")
+            || headers.contains_key("x-forwarded-proto");
+        let loopback_origin = if !production && !has_proxy_headers {
+            headers
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|h| is_loopback_authority(&h.to_ascii_lowercase()))
+                .and_then(|h| normalize_origin_scheme_authority(&format!("http://{h}")))
+        } else {
+            None
+        };
+
+        let is_allowed_origin = |candidate: &str| -> bool {
+            site_origin.as_deref() == Some(candidate)
+                || loopback_origin.as_deref() == Some(candidate)
+        };
+
+        let mut positive_proof = false;
+
+        if let Some(sfs) = headers
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !sfs.eq_ignore_ascii_case("same-origin") {
+                return false;
+            }
+            positive_proof = true;
+        }
+
+        if let Some(orig_hdr) = headers.get(axum::http::header::ORIGIN) {
+            let Ok(orig_str) = orig_hdr.to_str() else {
+                return false;
+            };
+            let trimmed = orig_str.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+                return false;
+            }
+            let Some(norm_orig) = normalize_origin_scheme_authority(trimmed) else {
+                return false;
+            };
+            if !is_allowed_origin(&norm_orig) {
+                return false;
+            }
+            positive_proof = true;
+        }
+
+        if let Some(ref_hdr) = headers.get(axum::http::header::REFERER) {
+            let Ok(ref_str) = ref_hdr.to_str() else {
+                return false;
+            };
+            let trimmed = ref_str.trim();
+            if !trimmed.is_empty() {
+                let Some(norm_ref) = normalize_origin_scheme_authority(trimmed) else {
+                    return false;
+                };
+                if !is_allowed_origin(&norm_ref) {
+                    return false;
+                }
+                positive_proof = true;
+            }
+        }
+
+        if headers
+            .get("x-s3nomi-claim")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == "1")
+        {
+            positive_proof = true;
+        }
+
+        positive_proof
+    }
+
+    pub(crate) fn posix_shell_quote_zeroizing(val: &str) -> Zeroizing<String> {
+        let mut out = Zeroizing::new(String::with_capacity(val.len() + 2));
+        out.push('\'');
+        for ch in val.chars() {
+            match ch {
+                '\r' | '\n' | '\0' => {}
+                '\'' => out.push_str("'\\''"),
+                c => out.push(c),
+            }
+        }
+        out.push('\'');
+        out
+    }
+
+    fn escape_html_zeroizing(val: &str) -> Zeroizing<String> {
+        let mut out = Zeroizing::new(String::with_capacity(val.len()));
+        for ch in val.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                '\'' => out.push_str("&#x27;"),
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    #[derive(Debug)]
+    enum AdminRecoverFailure {
+        Permanent(String),
+        Transient(String),
+    }
+
+    async fn recover_unclaimed_secret_from_s3nomi(
+        admin: &AdminAuthConfig,
+        meta: &ProvisionedOrderMetadata,
+        payment_ref: &str,
+    ) -> Result<Zeroizing<String>, AdminRecoverFailure> {
+        let Some(ref token) = admin.admin_token else {
+            return Err(AdminRecoverFailure::Transient(
+                "S3NOMI_ADMIN_TOKEN / S3NOMI_METRICS_TOKEN is not configured".into(),
+            ));
+        };
+        let endpoint = format!(
+            "{}/_s3nomi/admin/onboard",
+            admin.admin_url.trim().trim_end_matches('/')
+        );
+        let mut payload = serde_json::json!({
+            "order_type": "subscription",
+            "tenant_id": meta.tenant_id,
+            "quota_gb": meta.quota_gb.max(1),
+            "payment_ref": payment_ref,
+        });
+        if !meta.bucket.is_empty() {
+            payload["bucket"] = serde_json::json!(meta.bucket);
+        }
+        let client = admin_http_client().map_err(AdminRecoverFailure::Transient)?;
+        let resp = client
+            .post(&endpoint)
+            .bearer_auth(token.trim())
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| {
+                AdminRecoverFailure::Transient(format!(
+                    "admin unclaimed-secret recovery failed: {e}"
+                ))
+            })?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::OK {
+            let mut json = resp.json::<serde_json::Value>().await.map_err(|e| {
+                AdminRecoverFailure::Transient(format!(
+                    "malformed JSON from /_s3nomi/admin/onboard: {e}"
+                ))
+            })?;
+            let sk_opt = json["secret_key"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| Zeroizing::new(s.to_owned()));
+            let is_ok = json["status"].as_str() == Some("ok");
+            orders::zeroize_json_value(&mut json);
+            match (is_ok, sk_opt) {
+                (true, Some(sk)) => Ok(sk),
+                _ => Err(AdminRecoverFailure::Transient(
+                    "missing secret_key in /_s3nomi/admin/onboard replay response".into(),
+                )),
+            }
+        } else if matches!(
+            status,
+            reqwest::StatusCode::BAD_REQUEST
+                | reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::GONE
+                | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            Err(AdminRecoverFailure::Permanent(format!(
+                "admin endpoint rejected claim with HTTP {status}"
+            )))
+        } else {
+            Err(AdminRecoverFailure::Transient(format!(
+                "admin endpoint returned HTTP {status}"
+            )))
+        }
+    }
+
+    fn build_standalone_welcome_page_zeroizing(
+        title: &str,
+        main_inner_html: &str,
+    ) -> Zeroizing<String> {
+        let title_esc = escape_html_zeroizing(title);
+        Zeroizing::new(format!(
+            "<!DOCTYPE html>\
+            <html lang=\"en\">\
+            <head>\
+                <meta charset=\"utf-8\" />\
+                <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\
+                <meta name=\"color-scheme\" content=\"light dark\" />\
+                <meta name=\"referrer\" content=\"no-referrer\" />\
+                <link id=\"leptos\" rel=\"stylesheet\" href=\"/pkg/s3nomi_site.css\" />\
+                <link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" />\
+                <title>{}</title>\
+            </head>\
+            <body>\
+                <a class=\"skip-link\" href=\"#main\">Skip to main content</a>\
+                <header class=\"site-header\">\
+                    <div class=\"wrap header-row\">\
+                        <a class=\"brand\" href=\"/\" aria-label=\"S3nomi home\"><span>S3nomi</span></a>\
+                        <nav aria-label=\"Main\">\
+                            <ul class=\"nav-list\">\
+                                <li><a href=\"/pricing\">Pricing</a></li>\
+                                <li><a href=\"/docs\">Developers</a></li>\
+                                <li><a href=\"/mission\">Mission</a></li>\
+                                <li><a href=\"/faq\">FAQ</a></li>\
+                            </ul>\
+                        </nav>\
+                    </div>\
+                </header>\
+                <main id=\"main\" tabindex=\"-1\">\
+                    <section class=\"wrap section narrow prose\">{main_inner_html}</section>\
+                </main>\
+                <footer class=\"site-footer\">\
+                    <div class=\"wrap footer-row\">\
+                        <p>© 2026 S3nomi. Storage lives on the Autonomi network; we never hold your encryption keys.</p>\
+                    </div>\
+                </footer>\
+            </body>\
+            </html>",
+            title_esc.as_str()
+        ))
+    }
+
+    fn render_claimed_credentials_response(
+        creds: ClaimedCredentials,
+        output_mode: &str,
+    ) -> Response {
+        let mut resp = match output_mode {
+            "json" => {
+                let mut payload = serde_json::json!({
+                    "status": "claimed",
+                    "order_type": creds.metadata.order_type,
+                    "tenant_id": creds.metadata.tenant_id,
+                    "bucket": creds.metadata.bucket,
+                    "access_key": creds.metadata.access_key,
+                    "secret_key": creds.secret_key.as_str(),
+                    "endpoint_url": creds.metadata.endpoint_url,
+                    "quota_gb": creds.metadata.quota_gb,
+                    "monthly_quota_bytes": creds.metadata.monthly_quota_bytes,
+                    "yearly_quota_bytes": creds.metadata.yearly_quota_bytes,
+                });
+                let body = Zeroizing::new(serde_json::to_vec(&payload).unwrap_or_default());
+                orders::zeroize_json_value(&mut payload);
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.as_slice().to_vec()))
+                    .unwrap()
+            }
+            "env" => {
+                let q_ak = posix_shell_quote_zeroizing(&creds.metadata.access_key);
+                let q_sk = posix_shell_quote_zeroizing(&creds.secret_key);
+                let q_ep = posix_shell_quote_zeroizing(&creds.metadata.endpoint_url);
+                let q_bkt = posix_shell_quote_zeroizing(&creds.metadata.bucket);
+                let q_tid = posix_shell_quote_zeroizing(&creds.metadata.tenant_id);
+                let env_file = Zeroizing::new(format!(
+                    "# S3nomi One-Time Credentials (keep mode 0600; never commit to git)\n\
+                     export AWS_ACCESS_KEY_ID={}\n\
+                     export AWS_SECRET_ACCESS_KEY={}\n\
+                     export AWS_ENDPOINT_URL={}\n\
+                     export AWS_DEFAULT_REGION='us-east-1'\n\
+                     export S3NOMI_BUCKET={}\n\
+                     export S3NOMI_TENANT_ID={}\n",
+                    q_ak.as_str(),
+                    q_sk.as_str(),
+                    q_ep.as_str(),
+                    q_bkt.as_str(),
+                    q_tid.as_str(),
+                ));
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/plain; charset=utf-8",
+                    )
+                    .header(
+                        axum::http::header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"s3nomi-credentials.env\"",
+                    )
+                    .body(Body::from(env_file.as_bytes().to_vec()))
+                    .unwrap()
+            }
+            _ => {
+                let ak_html = escape_html_zeroizing(&creds.metadata.access_key);
+                let sk_html = escape_html_zeroizing(&creds.secret_key);
+                let bkt_html = escape_html_zeroizing(&creds.metadata.bucket);
+                let ep_html = escape_html_zeroizing(&creds.metadata.endpoint_url);
+                let tid_html = escape_html_zeroizing(&creds.metadata.tenant_id);
+                let monthly_html =
+                    escape_html_zeroizing(&format_gib(creds.metadata.monthly_quota_bytes));
+                let yearly_html =
+                    escape_html_zeroizing(&format_gib(creds.metadata.yearly_quota_bytes));
+
+                let q_ak = posix_shell_quote_zeroizing(&creds.metadata.access_key);
+                let q_sk = posix_shell_quote_zeroizing(&creds.secret_key);
+                let q_ep = posix_shell_quote_zeroizing(&creds.metadata.endpoint_url);
+                let s3_dest = posix_shell_quote_zeroizing(&format!(
+                    "s3://{}/backup.tar.enc",
+                    creds.metadata.bucket
+                ));
+                let raw_cli = Zeroizing::new(format!(
+                    "export AWS_ACCESS_KEY_ID={}\n\
+                     export AWS_SECRET_ACCESS_KEY={}\n\
+                     export AWS_ENDPOINT_URL={}\n\
+                     export AWS_DEFAULT_REGION='us-east-1'\n\n\
+                     # Encrypt client-side first (plaintext uploads are rejected with HTTP 403)\n\
+                     age -p -o backup.tar.enc backup.tar\n\
+                     aws --endpoint-url {} s3 cp backup.tar.enc {}",
+                    q_ak.as_str(),
+                    q_sk.as_str(),
+                    q_ep.as_str(),
+                    q_ep.as_str(),
+                    s3_dest.as_str()
+                ));
+                let cli_html = escape_html_zeroizing(&raw_cli);
+
+                let inner = Zeroizing::new(format!(
+                    "<h1>Your S3nomi Credentials</h1>\
+                     <p class=\"alert\" role=\"alert\">\
+                         Save your <code>AWS_ACCESS_KEY_ID</code> and <code>AWS_SECRET_ACCESS_KEY</code> now—this secret key \
+                         is shown only once and has now been permanently erased from our server. S3nomi is zero-knowledge and \
+                         never emails your secret key. Keep your <code>AWS_ACCESS_KEY_ID</code> handy—you will also use it \
+                         whenever you purchase a 10 GB quota top-up.\
+                     </p>\
+                     <div class=\"creds-card\">\
+                         <h2>S3 Account &amp; Access Keys</h2>\
+                         <dl class=\"creds-grid\">\
+                             <dt>AWS_ACCESS_KEY_ID</dt><dd><code>{}</code></dd>\
+                             <dt>AWS_SECRET_ACCESS_KEY</dt><dd><code>{}</code></dd>\
+                             <dt>Default Bucket</dt><dd><code>{}</code></dd>\
+                             <dt>S3 Endpoint URL</dt><dd><code>{}</code></dd>\
+                             <dt>S3 Region</dt><dd><code>us-east-1</code></dd>\
+                             <dt>Tenant ID</dt><dd><code>{}</code></dd>\
+                             <dt>Monthly Quota Cap</dt><dd>{}</dd>\
+                             <dt>Annual Quota Cap</dt><dd>{}</dd>\
+                         </dl>\
+                         <h3>Quickstart with AWS CLI</h3>\
+                         <pre tabindex=\"0\" aria-label=\"AWS CLI environment variables and upload command\"><code>{}</code></pre>\
+                     </div>\
+                     <p><a class=\"btn btn-ghost\" href=\"/\">Back to home</a></p>",
+                    ak_html.as_str(),
+                    sk_html.as_str(),
+                    bkt_html.as_str(),
+                    ep_html.as_str(),
+                    tid_html.as_str(),
+                    monthly_html.as_str(),
+                    yearly_html.as_str(),
+                    cli_html.as_str()
+                ));
+                let full_page = build_standalone_welcome_page_zeroizing(
+                    "Your S3nomi Credentials — S3nomi",
+                    &inner,
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/html; charset=utf-8",
+                    )
+                    .body(Body::from(full_page.as_bytes().to_vec()))
+                    .unwrap()
+            }
+        };
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    fn render_claim_error_response(
+        status_code: StatusCode,
+        json_status: &'static str,
+        heading: &str,
+        message_html: &str,
+        output_mode: &str,
+    ) -> Response {
+        let mut resp = if output_mode == "json" {
+            (
+                status_code,
+                axum::Json(serde_json::json!({ "status": json_status })),
+            )
+                .into_response()
+        } else {
+            let h_esc = escape_html_zeroizing(heading);
+            let inner = format!(
+                "<h1>{}</h1>\
+                 <p class=\"alert\" role=\"alert\">{message_html}</p>\
+                 <p><a class=\"btn btn-ghost\" href=\"/\">Back to home</a></p>",
+                h_esc.as_str()
+            );
+            let page = build_standalone_welcome_page_zeroizing(
+                "S3nomi Credential Claim — S3nomi",
+                &inner,
+            );
+            (status_code, Html(page.as_str().to_owned())).into_response()
+        };
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    pub(crate) async fn claim_welcome_secret(
+        State(st): State<AppState>,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        let content_type = headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let accept = headers
+            .get(axum::http::header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let is_json_body = content_type.contains("application/json");
+        let prefers_json = is_json_body
+            || (accept.contains("application/json") && !accept.contains("text/html"));
+
+        let production = !matches!(st.leptos.env, Env::DEV);
+        if !verify_same_origin_post(&headers, &st.stripe.site_url, production) {
+            return render_claim_error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_rejected",
+                "Cross-Origin Request Blocked",
+                "For security, one-time secret claims must be submitted directly from the S3nomi Welcome page.",
+                if prefers_json { "json" } else { "html" },
+            );
+        }
+
+        let (sid_owned, fmt_owned) = if is_json_body {
+            match serde_json::from_slice::<serde_json::Value>(&body) {
+                Ok(mut j) => {
+                    let s = j["session_id"]
+                        .as_str()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let f = j["format"]
+                        .as_str()
+                        .unwrap_or("json")
+                        .trim()
+                        .to_ascii_lowercase();
+                    orders::zeroize_json_value(&mut j);
+                    (s, f)
+                }
+                Err(_) => (String::new(), "json".to_string()),
+            }
+        } else {
+            let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
+            let s = parse_query_or_form_field_zeroizing(&form_str, "session_id")
+                .map(|z| z.as_str().trim().to_string())
+                .unwrap_or_default();
+            let f = parse_query_or_form_field_zeroizing(&form_str, "format")
+                .map(|z| z.as_str().trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            form_str.zeroize();
+            (s, f)
+        };
+
+        let output_mode = match fmt_owned.as_str() {
+            "json" => "json",
+            "env" | "download" => "env",
+            "html" => "html",
+            _ if prefers_json => "json",
+            _ => "html",
+        };
+
+        let sid = sid_owned.trim();
+        if sid.is_empty() {
+            return render_claim_error_response(
+                StatusCode::BAD_REQUEST,
+                "missing_session_id",
+                "Missing Session ID",
+                "A valid Stripe Checkout <code>session_id</code> is required to claim credentials.",
+                output_mode,
+            );
+        }
+        if !orders::is_valid_lookup_id(sid) {
+            return render_claim_error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_session_id",
+                "Invalid Session ID",
+                "The supplied <code>session_id</code> format is invalid.",
+                output_mode,
+            );
+        }
+
+        let orders_path = st.stripe.orders_path.clone();
+        let sid_for_claim = sid.to_owned();
+        let allow_admin = st.admin.admin_token.is_some();
+        let claim_attempt = tokio::task::spawn_blocking(move || {
+            orders::attempt_claim_provisioned_secret(&orders_path, &sid_for_claim, allow_admin)
+        })
+        .await
+        .unwrap_or(SecretClaimAttempt::NotFound);
+
+        match claim_attempt {
+            SecretClaimAttempt::Claimed(creds) => {
+                render_claimed_credentials_response(creds, output_mode)
+            }
+            SecretClaimAttempt::NeedsAdminRecovery {
+                metadata,
+                payment_ref,
+            } => {
+                match recover_unclaimed_secret_from_s3nomi(&st.admin, &metadata, &payment_ref)
+                    .await
+                {
+                    Ok(mut secret_key) => {
+                        let orders_path = st.stripe.orders_path.clone();
+                        let sid_fin = sid.to_owned();
+                        let fin_res = tokio::task::spawn_blocking(move || {
+                            orders::finalize_admin_secret_claim(&orders_path, &sid_fin)
+                        })
+                        .await;
+                        match fin_res {
+                            Ok(Ok(true)) => render_claimed_credentials_response(
+                                ClaimedCredentials {
+                                    metadata: ProvisionedOrderMetadata {
+                                        secret_claimable: false,
+                                        secret_key_burned: true,
+                                        secret_key_claimed: true,
+                                        ..metadata
+                                    },
+                                    secret_key,
+                                },
+                                output_mode,
+                            ),
+                            Ok(Ok(false)) => {
+                                secret_key.zeroize();
+                                render_claim_error_response(
+                                    StatusCode::GONE,
+                                    "already_claimed",
+                                    "Secret Key Already Claimed",
+                                    "Your <code>AWS_SECRET_ACCESS_KEY</code> has already been claimed and permanently wiped from our server.",
+                                    output_mode,
+                                )
+                            }
+                            Ok(Err(e)) => {
+                                secret_key.zeroize();
+                                let reference = error_ref();
+                                tracing::error!(
+                                    error_ref = %reference,
+                                    "failed to persist finalized secret claim for {sid} (failing closed): {e}"
+                                );
+                                render_claim_error_response(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "internal_error",
+                                    "Temporary Storage Error",
+                                    &format!(
+                                        "We could not record your secret claim right now (ref <code>{reference}</code>). Your secret key was not burned—please return to your Welcome link and try again."
+                                    ),
+                                    output_mode,
+                                )
+                            }
+                            Err(e) => {
+                                secret_key.zeroize();
+                                tracing::error!("secret claim finalizer task failed for {sid}: {e}");
+                                render_claim_error_response(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "internal_error",
+                                    "Temporary Error",
+                                    "Please return to your Welcome link and try again.",
+                                    output_mode,
+                                )
+                            }
+                        }
+                    }
+                    Err(AdminRecoverFailure::Permanent(reason)) => {
+                        tracing::warn!("permanent failure recovering unclaimed secret for {sid}: {reason}");
+                        let orders_path = st.stripe.orders_path.clone();
+                        let sid_ab = sid.to_owned();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            orders::abort_admin_secret_claim(&orders_path, &sid_ab, true);
+                        })
+                        .await;
+                        render_claim_error_response(
+                            StatusCode::GONE,
+                            "expired",
+                            "Secret Key No Longer Available",
+                            "Your one-time <code>AWS_SECRET_ACCESS_KEY</code> is no longer available for retrieval.",
+                            output_mode,
+                        )
+                    }
+                    Err(AdminRecoverFailure::Transient(reason)) => {
+                        let reference = error_ref();
+                        tracing::error!(
+                            error_ref = %reference,
+                            "transient failure recovering unclaimed secret for {sid}: {reason}"
+                        );
+                        let orders_path = st.stripe.orders_path.clone();
+                        let sid_ab = sid.to_owned();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            orders::abort_admin_secret_claim(&orders_path, &sid_ab, false);
+                        })
+                        .await;
+                        let sid_esc = escape_html_zeroizing(sid);
+                        render_claim_error_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "service_unavailable",
+                            "Temporary Error Retrieving Secret Key",
+                            &format!(
+                                "Our storage daemon is temporarily busy (ref <code>{reference}</code>). Your secret key was <strong>not</strong> burned—please <a href=\"/welcome?session_id={}\">return to your Welcome page</a> and try again in a moment.",
+                                sid_esc.as_str()
+                            ),
+                            output_mode,
+                        )
+                    }
+                }
+            }
+            SecretClaimAttempt::ClaimInProgress => render_claim_error_response(
+                StatusCode::CONFLICT,
+                "claim_in_progress",
+                "Secret Claim In Progress",
+                "Another request is currently claiming this secret key. Please wait a moment.",
+                output_mode,
+            ),
+            SecretClaimAttempt::AlreadyClaimed(_) => render_claim_error_response(
+                StatusCode::GONE,
+                "already_claimed",
+                "Secret Key Already Claimed",
+                "For zero-knowledge security, your <code>AWS_SECRET_ACCESS_KEY</code> is revealed only once and has already been permanently wiped from our server.",
+                output_mode,
+            ),
+            SecretClaimAttempt::Expired(_) => render_claim_error_response(
+                StatusCode::GONE,
+                "expired",
+                "Secret Key Retrieval Window Expired",
+                "For zero-knowledge security, unclaimed plaintext secret keys expire automatically and have been permanently wiped from our server.",
+                output_mode,
+            ),
+            SecretClaimAttempt::NotFound => render_claim_error_response(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Order Not Found or Still Provisioning",
+                "No claimable credentials were found for this session ID.",
+                output_mode,
+            ),
+        }
+    }
+
+    pub(crate) async fn order_status_api(
+        State(st): State<AppState>,
+        uri: axum::http::Uri,
+    ) -> (StatusCode, HeaderMap, axum::Json<serde_json::Value>) {
+        let mut headers = HeaderMap::new();
+        insert_no_store_no_referrer_headers(&mut headers);
         let sid_owned = uri
             .query()
             .and_then(|q| parse_query_or_form_field_zeroizing(q, "session_id"))
             .map(|z| z.as_str().to_string())
             .unwrap_or_default();
-        let sid = sid_owned.trim();
-        if sid.is_empty() {
-            return (
+
+        match orders::resolve_order_status(
+            &st.stripe,
+            Some(&st.orders),
+            st.admin.admin_token.is_some(),
+            &sid_owned,
+        )
+        .await
+        {
+            OrderStatusResolution::MissingSessionId => (
                 StatusCode::BAD_REQUEST,
                 headers,
                 axum::Json(serde_json::json!({ "status": "missing_session_id" })),
-            );
-        }
-        if !orders::is_valid_lookup_id(sid) {
-            return (
+            ),
+            OrderStatusResolution::InvalidSessionId => (
                 StatusCode::BAD_REQUEST,
                 headers,
                 axum::Json(serde_json::json!({ "status": "invalid_session_id" })),
-            );
-        }
-        if let Some(mut res) =
-            orders::find_provisioned_result(&st.stripe.orders_path, sid)
-        {
-            let secret_redacted = res["secret_key"].is_null()
-                || res["secret_key"].as_str().is_some_and(str::is_empty);
-            let out = serde_json::json!({
-                "status": "provisioned",
-                "order_type": res["order_type"],
-                "tenant_id": res["tenant_id"],
-                "bucket": res["bucket"],
-                "access_key": res["access_key"],
-                "secret_key": res["secret_key"],
-                "secret_key_redacted": secret_redacted,
-                "endpoint_url": res["endpoint_url"],
-                "quota_gb": res["quota_gb"],
-                "monthly_quota_bytes": res["monthly_quota_bytes"],
-                "yearly_quota_bytes": res["yearly_quota_bytes"],
-            });
-            orders::zeroize_json_value(&mut res);
-            return (StatusCode::OK, headers, axum::Json(out));
-        }
-        // Check `.failed` BEFORE `orders.jsonl` since `orders.jsonl` is append-only!
-        if orders::find_failed_order(&st.stripe.orders_path, sid).is_some() {
-            return (
+            ),
+            OrderStatusResolution::Provisioned(meta) => {
+                let out = serde_json::json!({
+                    "status": "provisioned",
+                    "order_type": meta.order_type,
+                    "tenant_id": meta.tenant_id,
+                    "bucket": meta.bucket,
+                    "access_key": meta.access_key,
+                    "secret_key": serde_json::Value::Null,
+                    "secret_claimable": meta.secret_claimable,
+                    "secret_key_redacted": true,
+                    "secret_key_burned": meta.secret_key_burned,
+                    "secret_key_claimed": meta.secret_key_claimed,
+                    "endpoint_url": meta.endpoint_url,
+                    "quota_gb": meta.quota_gb,
+                    "monthly_quota_bytes": meta.monthly_quota_bytes,
+                    "yearly_quota_bytes": meta.yearly_quota_bytes,
+                });
+                (StatusCode::OK, headers, axum::Json(out))
+            }
+            OrderStatusResolution::Failed => (
                 StatusCode::OK,
                 headers,
                 axum::Json(serde_json::json!({ "status": "failed" })),
-            );
-        }
-        if orders::find_pending_order(&st.stripe.orders_path, sid).is_some() {
-            return (
+            ),
+            OrderStatusResolution::Pending => (
                 StatusCode::OK,
                 headers,
                 axum::Json(serde_json::json!({ "status": "pending" })),
-            );
-        }
-        if let Ok(Some(s)) = stripe::fetch_paid_checkout_session(&st.stripe, sid).await {
-            let order_type = s["metadata"]["order_type"]
-                .as_str()
-                .unwrap_or("subscription");
-            let access_key_id = s["metadata"]["access_key_id"]
-                .as_str()
-                .or_else(|| s["client_reference_id"].as_str())
-                .filter(|v| !v.trim().is_empty());
-            let evt_id = format!("evt_sync_{sid}");
-            let record = serde_json::json!({
-                "event_id": evt_id,
-                "session_id": sid,
-                "order_type": order_type,
-                "access_key_id": access_key_id,
-                "email": s["customer_details"]["email"],
-                "customer": s["customer"],
-                "subscription": s["subscription"],
-                "quota_gb": s["metadata"]["quota_gb"],
-                "monthly_quota_gb": s["metadata"]["monthly_quota_gb"],
-                "status": "pending_provisioning",
-            });
-            let _ = st.orders.append(evt_id, &record).await;
-            return (
+            ),
+            OrderStatusResolution::AwaitingAsyncPayment => (
                 StatusCode::OK,
                 headers,
-                axum::Json(serde_json::json!({ "status": "pending" })),
-            );
+                axum::Json(serde_json::json!({ "status": "awaiting_payment" })),
+            ),
+            OrderStatusResolution::NotFound => (
+                StatusCode::OK,
+                headers,
+                axum::Json(serde_json::json!({ "status": "not_found" })),
+            ),
         }
-        (
-            StatusCode::OK,
-            headers,
-            axum::Json(serde_json::json!({ "status": "not_found" })),
-        )
     }
 
     pub(crate) async fn wait_for_shutdown_signal() {
@@ -466,13 +1187,23 @@ mod server {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn build_api_router(state: AppState) -> Router {
+    pub(crate) fn build_app_router(state: AppState) -> Router {
         let hdr = |n: &'static str, v: &'static str| {
             SetResponseHeaderLayer::if_not_present(
                 HeaderName::from_static(n),
                 HeaderValue::from_static(v),
             )
+        };
+
+        let leptos_options = state.leptos.clone();
+        let routes = generate_route_list(App);
+        let orders_ctx = state.orders.clone();
+        let stripe_ctx = state.stripe.clone();
+        let admin_cap = WelcomeAdminRecoveryCap(state.admin.admin_token.is_some());
+        let provide_ssr_ctx = move || {
+            provide_context(orders_ctx.clone());
+            provide_context(stripe_ctx.clone());
+            provide_context(admin_cap);
         };
 
         Router::new()
@@ -485,11 +1216,30 @@ mod server {
                 post(checkout_topup).layer(DefaultBodyLimit::max(MAX_CHECKOUT_FORM_BYTES)),
             )
             .route(
+                "/welcome/claim-secret",
+                post(claim_welcome_secret)
+                    .layer(DefaultBodyLimit::max(MAX_CHECKOUT_FORM_BYTES)),
+            )
+            .route("/welcome/", get(redirect_welcome_trailing_slash))
+            .route(
                 "/stripe/webhook",
                 post(webhook).layer(DefaultBodyLimit::max(MAX_STRIPE_WEBHOOK_BYTES)),
             )
             .route("/api/order-status", get(order_status_api))
             .route("/healthz", get(|| async { "ok" }))
+            .leptos_routes_with_context(
+                &state,
+                routes,
+                provide_ssr_ctx.clone(),
+                {
+                    let o = leptos_options.clone();
+                    move || shell(o.clone())
+                },
+            )
+            .fallback(file_and_error_handler_with_context::<AppState, _>(
+                provide_ssr_ctx,
+                shell,
+            ))
             .layer(hdr("x-content-type-options", "nosniff"))
             .layer(hdr("referrer-policy", "strict-origin-when-cross-origin"))
             .layer(hdr("x-frame-options", "DENY"))
@@ -497,6 +1247,7 @@ mod server {
                 "permissions-policy",
                 "camera=(), microphone=(), geolocation=()",
             ))
+            .layer(middleware::from_fn(apply_sensitive_route_headers))
             .with_state(state)
     }
 
@@ -511,7 +1262,6 @@ mod server {
         let conf = get_configuration(None).expect("leptos configuration");
         let addr = conf.leptos_options.site_addr;
         let leptos_options = conf.leptos_options;
-        let routes = generate_route_list(App);
         let stripe_cfg = StripeConfig::from_env();
         let admin_cfg = AdminAuthConfig::from_env();
         let production = !matches!(leptos_options.env, Env::DEV);
@@ -544,57 +1294,12 @@ mod server {
             });
         let orders_for_shutdown = orders.clone();
         let state = AppState {
-            leptos: leptos_options.clone(),
-            stripe: stripe_cfg.clone(),
-            orders: orders.clone(),
+            leptos: leptos_options,
+            stripe: stripe_cfg,
+            orders,
             admin: admin_cfg,
         };
-
-        let hdr = |n: &'static str, v: &'static str| {
-            SetResponseHeaderLayer::if_not_present(
-                HeaderName::from_static(n),
-                HeaderValue::from_static(v),
-            )
-        };
-
-        let orders_ctx = orders.clone();
-        let stripe_ctx = stripe_cfg.clone();
-        let app = Router::new()
-            .route(
-                "/checkout",
-                post(checkout).layer(DefaultBodyLimit::max(MAX_CHECKOUT_FORM_BYTES)),
-            )
-            .route(
-                "/checkout/topup",
-                post(checkout_topup).layer(DefaultBodyLimit::max(MAX_CHECKOUT_FORM_BYTES)),
-            )
-            .route(
-                "/stripe/webhook",
-                post(webhook).layer(DefaultBodyLimit::max(MAX_STRIPE_WEBHOOK_BYTES)),
-            )
-            .route("/api/order-status", get(order_status_api))
-            .route("/healthz", get(|| async { "ok" }))
-            .leptos_routes_with_context(
-                &state,
-                routes,
-                move || {
-                    provide_context(orders_ctx.clone());
-                    provide_context(stripe_ctx.clone());
-                },
-                {
-                    let o = leptos_options.clone();
-                    move || shell(o.clone())
-                },
-            )
-            .fallback(leptos_axum::file_and_error_handler::<AppState, _>(shell))
-            .layer(hdr("x-content-type-options", "nosniff"))
-            .layer(hdr("referrer-policy", "strict-origin-when-cross-origin"))
-            .layer(hdr("x-frame-options", "DENY"))
-            .layer(hdr(
-                "permissions-policy",
-                "camera=(), microphone=(), geolocation=()",
-            ))
-            .with_state(state);
+        let app = build_app_router(state);
 
         let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
         tracing::info!("listening on http://{addr}");
@@ -781,7 +1486,7 @@ mod server {
             std::fs::create_dir_all(&tmp_dir).unwrap();
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
             let st = make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok")).await;
-            let router = build_api_router(st.clone());
+            let router = build_app_router(st.clone());
             let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let api_addr = api_listener.local_addr().unwrap();
             let api_srv = tokio::spawn(async move {
@@ -855,7 +1560,7 @@ mod server {
             assert_eq!(queued_lines[0]["invoice_id"], "in_yr2_821");
 
             // 3. Unknown `cs_*` session ID returns `"status": "not_found"` (NOT infinite `"pending"` spinner!)
-            //    with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`!
+            //    with `Referrer-Policy: no-referrer`, `Pragma: no-cache`, and `Cache-Control: no-store`!
             let resp_unknown = client
                 .get(format!(
                     "http://{api_addr}/api/order-status?session_id=cs_unknown_arbitrary_999"
@@ -867,6 +1572,10 @@ mod server {
             assert_eq!(
                 resp_unknown.headers().get("referrer-policy").unwrap(),
                 "no-referrer"
+            );
+            assert_eq!(
+                resp_unknown.headers().get("pragma").unwrap(),
+                "no-cache"
             );
             assert!(
                 resp_unknown
@@ -898,7 +1607,8 @@ mod server {
             let failed_json: serde_json::Value = resp_failed.json().await.unwrap();
             assert_eq!(failed_json["status"], "failed");
 
-            // 5. Provisioned order returns `secret_key` ONCE, then `null` + `secret_key_redacted: true` on replay!
+            // 5. Provisioned order NEVER leaks or burns `secret_key` on passive `GET` / `HEAD`,
+            //    and burns `secret_key` ONLY upon same-origin `POST /welcome/claim-secret`!
             let prov_rec = serde_json::json!({
                 "event_id": "evt_prov_821",
                 "session_id": "cs_prov_821",
@@ -917,33 +1627,107 @@ mod server {
             )
             .unwrap();
 
-            let r1 = client
+            for _ in 0..3 {
+                let r_get = client
+                    .get(format!(
+                        "http://{api_addr}/api/order-status?session_id=cs_prov_821"
+                    ))
+                    .send()
+                    .await
+                    .unwrap();
+                let j_get: serde_json::Value = r_get.json().await.unwrap();
+                assert_eq!(j_get["status"], "provisioned");
+                assert!(j_get["secret_key"].is_null());
+                assert_eq!(j_get["secret_claimable"], true);
+                assert_eq!(j_get["secret_key_redacted"], true);
+                assert_eq!(j_get["secret_key_burned"], false);
+            }
+
+            // Cross-site CSRF attempt on `POST /welcome/claim-secret` is blocked (403) without burning!
+            let csrf_resp = client
+                .post(format!("http://{api_addr}/welcome/claim-secret"))
+                .header("origin", "https://evil.attacker.example")
+                .header("sec-fetch-site", "cross-site")
+                .body("session_id=cs_prov_821&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(csrf_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+            // Sandboxed-iframe `Origin: null` CSRF attempt is also blocked (403)!
+            let null_orig_resp = client
+                .post(format!("http://{api_addr}/welcome/claim-secret"))
+                .header("origin", "null")
+                .body("session_id=cs_prov_821&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(null_orig_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+            // Missing Origin/Referer/Sec-Fetch-Site/X-S3nomi-Claim headers is also blocked (403)!
+            let bare_csrf_resp = client
+                .post(format!("http://{api_addr}/welcome/claim-secret"))
+                .body("session_id=cs_prov_821&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bare_csrf_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+            // Legitimate same-origin `POST /welcome/claim-secret` claims `secret_key` ONCE!
+            let claim_ok = client
+                .post(format!("http://{api_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_prov_821&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(claim_ok.status(), reqwest::StatusCode::OK);
+            assert_eq!(claim_ok.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert!(
+                claim_ok
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            let claim_json: serde_json::Value = claim_ok.json().await.unwrap();
+            assert_eq!(claim_json["status"], "claimed");
+            assert_eq!(
+                claim_json["secret_key"],
+                "ONE_TIME_SECRET_KEY_VALUE_0123456789ABCD"
+            );
+
+            // Second `POST /welcome/claim-secret` returns 410 Gone (`already_claimed`)!
+            let claim_replay = client
+                .post(format!("http://{api_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_prov_821&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(claim_replay.status(), reqwest::StatusCode::GONE);
+
+            let r_after = client
                 .get(format!(
                     "http://{api_addr}/api/order-status?session_id=cs_prov_821"
                 ))
                 .send()
                 .await
                 .unwrap();
-            let j1: serde_json::Value = r1.json().await.unwrap();
-            assert_eq!(j1["status"], "provisioned");
-            assert_eq!(j1["secret_key"], "ONE_TIME_SECRET_KEY_VALUE_0123456789ABCD");
-            assert_eq!(j1["secret_key_redacted"], false);
+            let j_after: serde_json::Value = r_after.json().await.unwrap();
+            assert_eq!(j_after["status"], "provisioned");
+            assert!(j_after["secret_key"].is_null());
+            assert_eq!(j_after["secret_claimable"], false);
+            assert_eq!(j_after["secret_key_burned"], true);
+            assert_eq!(j_after["secret_key_claimed"], true);
 
-            let r2 = client
-                .get(format!(
-                    "http://{api_addr}/api/order-status?session_id=cs_prov_821"
-                ))
-                .send()
-                .await
-                .unwrap();
-            let j2: serde_json::Value = r2.json().await.unwrap();
-            assert_eq!(j2["status"], "provisioned");
-            assert!(j2["secret_key"].is_null());
-            assert_eq!(j2["secret_key_redacted"], true);
-
-            // 6. Oversized form POST to `/checkout` and `/checkout/topup` (> 8 KiB) is rejected with 413 Payload Too Large!
+            // 6. Oversized form POST to `/checkout`, `/checkout/topup`, and `/welcome/claim-secret` (> 8 KiB) -> 413!
             let huge_form = vec![b'a'; MAX_CHECKOUT_FORM_BYTES + 256];
-            for path in ["/checkout", "/checkout/topup"] {
+            for path in ["/checkout", "/checkout/topup", "/welcome/claim-secret"] {
                 let resp_413 = client
                     .post(format!("http://{api_addr}{path}"))
                     .body(huge_form.clone())
@@ -954,6 +1738,384 @@ mod server {
             }
 
             api_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn welcome_ssr_async_headers_no_js_no_hydration_secret_and_async_payment_recovery() {
+            // Mock `s3nomi` admin server supporting onboarding secret replay for delayed SEPA/ACH claim!
+            let admin_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let fail_next_admin_503 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let admin_calls_srv = admin_calls.clone();
+            let fail_next_srv = fail_next_admin_503.clone();
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let mock_admin = Router::new().route(
+                "/_s3nomi/admin/onboard",
+                post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                    let calls = admin_calls_srv.clone();
+                    let fail_next = fail_next_srv.clone();
+                    async move {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if fail_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                axum::Json(serde_json::json!({ "error": "shutting down" })),
+                            );
+                        }
+                        assert_eq!(req["order_type"], "subscription");
+                        assert_eq!(req["tenant_id"], "cus_sepa_11");
+                        assert_eq!(req["payment_ref"], "cs_sepa_11");
+                        (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "order_type": "subscription",
+                                "tenant_id": "cus_sepa_11",
+                                "bucket": "s3nomi-cus-sepa-11",
+                                "access_key": "AKIASEPA11KEYABCDEF0",
+                                "secret_key": "RECOVERED_SEPA_SECRET_KEY_VALUE_01234567",
+                                "monthly_quota_bytes": 9_019_431_321i64,
+                                "yearly_quota_bytes": 107_374_182_400i64
+                            })),
+                        )
+                    }
+                }),
+            );
+            let admin_srv = tokio::spawn(async move {
+                let _ = axum::serve(admin_listener, mock_admin).await;
+            });
+
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("s3nomi_site_welcome_1_1_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_1_1"),
+            )
+            .await;
+            let router = build_app_router(st.clone());
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(site_listener, router).await;
+            });
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // 1. Trailing-slash `/welcome/?session_id=...` redirects cleanly with `no-referrer` + `no-store` (not 404!)
+            let slash_resp = client
+                .get(format!("http://{site_addr}/welcome/?session_id=cs_sepa_11"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(slash_resp.status(), reqwest::StatusCode::PERMANENT_REDIRECT);
+            assert_eq!(
+                slash_resp.headers().get("location").unwrap(),
+                "/welcome?session_id=cs_sepa_11"
+            );
+            assert_eq!(slash_resp.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert!(
+                slash_resp
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+
+            // 2. SEPA/ACH `checkout.session.completed` (`payment_status == "unpaid"`) renders `awaiting_payment` on `/welcome`!
+            let now = orders::current_unix_secs() as i64;
+            let unpaid_body = serde_json::to_vec(&serde_json::json!({
+                "id": "evt_sepa_init",
+                "type": "checkout.session.completed",
+                "data": { "object": { "id": "cs_sepa_11", "status": "complete", "payment_status": "unpaid", "metadata": { "order_type": "subscription" } } }
+            }))
+            .unwrap();
+            let mut h = HeaderMap::new();
+            h.insert(
+                "stripe-signature",
+                sign_webhook("whsec_test_secret_821", now, &unpaid_body)
+                    .parse()
+                    .unwrap(),
+            );
+            assert_eq!(
+                webhook(State(st.clone()), h, Bytes::from(unpaid_body)).await,
+                StatusCode::OK
+            );
+            let awaiting_html_resp = client
+                .get(format!("http://{site_addr}/welcome?session_id=cs_sepa_11"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(awaiting_html_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                awaiting_html_resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            assert!(
+                awaiting_html_resp
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            let awaiting_html = awaiting_html_resp.text().await.unwrap();
+            assert!(awaiting_html.contains("Bank Payment Processing"));
+            assert!(!awaiting_html.contains("Preparing your S3nomi account"));
+
+            // 3. Pending order on `/welcome` emits `<meta http-equiv="refresh" content="2"` inside `<head>` for No-JS!
+            st.orders
+                .append(
+                    "evt_sepa_cleared".into(),
+                    &serde_json::json!({
+                        "event_id": "evt_sepa_cleared",
+                        "session_id": "cs_sepa_11",
+                        "order_type": "subscription"
+                    }),
+                )
+                .await
+                .unwrap();
+            let pending_html = client
+                .get(format!("http://{site_addr}/welcome?session_id=cs_sepa_11"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            let head_end = pending_html.find("</head>").expect("has </head>");
+            assert!(
+                pending_html[..head_end].contains("http-equiv=\"refresh\""),
+                "SsrMode::Async must emit <meta http-equiv=\"refresh\"> inside <head> for No-JS users"
+            );
+            assert!(pending_html.contains("Provisioning your S3nomi account"));
+
+            // 4. Provisioned subscription:
+            //    - `GET /welcome` + `HEAD /welcome` NEVER burn `secret_key`,
+            //    - `GET /welcome` renders full No-JS HTML with `<form ... action="/welcome/claim-secret">`,
+            //    - `GET /welcome` NEVER embeds `secret_key` anywhere in HTML or inline hydration `<script>`!
+            let secret_with_shell_chars = "SEC$KEY`whoami`!\"'\\0123456789ABCDEF";
+            let prov_rec = serde_json::json!({
+                "event_id": "evt_card_11",
+                "session_id": "cs_card_11",
+                "order_type": "subscription",
+                "tenant_id": "cus_card_11",
+                "bucket": "s3nomi-cus-card-11",
+                "access_key": "AKIACARD11KEYABCDEF0",
+                "secret_key": secret_with_shell_chars,
+                "endpoint_url": "https://s3.s3nomi.com",
+                "quota_gb": 100,
+                "monthly_quota_bytes": 9_019_431_321i64,
+                "yearly_quota_bytes": 107_374_182_400i64,
+                "provisioned_at": orders::current_unix_secs()
+            });
+            std::fs::write(
+                format!("{orders_path}.results.jsonl"),
+                format!("{prov_rec}\n"),
+            )
+            .unwrap();
+
+            // HEAD scanner + multiple GET reloads
+            let head_resp = client
+                .head(format!("http://{site_addr}/welcome?session_id=cs_card_11"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(head_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(head_resp.headers().get("referrer-policy").unwrap(), "no-referrer");
+
+            let welcome_html = client
+                .get(format!("http://{site_addr}/welcome?session_id=cs_card_11"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(welcome_html.contains("AKIACARD11KEYABCDEF0"));
+            assert!(welcome_html.contains("action=\"/welcome/claim-secret\""));
+            assert!(!welcome_html.contains("Preparing your S3nomi account"));
+            assert!(
+                !welcome_html.contains("SEC$KEY"),
+                "GET /welcome HTML & hydration <script> must NEVER contain AWS_SECRET_ACCESS_KEY"
+            );
+
+            // Explicit HTML form POST reveals POSIX-single-quoted credentials with ZERO <script> tags!
+            let revealed_resp = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("session_id=cs_card_11&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(revealed_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(revealed_resp.headers().get("referrer-policy").unwrap(), "no-referrer");
+            let revealed_html = revealed_resp.text().await.unwrap();
+            assert!(revealed_html.contains("Your S3nomi Credentials"));
+            assert!(
+                !revealed_html.contains("<script"),
+                "one-time secret HTML response must contain zero <script> tags"
+            );
+            // Verify strict POSIX single-quoting of `$`, backticks, `!`, quotes, and single-quote `'\\''`!
+            assert!(
+                revealed_html.contains(
+                    "export AWS_SECRET_ACCESS_KEY=&#x27;SEC$KEY`whoami`!&quot;&#x27;\\&#x27;&#x27;\\0123456789ABCDEF&#x27;"
+                ),
+                "CLI snippet must POSIX single-quote shell metacharacters, got:\n{revealed_html}"
+            );
+            assert!(
+                revealed_html.contains(
+                    "aws --endpoint-url &#x27;https://s3.s3nomi.com&#x27; s3 cp backup.tar.enc &#x27;s3://s3nomi-cus-card-11/backup.tar.enc&#x27;"
+                )
+            );
+
+            // 5. Delayed SEPA/ACH `checkout.session.async_payment_succeeded` whose disk `secret_key`
+            //    was scrubbed hours ago (`provisioned_at = now - 7200`) STILL claims once via admin loopback!
+            let sepa_scrubbed_rec = serde_json::json!({
+                "event_id": "evt_sepa_cleared",
+                "session_id": "cs_sepa_11",
+                "order_type": "subscription",
+                "tenant_id": "cus_sepa_11",
+                "bucket": "s3nomi-cus-sepa-11",
+                "access_key": "AKIASEPA11KEYABCDEF0",
+                "secret_key": serde_json::Value::Null,
+                "secret_key_burned": true,
+                "endpoint_url": "https://s3.s3nomi.com",
+                "quota_gb": 100,
+                "monthly_quota_bytes": 9_019_431_321i64,
+                "yearly_quota_bytes": 107_374_182_400i64,
+                "provisioned_at": orders::current_unix_secs().saturating_sub(7200)
+            });
+            std::fs::write(
+                format!("{orders_path}.results.jsonl"),
+                format!("{sepa_scrubbed_rec}\n"),
+            )
+            .unwrap();
+
+            let sepa_welcome_html = client
+                .get(format!("http://{site_addr}/welcome?session_id=cs_sepa_11"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(
+                sepa_welcome_html.contains("Reveal One-Time Secret Key"),
+                "unclaimed SEPA order with scrubbed disk secret must still be claimable via admin recovery"
+            );
+
+            // Transient 503 from `s3nomi` releases the lease WITHOUT burning the secret so retry succeeds!
+            let transient_503 = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_sepa_11&format=env")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                transient_503.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE
+            );
+
+            // Claim as downloadable `s3nomi-credentials.env` file (`format=env`) on retry!
+            let env_dl_resp = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_sepa_11&format=env")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(env_dl_resp.status(), reqwest::StatusCode::OK);
+            assert!(
+                env_dl_resp
+                    .headers()
+                    .get("content-disposition")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("s3nomi-credentials.env")
+            );
+            let env_dl_text = env_dl_resp.text().await.unwrap();
+            assert!(
+                env_dl_text
+                    .contains("export AWS_SECRET_ACCESS_KEY='RECOVERED_SEPA_SECRET_KEY_VALUE_01234567'")
+            );
+            assert_eq!(admin_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+            // Replay of `cs_sepa_11` after claim MUST return 410 Gone WITHOUT calling admin endpoint again!
+            let sepa_replay = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_sepa_11&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sepa_replay.status(), reqwest::StatusCode::GONE);
+            assert_eq!(
+                admin_calls.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "already-claimed order must never query /_s3nomi/admin/onboard after finalized claim"
+            );
+
+            // 5b. `checkout.session.async_payment_failed` transitions an awaiting session to `"failed"`!
+            let sepa_fail_ev = serde_json::to_vec(&serde_json::json!({
+                "id": "evt_sepa_bounced",
+                "type": "checkout.session.async_payment_failed",
+                "data": { "object": { "id": "cs_sepa_bounced_1", "metadata": { "order_type": "subscription" } } }
+            }))
+            .unwrap();
+            let mut hf = HeaderMap::new();
+            hf.insert(
+                "stripe-signature",
+                sign_webhook("whsec_test_secret_821", now, &sepa_fail_ev)
+                    .parse()
+                    .unwrap(),
+            );
+            assert_eq!(
+                webhook(State(st.clone()), hf, Bytes::from(sepa_fail_ev)).await,
+                StatusCode::OK
+            );
+            let bounced_json: serde_json::Value = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id=cs_sepa_bounced_1"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(bounced_json["status"], "failed");
+
+            // 6. Unknown route (`/does-not-exist`) still returns 404 with non-sensitive default referrer-policy!
+            let r_404 = client
+                .get(format!("http://{site_addr}/does-not-exist"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_404.status(), reqwest::StatusCode::NOT_FOUND);
+            assert_eq!(
+                r_404.headers().get("referrer-policy").unwrap(),
+                "strict-origin-when-cross-origin"
+            );
+
+            site_srv.abort();
+            admin_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
