@@ -2982,6 +2982,91 @@ pub enum OrderStatusResolution {
     NotFound,
 }
 
+/// Default public S3 gateway endpoint URL displayed on `/welcome`, `/api/order-status`, and
+/// `s3nomi-credentials.env` when `<orders_path>.results.jsonl` omits `"endpoint_url"` and
+/// `S3NOMI_PUBLIC_ENDPOINT` is unset.
+pub const DEFAULT_PUBLIC_S3_ENDPOINT_URL: &str = "https://s3.s3nomi.net";
+
+/// Resolves the fallback S3 gateway endpoint URL from `S3NOMI_PUBLIC_ENDPOINT`, falling back to
+/// `DEFAULT_PUBLIC_S3_ENDPOINT_URL` (`https://s3.s3nomi.net`) when unset or malformed.
+pub fn resolve_default_public_s3_endpoint() -> String {
+    match read_utf8_env_zeroizing("S3NOMI_PUBLIC_ENDPOINT") {
+        Ok(Some(raw)) => {
+            let trimmed = raw.trim().trim_end_matches('/');
+            if !trimmed.is_empty()
+                && stripe::validate_origin_base_url(trimmed, "S3NOMI_PUBLIC_ENDPOINT").is_ok()
+            {
+                trimmed.to_string()
+            } else {
+                DEFAULT_PUBLIC_S3_ENDPOINT_URL.to_string()
+            }
+        }
+        _ => DEFAULT_PUBLIC_S3_ENDPOINT_URL.to_string(),
+    }
+}
+
+/// Validates an optional `S3NOMI_PUBLIC_ENDPOINT` environment value during startup checks.
+pub fn validate_public_s3_endpoint_from_env_result(
+    env_res: Result<Option<Zeroizing<String>>, String>,
+    production: bool,
+) -> Vec<String> {
+    match env_res {
+        Err(_) => vec!["S3NOMI_PUBLIC_ENDPOINT contains invalid non-UTF-8 bytes".into()],
+        Ok(None) => Vec::new(),
+        Ok(Some(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Vec::new();
+            }
+            let norm = trimmed.trim_end_matches('/');
+            let mut problems = Vec::new();
+            match stripe::validate_origin_base_url(norm, "S3NOMI_PUBLIC_ENDPOINT") {
+                Err(e) => problems.push(e),
+                Ok(host) if production => {
+                    if !norm.starts_with("https://") {
+                        problems
+                            .push("S3NOMI_PUBLIC_ENDPOINT must be https:// in production".into());
+                    }
+                    let is_private_v4 = host.parse::<std::net::Ipv4Addr>().is_ok_and(|v4| {
+                        v4.is_loopback()
+                            || v4.is_private()
+                            || v4.is_unspecified()
+                            || v4.is_link_local()
+                    });
+                    let is_private_v6 = host
+                        .strip_prefix('[')
+                        .and_then(|s| s.strip_suffix(']'))
+                        .and_then(|s| s.parse::<std::net::Ipv6Addr>().ok())
+                        .is_some_and(|v6| {
+                            v6.is_loopback()
+                                || v6.is_unspecified()
+                                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                        });
+                    if !host.contains('.')
+                        || is_private_v4
+                        || is_private_v6
+                        || crate::legal::is_reserved_or_disallowed_production_domain(&host)
+                    {
+                        problems.push(
+                            "S3NOMI_PUBLIC_ENDPOINT points at a local, private, reserved, or legacy address in production"
+                                .into(),
+                        );
+                    }
+                }
+                Ok(_) => {}
+            }
+            problems
+        }
+    }
+}
+
+pub fn validate_public_s3_endpoint_env(production: bool) -> Vec<String> {
+    validate_public_s3_endpoint_from_env_result(
+        read_utf8_env_zeroizing("S3NOMI_PUBLIC_ENDPOINT"),
+        production,
+    )
+}
+
 fn extract_metadata_from_disk_val(
     disk_val: &serde_json::Value,
     secret_claimable: bool,
@@ -3003,11 +3088,18 @@ fn extract_metadata_from_disk_val(
     } else {
         100
     };
-    let default_ep = if is_tombstone {
-        ""
-    } else {
-        "https://s3.s3nomi.com"
-    };
+    let endpoint_url = disk_val["endpoint_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            if is_tombstone {
+                String::new()
+            } else {
+                resolve_default_public_s3_endpoint()
+            }
+        });
     ProvisionedOrderMetadata {
         event_id: disk_val["event_id"]
             .as_str()
@@ -3040,12 +3132,7 @@ fn extract_metadata_from_disk_val(
             .map(str::trim)
             .unwrap_or("")
             .to_string(),
-        endpoint_url: disk_val["endpoint_url"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(default_ep)
-            .to_string(),
+        endpoint_url,
         quota_gb: parse_json_quota_gb(&disk_val["quota_gb"], default_q),
         monthly_quota_bytes: disk_val["monthly_quota_bytes"].as_i64().unwrap_or(0),
         yearly_quota_bytes: disk_val["yearly_quota_bytes"].as_i64().unwrap_or(0),
@@ -6723,5 +6810,59 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn default_public_s3_endpoint_uses_s3nomi_net_and_validates_overrides() {
+        let meta = extract_metadata_from_disk_val(
+            &serde_json::json!({
+                "event_id": "evt_def_ep",
+                "session_id": "cs_def_ep",
+                "order_type": "subscription",
+                "tenant_id": "cus_def_ep",
+                "bucket": "s3nomi-cus-def-ep",
+                "access_key": "AKIADEFEP1234567890"
+            }),
+            true,
+            false,
+            false,
+        );
+        assert_eq!(meta.endpoint_url, "https://s3.s3nomi.net");
+
+        let tomb = extract_metadata_from_disk_val(
+            &serde_json::json!({
+                "session_id": "cs_tomb_ep",
+                "tombstone": true
+            }),
+            false,
+            true,
+            true,
+        );
+        assert_eq!(tomb.endpoint_url, "");
+
+        assert!(validate_public_s3_endpoint_from_env_result(Ok(None), true).is_empty());
+        assert!(
+            validate_public_s3_endpoint_from_env_result(
+                Ok(Some(Zeroizing::new("https://s3.s3nomi.net/".into()))),
+                true
+            )
+            .is_empty()
+        );
+        for bad_prod_ep in [
+            "http://s3.s3nomi.net",
+            "https://127.0.0.1:8080",
+            "https://s3.s3nomi.io",
+            "https://s3.example.com",
+            "https://s3.s3nomi.net/bucket",
+        ] {
+            let probs = validate_public_s3_endpoint_from_env_result(
+                Ok(Some(Zeroizing::new(bad_prod_ep.into()))),
+                true,
+            );
+            assert!(
+                !probs.is_empty(),
+                "expected production rejection for S3NOMI_PUBLIC_ENDPOINT={bad_prod_ep}"
+            );
+        }
     }
 }

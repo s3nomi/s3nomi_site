@@ -16,6 +16,7 @@ pub const TOPUP_QUOTA_GB: u32 = 10;
 
 /// Full HTML document used by the server renderer.
 pub fn shell(options: LeptosOptions) -> impl IntoView {
+    let legal = crate::legal::active_legal_config();
     view! {
         <!DOCTYPE html>
         <html lang="en">
@@ -23,6 +24,10 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
                 <meta name="color-scheme" content="light dark" />
+                <meta name=crate::legal::META_LEGAL_COMPANY content=legal.company_name />
+                <meta name=crate::legal::META_LEGAL_ADDRESS content=legal.company_address />
+                <meta name=crate::legal::META_LEGAL_STATE content=legal.governing_state />
+                <meta name=crate::legal::META_LEGAL_EMAIL content=legal.contact_email />
                 <AutoReload options=options.clone() />
                 <HydrationScripts options=options.clone() />
                 <MetaTags />
@@ -125,11 +130,15 @@ fn SiteHeader() -> impl IntoView {
 
 #[component]
 fn SiteFooter() -> impl IntoView {
+    let legal = crate::legal::active_legal_config();
+    let mailto_href = format!("mailto:{}", legal.contact_email);
     view! {
         <footer class="site-footer">
             <div class="wrap footer-row">
                 <p>
-                    "© 2026 S3nomi. Storage lives on the Autonomi network; "
+                    "© 2026 "{legal.company_name}". "{legal.company_address}" · "
+                    <a href=mailto_href>{legal.contact_email}</a>
+                    ". Storage lives on the Autonomi network; "
                     "we never hold your encryption keys."
                 </p>
                 <nav aria-label="Footer">
@@ -393,10 +402,14 @@ fn Pricing() -> impl IntoView {
                 <p class="alert" role="alert">
                     "We couldn't start checkout just now. Nothing was charged. Please try again in a moment."
                     {move || {
+                        let legal = crate::legal::active_legal_config();
+                        let mailto_href = format!("mailto:{}", legal.contact_email);
+                        let email_label = legal.contact_email;
                         reference()
                             .map(|r| {
                                 view! {
-                                    " If it keeps happening, quote reference "<code>{r}</code>" to support."
+                                    " If it keeps happening, quote reference "<code>{r}</code>
+                                    " to "<a href=mailto_href>{email_label}</a>"."
                                 }
                             })
                     }}
@@ -1212,17 +1225,23 @@ fn Welcome() -> impl IntoView {
                             }.into_any()
                         }
                         Some(Ok(order)) if order.status == "failed" => {
+                            let legal = crate::legal::active_legal_config();
+                            let mailto_alert = format!("mailto:{}", legal.contact_email);
+                            let mailto_btn = mailto_alert.clone();
+                            let email_label = legal.contact_email;
                             view! {
                                 <h1>"Account Provisioning Could Not Complete"</h1>
                                 <p class="alert" role="alert">
-                                    "We were unable to apply this order automatically (for example, if a payment failed to settle or a top-up referenced an inactive access key). Please quote session ID "
+                                    "We were unable to apply this order automatically (for example, if a payment failed to settle or a top-up referenced an inactive access key). Please email "
+                                    <a href=mailto_alert>{email_label}</a>
+                                    " quoting session ID "
                                     <code>{sid}</code>
-                                    " to support so we can resolve or refund your order promptly."
+                                    " so we can resolve or refund your order promptly."
                                 </p>
                                 <p>
                                     <a class="btn btn-primary" href="/pricing">"Return to Pricing"</a>
                                     " "
-                                    <a class="btn btn-ghost" href="/terms#changes">"Contact Support"</a>
+                                    <a class="btn btn-ghost" href=mailto_btn>"Contact Support"</a>
                                 </p>
                             }.into_any()
                         }

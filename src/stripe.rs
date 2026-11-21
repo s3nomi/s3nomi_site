@@ -206,6 +206,7 @@ fn site_url_points_to_local_or_private(site_url: &str) -> bool {
         || host.ends_with(".local")
         || host.ends_with(".internal")
         || !host.contains('.')
+        || crate::legal::is_reserved_or_disallowed_production_domain(&host)
     {
         return true;
     }
@@ -2937,7 +2938,7 @@ mod tests {
         StripeConfig {
             secret_key: Some("sk_live_x".into()),
             webhook_secret: Some("whsec_x".into()),
-            site_url: "https://s3nomi.example".into(),
+            site_url: "https://s3nomi.net".into(),
             api_base: "https://api.stripe.com".into(),
             price_id: None,
             topup_price_id: None,
@@ -3264,6 +3265,11 @@ mod tests {
             "https://s3nomi.com?x=1",
             "https://s3nomi.com#frag",
             "https://s3nomi.com:0",
+            "https://s3nomi.example",
+            "https://example.com",
+            "https://s3nomi.invalid",
+            "https://s3nomi.test",
+            "https://s3nomi.io",
         ] {
             let mut c = cfg();
             c.site_url = bad_site.into();

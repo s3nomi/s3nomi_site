@@ -24,6 +24,7 @@ mod server {
     use leptos_axum::{LeptosRoutes, file_and_error_handler_with_context, generate_route_list};
     use s3nomi_site::{
         app::{App, format_gib, shell},
+        legal::LegalConfig,
         orders::{
             self, ClaimedCredentials, OrderQueue, OrderStatusResolution,
             ProvisionedOrderMetadata, SecretClaimAttempt, WelcomeAdminRecoveryCap,
@@ -403,6 +404,7 @@ mod server {
         leptos_env: &Env,
         stripe_cfg: &StripeConfig,
         admin_cfg: &AdminAuthConfig,
+        legal_cfg: &LegalConfig,
         raw_s3nomi_devnet: Option<&str>,
         ttl_resolution: orders::SecretKeyTtlResolution,
     ) -> StartupValidationReport {
@@ -411,6 +413,8 @@ mod server {
         let mut problems = if effective_production {
             let mut p = stripe_cfg.validate_production();
             p.extend(admin_cfg.validate_production());
+            p.extend(legal_cfg.validate_production(Some(&stripe_cfg.site_url)));
+            p.extend(orders::validate_public_s3_endpoint_env(true));
             if matches!(leptos_env, Env::DEV) {
                 p.push(
                     "LEPTOS_ENV must be set to PROD when STRIPE_SECRET_KEY is a live key or S3NOMI_DEVNET=false"
@@ -421,6 +425,8 @@ mod server {
         } else {
             let mut p = stripe_cfg.validate();
             p.extend(admin_cfg.validate());
+            p.extend(legal_cfg.validate());
+            p.extend(orders::validate_public_s3_endpoint_env(false));
             p
         };
         let mut seen = std::collections::HashSet::new();
@@ -481,6 +487,7 @@ mod server {
         pub(crate) effective_production: bool,
         pub(crate) orders: OrderQueue,
         pub(crate) admin: AdminAuthConfig,
+        pub(crate) legal: LegalConfig,
     }
 
     impl AppState {
@@ -730,6 +737,7 @@ mod server {
         heading: &str,
         message_html: &str,
         prefers_json: bool,
+        legal: &LegalConfig,
     ) -> Response {
         let mut resp = if prefers_json {
             let payload = match retry_after_secs {
@@ -751,6 +759,7 @@ mod server {
             let page = build_standalone_welcome_page_zeroizing(
                 "Checkout Security Check — S3nomi",
                 &inner,
+                legal,
             );
             (status_code, Html(page.as_str().to_owned())).into_response()
         };
@@ -778,6 +787,7 @@ mod server {
                 "Cross-Origin Checkout Blocked",
                 "For security, checkout sessions must be started directly from the S3nomi website.",
                 prefers_json,
+                &st.legal,
             );
         }
         let client_key = extract_request_rate_key(&req);
@@ -791,6 +801,7 @@ mod server {
                     "Please wait {retry_secs} seconds before starting another checkout session."
                 ),
                 prefers_json,
+                &st.legal,
             );
         }
         let (_parts, body) = req.into_parts();
@@ -836,6 +847,7 @@ mod server {
                 "Cross-Origin Top-Up Blocked",
                 "For security, storage top-up checkouts must be submitted directly from the S3nomi Pricing page.",
                 prefers_json,
+                &st.legal,
             );
         }
         let client_key = extract_request_rate_key(&req);
@@ -849,6 +861,7 @@ mod server {
                     "Too many top-up key checks from this address. Please wait {retry_secs} seconds and try again."
                 ),
                 prefers_json,
+                &st.legal,
             );
         }
 
@@ -904,6 +917,7 @@ mod server {
                     "Please wait {retry_secs} seconds before starting another top-up for this key."
                 ),
                 prefers_json,
+                &st.legal,
             );
         }
 
@@ -1536,8 +1550,13 @@ mod server {
     fn build_standalone_welcome_page_zeroizing(
         title: &str,
         main_inner_html: &str,
+        legal: &LegalConfig,
     ) -> Zeroizing<String> {
         let title_esc = escape_html_zeroizing(title);
+        let safe_legal = legal.sanitized_for_render();
+        let company_esc = escape_html_zeroizing(&safe_legal.company_name);
+        let address_esc = escape_html_zeroizing(&safe_legal.company_address);
+        let email_esc = escape_html_zeroizing(&safe_legal.contact_email);
         Zeroizing::new(format!(
             "<!DOCTYPE html>\
             <html lang=\"en\">\
@@ -1570,18 +1589,33 @@ mod server {
                 </main>\
                 <footer class=\"site-footer\">\
                     <div class=\"wrap footer-row\">\
-                        <p>© 2026 S3nomi. Storage lives on the Autonomi network; we never hold your encryption keys.</p>\
+                        <p>© 2026 {}. {} · <a href=\"mailto:{}\">{}</a>. Storage lives on the Autonomi network; we never hold your encryption keys.</p>\
+                        <nav aria-label=\"Footer\">\
+                            <ul class=\"nav-list\">\
+                                <li><a href=\"/pricing\">Pricing</a></li>\
+                                <li><a href=\"/docs\">Developers</a></li>\
+                                <li><a href=\"/mission\">Mission</a></li>\
+                                <li><a href=\"/faq\">FAQ</a></li>\
+                                <li><a href=\"/terms\">Terms</a></li>\
+                                <li><a href=\"/privacy\">Privacy</a></li>\
+                            </ul>\
+                        </nav>\
                     </div>\
                 </footer>\
             </body>\
             </html>",
-            title_esc.as_str()
+            title_esc.as_str(),
+            company_esc.as_str(),
+            address_esc.as_str(),
+            email_esc.as_str(),
+            email_esc.as_str(),
         ))
     }
 
     fn render_claimed_credentials_response(
         creds: ClaimedCredentials,
         output_mode: &str,
+        legal: &LegalConfig,
     ) -> Response {
         let mut resp = match output_mode {
             "json" => {
@@ -1708,6 +1742,7 @@ mod server {
                 let full_page = build_standalone_welcome_page_zeroizing(
                     "Your S3nomi Credentials — S3nomi",
                     &inner,
+                    legal,
                 );
                 Response::builder()
                     .status(StatusCode::OK)
@@ -1729,6 +1764,7 @@ mod server {
         heading: &str,
         message_html: &str,
         output_mode: &str,
+        legal: &LegalConfig,
     ) -> Response {
         let mut resp = if output_mode == "json" {
             (
@@ -1747,6 +1783,7 @@ mod server {
             let page = build_standalone_welcome_page_zeroizing(
                 "S3nomi Credential Claim — S3nomi",
                 &inner,
+                legal,
             );
             (status_code, Html(page.as_str().to_owned())).into_response()
         };
@@ -1780,6 +1817,7 @@ mod server {
                 "Cross-Origin Request Blocked",
                 "For security, one-time secret claims must be submitted directly from the S3nomi Welcome page.",
                 pre_output_mode,
+                &st.legal,
             );
         }
 
@@ -1793,6 +1831,7 @@ mod server {
                     "Too many requests from this address. Please wait {retry_secs} seconds and try again."
                 ),
                 pre_output_mode,
+                &st.legal,
             );
             if let Ok(hv) = HeaderValue::from_str(&retry_secs.max(1).to_string()) {
                 resp.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
@@ -1862,6 +1901,7 @@ mod server {
                 "Missing Session ID",
                 "A valid Stripe Checkout <code>session_id</code> is required to claim credentials.",
                 output_mode,
+                &st.legal,
             );
         }
         if !orders::is_valid_checkout_session_id(sid) {
@@ -1871,6 +1911,7 @@ mod server {
                 "Invalid Session ID",
                 "The supplied <code>session_id</code> format is invalid.",
                 output_mode,
+                &st.legal,
             );
         }
 
@@ -1893,7 +1934,7 @@ mod server {
 
         match claim_attempt {
             SecretClaimAttempt::Claimed(creds) => {
-                render_claimed_credentials_response(creds, output_mode)
+                render_claimed_credentials_response(creds, output_mode, &st.legal)
             }
             SecretClaimAttempt::NeedsAdminRecovery {
                 metadata,
@@ -1922,6 +1963,7 @@ mod server {
                                     secret_key,
                                 },
                                 output_mode,
+                                &st.legal,
                             ),
                             Ok(false) => {
                                 secret_key.zeroize();
@@ -1931,6 +1973,7 @@ mod server {
                                     "Secret Key Already Claimed",
                                     "Your <code>AWS_SECRET_ACCESS_KEY</code> has already been claimed and permanently wiped from our server.",
                                     output_mode,
+                                    &st.legal,
                                 )
                             }
                             Err(e) => {
@@ -1948,6 +1991,7 @@ mod server {
                                         "We could not record your secret claim right now (ref <code>{reference}</code>). Your secret key was not burned—please return to your Welcome link and try again."
                                     ),
                                     output_mode,
+                                    &st.legal,
                                 )
                             }
                         }
@@ -1968,6 +2012,7 @@ mod server {
                             "Secret Key No Longer Available",
                             "Your one-time <code>AWS_SECRET_ACCESS_KEY</code> is no longer available for retrieval.",
                             output_mode,
+                            &st.legal,
                         )
                     }
                     Err(AdminRecoverFailure::Transient(reason)) => {
@@ -1994,6 +2039,7 @@ mod server {
                                 sid_esc.as_str()
                             ),
                             output_mode,
+                            &st.legal,
                         )
                     }
                 }
@@ -2004,6 +2050,7 @@ mod server {
                 "Secret Claim In Progress",
                 "Another request is currently claiming this secret key. Please wait a moment.",
                 output_mode,
+                &st.legal,
             ),
             SecretClaimAttempt::AlreadyClaimed(_) => render_claim_error_response(
                 StatusCode::GONE,
@@ -2011,6 +2058,7 @@ mod server {
                 "Secret Key Already Claimed",
                 "For zero-knowledge security, your <code>AWS_SECRET_ACCESS_KEY</code> is revealed only once and has already been permanently wiped from our server.",
                 output_mode,
+                &st.legal,
             ),
             SecretClaimAttempt::Expired(_) => render_claim_error_response(
                 StatusCode::GONE,
@@ -2018,6 +2066,7 @@ mod server {
                 "Secret Key Retrieval Window Expired",
                 "For zero-knowledge security, unclaimed plaintext secret keys expire automatically and have been permanently wiped from our server.",
                 output_mode,
+                &st.legal,
             ),
             SecretClaimAttempt::StorageError(err) => {
                 let reference = error_ref();
@@ -2035,6 +2084,7 @@ mod server {
                         sid_esc.as_str()
                     ),
                     output_mode,
+                    &st.legal,
                 )
             }
             SecretClaimAttempt::NotFound => render_claim_error_response(
@@ -2043,6 +2093,7 @@ mod server {
                 "Order Not Found or Still Provisioning",
                 "No claimable credentials were found for this session ID.",
                 output_mode,
+                &st.legal,
             ),
         }
     }
@@ -2203,11 +2254,13 @@ mod server {
         let stripe_ctx = state.stripe.clone();
         let lookup_guard_ctx = state.stripe_lookup_guard.clone();
         let admin_cap = WelcomeAdminRecoveryCap(state.admin.can_talk_to_local_admin());
+        let legal_ctx = state.legal.clone();
         let provide_ssr_ctx = move || {
             provide_context(orders_ctx.clone());
             provide_context(stripe_ctx.clone());
             provide_context(lookup_guard_ctx.clone());
             provide_context(admin_cap);
+            provide_context(legal_ctx.clone());
         };
 
         let max_concurrent = state.server_limits.max_concurrent_requests.max(1);
@@ -2552,6 +2605,7 @@ mod server {
         let leptos_options = conf.leptos_options;
         let stripe_cfg = StripeConfig::from_env();
         let admin_cfg = AdminAuthConfig::from_env();
+        let legal_cfg = LegalConfig::from_env();
         let s3nomi_devnet_env = orders::read_utf8_env_zeroizing("S3NOMI_DEVNET")
             .ok()
             .flatten();
@@ -2560,6 +2614,7 @@ mod server {
             &leptos_options.env,
             &stripe_cfg,
             &admin_cfg,
+            &legal_cfg,
             s3nomi_devnet_env.as_deref().map(String::as_str),
             ttl_resolution,
         );
@@ -2602,6 +2657,7 @@ mod server {
             effective_production: report.effective_production,
             orders,
             admin: admin_cfg,
+            legal: legal_cfg,
         };
         let app = build_app_router(state);
 
@@ -2661,6 +2717,7 @@ mod server {
                     admin_token: admin_token.map(|s| Zeroizing::new(s.into())),
                     admin_token_error: None,
                 },
+                legal: LegalConfig::default(),
             }
         }
 
@@ -3840,12 +3897,13 @@ mod server {
             let valid_stripe = StripeConfig {
                 secret_key: Some("sk_live_prod_secret_123".into()),
                 webhook_secret: Some("whsec_prod_secret_123".into()),
-                site_url: "https://s3nomi.com".into(),
+                site_url: "https://s3nomi.net".into(),
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
                 topup_price_id: None,
                 orders_path: "data/orders.jsonl".into(),
             };
+            let valid_legal = LegalConfig::default();
             let valid_admin = AdminAuthConfig::from_env_with(|k| match k {
                 "S3NOMI_ADMIN_TOKEN" => Ok(Some(Zeroizing::new("  live_admin_bearer_tok_123  ".into()))),
                 "S3NOMI_BIND" => Ok(Some(Zeroizing::new("0.0.0.0:9080".into()))),
@@ -3857,6 +3915,7 @@ mod server {
                 &Env::PROD,
                 &valid_stripe,
                 &valid_admin,
+                &valid_legal,
                 Some("false"),
                 orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
             );
@@ -3874,6 +3933,7 @@ mod server {
                 &Env::PROD,
                 &valid_stripe,
                 &missing_admin,
+                &valid_legal,
                 None,
                 orders::resolve_secret_key_ttl_from_env_result(Ok(Some("0"))),
             );
@@ -3996,6 +4056,7 @@ mod server {
                 &Env::DEV,
                 &valid_stripe,
                 &valid_admin,
+                &valid_legal,
                 None,
                 orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
             );
@@ -4910,6 +4971,179 @@ mod server {
             );
 
             admin_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn legal_ssr_pages_hydration_meta_error_support_links_and_standalone_footer_regression()
+        {
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("s3nomi_site_2_2_legal_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let failed_path = format!("{orders_path}.failed");
+            let results_path = format!("{orders_path}.results.jsonl");
+
+            // Seed one failed order (`cs_failed_2_2`) and one provisioned order omitting `endpoint_url` (`cs_net_ep_2_2`)
+            std::fs::write(
+                &failed_path,
+                format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "event_id": "evt_failed_2_2",
+                        "session_id": "cs_failed_2_2",
+                        "order_type": "subscription"
+                    })
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                &results_path,
+                format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "event_id": "evt_net_ep_2_2",
+                        "session_id": "cs_net_ep_2_2",
+                        "order_type": "subscription",
+                        "tenant_id": "cus_net_ep_2_2",
+                        "bucket": "s3nomi-cus-net-ep",
+                        "access_key": "AKIANETEP22012345678",
+                        "secret_key": "SECRET_KEY_2_2_STANDALONE_FOOTER_CHECK",
+                        "quota_gb": 100,
+                        "provisioned_at": orders::current_unix_secs()
+                    })
+                ),
+            )
+            .unwrap();
+
+            let mut st =
+                make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_2_2")).await;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            let app = build_app_router(st);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                let _ = serve_http_with_limits(
+                    listener,
+                    app,
+                    HttpServerLimits::default(),
+                    std::future::pending(),
+                )
+                .await;
+            });
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+
+            // 1. `/terms` renders `s3nomi LLC`, `Bremerton, WA`, `the State of Washington`, clickable `mailto:info@s3nomi.net`
+            //    (both in Clause 2.3 and Section 11 `<address>`), `<meta name="s3nomi-legal-*">` hydration tags,
+            //    and ZERO bracketed placeholders or `s3nomi.io`!
+            let terms_resp = client
+                .get(format!("http://{addr}/terms"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(terms_resp.status(), reqwest::StatusCode::OK);
+            let terms_html = terms_resp.text().await.unwrap();
+            assert!(terms_html.contains("s3nomi LLC"), "{terms_html}");
+            assert!(terms_html.contains("Bremerton, WA"), "{terms_html}");
+            assert!(
+                terms_html.contains("the State of Washington"),
+                "{terms_html}"
+            );
+            assert!(
+                terms_html.contains("href=\"mailto:info@s3nomi.net\">info@s3nomi.net</a>"),
+                "{terms_html}"
+            );
+            assert!(
+                terms_html.contains("name=\"s3nomi-legal-company\" content=\"s3nomi LLC\""),
+                "{terms_html}"
+            );
+            assert!(
+                terms_html.contains("name=\"s3nomi-legal-email\" content=\"info@s3nomi.net\""),
+                "{terms_html}"
+            );
+            assert!(!terms_html.contains("[Company Legal Name]"));
+            assert!(!terms_html.contains("[Company Physical Address]"));
+            assert!(!terms_html.contains("[State/Province]"));
+            assert!(!terms_html.contains("s3nomi.io"));
+
+            // 2. `/privacy`, `/docs`, `/pricing?error=1&ref=deadbeef`, and `/welcome?session_id=cs_failed_2_2`
+            //    all expose `mailto:info@s3nomi.net` and `s3nomi LLC` without placeholders
+            for path in [
+                "/privacy",
+                "/docs",
+                "/pricing?error=1&ref=deadbeef",
+                "/welcome?session_id=cs_failed_2_2",
+            ] {
+                let r = client
+                    .get(format!("http://{addr}{path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::OK, "path={path}");
+                let body = r.text().await.unwrap();
+                assert!(
+                    body.contains("mailto:info@s3nomi.net"),
+                    "missing mailto:info@s3nomi.net on {path}:\n{body}"
+                );
+                assert!(
+                    body.contains("s3nomi LLC"),
+                    "missing s3nomi LLC footer/entity on {path}:\n{body}"
+                );
+                assert!(!body.contains("s3nomi.io"), "leaked s3nomi.io on {path}");
+            }
+
+            // 3. Provisioned record omitting `endpoint_url` defaults to `https://s3.s3nomi.net` on `/welcome`,
+            //    `/api/order-status`, and `POST /welcome/claim-secret`, and the standalone HTML claim page
+            //    renders `s3nomi LLC`, `Bremerton, WA`, `mailto:info@s3nomi.net`, and `<nav aria-label="Footer">`!
+            let status_json: serde_json::Value = client
+                .get(format!(
+                    "http://{addr}/api/order-status?session_id=cs_net_ep_2_2"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(status_json["endpoint_url"], "https://s3.s3nomi.net");
+
+            let claim_resp = client
+                .post(format!("http://{addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_net_ep_2_2&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(claim_resp.status(), reqwest::StatusCode::OK);
+            let claim_html = claim_resp.text().await.unwrap();
+            assert!(
+                claim_html.contains("https://s3.s3nomi.net"),
+                "{claim_html}"
+            );
+            assert!(
+                claim_html.contains("© 2026 s3nomi LLC. Bremerton, WA"),
+                "{claim_html}"
+            );
+            assert!(
+                claim_html.contains("mailto:info@s3nomi.net"),
+                "{claim_html}"
+            );
+            assert!(
+                claim_html.contains("aria-label=\"Footer\"")
+                    && claim_html.contains("href=\"/terms\"")
+                    && claim_html.contains("href=\"/privacy\""),
+                "standalone claim page must include full legal footer nav:\n{claim_html}"
+            );
+
+            srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }

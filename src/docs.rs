@@ -288,8 +288,16 @@ pub fn Docs() -> impl IntoView {
                  private."
             </p>
             <p>
-                "Questions or something unclear? Contact details are on the "
-                <a href="/terms#changes">"Terms page"</a>"."
+                {
+                    let legal = crate::legal::active_legal_config();
+                    let mailto_href = format!("mailto:{}", legal.contact_email);
+                    view! {
+                        "Questions or something unclear? Email "
+                        <a href=mailto_href>{legal.contact_email}</a>
+                        " or see contact details on the "
+                        <a href="/terms#changes">"Terms page"</a>"."
+                    }
+                }
             </p>
             <p><a class="btn btn-primary" href="/pricing">"Get an endpoint"</a></p>
         </article>

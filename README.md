@@ -77,7 +77,7 @@ export LEPTOS_ENV=PROD
 export LEPTOS_SITE_ADDR="0.0.0.0:3000"
 export LEPTOS_SITE_ROOT="/var/www/s3nomi_site/target/site"
 export LEPTOS_SITE_PKG_DIR="pkg"
-export SITE_URL="https://s3nomi.com"
+export SITE_URL="https://s3nomi.net"
 export STRIPE_SECRET_KEY="sk_live_REPLACE_WITH_LIVE_KEY"
 export STRIPE_WEBHOOK_SECRET="whsec_REPLACE_WITH_LIVE_WEBHOOK_SECRET"
 export S3NOMI_ADMIN_URL="http://127.0.0.1:8080"
@@ -119,6 +119,12 @@ cargo check --lib --target wasm32-unknown-unknown --no-default-features --featur
 | `S3NOMI_ADMIN_URL` | `http://127.0.0.1:8080` | Yes (`http://...` local/private) | Base origin URL of the local `s3nomi` admin server (falls back to `S3NOMI_BIND` port when unset) |
 | `S3NOMI_ADMIN_TOKEN` | None | Yes | Shared bearer token (`/_s3nomi/admin/onboard`) for fail-closed top-up key validation and 30-day unclaimed async secret recovery (falls back to `S3NOMI_METRICS_TOKEN` when unset) |
 | `S3NOMI_METRICS_TOKEN` | None | Fallback | Optional fallback bearer token used when `S3NOMI_ADMIN_TOKEN` is unset |
+| `S3NOMI_PUBLIC_ENDPOINT` | `https://s3.s3nomi.net` | Optional (`https://...`) | Default public S3 gateway endpoint URL shown on `/welcome` and `s3nomi-credentials.env` when `results.jsonl` omits `endpoint_url` |
+| `LEGAL_COMPANY_NAME` | `s3nomi LLC` | Yes (non-empty, no placeholders) | Legal entity name rendered across `/terms`, `/privacy`, and page footers |
+| `LEGAL_COMPANY_ADDRESS` | `Bremerton, WA` | Yes (non-empty, no placeholders) | Physical/mailing address rendered on `/terms`, `/privacy`, and page footers |
+| `LEGAL_GOVERNING_STATE` | `the State of Washington` | Yes (non-empty, no placeholders) | Governing law jurisdiction rendered in `/terms` §10.1 |
+| `LEGAL_CONTACT_EMAIL` | `info@s3nomi.net` | Yes (matches `SITE_URL` domain) | Legal, privacy, credential-compromise, and support email rendered across `/terms`, `/privacy`, `/docs`, `/pricing`, `/welcome`, and footers |
+| `LEGAL_ALLOW_EXTERNAL_EMAIL_DOMAIN` | `false` | Optional | Set to `true` only if `LEGAL_CONTACT_EMAIL` intentionally uses a domain distinct from `SITE_URL` |
 | `ORDERS_FILE` | `data/orders.jsonl` | Optional | File path where verified subscription, top-up, and annual renewal order records are appended (`0600`) |
 | `S3NOMI_SECRET_TTL_SECS` | `900` | Optional | Maximum lifetime in seconds (clamped to `60`–`86400`) before unclaimed `secret_key` entries in `orders.jsonl.results.jsonl` are scrubbed |
 | `RUST_LOG` | `info` | Optional | Tracing log filter directive (e.g., `info,s3nomi_site=debug`) |

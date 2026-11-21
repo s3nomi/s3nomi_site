@@ -53,7 +53,7 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
     // 1. Regression test for 1.5.1: PROD with valid Stripe vars but MISSING `S3NOMI_ADMIN_TOKEN` refuses to start!
     let (code_no_tok, out_no_tok) = run_expecting_startup_exit(&[
         ("LEPTOS_ENV", "PROD"),
-        ("SITE_URL", "https://s3nomi.com"),
+        ("SITE_URL", "https://s3nomi.net"),
         ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
         ("STRIPE_WEBHOOK_SECRET", "whsec_real_webhook_secret_12345"),
         ("ORDERS_FILE", &orders_path),
@@ -72,11 +72,11 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
     // 2. Regression test for 1.5.1 & 1.17.1: PROD with malformed / public `S3NOMI_ADMIN_URL` refuses to start!
     let (code_bad_url, out_bad_url) = run_expecting_startup_exit(&[
         ("LEPTOS_ENV", "PROD"),
-        ("SITE_URL", "https://s3nomi.com"),
+        ("SITE_URL", "https://s3nomi.net"),
         ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
         ("STRIPE_WEBHOOK_SECRET", "whsec_real_webhook_secret_12345"),
         ("S3NOMI_ADMIN_TOKEN", "live_admin_tok_12345"),
-        ("S3NOMI_ADMIN_URL", "http://s3.s3nomi.com:8080"),
+        ("S3NOMI_ADMIN_URL", "http://s3.s3nomi.net:8080"),
         ("ORDERS_FILE", &orders_path),
     ])
     .await;
@@ -89,7 +89,7 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
     // 3. Regression test for 1.18.1: PROD with `whsec_staging_void_vm_secret_key_0123456789` or demo admin token refuses to start!
     let (code_staging_wh, out_staging_wh) = run_expecting_startup_exit(&[
         ("LEPTOS_ENV", "PROD"),
-        ("SITE_URL", "https://s3nomi.com"),
+        ("SITE_URL", "https://s3nomi.net"),
         ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
         (
             "STRIPE_WEBHOOK_SECRET",
@@ -125,6 +125,53 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
     assert!(
         out_live_dev.contains("LEPTOS_ENV must be set to PROD"),
         "output:\n{out_live_dev}"
+    );
+
+    // 5. Regression test for 2.2 & 2.7: PROD rejects bracketed legal placeholders, blank `LEGAL_*` overrides,
+    //    `legal@s3nomi.io` / `mailto:` injection, and cross-domain `SITE_URL` (`s3nomi.com` vs `info@s3nomi.net`)!
+    let (code_legal_bad, out_legal_bad) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.net"),
+        ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_real_webhook_secret_12345"),
+        ("S3NOMI_ADMIN_TOKEN", "live_admin_tok_12345"),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("LEGAL_COMPANY_NAME", "[Company Legal Name]"),
+        ("LEGAL_COMPANY_ADDRESS", "   "),
+        ("LEGAL_GOVERNING_STATE", "[State/Province]"),
+        ("LEGAL_CONTACT_EMAIL", "legal@s3nomi.io"),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_legal_bad, Some(1), "output:\n{out_legal_bad}");
+    assert!(out_legal_bad.contains("LEGAL_COMPANY_NAME"), "{out_legal_bad}");
+    assert!(
+        out_legal_bad.contains("LEGAL_COMPANY_ADDRESS must not be empty"),
+        "{out_legal_bad}"
+    );
+    assert!(
+        out_legal_bad.contains("LEGAL_GOVERNING_STATE"),
+        "{out_legal_bad}"
+    );
+    assert!(
+        out_legal_bad.contains("LEGAL_CONTACT_EMAIL"),
+        "{out_legal_bad}"
+    );
+
+    let (code_dom_mismatch, out_dom_mismatch) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.com"),
+        ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_real_webhook_secret_12345"),
+        ("S3NOMI_ADMIN_TOKEN", "live_admin_tok_12345"),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_dom_mismatch, Some(1), "output:\n{out_dom_mismatch}");
+    assert!(
+        out_dom_mismatch.contains("does not match SITE_URL host"),
+        "{out_dom_mismatch}"
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -272,6 +319,109 @@ async fn dev_startup_logs_warnings_clamps_zero_secret_ttl_to_60s_and_preserves_f
         logs.contains("clamping to 60s"),
         "DEV boot logs must warn about clamping S3NOMI_SECRET_TTL_SECS=0 to 60s:\n{logs}"
     );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_legal_pages() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("s3nomi_site_prod_2_2_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let site_addr = format!("127.0.0.1:{port}");
+    let local_url = format!("http://127.0.0.1:{port}");
+
+    let child = Command::new(bin_path())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("NO_COLOR", "1")
+        .env("LEPTOS_ENV", "PROD")
+        .env("LEPTOS_OUTPUT_NAME", "s3nomi_site")
+        .env("LEPTOS_SITE_ADDR", &site_addr)
+        .env("LEPTOS_SITE_ROOT", "target/site")
+        .env("LEPTOS_SITE_PKG_DIR", "pkg")
+        .env("SITE_URL", "https://s3nomi.net")
+        .env("STRIPE_SECRET_KEY", "sk_live_prod_boot_test_key_12345")
+        .env(
+            "STRIPE_WEBHOOK_SECRET",
+            "whsec_prod_boot_test_secret_12345",
+        )
+        .env("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345")
+        .env("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080")
+        .env("ORDERS_FILE", &orders_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn s3nomi_site in PROD mode");
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+
+    let mut healthy = false;
+    for _ in 0..50 {
+        if let Ok(r) = client.get(format!("{local_url}/healthz")).send().await
+            && r.status() == reqwest::StatusCode::OK
+        {
+            healthy = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        healthy,
+        "PROD server failed to become healthy on {local_url}"
+    );
+
+    let terms_html = client
+        .get(format!("{local_url}/terms"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(terms_html.contains("s3nomi LLC"));
+    assert!(terms_html.contains("Bremerton, WA"));
+    assert!(terms_html.contains("the State of Washington"));
+    assert!(terms_html.contains("mailto:info@s3nomi.net"));
+    assert!(!terms_html.contains("[Company Legal Name]"));
+    assert!(!terms_html.contains("s3nomi.io"));
+
+    let privacy_html = client
+        .get(format!("{local_url}/privacy"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(privacy_html.contains("s3nomi LLC"));
+    assert!(privacy_html.contains("Bremerton, WA"));
+    assert!(privacy_html.contains("mailto:info@s3nomi.net"));
+
+    #[cfg(unix)]
+    unsafe {
+        let _ = libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    let out = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || child.wait_with_output()),
+    )
+    .await
+    .expect("graceful SIGTERM exit")
+    .expect("join")
+    .unwrap();
+    #[cfg(unix)]
+    assert!(out.status.success());
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

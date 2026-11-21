@@ -13,5 +13,6 @@ pub mod stripe;
 pub fn hydrate() {
     use app::App;
     console_error_panic_hook::set_once();
+    legal::init_hydrated_legal_config_from_dom();
     leptos::mount::hydrate_body(App);
 }
