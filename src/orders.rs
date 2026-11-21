@@ -5478,8 +5478,8 @@ mod tests {
         });
 
         let cfg = StripeConfig {
-            secret_key: Some("sk_live_mock_key".into()),
-            webhook_secret: Some("whsec_mock".into()),
+            secret_key: Some(stripe::shared_secret("sk_live_mock_key")),
+            webhook_secret: Some(stripe::shared_secret("whsec_mock")),
             site_url: "https://s3nomi.com".into(),
             api_base: format!("http://{addr}"),
             price_id: None,

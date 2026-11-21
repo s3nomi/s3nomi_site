@@ -52,6 +52,7 @@ ssr = [
     "dep:tracing-subscriber",
     "dep:libc",
     "dep:zeroize",
+    "leptos/nonce",
     "leptos/ssr",
     "leptos_meta/ssr",
     "leptos_router/ssr",

@@ -32,7 +32,7 @@ mod server {
         stripe::{self, StripeConfig},
     };
     use tower::limit::GlobalConcurrencyLimitLayer;
-    use tower_http::{set_header::SetResponseHeaderLayer, timeout::TimeoutLayer};
+    use tower_http::timeout::TimeoutLayer;
     use zeroize::{Zeroize, Zeroizing};
 
     const MAX_CHECKOUT_FORM_BYTES: usize = 8 * 1024;
@@ -260,6 +260,19 @@ mod server {
         pub(crate) admin_token_error: Option<String>,
     }
 
+    impl std::fmt::Debug for AdminAuthConfig {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("AdminAuthConfig")
+                .field("admin_url", &self.admin_url)
+                .field(
+                    "admin_token",
+                    &self.admin_token.as_ref().map(|_| "[REDACTED]"),
+                )
+                .field("admin_token_error", &self.admin_token_error)
+                .finish()
+        }
+    }
+
     impl AdminAuthConfig {
         pub(crate) fn from_env() -> Self {
             Self::from_env_with(orders::read_utf8_env_zeroizing)
@@ -382,14 +395,50 @@ mod server {
         })
     }
 
-    pub(crate) fn is_effective_production(
+    /// Parses `S3NOMI_ALLOW_DEV`, accepting only explicit truthy (`1`/`true`/`yes`/`on`) or falsy
+    /// (`0`/`false`/`no`/`off`) tokens so typos or non-UTF-8 bytes fail closed with a clear diagnostic.
+    pub(crate) fn parse_allow_dev_env(raw_allow_dev: Option<&str>) -> Result<bool, String> {
+        let Some(raw) = raw_allow_dev else {
+            return Ok(false);
+        };
+        if raw == INVALID_UTF8_SENTINEL {
+            return Err("S3NOMI_ALLOW_DEV contains invalid non-UTF-8 bytes".into());
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        if trimmed == "1"
+            || trimmed.eq_ignore_ascii_case("true")
+            || trimmed.eq_ignore_ascii_case("yes")
+            || trimmed.eq_ignore_ascii_case("on")
+        {
+            return Ok(true);
+        }
+        if trimmed == "0"
+            || trimmed.eq_ignore_ascii_case("false")
+            || trimmed.eq_ignore_ascii_case("no")
+            || trimmed.eq_ignore_ascii_case("off")
+        {
+            return Ok(false);
+        }
+        Err(format!(
+            "S3NOMI_ALLOW_DEV has unrecognized value '{trimmed}'; expected 1/true or 0/false"
+        ))
+    }
+
+    pub(crate) fn is_effective_production_for_build(
         leptos_env: &Env,
         stripe_cfg: &StripeConfig,
         raw_s3nomi_devnet: Option<&str>,
+        raw_allow_dev: Option<&str>,
+        is_release_build: bool,
     ) -> bool {
+        let allow_dev = matches!(parse_allow_dev_env(raw_allow_dev), Ok(true));
         !matches!(leptos_env, Env::DEV)
             || stripe_cfg.is_live_key()
             || is_explicit_mainnet_devnet_env(raw_s3nomi_devnet)
+            || (is_release_build && !allow_dev)
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -400,6 +449,7 @@ mod server {
         pub(crate) secret_ttl_secs: u64,
     }
 
+    #[cfg(test)]
     pub(crate) fn evaluate_startup_config(
         leptos_env: &Env,
         stripe_cfg: &StripeConfig,
@@ -408,18 +458,66 @@ mod server {
         raw_s3nomi_devnet: Option<&str>,
         ttl_resolution: orders::SecretKeyTtlResolution,
     ) -> StartupValidationReport {
-        let effective_production =
-            is_effective_production(leptos_env, stripe_cfg, raw_s3nomi_devnet);
+        evaluate_startup_config_for_build(
+            leptos_env,
+            stripe_cfg,
+            admin_cfg,
+            legal_cfg,
+            raw_s3nomi_devnet,
+            None,
+            false,
+            ttl_resolution,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_startup_config_for_build(
+        leptos_env: &Env,
+        stripe_cfg: &StripeConfig,
+        admin_cfg: &AdminAuthConfig,
+        legal_cfg: &LegalConfig,
+        raw_s3nomi_devnet: Option<&str>,
+        raw_allow_dev: Option<&str>,
+        is_release_build: bool,
+        ttl_resolution: orders::SecretKeyTtlResolution,
+    ) -> StartupValidationReport {
+        let allow_dev_res = parse_allow_dev_env(raw_allow_dev);
+        let allow_dev_enabled = matches!(allow_dev_res, Ok(true));
+        let forced_prod_by_env_or_keys = !matches!(leptos_env, Env::DEV)
+            || stripe_cfg.is_live_key()
+            || is_explicit_mainnet_devnet_env(raw_s3nomi_devnet);
+        let effective_production = is_effective_production_for_build(
+            leptos_env,
+            stripe_cfg,
+            raw_s3nomi_devnet,
+            raw_allow_dev,
+            is_release_build,
+        );
         let mut problems = if effective_production {
             let mut p = stripe_cfg.validate_production();
             p.extend(admin_cfg.validate_production());
             p.extend(legal_cfg.validate_production(Some(&stripe_cfg.site_url)));
             p.extend(orders::validate_public_s3_endpoint_env(true));
-            if matches!(leptos_env, Env::DEV) {
+            if let Err(err) = allow_dev_res {
+                p.push(err);
+            } else if allow_dev_enabled && forced_prod_by_env_or_keys {
                 p.push(
-                    "LEPTOS_ENV must be set to PROD when STRIPE_SECRET_KEY is a live key or S3NOMI_DEVNET=false"
+                    "S3NOMI_ALLOW_DEV must not be enabled in production (unset S3NOMI_ALLOW_DEV when LEPTOS_ENV=PROD, STRIPE_SECRET_KEY is live, or S3NOMI_DEVNET=false)"
                         .into(),
                 );
+            }
+            if matches!(leptos_env, Env::DEV) {
+                if stripe_cfg.is_live_key() || is_explicit_mainnet_devnet_env(raw_s3nomi_devnet) {
+                    p.push(
+                        "LEPTOS_ENV must be set to PROD when STRIPE_SECRET_KEY is a live key or S3NOMI_DEVNET=false"
+                            .into(),
+                    );
+                } else {
+                    p.push(
+                        "LEPTOS_ENV is DEV in a release binary build; set LEPTOS_ENV=PROD for production or S3NOMI_ALLOW_DEV=1 to explicitly allow local/staging development mode"
+                            .into(),
+                    );
+                }
             }
             p
         } else {
@@ -427,6 +525,9 @@ mod server {
             p.extend(admin_cfg.validate());
             p.extend(legal_cfg.validate());
             p.extend(orders::validate_public_s3_endpoint_env(false));
+            if let Err(err) = allow_dev_res {
+                p.push(err);
+            }
             p
         };
         let mut seen = std::collections::HashSet::new();
@@ -625,7 +726,7 @@ mod server {
             .post(&endpoint)
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body_str.as_bytes().to_vec())
+            .body(reqwest::Body::from(Bytes::from_owner(body_str)))
             .send()
             .await
         {
@@ -730,6 +831,11 @@ mod server {
             || (accept.contains("application/json") && !accept.contains("text/html"))
     }
 
+    /// Response-extension marker set on standalone HTML pages (`build_standalone_welcome_page_zeroizing`)
+    /// that contain zero `<script>` tags so the outermost CSP middleware enforces `script-src 'none'`.
+    #[derive(Clone, Copy, Debug)]
+    struct StandaloneZeroJsHtml;
+
     fn render_checkout_guard_error(
         status_code: StatusCode,
         json_status: &'static str,
@@ -761,7 +867,9 @@ mod server {
                 &inner,
                 legal,
             );
-            (status_code, Html(page.as_str().to_owned())).into_response()
+            let mut r = (status_code, Html(page.as_str().to_owned())).into_response();
+            r.extensions_mut().insert(StandaloneZeroJsHtml);
+            r
         };
         if let Some(secs) = retry_after_secs
             && let Ok(hv) = HeaderValue::from_str(&secs.max(1).to_string())
@@ -979,11 +1087,22 @@ mod server {
         resp
     }
 
+    /// Extracts a single non-empty `Stripe-Signature` header value, failing closed (`None`)
+    /// when duplicate `Stripe-Signature` headers are present to prevent header-smuggling ambiguity.
+    fn extract_single_stripe_signature(headers: &HeaderMap) -> Option<&str> {
+        let mut iter = headers.get_all("stripe-signature").iter();
+        let first = iter.next()?;
+        if iter.next().is_some() {
+            return None;
+        }
+        first.to_str().ok().map(str::trim).filter(|s| !s.is_empty())
+    }
+
     pub(crate) async fn webhook_http(State(st): State<AppState>, req: Request) -> StatusCode {
         if content_length_exceeds(req.headers(), MAX_STRIPE_WEBHOOK_BYTES) {
             return StatusCode::PAYLOAD_TOO_LARGE;
         }
-        let Some(secret) = st.stripe.webhook_secret.as_deref() else {
+        let Some(secret) = st.stripe.webhook_secret_str() else {
             return StatusCode::SERVICE_UNAVAILABLE;
         };
         if secret == stripe::INSECURE_STAGING_WEBHOOK_SECRET && st.is_production() {
@@ -992,11 +1111,9 @@ mod server {
             );
             return StatusCode::SERVICE_UNAVAILABLE;
         }
-        let sig = req
-            .headers()
-            .get("stripe-signature")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+        let Some(sig) = extract_single_stripe_signature(req.headers()) else {
+            return StatusCode::BAD_REQUEST;
+        };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -1023,7 +1140,7 @@ mod server {
         headers: HeaderMap,
         body: Bytes,
     ) -> StatusCode {
-        let Some(secret) = st.stripe.webhook_secret.as_deref() else {
+        let Some(secret) = st.stripe.webhook_secret_str() else {
             return StatusCode::SERVICE_UNAVAILABLE;
         };
         if secret == stripe::INSECURE_STAGING_WEBHOOK_SECRET && st.is_production() {
@@ -1032,10 +1149,9 @@ mod server {
             );
             return StatusCode::SERVICE_UNAVAILABLE;
         }
-        let sig = headers
-            .get("stripe-signature")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+        let Some(sig) = extract_single_stripe_signature(&headers) else {
+            return StatusCode::BAD_REQUEST;
+        };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -1152,6 +1268,135 @@ mod server {
             || path.starts_with("/api/")
             || trimmed == "/checkout"
             || path.starts_with("/checkout/")
+            || trimmed == "/stripe/webhook"
+            || path.starts_with("/stripe/webhook/")
+    }
+
+    fn is_welcome_or_api_path(path: &str) -> bool {
+        let trimmed = path.trim_end_matches('/');
+        trimmed == "/welcome"
+            || path.starts_with("/welcome/")
+            || trimmed == "/api"
+            || path.starts_with("/api/")
+    }
+
+    fn build_csp_header_value(
+        st: &AppState,
+        path: &str,
+        csp_nonce: &str,
+        is_standalone_zero_js: bool,
+        content_type: &str,
+    ) -> HeaderValue {
+        const ZERO_JS_STANDALONE_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; media-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+        const NON_HTML_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'none'; img-src 'self' data:; connect-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+        const JS_ASSET_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+        if is_standalone_zero_js {
+            return HeaderValue::from_static(ZERO_JS_STANDALONE_CSP);
+        }
+        let ct_lc = content_type.trim().to_ascii_lowercase();
+        if ct_lc.starts_with("text/html") || ct_lc.starts_with("application/xhtml+xml") {
+            let production = st.is_production();
+            let connect_src = if !production && std::env::var_os("LEPTOS_WATCH").is_some() {
+                let rp = st
+                    .leptos
+                    .reload_external_port
+                    .unwrap_or(st.leptos.reload_port);
+                format!("'self' ws://127.0.0.1:{rp} ws://localhost:{rp} ws://[::1]:{rp}")
+            } else {
+                "'self'".to_string()
+            };
+            let form_action = if is_welcome_or_api_path(path) {
+                "'self'"
+            } else if production {
+                "'self' https://checkout.stripe.com"
+            } else {
+                "'self' https://checkout.stripe.com http://127.0.0.1:* http://localhost:* http://[::1]:*"
+            };
+            let dynamic_csp = format!(
+                "default-src 'none'; script-src 'self' 'nonce-{csp_nonce}' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src {connect_src}; manifest-src 'self'; object-src 'none'; media-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action {form_action}"
+            );
+            HeaderValue::from_str(&dynamic_csp)
+                .unwrap_or_else(|_| HeaderValue::from_static(ZERO_JS_STANDALONE_CSP))
+        } else if ct_lc.starts_with("application/javascript")
+            || ct_lc.starts_with("text/javascript")
+        {
+            HeaderValue::from_static(JS_ASSET_CSP)
+        } else {
+            HeaderValue::from_static(NON_HTML_CSP)
+        }
+    }
+
+    /// Outermost security-header middleware wrapping `TimeoutLayer` and `concurrency_sem` so
+    /// **every** HTTP response (including `408 Request Timeout` and `503 Service Unavailable`
+    /// overload-shedding responses on `/welcome` and `/api/*`) deterministically carries:
+    /// - Per-request CSPRNG nonce `Content-Security-Policy` (or `script-src 'none'` on zero-JS credential pages & non-HTML responses),
+    /// - `Cross-Origin-Opener-Policy: same-origin` & `Cross-Origin-Resource-Policy: same-origin`,
+    /// - `Strict-Transport-Security` when `st.is_production()` is `true`,
+    /// - `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Permissions-Policy`, and
+    /// - `Cache-Control: no-store`, `Pragma: no-cache`, and `Referrer-Policy: no-referrer` on all sensitive paths.
+    async fn apply_outer_security_headers(
+        State(st): State<AppState>,
+        mut req: Request,
+        next: Next,
+    ) -> Response {
+        let path = req.uri().path().to_owned();
+        let csp_nonce = leptos::nonce::Nonce::new();
+        req.extensions_mut().insert(csp_nonce.clone());
+
+        let mut resp = next.run(req).await;
+
+        let is_standalone_zero_js = resp.extensions().get::<StandaloneZeroJsHtml>().is_some();
+        let content_type = resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let csp_hv = build_csp_header_value(
+            &st,
+            &path,
+            csp_nonce.as_ref(),
+            is_standalone_zero_js,
+            &content_type,
+        );
+
+        let headers = resp.headers_mut();
+        headers
+            .entry(HeaderName::from_static("content-security-policy"))
+            .or_insert(csp_hv);
+        headers
+            .entry(HeaderName::from_static("cross-origin-opener-policy"))
+            .or_insert(HeaderValue::from_static("same-origin"));
+        headers
+            .entry(HeaderName::from_static("cross-origin-resource-policy"))
+            .or_insert(HeaderValue::from_static("same-origin"));
+        headers
+            .entry(HeaderName::from_static("x-content-type-options"))
+            .or_insert(HeaderValue::from_static("nosniff"));
+        headers
+            .entry(HeaderName::from_static("x-frame-options"))
+            .or_insert(HeaderValue::from_static("DENY"));
+        headers
+            .entry(HeaderName::from_static("permissions-policy"))
+            .or_insert(HeaderValue::from_static(
+                "camera=(), microphone=(), geolocation=()",
+            ));
+        if st.is_production() {
+            headers
+                .entry(axum::http::header::STRICT_TRANSPORT_SECURITY)
+                .or_insert(HeaderValue::from_static(
+                    "max-age=31536000; includeSubDomains; preload",
+                ));
+        }
+        if is_sensitive_no_store_path(&path) {
+            insert_no_store_no_referrer_headers(headers);
+        } else {
+            headers
+                .entry(axum::http::header::REFERRER_POLICY)
+                .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+        }
+        resp
     }
 
     async fn apply_sensitive_route_headers(
@@ -1636,7 +1881,7 @@ mod server {
                 Response::builder()
                     .status(StatusCode::OK)
                     .header(axum::http::header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(body.as_slice().to_vec()))
+                    .body(Body::from(Bytes::from_owner(body)))
                     .unwrap()
             }
             "env" => {
@@ -1669,7 +1914,7 @@ mod server {
                         axum::http::header::CONTENT_DISPOSITION,
                         "attachment; filename=\"s3nomi-credentials.env\"",
                     )
-                    .body(Body::from(env_file.as_bytes().to_vec()))
+                    .body(Body::from(Bytes::from_owner(env_file)))
                     .unwrap()
             }
             _ => {
@@ -1744,14 +1989,16 @@ mod server {
                     &inner,
                     legal,
                 );
-                Response::builder()
+                let mut r = Response::builder()
                     .status(StatusCode::OK)
                     .header(
                         axum::http::header::CONTENT_TYPE,
                         "text/html; charset=utf-8",
                     )
-                    .body(Body::from(full_page.as_bytes().to_vec()))
-                    .unwrap()
+                    .body(Body::from(Bytes::from_owner(full_page)))
+                    .unwrap();
+                r.extensions_mut().insert(StandaloneZeroJsHtml);
+                r
             }
         };
         insert_no_store_no_referrer_headers(resp.headers_mut());
@@ -1785,7 +2032,9 @@ mod server {
                 &inner,
                 legal,
             );
-            (status_code, Html(page.as_str().to_owned())).into_response()
+            let mut r = (status_code, Html(page.as_str().to_owned())).into_response();
+            r.extensions_mut().insert(StandaloneZeroJsHtml);
+            r
         };
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
@@ -2241,21 +2490,19 @@ mod server {
     }
 
     pub(crate) fn build_app_router(state: AppState) -> Router {
-        let hdr = |n: &'static str, v: &'static str| {
-            SetResponseHeaderLayer::if_not_present(
-                HeaderName::from_static(n),
-                HeaderValue::from_static(v),
-            )
-        };
-
         let leptos_options = state.leptos.clone();
         let routes = generate_route_list(App);
         let orders_ctx = state.orders.clone();
-        let stripe_ctx = state.stripe.clone();
+        let stripe_ctx = state.stripe.without_webhook_secret();
         let lookup_guard_ctx = state.stripe_lookup_guard.clone();
         let admin_cap = WelcomeAdminRecoveryCap(state.admin.can_talk_to_local_admin());
         let legal_ctx = state.legal.clone();
         let provide_ssr_ctx = move || {
+            if let Some(req_nonce) = use_context::<axum::http::request::Parts>()
+                .and_then(|p| p.extensions.get::<leptos::nonce::Nonce>().cloned())
+            {
+                provide_context(req_nonce);
+            }
             provide_context(orders_ctx.clone());
             provide_context(stripe_ctx.clone());
             provide_context(lookup_guard_ctx.clone());
@@ -2267,6 +2514,7 @@ mod server {
         let acquire_timeout = state.server_limits.concurrency_acquire_timeout;
         let request_timeout = state.server_limits.request_timeout;
         let concurrency_sem = Arc::new(tokio::sync::Semaphore::new(max_concurrent));
+        let outer_state = state.clone();
 
         Router::new()
             .route("/checkout", post(checkout))
@@ -2315,12 +2563,9 @@ mod server {
                     next.run(req).await
                 }
             }))
-            .layer(hdr("x-content-type-options", "nosniff"))
-            .layer(hdr("referrer-policy", "strict-origin-when-cross-origin"))
-            .layer(hdr("x-frame-options", "DENY"))
-            .layer(hdr(
-                "permissions-policy",
-                "camera=(), microphone=(), geolocation=()",
+            .layer(middleware::from_fn_with_state(
+                outer_state,
+                apply_outer_security_headers,
             ))
             .with_state(state)
     }
@@ -2609,13 +2854,19 @@ mod server {
         let s3nomi_devnet_env = orders::read_utf8_env_zeroizing("S3NOMI_DEVNET")
             .ok()
             .flatten();
+        let s3nomi_allow_dev_env = match orders::read_utf8_env_zeroizing("S3NOMI_ALLOW_DEV") {
+            Ok(opt) => opt.map(|z| z.as_str().to_owned()),
+            Err(_) => Some(INVALID_UTF8_SENTINEL.to_owned()),
+        };
         let ttl_resolution = orders::inspect_secret_key_ttl_env();
-        let report = evaluate_startup_config(
+        let report = evaluate_startup_config_for_build(
             &leptos_options.env,
             &stripe_cfg,
             &admin_cfg,
             &legal_cfg,
             s3nomi_devnet_env.as_deref().map(String::as_str),
+            s3nomi_allow_dev_env.as_deref(),
+            cfg!(not(debug_assertions)),
             ttl_resolution,
         );
         for w in &report.warnings {
@@ -2635,7 +2886,7 @@ mod server {
             if report.effective_production {
                 eprintln!(
                     "refusing to start: fix the configuration errors above \
-                     (set LEPTOS_ENV=DEV without live Stripe keys to run locally in development mode)"
+                     (set LEPTOS_ENV=DEV — plus S3NOMI_ALLOW_DEV=1 for release builds — without live Stripe keys to run locally in development mode)"
                 );
                 std::process::exit(1);
             }
@@ -2700,7 +2951,7 @@ mod server {
                     .build(),
                 stripe: StripeConfig {
                     secret_key: None,
-                    webhook_secret: Some("whsec_test_secret_821".into()),
+                    webhook_secret: Some(stripe::shared_secret("whsec_test_secret_821")),
                     site_url: "https://s3nomi.com".into(),
                     api_base: "https://api.stripe.com".into(),
                     price_id: None,
@@ -3233,7 +3484,7 @@ mod server {
 
             let mut st =
                 make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_1_2")).await;
-            st.stripe.secret_key = Some("sk_live_test_1_2".into());
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_test_1_2"));
             st.stripe.api_base = format!("http://{stripe_addr}");
             st.stripe_lookup_guard =
                 stripe::StripeLookupGuard::with_limits(stripe::StripeLookupRateLimits {
@@ -3895,8 +4146,8 @@ mod server {
         async fn admin_auth_config_and_startup_validation_enforce_token_local_url_and_no_downgrade() {
             // 1. Valid production configuration passes cleanly
             let valid_stripe = StripeConfig {
-                secret_key: Some("sk_live_prod_secret_123".into()),
-                webhook_secret: Some("whsec_prod_secret_123".into()),
+                secret_key: Some(stripe::shared_secret("sk_live_prod_secret_123")),
+                webhook_secret: Some(stripe::shared_secret("whsec_prod_secret_123")),
                 site_url: "https://s3nomi.net".into(),
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
@@ -4075,9 +4326,9 @@ mod server {
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
             let mut st_staging =
                 make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_ok")).await;
-            st_staging.stripe.secret_key = Some("sk_live_prod_123".into());
+            st_staging.stripe.secret_key = Some(stripe::shared_secret("sk_live_prod_123"));
             st_staging.stripe.webhook_secret =
-                Some(stripe::INSECURE_STAGING_WEBHOOK_SECRET.into());
+                Some(stripe::shared_secret(stripe::INSECURE_STAGING_WEBHOOK_SECRET));
             let now = orders::current_unix_secs() as i64;
             let forged_payload = serde_json::to_vec(&serde_json::json!({
                 "id": "evt_forged_staging_secret",
@@ -4222,7 +4473,7 @@ mod server {
                 Some("tok_admin_1_6"),
             )
             .await;
-            st.stripe.secret_key = Some("sk_test_1_6_key".into());
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_test_1_6_key"));
             st.stripe.api_base = format!("http://{stripe_addr}");
 
             let router = build_app_router(st.clone());
@@ -4441,7 +4692,7 @@ mod server {
                 Some("tok_admin_2_1"),
             )
             .await;
-            st.stripe.secret_key = Some("sk_test_2_1_key".into());
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_test_2_1_key"));
             st.stripe.api_base = format!("http://{stripe_addr}");
             // Simulate `S3NOMI_DEVNET=false` while `LEPTOS_ENV=DEV`: `effective_production = true`
             // MUST block loopback `Host:` CSRF fallback (2.5.3)!
@@ -5144,6 +5395,492 @@ mod server {
             );
 
             srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        fn extract_csp_nonce_from_header(csp: &str) -> Option<String> {
+            let after = csp.split_once("'nonce-")?;
+            let nonce = after.1.split_once('\'')?.0;
+            (!nonce.is_empty()).then(|| nonce.to_string())
+        }
+
+        fn extract_script_nonces_from_html(html: &str) -> Vec<Option<String>> {
+            let mut out = Vec::new();
+            let mut rest = html;
+            while let Some(idx) = rest.find("<script") {
+                let after = &rest[idx + "<script".len()..];
+                let Some(end_tag) = after.find('>') else {
+                    break;
+                };
+                let attrs = &after[..end_tag];
+                let nonce = attrs.split_once("nonce=\"").and_then(|(_, r)| {
+                    r.split_once('"').map(|(n, _)| n.to_string())
+                });
+                out.push(nonce);
+                rest = &after[end_tag + 1..];
+            }
+            out
+        }
+
+        #[tokio::test]
+        async fn csp_coop_corp_hsts_nonce_alignment_timeout_headers_duplicate_sig_and_release_allow_dev() {
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_2_3_sec_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+
+            let now_u64 = orders::current_unix_secs();
+            let rec = serde_json::json!({
+                "event_id": "evt_2_3_csp",
+                "session_id": "cs_2_3_csp_claim",
+                "order_type": "subscription",
+                "tenant_id": "cus_2_3_csp",
+                "bucket": "s3nomi-cus-2-3",
+                "access_key": "AKIA23CSPKEY12345678",
+                "secret_key": "ULTRA_SENSITIVE_ONE_TIME_SECRET_2_3_ABCDEF",
+                "quota_gb": 100,
+                "provisioned_at": now_u64
+            });
+            std::fs::write(&results_path, format!("{rec}\n")).unwrap();
+
+            // 1. DEV mode (`effective_production = false`): CSP + COOP + CORP active, NO HSTS on HTTP dev!
+            let st_dev = make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_dev")).await;
+            let dbg_admin = format!("{:?}", st_dev.admin);
+            assert!(dbg_admin.contains("[REDACTED]"));
+            assert!(!dbg_admin.contains("tok_dev"));
+
+            let dev_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let dev_addr = dev_listener.local_addr().unwrap();
+            let dev_srv = tokio::spawn({
+                let r = build_app_router(st_dev.clone());
+                async move {
+                    let _ = axum::serve(dev_listener, r).await;
+                }
+            });
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            let dev_home = client
+                .get(format!("http://{dev_addr}/"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dev_home.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                dev_home
+                    .headers()
+                    .get("cross-origin-opener-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("same-origin")
+            );
+            assert_eq!(
+                dev_home
+                    .headers()
+                    .get("cross-origin-resource-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("same-origin")
+            );
+            assert!(
+                dev_home
+                    .headers()
+                    .get("strict-transport-security")
+                    .is_none(),
+                "DEV mode must NOT emit Strict-Transport-Security on local HTTP"
+            );
+            let dev_csp = dev_home
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            let dev_nonce_1 = extract_csp_nonce_from_header(&dev_csp).expect("CSP nonce");
+            let dev_html = dev_home.text().await.unwrap();
+            let dev_scripts = extract_script_nonces_from_html(&dev_html);
+            assert!(!dev_scripts.is_empty(), "expected HydrationScripts <script>");
+            for sn in &dev_scripts {
+                assert_eq!(
+                    sn.as_deref(),
+                    Some(dev_nonce_1.as_str()),
+                    "every SSR <script> tag must carry the exact per-response CSP nonce"
+                );
+            }
+
+            // 2. PROD mode (`effective_production = true`): HSTS + per-request fresh nonces across
+            //    `OutOfOrder` (`/`), `Async` (`/welcome`), `404` (`NotFound`), and `script-src 'none'`
+            //    on standalone zero-JS `POST /welcome/claim-secret`!
+            let mut st_prod =
+                make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_prod_2_3")).await;
+            st_prod.leptos.env = Env::PROD;
+            st_prod.effective_production = true;
+            st_prod.stripe.site_url = "https://s3nomi.net".into();
+            st_prod.stripe.secret_key = Some(stripe::shared_secret("sk_live_2_3_prod_key"));
+            st_prod.stripe.webhook_secret = Some(stripe::shared_secret("whsec_2_3_prod_secret"));
+
+            let prod_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let prod_addr = prod_listener.local_addr().unwrap();
+            let prod_srv = tokio::spawn({
+                let r = build_app_router(st_prod.clone());
+                async move {
+                    let _ = axum::serve(prod_listener, r).await;
+                }
+            });
+
+            // 2a. `/` (`OutOfOrder`) has HSTS, `form-action 'self' https://checkout.stripe.com`, and matching nonce
+            let prod_home = client
+                .get(format!("http://{prod_addr}/"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                prod_home
+                    .headers()
+                    .get("strict-transport-security")
+                    .and_then(|v| v.to_str().ok()),
+                Some("max-age=31536000; includeSubDomains; preload")
+            );
+            let home_csp = prod_home
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(home_csp.contains("frame-ancestors 'none'"));
+            assert!(home_csp.contains("base-uri 'self'"));
+            assert!(home_csp.contains("object-src 'none'"));
+            assert!(home_csp.contains("connect-src 'self'"));
+            assert!(home_csp.contains("'wasm-unsafe-eval'"));
+            assert!(home_csp.contains("img-src 'self' data:"));
+            assert!(home_csp.contains("form-action 'self' https://checkout.stripe.com"));
+            let home_nonce = extract_csp_nonce_from_header(&home_csp).unwrap();
+            assert_ne!(
+                home_nonce, dev_nonce_1,
+                "each HTTP response must mint a fresh CSPRNG nonce"
+            );
+            let home_scripts = extract_script_nonces_from_html(&prod_home.text().await.unwrap());
+            assert!(!home_scripts.is_empty());
+            for sn in &home_scripts {
+                assert_eq!(sn.as_deref(), Some(home_nonce.as_str()));
+            }
+
+            // 2b. `/welcome` (`SsrMode::Async`) restricts `form-action 'self'`, sets `no-store` + `no-referrer`,
+            //     and aligns CSP nonce across BOTH `<HydrationScripts>` AND `__RESOLVED_RESOURCES` `<script>` tags!
+            let welcome_resp = client
+                .get(format!(
+                    "http://{prod_addr}/welcome?session_id=cs_2_3_csp_claim"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(welcome_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                welcome_resp
+                    .headers()
+                    .get("referrer-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-referrer")
+            );
+            assert_eq!(
+                welcome_resp
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store, no-cache, must-revalidate")
+            );
+            assert_eq!(
+                welcome_resp
+                    .headers()
+                    .get("cross-origin-opener-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("same-origin")
+            );
+            let welcome_csp = welcome_resp
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(
+                welcome_csp.contains("form-action 'self'")
+                    && !welcome_csp.contains("checkout.stripe.com"),
+                "GET /welcome must lock form-action strictly to 'self': {welcome_csp}"
+            );
+            let welcome_nonce = extract_csp_nonce_from_header(&welcome_csp).unwrap();
+            assert_ne!(welcome_nonce, home_nonce);
+            let welcome_html = welcome_resp.text().await.unwrap();
+            let welcome_scripts = extract_script_nonces_from_html(&welcome_html);
+            assert!(
+                welcome_scripts.len() >= 2,
+                "expected both HydrationScripts and __RESOLVED_RESOURCES <script> tags on /welcome"
+            );
+            for sn in &welcome_scripts {
+                assert_eq!(sn.as_deref(), Some(welcome_nonce.as_str()));
+            }
+
+            // 2c. `404 NotFound` fallback also aligns per-request CSP nonce with SSR `<script>` tags!
+            let nf_resp = client
+                .get(format!("http://{prod_addr}/does-not-exist-2-3"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(nf_resp.status(), reqwest::StatusCode::NOT_FOUND);
+            let nf_csp = nf_resp
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            let nf_nonce = extract_csp_nonce_from_header(&nf_csp).unwrap();
+            let nf_scripts = extract_script_nonces_from_html(&nf_resp.text().await.unwrap());
+            assert!(!nf_scripts.is_empty());
+            for sn in &nf_scripts {
+                assert_eq!(sn.as_deref(), Some(nf_nonce.as_str()));
+            }
+
+            // 2d. `POST /welcome/claim-secret` (`format=html`) enforces `script-src 'none'; connect-src 'none'`!
+            let claim_resp = client
+                .post(format!("http://{prod_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_2_3_csp_claim&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(claim_resp.status(), reqwest::StatusCode::OK);
+            let claim_csp = claim_resp
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(
+                claim_csp.contains("script-src 'none'")
+                    && claim_csp.contains("connect-src 'none'")
+                    && claim_csp.contains("frame-ancestors 'none'")
+                    && claim_csp.contains("base-uri 'none'")
+                    && claim_csp.contains("form-action 'self'"),
+                "credential reveal page must forbid all scripts & network connections: {claim_csp}"
+            );
+            assert_eq!(
+                claim_resp
+                    .headers()
+                    .get("strict-transport-security")
+                    .and_then(|v| v.to_str().ok()),
+                Some("max-age=31536000; includeSubDomains; preload")
+            );
+            let claim_html = claim_resp.text().await.unwrap();
+            assert!(claim_html.contains("ULTRA_SENSITIVE_ONE_TIME_SECRET_2_3_ABCDEF"));
+            assert!(!claim_html.contains("<script"));
+
+            // 3. Regression test for 2.8.1: Duplicate `Stripe-Signature` HTTP headers MUST be rejected with 400!
+            let wh_body = serde_json::to_vec(&serde_json::json!({
+                "id": "evt_dup_sig_hdr",
+                "type": "invoice.paid",
+                "livemode": true,
+                "data": { "object": { "id": "in_1", "status": "paid", "paid": true, "billing_reason": "subscription_create", "customer": "cus_1", "subscription": "sub_1" } }
+            }))
+            .unwrap();
+            let valid_wh_sig =
+                sign_webhook("whsec_2_3_prod_secret", now_u64 as i64, &wh_body);
+            let mut dup_hdr_req = HeaderMap::new();
+            dup_hdr_req.append("stripe-signature", valid_wh_sig.parse().unwrap());
+            dup_hdr_req.append("stripe-signature", valid_wh_sig.parse().unwrap());
+            assert_eq!(
+                webhook(State(st_prod.clone()), dup_hdr_req, Bytes::from(wh_body.clone())).await,
+                StatusCode::BAD_REQUEST,
+                "duplicate Stripe-Signature headers must be rejected"
+            );
+            let dup_http = client
+                .post(format!("http://{prod_addr}/stripe/webhook"))
+                .header("stripe-signature", &valid_wh_sig)
+                .header("stripe-signature", "t=1,v1=deadbeef")
+                .body(wh_body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dup_http.status(), reqwest::StatusCode::BAD_REQUEST);
+
+            // 4. Regression test for 2.8.3: `TimeoutLayer` `408 Request Timeout` on `/welcome` or `/api/order-status`
+            //    STILL receives `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, CSP, COOP, CORP, and HSTS!
+            let slow_stripe_listener =
+                tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let slow_stripe_addr = slow_stripe_listener.local_addr().unwrap();
+            let slow_stripe_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/v1/checkout/sessions/{id}",
+                    get(|| async move {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        StatusCode::NOT_FOUND
+                    }),
+                );
+                let _ = axum::serve(slow_stripe_listener, app).await;
+            });
+            let mut st_timeout = st_prod.clone();
+            st_timeout.stripe.api_base = format!("http://{slow_stripe_addr}");
+            st_timeout.server_limits.request_timeout = Duration::from_millis(40);
+            let to_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let to_addr = to_listener.local_addr().unwrap();
+            let to_srv = tokio::spawn({
+                let r = build_app_router(st_timeout);
+                async move {
+                    let _ = axum::serve(to_listener, r).await;
+                }
+            });
+            let to_resp = client
+                .get(format!(
+                    "http://{to_addr}/welcome?session_id=cs_live_timeout_test_1234567890"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(to_resp.status(), reqwest::StatusCode::REQUEST_TIMEOUT);
+            assert_eq!(
+                to_resp
+                    .headers()
+                    .get("referrer-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-referrer"),
+                "408 timeout on /welcome must NEVER leak session_id via strict-origin-when-cross-origin"
+            );
+            assert_eq!(
+                to_resp
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store, no-cache, must-revalidate")
+            );
+            assert!(to_resp.headers().get("content-security-policy").is_some());
+            assert_eq!(
+                to_resp
+                    .headers()
+                    .get("cross-origin-opener-policy")
+                    .and_then(|v| v.to_str().ok()),
+                Some("same-origin")
+            );
+            assert!(
+                to_resp
+                    .headers()
+                    .get("strict-transport-security")
+                    .is_some()
+            );
+
+            // 5. Regression test for 2.3.4: Release builds (`is_release_build = true`) enforce strict production
+            //    validation by default even when `LEPTOS_ENV=DEV` (`Cargo.toml` default), unless `S3NOMI_ALLOW_DEV=1`
+            //    is explicitly set — and `S3NOMI_ALLOW_DEV=1` NEVER weakens `LEPTOS_ENV=PROD`, live keys, or `S3NOMI_DEVNET=false`!
+            let dev_stripe = StripeConfig::from_env_with(|_| Ok(None));
+            let dev_admin = AdminAuthConfig::from_env_with(|_| Ok(None));
+            let dev_legal = LegalConfig::default();
+
+            let rel_default = evaluate_startup_config_for_build(
+                &Env::DEV,
+                &dev_stripe,
+                &dev_admin,
+                &dev_legal,
+                None,
+                None,
+                true,
+                orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+            );
+            assert!(
+                rel_default.effective_production,
+                "release binary must default to strict production validation when S3NOMI_ALLOW_DEV is unset"
+            );
+            assert!(
+                rel_default
+                    .problems
+                    .iter()
+                    .any(|p| p.contains("S3NOMI_ALLOW_DEV=1")),
+                "expected S3NOMI_ALLOW_DEV=1 guidance in release-mode DEV error: {:?}",
+                rel_default.problems
+            );
+
+            let rel_opted_in = evaluate_startup_config_for_build(
+                &Env::DEV,
+                &dev_stripe,
+                &dev_admin,
+                &dev_legal,
+                Some("true"),
+                Some("1"),
+                true,
+                orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+            );
+            assert!(
+                !rel_opted_in.effective_production,
+                "S3NOMI_ALLOW_DEV=1 without live keys/PROD/mainnet must permit local/staging DEV mode"
+            );
+
+            // `S3NOMI_ALLOW_DEV=1` MUST be rejected if paired with `LEPTOS_ENV=PROD`, a live key, or `S3NOMI_DEVNET=false`!
+            let valid_prod_stripe = StripeConfig {
+                secret_key: Some(stripe::shared_secret("sk_live_prod_2_3")),
+                webhook_secret: Some(stripe::shared_secret("whsec_prod_2_3")),
+                site_url: "https://s3nomi.net".into(),
+                api_base: "https://api.stripe.com".into(),
+                price_id: None,
+                topup_price_id: None,
+                orders_path: "data/orders.jsonl".into(),
+            };
+            let valid_prod_admin = AdminAuthConfig {
+                admin_url: "http://127.0.0.1:8080".into(),
+                admin_token: Some(Zeroizing::new("prod_admin_tok_2_3".into())),
+                admin_token_error: None,
+            };
+            for (env_mode, devnet_flag) in [
+                (&Env::PROD, None),
+                (&Env::DEV, None),
+                (&Env::DEV, Some("false")),
+            ] {
+                let rep = evaluate_startup_config_for_build(
+                    env_mode,
+                    &valid_prod_stripe,
+                    &valid_prod_admin,
+                    &dev_legal,
+                    devnet_flag,
+                    Some("1"),
+                    true,
+                    orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                );
+                assert!(rep.effective_production);
+                assert!(
+                    rep.problems
+                        .iter()
+                        .any(|p| p.contains("S3NOMI_ALLOW_DEV must not be enabled in production")),
+                    "expected S3NOMI_ALLOW_DEV rejection in production, got: {:?}",
+                    rep.problems
+                );
+            }
+
+            let bad_allow_dev = evaluate_startup_config_for_build(
+                &Env::DEV,
+                &dev_stripe,
+                &dev_admin,
+                &dev_legal,
+                None,
+                Some("maybe"),
+                true,
+                orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+            );
+            assert!(bad_allow_dev.effective_production);
+            assert!(
+                bad_allow_dev
+                    .problems
+                    .iter()
+                    .any(|p| p.contains("S3NOMI_ALLOW_DEV has unrecognized value"))
+            );
+
+            dev_srv.abort();
+            prod_srv.abort();
+            to_srv.abort();
+            slow_stripe_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }

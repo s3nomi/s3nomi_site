@@ -11,6 +11,7 @@ use axum::http::HeaderMap;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::app::{MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB};
 
@@ -52,10 +53,19 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
         .map_err(Clone::clone)
 }
 
+/// Reference-counted secret string whose heap allocation is never duplicated across `.clone()`
+/// and is deterministically zeroized when the final `Arc` reference drops.
+pub type SharedZeroizedSecret = Arc<Zeroizing<String>>;
+
+/// Wraps `secret` in a `SharedZeroizedSecret` (`Arc<Zeroizing<String>>`).
+pub fn shared_secret(secret: impl Into<String>) -> SharedZeroizedSecret {
+    Arc::new(Zeroizing::new(secret.into()))
+}
+
 #[derive(Clone)]
 pub struct StripeConfig {
-    pub secret_key: Option<String>,
-    pub webhook_secret: Option<String>,
+    pub secret_key: Option<SharedZeroizedSecret>,
+    pub webhook_secret: Option<SharedZeroizedSecret>,
     pub site_url: String,
     /// Base URL for Stripe's REST API (`https://api.stripe.com` in production; overridable in tests).
     pub api_base: String,
@@ -64,6 +74,26 @@ pub struct StripeConfig {
     /// Optional pre-created Stripe Price id for the 10 GB top-up; otherwise inline price_data is used.
     pub topup_price_id: Option<String>,
     pub orders_path: String,
+}
+
+impl std::fmt::Debug for StripeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StripeConfig")
+            .field(
+                "secret_key",
+                &self.secret_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "webhook_secret",
+                &self.webhook_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("site_url", &self.site_url)
+            .field("api_base", &self.api_base)
+            .field("price_id", &self.price_id)
+            .field("topup_price_id", &self.topup_price_id)
+            .field("orders_path", &self.orders_path)
+            .finish()
+    }
 }
 
 fn trim_origin_trailing_slashes(s: &str) -> String {
@@ -233,9 +263,29 @@ impl StripeConfig {
 
     pub fn from_env_with<F>(mut lookup: F) -> Self
     where
-        F: FnMut(&str) -> Result<Option<zeroize::Zeroizing<String>>, String>,
+        F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
     {
-        let mut get = |k: &str| -> Option<String> {
+        fn get_secret<F>(lookup: &mut F, k: &str) -> Option<SharedZeroizedSecret>
+        where
+            F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+        {
+            match lookup(k) {
+                Err(_) => Some(shared_secret(INVALID_UTF8_SENTINEL)),
+                Ok(None) => None,
+                Ok(Some(v)) => {
+                    let trimmed = v.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(Arc::new(Zeroizing::new(trimmed.to_owned())))
+                    }
+                }
+            }
+        }
+        fn get_plain<F>(lookup: &mut F, k: &str) -> Option<String>
+        where
+            F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+        {
             match lookup(k) {
                 Err(_) => Some(INVALID_UTF8_SENTINEL.to_string()),
                 Ok(None) => None,
@@ -248,24 +298,41 @@ impl StripeConfig {
                     }
                 }
             }
-        };
+        }
         Self {
-            secret_key: get("STRIPE_SECRET_KEY"),
-            webhook_secret: get("STRIPE_WEBHOOK_SECRET"),
-            site_url: get("SITE_URL")
+            secret_key: get_secret(&mut lookup, "STRIPE_SECRET_KEY"),
+            webhook_secret: get_secret(&mut lookup, "STRIPE_WEBHOOK_SECRET"),
+            site_url: get_plain(&mut lookup, "SITE_URL")
                 .map(|s| trim_origin_trailing_slashes(&s))
                 .unwrap_or_else(|| "http://127.0.0.1:3000".into()),
-            api_base: get("STRIPE_API_BASE")
+            api_base: get_plain(&mut lookup, "STRIPE_API_BASE")
                 .map(|s| trim_origin_trailing_slashes(&s))
                 .unwrap_or_else(|| DEFAULT_STRIPE_API_BASE.into()),
-            price_id: get("STRIPE_PRICE_ID"),
-            topup_price_id: get("STRIPE_TOPUP_PRICE_ID"),
-            orders_path: get("ORDERS_FILE").unwrap_or_else(|| "data/orders.jsonl".into()),
+            price_id: get_plain(&mut lookup, "STRIPE_PRICE_ID"),
+            topup_price_id: get_plain(&mut lookup, "STRIPE_TOPUP_PRICE_ID"),
+            orders_path: get_plain(&mut lookup, "ORDERS_FILE")
+                .unwrap_or_else(|| "data/orders.jsonl".into()),
         }
     }
 
+    pub fn secret_key_str(&self) -> Option<&str> {
+        self.secret_key.as_deref().map(|z| z.as_str())
+    }
+
+    pub fn webhook_secret_str(&self) -> Option<&str> {
+        self.webhook_secret.as_deref().map(|z| z.as_str())
+    }
+
+    /// Returns a shallow clone with `webhook_secret` cleared so Leptos SSR route contexts
+    /// never carry `STRIPE_WEBHOOK_SECRET` outside `POST /stripe/webhook`.
+    pub fn without_webhook_secret(&self) -> Self {
+        let mut cloned = self.clone();
+        cloned.webhook_secret = None;
+        cloned
+    }
+
     pub fn is_live_key(&self) -> bool {
-        self.secret_key.as_deref().is_some_and(|k| {
+        self.secret_key_str().is_some_and(|k| {
             let trimmed = k.trim();
             is_visible_ascii_token(trimmed)
                 && (trimmed.starts_with("sk_live_") || trimmed.starts_with("rk_live_"))
@@ -273,7 +340,7 @@ impl StripeConfig {
     }
 
     pub fn is_test_key(&self) -> bool {
-        self.secret_key.as_deref().is_some_and(|k| {
+        self.secret_key_str().is_some_and(|k| {
             let trimmed = k.trim();
             is_visible_ascii_token(trimmed)
                 && (trimmed.starts_with("sk_test_") || trimmed.starts_with("rk_test_"))
@@ -287,7 +354,7 @@ impl StripeConfig {
     /// as warnings for the caller to log.
     pub fn validate(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        match self.secret_key.as_deref() {
+        match self.secret_key_str() {
             None => problems.push("STRIPE_SECRET_KEY is not set".into()),
             Some(k) if k == INVALID_UTF8_SENTINEL => {
                 problems.push("STRIPE_SECRET_KEY contains invalid non-UTF-8 bytes".into())
@@ -315,7 +382,7 @@ impl StripeConfig {
                 }
             }
         }
-        match self.webhook_secret.as_deref() {
+        match self.webhook_secret_str() {
             None => problems.push("STRIPE_WEBHOOK_SECRET is not set".into()),
             Some(k) if k == INVALID_UTF8_SENTINEL => {
                 problems.push("STRIPE_WEBHOOK_SECRET contains invalid non-UTF-8 bytes".into())
@@ -403,7 +470,7 @@ impl StripeConfig {
         if self.api_base.trim_end_matches('/') != DEFAULT_STRIPE_API_BASE {
             problems.push("STRIPE_API_BASE must be https://api.stripe.com in production".into());
         }
-        if let Some(k) = self.secret_key.as_deref()
+        if let Some(k) = self.secret_key_str()
             && k != INVALID_UTF8_SENTINEL
         {
             if k.starts_with("sk_test_") || k.starts_with("rk_test_") {
@@ -414,7 +481,7 @@ impl StripeConfig {
                 );
             }
         }
-        if self.webhook_secret.as_deref() == Some(INSECURE_STAGING_WEBHOOK_SECRET) {
+        if self.webhook_secret_str() == Some(INSECURE_STAGING_WEBHOOK_SECRET) {
             problems.push(
                 "STRIPE_WEBHOOK_SECRET uses the hardcoded staging secret in production".into(),
             );
@@ -1212,7 +1279,7 @@ pub async fn create_checkout_session_tracked(
     cfg: &StripeConfig,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<String, String> {
-    let key = cfg.secret_key.as_ref().ok_or("STRIPE_SECRET_KEY not set")?;
+    let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
 
     let mut form: Vec<(String, String)> = vec![
         ("mode".into(), "subscription".into()),
@@ -1332,7 +1399,7 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
     if !is_valid_access_key_id(ak) {
         return Err("invalid access_key_id: must start with AKIA and contain 16..=36 alphanumeric characters".into());
     }
-    let key = cfg.secret_key.as_ref().ok_or("STRIPE_SECRET_KEY not set")?;
+    let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
 
     let mut base_form: Vec<(String, String)> = vec![
         ("mode".into(), "payment".into()),
@@ -1432,7 +1499,7 @@ pub async fn fetch_checkout_session_status(
     if !is_valid_stripe_checkout_session_id(cfg, sid) {
         return Ok(CheckoutSessionLookup::NotFound);
     }
-    let Some(key) = cfg.secret_key.as_deref().map(str::trim) else {
+    let Some(key) = cfg.secret_key_str().map(str::trim) else {
         return Ok(CheckoutSessionLookup::NotFound);
     };
     if !is_visible_ascii_token(key) {
@@ -1852,7 +1919,7 @@ pub fn dispute_event_needs_charge_hydration(
     let Some(c) = cfg else {
         return false;
     };
-    if c.secret_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).is_none() {
+    if c.secret_key_str().map(str::trim).filter(|k| !k.is_empty()).is_none() {
         return false;
     }
     if let Some(live) = event.get("livemode").and_then(serde_json::Value::as_bool) {
@@ -1902,7 +1969,7 @@ pub async fn hydrate_dispute_webhook_charge(
     else {
         return Ok(());
     };
-    let Some(key) = cfg.secret_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) else {
+    let Some(key) = cfg.secret_key_str().map(str::trim).filter(|k| !k.is_empty()) else {
         return Ok(());
     };
     if !is_visible_ascii_token(key) {
@@ -2775,50 +2842,121 @@ pub fn extract_webhook_order_record_with_cfg(
     }
 }
 
-/// Fast O(1) pre-body structural and replay-window check on `Stripe-Signature` so unauthenticated
-/// or expired `POST /stripe/webhook` requests are rejected before reading up to 256 KiB of body.
-pub fn has_plausible_signature_header(header: &str, now_unix: i64) -> bool {
-    let mut ts: Option<i64> = None;
-    let mut has_hex_v1 = false;
-    for part in header.split(',') {
-        match part.trim().split_once('=') {
-            Some(("t", v)) => ts = v.parse().ok(),
-            Some(("v1", v)) if v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                has_hex_v1 = true;
+/// Maximum byte length accepted for a `Stripe-Signature` HTTP header.
+pub const MAX_STRIPE_SIGNATURE_HEADER_BYTES: usize = 4096;
+/// Maximum number of `v1=` HMAC signatures accepted in a single `Stripe-Signature` header
+/// (Stripe sends 1 normally and 2 during signing-secret rollover).
+pub const MAX_STRIPE_V1_SIGNATURES: usize = 8;
+/// Maximum number of comma-delimited `key=value` parameters accepted in `Stripe-Signature`.
+const MAX_STRIPE_SIGNATURE_PARTS: usize = 16;
+/// Maximum clock-skew / replay tolerance window (5 minutes) for `Stripe-Signature` timestamps.
+const STRIPE_SIGNATURE_TOLERANCE_SECS: u64 = 300;
+
+fn parse_stripe_signature_header<'a>(
+    header: &'a str,
+    now_unix: i64,
+) -> Option<(&'a str, [&'a str; MAX_STRIPE_V1_SIGNATURES], usize)> {
+    if now_unix <= 0 || header.is_empty() || header.len() > MAX_STRIPE_SIGNATURE_HEADER_BYTES {
+        return None;
+    }
+    if header.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return None;
+    }
+    let mut seen_t = false;
+    let mut ts_val: Option<(i64, &'a str)> = None;
+    let mut sigs = [""; MAX_STRIPE_V1_SIGNATURES];
+    let mut sig_count = 0usize;
+    let mut part_count = 0usize;
+
+    for raw_part in header.split(',') {
+        part_count += 1;
+        if part_count > MAX_STRIPE_SIGNATURE_PARTS {
+            return None;
+        }
+        let part = raw_part.trim();
+        if part.is_empty() {
+            return None;
+        }
+        let (k, v) = part.split_once('=')?;
+        if k.is_empty()
+            || v.is_empty()
+            || k.bytes().any(|b| b.is_ascii_whitespace())
+            || v.bytes().any(|b| b.is_ascii_whitespace())
+        {
+            return None;
+        }
+        match k {
+            "t" => {
+                // Reject headers carrying multiple `t=` parameters even if the first `t=` was invalid.
+                if seen_t {
+                    return None;
+                }
+                seen_t = true;
+                // Require canonical non-zero ASCII digits (`1..=20` chars, no leading `+` or `0`)
+                // so the header `t=` token matches `{ts}.{payload}` 1:1 without malleability.
+                if v.len() > 20 || v.starts_with('0') || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let parsed: i64 = v.parse().ok()?;
+                if parsed <= 0 {
+                    return None;
+                }
+                ts_val = Some((parsed, v));
+            }
+            "v1" => {
+                if sig_count >= MAX_STRIPE_V1_SIGNATURES {
+                    return None;
+                }
+                if v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                sigs[sig_count] = v;
+                sig_count += 1;
             }
             _ => {}
         }
     }
-    let Some(ts) = ts else { return false };
-    has_hex_v1 && ts > 0 && now_unix.abs_diff(ts) <= 300
+
+    let (ts, ts_str) = ts_val?;
+    if sig_count == 0 || now_unix.abs_diff(ts) > STRIPE_SIGNATURE_TOLERANCE_SECS {
+        return None;
+    }
+    Some((ts_str, sigs, sig_count))
 }
 
-/// Verifies a `Stripe-Signature` header (scheme v1) with a 5 minute tolerance.
+/// Fast O(1) pre-body structural and replay-window check on `Stripe-Signature` so unauthenticated,
+/// malformed, duplicate-`t=`, or expired `POST /stripe/webhook` requests are rejected before reading
+/// up to 256 KiB of body.
+pub fn has_plausible_signature_header(header: &str, now_unix: i64) -> bool {
+    parse_stripe_signature_header(header, now_unix).is_some()
+}
+
+/// Verifies a `Stripe-Signature` header (scheme v1) with a 5-minute tolerance, rejecting duplicate
+/// `t=` parameters, non-canonical timestamps, oversized/amplified `v1=` lists, and decoding hex
+/// signatures on the stack in constant time without heap allocations.
 pub fn verify_signature(secret: &str, header: &str, payload: &[u8], now_unix: i64) -> bool {
-    let mut ts: Option<i64> = None;
-    let mut sigs: Vec<&str> = Vec::new();
-    for part in header.split(',') {
-        match part.trim().split_once('=') {
-            Some(("t", v)) => ts = v.parse().ok(),
-            Some(("v1", v)) => sigs.push(v),
-            _ => {}
-        }
-    }
-    let Some(ts) = ts else { return false };
-    if ts <= 0 || now_unix.abs_diff(ts) > 300 {
+    if secret.is_empty() {
         return false;
     }
+    let Some((ts_str, sigs, sig_count)) = parse_stripe_signature_header(header, now_unix) else {
+        return false;
+    };
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
         return false;
     };
-    mac.update(ts.to_string().as_bytes());
+    mac.update(ts_str.as_bytes());
     mac.update(b".");
     mac.update(payload);
     let expected = mac.finalize().into_bytes();
-    sigs.iter().any(|s| match hex::decode(s) {
-        Ok(b) => b.ct_eq(expected.as_slice()).into(),
-        Err(_) => false,
-    })
+    let mut matched = false;
+    for s in &sigs[..sig_count] {
+        let mut decoded = [0u8; 32];
+        if hex::decode_to_slice(s, &mut decoded).is_ok() {
+            matched |= bool::from(decoded.ct_eq(expected.as_slice()));
+        }
+        decoded.zeroize();
+    }
+    matched
 }
 
 #[cfg(test)]
@@ -2936,8 +3074,8 @@ mod tests {
 
     fn cfg() -> StripeConfig {
         StripeConfig {
-            secret_key: Some("sk_live_x".into()),
-            webhook_secret: Some("whsec_x".into()),
+            secret_key: Some(shared_secret("sk_live_x")),
+            webhook_secret: Some(shared_secret("whsec_x")),
             site_url: "https://s3nomi.net".into(),
             api_base: "https://api.stripe.com".into(),
             price_id: None,
@@ -2954,7 +3092,7 @@ mod tests {
     #[test]
     fn production_config_flags_each_problem() {
         let mut c = cfg();
-        c.secret_key = Some("sk_test_x".into());
+        c.secret_key = Some(shared_secret("sk_test_x"));
         c.webhook_secret = None;
         c.site_url = "http://localhost:3000".into();
         c.api_base = "http://127.0.0.1:9999".into();
@@ -3047,7 +3185,7 @@ mod tests {
         live_cfg.topup_price_id = Some("price_topup_live".into());
 
         let mut test_cfg = cfg();
-        test_cfg.secret_key = Some("sk_test_xyz".into());
+        test_cfg.secret_key = Some(shared_secret("sk_test_xyz"));
 
         // 1. Strict `cs_live_` / `cs_test_` length & mode alignment for outbound Stripe calls
         assert!(!is_valid_checkout_session_id("evt_1234567890"));
@@ -3218,7 +3356,7 @@ mod tests {
             "STRIPE_PRICE_ID" => Err("STRIPE_PRICE_ID contains invalid non-UTF-8 bytes".into()),
             _ => Ok(None),
         });
-        assert_eq!(env_cfg.secret_key.as_deref(), Some("sk_live_trimmed_123"));
+        assert_eq!(env_cfg.secret_key_str(), Some("sk_live_trimmed_123"));
         assert!(env_cfg.webhook_secret.is_none());
         assert_eq!(env_cfg.site_url, "https://s3nomi.com");
         let env_probs = env_cfg.validate();
@@ -3227,7 +3365,7 @@ mod tests {
 
         // 2. Rejects git-committed Void VM staging webhook secret (`whsec_staging_void_vm_secret_key_0123456789`) in production!
         let mut staging_wh = cfg();
-        staging_wh.webhook_secret = Some(INSECURE_STAGING_WEBHOOK_SECRET.into());
+        staging_wh.webhook_secret = Some(shared_secret(INSECURE_STAGING_WEBHOOK_SECRET));
         let p_staging = staging_wh.validate_production();
         assert!(
             p_staging.iter().any(|m| m.contains("hardcoded staging secret")),
@@ -3238,7 +3376,7 @@ mod tests {
         //    non-live `sk_custom` keys, and control/whitespace chars!
         for bad_sk in ["sk_live_", "sk_live_...", "sk_live_<key>", "sk_custom_nonlive", "sk_live_a b", "sk_live_a\rb"] {
             let mut c = cfg();
-            c.secret_key = Some(bad_sk.into());
+            c.secret_key = Some(shared_secret(bad_sk));
             assert!(
                 !c.validate_production().is_empty(),
                 "expected validate_production failure for secret_key={bad_sk:?}"
@@ -3246,7 +3384,7 @@ mod tests {
         }
         for bad_wh in ["whsec_", "whsec_...", "whsec_[secret]", "whsec_a\nb"] {
             let mut c = cfg();
-            c.webhook_secret = Some(bad_wh.into());
+            c.webhook_secret = Some(shared_secret(bad_wh));
             assert!(
                 !c.validate().is_empty(),
                 "expected validate failure for webhook_secret={bad_wh:?}"
@@ -4005,5 +4143,105 @@ mod tests {
         assert!(!has_plausible_signature_header(&valid_sig, 1_700_000_500));
         assert!(!has_plausible_signature_header("t=1700000000,v1=nothex", 1_700_000_000));
         assert!(!has_plausible_signature_header("", 1_700_000_000));
+    }
+
+    #[test]
+    fn signature_verification_rejects_duplicate_t_noncanonical_ts_oversized_v1_and_shares_zeroized_secrets() {
+        let payload = br#"{"id":"evt_2_3","type":"checkout.session.completed"}"#;
+        let ts = 1_700_000_000i64;
+        let good = sign("whsec_real_2_3", ts, payload);
+        let v1_hex = good.split_once("v1=").unwrap().1;
+        let old_rollover_hex = "a".repeat(64);
+
+        // 1. Accepts dual-`v1=` header during Stripe webhook secret rotation + ignored `v0=` tag
+        let rollover_hdr = format!("t={ts},v1={old_rollover_hex},v1={v1_hex},v0={old_rollover_hex}");
+        assert!(has_plausible_signature_header(&rollover_hdr, ts + 30));
+        assert!(verify_signature("whsec_real_2_3", &rollover_hdr, payload, ts + 30));
+
+        // 2. Regression test for 2.3.3: Rejects ANY header containing multiple `t=` parameters
+        //    (stale+fresh, identical duplicate, or invalid+fresh) in both pre-body and HMAC checks!
+        for dup_t_hdr in [
+            format!("t=100,t={ts},v1={v1_hex}"),
+            format!("t={ts},t=100,v1={v1_hex}"),
+            format!("t={ts},t={ts},v1={v1_hex}"),
+            format!("t=garbage,t={ts},v1={v1_hex}"),
+            format!("t=+1700000000,t={ts},v1={v1_hex}"),
+        ] {
+            assert!(
+                !has_plausible_signature_header(&dup_t_hdr, ts),
+                "has_plausible_signature_header must reject duplicate t=: {dup_t_hdr}"
+            );
+            assert!(
+                !verify_signature("whsec_real_2_3", &dup_t_hdr, payload, ts),
+                "verify_signature must reject duplicate t=: {dup_t_hdr}"
+            );
+        }
+
+        // 3. Regression test for 2.8.1: Rejects non-canonical `t=` (`+1700000000`, `01700000000`),
+        //    internal whitespace, empty segments, `now_unix <= 0`, `> 8` `v1=` fan-out, and `> 4096`-byte headers!
+        for malformed_hdr in [
+            format!("t=+{ts},v1={v1_hex}"),
+            format!("t=0{ts},v1={v1_hex}"),
+            format!("t= {ts},v1={v1_hex}"),
+            format!("t={ts}, v1= {v1_hex}"),
+            format!("t={ts},,v1={v1_hex}"),
+            format!("t={ts},v1={v1_hex},"),
+        ] {
+            assert!(
+                !has_plausible_signature_header(&malformed_hdr, ts),
+                "must reject malformed Stripe-Signature: {malformed_hdr}"
+            );
+            assert!(
+                !verify_signature("whsec_real_2_3", &malformed_hdr, payload, ts),
+                "must reject malformed Stripe-Signature: {malformed_hdr}"
+            );
+        }
+        assert!(!has_plausible_signature_header(&good, 0));
+        assert!(!verify_signature("whsec_real_2_3", &good, payload, 0));
+        assert!(!verify_signature("", &good, payload, ts));
+
+        let mut nine_v1 = format!("t={ts}");
+        for _ in 0..8 {
+            nine_v1.push_str(&format!(",v1={old_rollover_hex}"));
+        }
+        nine_v1.push_str(&format!(",v1={v1_hex}"));
+        assert!(!has_plausible_signature_header(&nine_v1, ts));
+        assert!(!verify_signature("whsec_real_2_3", &nine_v1, payload, ts));
+
+        let oversized = format!("{good},v0={}", "b".repeat(MAX_STRIPE_SIGNATURE_HEADER_BYTES));
+        assert!(!has_plausible_signature_header(&oversized, ts));
+        assert!(!verify_signature("whsec_real_2_3", &oversized, payload, ts));
+
+        // 4. Regression test for 2.3.2 & 2.8.4: `StripeConfig` shares `Arc<Zeroizing<String>>` pointers
+        //    without duplicating secret bytes on `.clone()`, strips `webhook_secret` via `without_webhook_secret()`,
+        //    and redacts secrets in `Debug` output!
+        let c1 = StripeConfig {
+            secret_key: Some(shared_secret("sk_live_TOP_SECRET_DO_NOT_LOG")),
+            webhook_secret: Some(shared_secret("whsec_TOP_SECRET_DO_NOT_LOG")),
+            site_url: "https://s3nomi.net".into(),
+            api_base: "https://api.stripe.com".into(),
+            price_id: None,
+            topup_price_id: None,
+            orders_path: "data/orders.jsonl".into(),
+        };
+        let c2 = c1.clone();
+        assert!(Arc::ptr_eq(
+            c1.secret_key.as_ref().unwrap(),
+            c2.secret_key.as_ref().unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            c1.webhook_secret.as_ref().unwrap(),
+            c2.webhook_secret.as_ref().unwrap()
+        ));
+        let ssr_cfg = c1.without_webhook_secret();
+        assert!(ssr_cfg.webhook_secret.is_none());
+        assert!(Arc::ptr_eq(
+            c1.secret_key.as_ref().unwrap(),
+            ssr_cfg.secret_key.as_ref().unwrap()
+        ));
+        let dbg = format!("{c1:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("sk_live_TOP_SECRET_DO_NOT_LOG"));
+        assert!(!dbg.contains("whsec_TOP_SECRET_DO_NOT_LOG"));
     }
 }

@@ -174,6 +174,38 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
         "{out_dom_mismatch}"
     );
 
+    // 6. Regression test for 2.3.4: `S3NOMI_ALLOW_DEV=1` is rejected when `LEPTOS_ENV=PROD` or live keys are set,
+    //    and release builds (`cfg!(not(debug_assertions))`) refuse `LEPTOS_ENV=DEV` unless `S3NOMI_ALLOW_DEV=1` is set!
+    let (code_allow_dev_prod, out_allow_dev_prod) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("S3NOMI_ALLOW_DEV", "1"),
+        ("SITE_URL", "https://s3nomi.net"),
+        ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_real_webhook_secret_12345"),
+        ("S3NOMI_ADMIN_TOKEN", "live_admin_tok_12345"),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_allow_dev_prod, Some(1), "output:\n{out_allow_dev_prod}");
+    assert!(
+        out_allow_dev_prod.contains("S3NOMI_ALLOW_DEV must not be enabled in production"),
+        "{out_allow_dev_prod}"
+    );
+
+    if cfg!(not(debug_assertions)) {
+        let (code_rel_dev, out_rel_dev) = run_expecting_startup_exit(&[
+            ("LEPTOS_ENV", "DEV"),
+            ("ORDERS_FILE", &orders_path),
+        ])
+        .await;
+        assert_eq!(code_rel_dev, Some(1), "output:\n{out_rel_dev}");
+        assert!(
+            out_rel_dev.contains("S3NOMI_ALLOW_DEV=1"),
+            "{out_rel_dev}"
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
@@ -216,6 +248,7 @@ async fn dev_startup_logs_warnings_clamps_zero_secret_ttl_to_60s_and_preserves_f
         .env("RUST_LOG", "info")
         .env("NO_COLOR", "1")
         .env("LEPTOS_ENV", "DEV")
+        .env("S3NOMI_ALLOW_DEV", "1")
         .env("LEPTOS_OUTPUT_NAME", "s3nomi_site")
         .env("LEPTOS_SITE_ADDR", &site_addr)
         .env("LEPTOS_SITE_ROOT", "target/site")
@@ -381,14 +414,33 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
         "PROD server failed to become healthy on {local_url}"
     );
 
-    let terms_html = client
+    let terms_resp = client
         .get(format!("{local_url}/terms"))
         .send()
         .await
-        .unwrap()
-        .text()
-        .await
         .unwrap();
+    assert_eq!(
+        terms_resp
+            .headers()
+            .get("strict-transport-security")
+            .and_then(|v| v.to_str().ok()),
+        Some("max-age=31536000; includeSubDomains; preload")
+    );
+    assert_eq!(
+        terms_resp
+            .headers()
+            .get("cross-origin-opener-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+    assert!(
+        terms_resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|csp| csp.contains("frame-ancestors 'none'") && csp.contains("'nonce-"))
+    );
+    let terms_html = terms_resp.text().await.unwrap();
     assert!(terms_html.contains("s3nomi LLC"));
     assert!(terms_html.contains("Bremerton, WA"));
     assert!(terms_html.contains("the State of Washington"));
