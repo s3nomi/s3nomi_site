@@ -885,7 +885,8 @@ impl WelcomeOrderView {
 pub async fn get_welcome_order_view(
     session_id: String,
 ) -> Result<Vec<String>, ServerFnError> {
-    if let Some(resp) = use_context::<leptos_axum::ResponseOptions>() {
+    let resp_opts = use_context::<leptos_axum::ResponseOptions>();
+    if let Some(ref resp) = resp_opts {
         resp.insert_header(
             axum::http::header::CACHE_CONTROL,
             axum::http::HeaderValue::from_static(
@@ -901,18 +902,33 @@ pub async fn get_welcome_order_view(
             axum::http::HeaderValue::from_static("no-referrer"),
         );
     }
-    let cfg = use_context::<crate::stripe::StripeConfig>()
-        .unwrap_or_else(crate::stripe::StripeConfig::from_env);
-    let queue = use_context::<crate::orders::OrderQueue>();
+    let Some(cfg) = use_context::<crate::stripe::StripeConfig>() else {
+        return Err(ServerFnError::new("missing StripeConfig SSR context"));
+    };
+    let Some(queue) = use_context::<crate::orders::OrderQueue>() else {
+        return Err(ServerFnError::new("missing OrderQueue SSR context"));
+    };
+    let Some(lookup_guard) = use_context::<crate::stripe::StripeLookupGuard>() else {
+        return Err(ServerFnError::new("missing StripeLookupGuard SSR context"));
+    };
     let allow_admin_recovery = use_context::<crate::orders::WelcomeAdminRecoveryCap>()
         .map(|c| c.0)
         .unwrap_or(false);
+    let client_rate_key = use_context::<axum::http::request::Parts>().map(|parts| {
+        parts
+            .extensions
+            .get::<crate::stripe::ClientRateKey>()
+            .map(|k| k.0.clone())
+            .unwrap_or_else(|| crate::stripe::extract_client_rate_key(&parts.headers, None))
+    });
 
     let view = match crate::orders::resolve_order_status(
         &cfg,
-        queue.as_ref(),
+        &queue,
+        &lookup_guard,
         allow_admin_recovery,
         &session_id,
+        client_rate_key.as_deref(),
     )
     .await
     {
@@ -950,6 +966,32 @@ pub async fn get_welcome_order_view(
             status: "awaiting_payment".into(),
             ..Default::default()
         },
+        crate::orders::OrderStatusResolution::RateLimited { retry_after_secs } => {
+            if let Some(ref resp) = resp_opts {
+                resp.set_status(axum::http::StatusCode::TOO_MANY_REQUESTS);
+                if let Ok(hv) = axum::http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+                    resp.insert_header(axum::http::header::RETRY_AFTER, hv);
+                }
+            }
+            WelcomeOrderView {
+                status: "rate_limited".into(),
+                quota_gb: retry_after_secs.max(1),
+                ..Default::default()
+            }
+        }
+        crate::orders::OrderStatusResolution::TemporaryError => {
+            if let Some(ref resp) = resp_opts {
+                resp.set_status(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+                resp.insert_header(
+                    axum::http::header::RETRY_AFTER,
+                    axum::http::HeaderValue::from_static("5"),
+                );
+            }
+            WelcomeOrderView {
+                status: "temporarily_unavailable".into(),
+                ..Default::default()
+            }
+        }
     };
     Ok(view.into_vec())
 }
@@ -1163,6 +1205,19 @@ fn Welcome() -> impl IntoView {
                                 </p>
                                 <p>
                                     <a class="btn btn-primary" href=refresh_href rel="external">"Refresh credentials now"</a>
+                                </p>
+                            }.into_any()
+                        }
+                        Some(Ok(order)) if order.status == "rate_limited" || order.status == "temporarily_unavailable" => {
+                            let refresh_href = format!("/welcome?session_id={sid}");
+                            view! {
+                                <Meta http_equiv="refresh" content="5" />
+                                <h1>"Verifying your S3nomi checkout…"</h1>
+                                <p class="lead">
+                                    "We are temporarily waiting on checkout verification and will retry automatically in a few seconds. Please keep this page open."
+                                </p>
+                                <p>
+                                    <a class="btn btn-primary" href=refresh_href rel="external">"Retry verification now"</a>
                                 </p>
                             }.into_any()
                         }

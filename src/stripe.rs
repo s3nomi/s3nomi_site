@@ -2,9 +2,12 @@
 //! and checkout/renewal event normalization.
 //! Uses Stripe's REST API directly with bounded HTTP timeouts so the dependency surface stays small.
 
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
+use axum::http::HeaderMap;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -13,6 +16,19 @@ use crate::app::{MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_Q
 
 const STRIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const STRIPE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_STRIPE_API_BASE: &str = "https://api.stripe.com";
+
+/// Negative-cache TTL (5 minutes) for `cs_*` IDs that Stripe explicitly reports as HTTP `404 Not Found`.
+pub const NEGATIVE_NONEXISTENT_TTL: Duration = Duration::from_secs(300);
+/// Short negative-cache TTL (5 seconds) for `cs_*` sessions that are still `"open"` or foreign,
+/// preventing tight-loop polling amplification without delaying legitimate checkout completion.
+pub const NEGATIVE_UNPAID_OR_FOREIGN_TTL: Duration = Duration::from_secs(5);
+
+const MAX_MINTED_SESSIONS: usize = 16_384;
+const MINTED_SESSION_TTL: Duration = Duration::from_secs(48 * 60 * 60);
+const MAX_NEGATIVE_CACHE_ENTRIES: usize = 16_384;
+const MAX_IP_BUCKETS: usize = 8_192;
+const IP_BUCKET_IDLE_TTL: Duration = Duration::from_secs(600);
 
 fn http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -33,6 +49,8 @@ pub struct StripeConfig {
     pub secret_key: Option<String>,
     pub webhook_secret: Option<String>,
     pub site_url: String,
+    /// Base URL for Stripe's REST API (`https://api.stripe.com` in production; overridable in tests).
+    pub api_base: String,
     /// Optional pre-created Stripe Price id for the annual plan; otherwise inline price_data is used.
     pub price_id: Option<String>,
     /// Optional pre-created Stripe Price id for the 10 GB top-up; otherwise inline price_data is used.
@@ -50,10 +68,26 @@ impl StripeConfig {
                 .unwrap_or_else(|| "http://127.0.0.1:3000".into())
                 .trim_end_matches('/')
                 .to_string(),
+            api_base: get("STRIPE_API_BASE")
+                .unwrap_or_else(|| DEFAULT_STRIPE_API_BASE.into())
+                .trim_end_matches('/')
+                .to_string(),
             price_id: get("STRIPE_PRICE_ID"),
             topup_price_id: get("STRIPE_TOPUP_PRICE_ID"),
             orders_path: get("ORDERS_FILE").unwrap_or_else(|| "data/orders.jsonl".into()),
         }
+    }
+
+    pub fn is_live_key(&self) -> bool {
+        self.secret_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("sk_live_") || k.starts_with("rk_live_"))
+    }
+
+    pub fn is_test_key(&self) -> bool {
+        self.secret_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("sk_test_") || k.starts_with("rk_test_"))
     }
 }
 
@@ -90,6 +124,9 @@ impl StripeConfig {
         if !(self.site_url.starts_with("http://") || self.site_url.starts_with("https://")) {
             problems.push("SITE_URL must start with http:// or https://".into());
         }
+        if !(self.api_base.starts_with("http://") || self.api_base.starts_with("https://")) {
+            problems.push("STRIPE_API_BASE must start with http:// or https://".into());
+        }
         problems
     }
 
@@ -102,6 +139,9 @@ impl StripeConfig {
         if self.site_url.contains("127.0.0.1") || self.site_url.contains("localhost") {
             problems.push("SITE_URL points at localhost in production".into());
         }
+        if self.api_base.trim_end_matches('/') != DEFAULT_STRIPE_API_BASE {
+            problems.push("STRIPE_API_BASE must be https://api.stripe.com in production".into());
+        }
         if let Some(k) = self.secret_key.as_deref()
             && (k.starts_with("sk_test_") || k.starts_with("rk_test_"))
         {
@@ -111,8 +151,361 @@ impl StripeConfig {
     }
 }
 
+/// Validates that `id` is a syntactically well-formed Checkout Session identifier (`cs_` prefix,
+/// length `4..=128`, ASCII `[A-Za-z0-9_-]`). Rejects `evt_*` and `in_*` references so non-secret
+/// event/invoice IDs can never be used as bearer capability tokens on `/welcome` or `/api/order-status`.
+pub fn is_valid_checkout_session_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    trimmed.len() >= 4
+        && trimmed.len() <= 128
+        && trimmed.starts_with("cs_")
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Validates that `session_id` is eligible for an outbound `GET /v1/checkout/sessions/{id}` call to Stripe:
+/// requires `cs_live_` or `cs_test_` prefix, total length `20..=128`, ASCII `[A-Za-z0-9_-]`, and
+/// live/test prefix alignment with `cfg.secret_key`.
+pub fn is_valid_stripe_checkout_session_id(cfg: &StripeConfig, session_id: &str) -> bool {
+    let sid = session_id.trim();
+    if sid.len() < 20
+        || sid.len() > 128
+        || !sid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return false;
+    }
+    let is_live_sid = sid.starts_with("cs_live_");
+    let is_test_sid = sid.starts_with("cs_test_");
+    if !is_live_sid && !is_test_sid {
+        return false;
+    }
+    if cfg.is_live_key() && !is_live_sid {
+        return false;
+    }
+    if cfg.is_test_key() && !is_test_sid {
+        return false;
+    }
+    true
+}
+
+/// Canonical per-client rate-limit key injected by Axum middleware (IPv4 or `/64`-masked IPv6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientRateKey(pub String);
+
+/// Normalizes an `IpAddr` into a rate-limiting bucket key, collapsing IPv4-mapped IPv6 addresses
+/// and masking global IPv6 addresses to `/64` so attackers cannot rotate interface IDs within a `/64`.
+pub fn normalize_rate_limit_ip(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                "::1".to_string()
+            } else {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        }
+    }
+}
+
+/// Extracts a spoof-resistant client rate-limit key: `X-Real-IP` / `X-Forwarded-For` are trusted
+/// **only** when the TCP peer is loopback (e.g. local Caddy reverse proxy with `trusted_proxies_strict`)
+/// or absent in unit tests. Direct non-loopback peers always use their socket IP.
+pub fn extract_client_rate_key(headers: &HeaderMap, peer_addr: Option<SocketAddr>) -> String {
+    if let Some(peer) = peer_addr
+        && !peer.ip().is_loopback()
+    {
+        return normalize_rate_limit_ip(peer.ip());
+    }
+    if let Some(real_ip) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<IpAddr>().ok())
+    {
+        return normalize_rate_limit_ip(real_ip);
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+        && let Some(ip) = xff
+            .rsplit(',')
+            .find_map(|part| part.trim().parse::<IpAddr>().ok())
+    {
+        return normalize_rate_limit_ip(ip);
+    }
+    peer_addr
+        .map(|a| normalize_rate_limit_ip(a.ip()))
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+/// Configurable token-bucket rate limits for outbound `GET /v1/checkout/sessions/{id}` fallback calls.
+#[derive(Clone, Copy, Debug)]
+pub struct StripeLookupRateLimits {
+    pub per_ip_burst: f64,
+    pub per_ip_refill_per_sec: f64,
+    pub minted_burst: f64,
+    pub minted_refill_per_sec: f64,
+    pub unminted_burst: f64,
+    pub unminted_refill_per_sec: f64,
+}
+
+impl Default for StripeLookupRateLimits {
+    fn default() -> Self {
+        Self {
+            per_ip_burst: 6.0,
+            per_ip_refill_per_sec: 0.5,
+            minted_burst: 25.0,
+            minted_refill_per_sec: 15.0,
+            // Hard-caps unknown/un-minted session guesses globally to <= 2% of Stripe's 100 req/s live limit!
+            unminted_burst: 5.0,
+            unminted_refill_per_sec: 2.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TokenBucket {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+impl TokenBucket {
+    fn new(burst: f64, now: Instant) -> Self {
+        Self {
+            tokens: burst,
+            last_refill: now,
+        }
+    }
+
+    fn refill(&mut self, burst: f64, refill_per_sec: f64, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.last_refill).as_secs_f64();
+        if elapsed > 0.0 {
+            self.tokens = (self.tokens + elapsed * refill_per_sec).min(burst);
+            self.last_refill = now;
+        }
+    }
+
+    fn retry_after_secs(&self, refill_per_sec: f64) -> u64 {
+        if self.tokens >= 1.0 {
+            return 0;
+        }
+        if refill_per_sec <= 0.0 {
+            return 60;
+        }
+        ((1.0 - self.tokens) / refill_per_sec).ceil().max(1.0) as u64
+    }
+}
+
+/// Decision returned by `StripeLookupGuard` before making an outbound Stripe session lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripeLookupGate {
+    Allow { is_minted: bool },
+    CachedNotFound,
+    RateLimited { retry_after_secs: u64 },
+}
+
+struct StripeLookupGuardInner {
+    limits: StripeLookupRateLimits,
+    minted_sessions: HashMap<String, Instant>,
+    negative_cache: HashMap<String, Instant>,
+    per_ip_buckets: HashMap<String, TokenBucket>,
+    minted_global: TokenBucket,
+    unminted_global: TokenBucket,
+}
+
+/// Bounded in-memory guard protecting Stripe's account rate limit (`100 req/s`) from unauthenticated
+/// `GET /api/order-status` and `/welcome` amplification:
+/// 1. Tracks locally-minted `cs_*` IDs from `POST /checkout` & `POST /checkout/topup` in a bounded TTL map,
+/// 2. Caches `404` (`300s`) and `"open"`/foreign (`5s`) negative lookups in a bounded TTL map,
+/// 3. Enforces per-IP token buckets plus isolated global buckets for minted vs un-minted sessions so a
+///    distributed botnet probing random `cs_live_*` IDs can never starve legitimate checkouts.
+#[derive(Clone)]
+pub struct StripeLookupGuard {
+    inner: Arc<Mutex<StripeLookupGuardInner>>,
+}
+
+impl Default for StripeLookupGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StripeLookupGuard {
+    pub fn new() -> Self {
+        Self::with_limits(StripeLookupRateLimits::default())
+    }
+
+    pub fn with_limits(limits: StripeLookupRateLimits) -> Self {
+        let now = Instant::now();
+        Self {
+            inner: Arc::new(Mutex::new(StripeLookupGuardInner {
+                limits,
+                minted_sessions: HashMap::new(),
+                negative_cache: HashMap::new(),
+                per_ip_buckets: HashMap::new(),
+                minted_global: TokenBucket::new(limits.minted_burst, now),
+                unminted_global: TokenBucket::new(limits.unminted_burst, now),
+            })),
+        }
+    }
+
+    pub fn record_minted_session(&self, session_id: &str) {
+        let sid = session_id.trim();
+        if sid.is_empty() || sid.len() > 128 {
+            return;
+        }
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.negative_cache.remove(sid);
+        if g.minted_sessions.len() >= MAX_MINTED_SESSIONS && !g.minted_sessions.contains_key(sid) {
+            g.minted_sessions.retain(|_, exp| *exp > now);
+            if g.minted_sessions.len() >= MAX_MINTED_SESSIONS
+                && let Some(oldest_key) = g
+                    .minted_sessions
+                    .iter()
+                    .min_by_key(|(_, exp)| *exp)
+                    .map(|(k, _)| k.clone())
+            {
+                g.minted_sessions.remove(&oldest_key);
+            }
+        }
+        g.minted_sessions
+            .insert(sid.to_owned(), now + MINTED_SESSION_TTL);
+    }
+
+    pub fn is_minted_session(&self, session_id: &str) -> bool {
+        let sid = session_id.trim();
+        let now = Instant::now();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.minted_sessions.get(sid).is_some_and(|&exp| exp > now)
+    }
+
+    pub fn record_negative_lookup(&self, session_id: &str, ttl: Duration) {
+        let sid = session_id.trim();
+        if sid.is_empty() || sid.len() > 128 || ttl.is_zero() {
+            return;
+        }
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.negative_cache.len() >= MAX_NEGATIVE_CACHE_ENTRIES
+            && !g.negative_cache.contains_key(sid)
+        {
+            g.negative_cache.retain(|_, exp| *exp > now);
+            if g.negative_cache.len() >= MAX_NEGATIVE_CACHE_ENTRIES
+                && let Some(oldest_key) = g
+                    .negative_cache
+                    .iter()
+                    .min_by_key(|(_, exp)| *exp)
+                    .map(|(k, _)| k.clone())
+            {
+                g.negative_cache.remove(&oldest_key);
+            }
+        }
+        g.negative_cache.insert(sid.to_owned(), now + ttl);
+    }
+
+    pub fn clear_session(&self, session_id: &str) {
+        let sid = session_id.trim();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.negative_cache.remove(sid);
+        g.minted_sessions.remove(sid);
+    }
+
+    pub fn check_before_stripe_lookup(
+        &self,
+        session_id: &str,
+        client_key: Option<&str>,
+    ) -> StripeLookupGate {
+        let sid = session_id.trim();
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+
+        if let Some(&exp) = g.negative_cache.get(sid) {
+            if exp > now {
+                return StripeLookupGate::CachedNotFound;
+            }
+            g.negative_cache.remove(sid);
+        }
+
+        let is_minted = match g.minted_sessions.get(sid).copied() {
+            Some(exp) if exp > now => true,
+            Some(_) => {
+                g.minted_sessions.remove(sid);
+                false
+            }
+            None => false,
+        };
+
+        let limits = g.limits;
+        let ip_key = client_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("global");
+
+        if g.per_ip_buckets.len() >= MAX_IP_BUCKETS && !g.per_ip_buckets.contains_key(ip_key) {
+            g.per_ip_buckets
+                .retain(|_, b| now.saturating_duration_since(b.last_refill) < IP_BUCKET_IDLE_TTL);
+            if g.per_ip_buckets.len() >= MAX_IP_BUCKETS
+                && let Some(oldest_ip) = g
+                    .per_ip_buckets
+                    .iter()
+                    .min_by_key(|(_, b)| b.last_refill)
+                    .map(|(k, _)| k.clone())
+            {
+                g.per_ip_buckets.remove(&oldest_ip);
+            }
+        }
+
+        let ip_retry = {
+            let ip_b = g
+                .per_ip_buckets
+                .entry(ip_key.to_owned())
+                .or_insert_with(|| TokenBucket::new(limits.per_ip_burst, now));
+            ip_b.refill(limits.per_ip_burst, limits.per_ip_refill_per_sec, now);
+            ip_b.retry_after_secs(limits.per_ip_refill_per_sec)
+        };
+
+        let global_retry = if is_minted {
+            g.minted_global
+                .refill(limits.minted_burst, limits.minted_refill_per_sec, now);
+            g.minted_global
+                .retry_after_secs(limits.minted_refill_per_sec)
+        } else {
+            g.unminted_global
+                .refill(limits.unminted_burst, limits.unminted_refill_per_sec, now);
+            g.unminted_global
+                .retry_after_secs(limits.unminted_refill_per_sec)
+        };
+
+        if ip_retry > 0 || global_retry > 0 {
+            return StripeLookupGate::RateLimited {
+                retry_after_secs: ip_retry.max(global_retry).max(1),
+            };
+        }
+
+        if let Some(ip_b) = g.per_ip_buckets.get_mut(ip_key) {
+            ip_b.tokens -= 1.0;
+        }
+        if is_minted {
+            g.minted_global.tokens -= 1.0;
+        } else {
+            g.unminted_global.tokens -= 1.0;
+        }
+        StripeLookupGate::Allow { is_minted }
+    }
+}
+
 /// Creates a subscription Checkout Session ($89/year for 8.4 GB/month, 100 GB/year) and returns its hosted URL.
 pub async fn create_checkout_session(cfg: &StripeConfig) -> Result<String, String> {
+    create_checkout_session_tracked(cfg, None).await
+}
+
+/// Creates a subscription Checkout Session and registers its minted `cs_*` ID in `guard`.
+pub async fn create_checkout_session_tracked(
+    cfg: &StripeConfig,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<String, String> {
     let key = cfg.secret_key.as_ref().ok_or("STRIPE_SECRET_KEY not set")?;
 
     let mut form: Vec<(String, String)> = vec![
@@ -140,7 +533,10 @@ pub async fn create_checkout_session(cfg: &StripeConfig) -> Result<String, Strin
         ("subscription_data[metadata][monthly_quota_gb]".into(), MONTHLY_QUOTA_GB.into()),
     ];
     match &cfg.price_id {
-        Some(id) => form.push(("line_items[0][price]".into(), id.clone())),
+        Some(id) => {
+            form.push(("line_items[0][price]".into(), id.clone()));
+            form.push(("metadata[price_id]".into(), id.clone()));
+        }
         None => {
             let p = "line_items[0][price_data]";
             form.extend([
@@ -159,7 +555,7 @@ pub async fn create_checkout_session(cfg: &StripeConfig) -> Result<String, Strin
         }
     }
 
-    send_checkout_form(key, &form).await
+    send_checkout_form(cfg, key, &form, guard).await
 }
 
 /// Validates that `access_key_id` is a well-formed S3nomi Access Key ID (`AKIA` followed by 12..=32 ASCII alphanumeric characters).
@@ -175,6 +571,15 @@ pub fn is_valid_access_key_id(access_key_id: &str) -> bool {
 pub async fn create_topup_checkout_session(
     cfg: &StripeConfig,
     access_key_id: &str,
+) -> Result<String, String> {
+    create_topup_checkout_session_tracked(cfg, access_key_id, None).await
+}
+
+/// Creates a one-time top-up Checkout Session and registers its minted `cs_*` ID in `guard`.
+pub async fn create_topup_checkout_session_tracked(
+    cfg: &StripeConfig,
+    access_key_id: &str,
+    guard: Option<&StripeLookupGuard>,
 ) -> Result<String, String> {
     let ak = access_key_id.trim();
     if !is_valid_access_key_id(ak) {
@@ -206,7 +611,10 @@ pub async fn create_topup_checkout_session(
         ("metadata[quota_gb]".into(), TOPUP_QUOTA_GB.to_string()),
     ];
     match &cfg.topup_price_id {
-        Some(id) => form.push(("line_items[0][price]".into(), id.clone())),
+        Some(id) => {
+            form.push(("line_items[0][price]".into(), id.clone()));
+            form.push(("metadata[price_id]".into(), id.clone()));
+        }
         None => {
             let p = "line_items[0][price_data]";
             form.extend([
@@ -224,85 +632,121 @@ pub async fn create_topup_checkout_session(
         }
     }
 
-    send_checkout_form(key, &form).await
+    send_checkout_form(cfg, key, &form, guard).await
 }
 
 /// Outcome of inspecting a Checkout Session via Stripe's REST API.
 #[derive(Debug, Clone)]
 pub enum CheckoutSessionLookup {
-    /// Session is paid (`"paid"` or `"no_payment_required"`, e.g. 100% promo code) and ready to provision.
+    /// Verified S3nomi session is paid (`"paid"` or `"no_payment_required"`, e.g. 100% promo code) and ready to provision.
     Paid(serde_json::Value),
-    /// Checkout completed (`status == "complete"`), but asynchronous bank/SEPA/ACH settlement is still `"unpaid"`.
+    /// Verified S3nomi checkout completed (`status == "complete"`), but asynchronous bank/SEPA/ACH settlement is still `"unpaid"`.
     AwaitingAsyncPayment(serde_json::Value),
-    /// Session does not exist, was abandoned/open, or `STRIPE_SECRET_KEY` is unconfigured.
+    /// Verified S3nomi checkout expired without payment (`status == "expired"`).
+    Expired,
+    /// Session ID returned HTTP `404 Not Found` from Stripe.
+    NonExistent,
+    /// Session is still `"open"`, belongs to a non-S3nomi product, has ineligible ID prefix, or `STRIPE_SECRET_KEY` is unconfigured.
     NotFound,
 }
 
-/// Fetches a Checkout Session by `session_id` from Stripe's REST API when `STRIPE_SECRET_KEY` is configured,
-/// distinguishing settled sessions (`"paid"` / `"no_payment_required"`) from completed async-payment sessions
-/// (`status == "complete"` with `payment_status == "unpaid"`).
+/// Fetches a Checkout Session by `session_id` from Stripe's REST API when `STRIPE_SECRET_KEY` is configured:
+/// - Requires strict `cs_live_` / `cs_test_` prefix & length (`20..=128`) aligned with `STRIPE_SECRET_KEY`,
+/// - Verifies that the returned Checkout Session belongs to `s3nomi_site` (`metadata.order_type`, `mode`, `price_id`, `success_url`, `livemode`),
+/// - Returns `Ok(NonExistent)` **only** on HTTP `404` and propagates `401`/`403`/`429`/`5xx` as `Err(...)` so transient Stripe errors are never treated or cached as `NotFound`.
 pub async fn fetch_checkout_session_status(
     cfg: &StripeConfig,
     session_id: &str,
 ) -> Result<CheckoutSessionLookup, String> {
     let sid = session_id.trim();
-    if sid.is_empty()
-        || sid.len() > 128
-        || !sid
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
+    if !is_valid_stripe_checkout_session_id(cfg, sid) {
         return Ok(CheckoutSessionLookup::NotFound);
     }
     let Some(key) = cfg.secret_key.as_ref() else {
         return Ok(CheckoutSessionLookup::NotFound);
     };
-    let url = format!("https://api.stripe.com/v1/checkout/sessions/{sid}");
+    let url = format!(
+        "{}/v1/checkout/sessions/{sid}",
+        cfg.api_base.trim_end_matches('/')
+    );
     let resp = http_client()?
         .get(&url)
         .bearer_auth(key)
         .send()
         .await
         .map_err(|e| format!("stripe session fetch failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Ok(CheckoutSessionLookup::NotFound);
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(CheckoutSessionLookup::NonExistent);
+    }
+    if !status.is_success() {
+        return Err(format!("stripe session fetch returned HTTP {status}"));
     }
     let body: serde_json::Value = resp
         .json()
         .await
         .map_err(|e| format!("bad stripe session response: {e}"))?;
-    classify_checkout_session_json(body)
+    classify_checkout_session_json_with_cfg(body, Some(cfg))
 }
 
+#[cfg(test)]
 pub(crate) fn classify_checkout_session_json(
     body: serde_json::Value,
 ) -> Result<CheckoutSessionLookup, String> {
+    classify_checkout_session_json_with_cfg(body, None)
+}
+
+pub(crate) fn classify_checkout_session_json_with_cfg(
+    body: serde_json::Value,
+    cfg: Option<&StripeConfig>,
+) -> Result<CheckoutSessionLookup, String> {
+    match classify_s3nomi_session_ownership(&body, cfg) {
+        SessionOwnership::S3nomi(_) => {}
+        SessionOwnership::Foreign => return Ok(CheckoutSessionLookup::NotFound),
+        SessionOwnership::Invalid(reason) => {
+            tracing::warn!("rejected invalid S3nomi Checkout Session response: {reason}");
+            return Ok(CheckoutSessionLookup::NotFound);
+        }
+    }
     match body["payment_status"].as_str() {
         Some("paid") | Some("no_payment_required") => Ok(CheckoutSessionLookup::Paid(body)),
         Some("unpaid") if body["status"].as_str() == Some("complete") => {
             Ok(CheckoutSessionLookup::AwaitingAsyncPayment(body))
+        }
+        Some("unpaid") if body["status"].as_str() == Some("expired") => {
+            Ok(CheckoutSessionLookup::Expired)
         }
         _ => Ok(CheckoutSessionLookup::NotFound),
     }
 }
 
 /// Fetches a Checkout Session by `session_id` from Stripe's REST API when `STRIPE_SECRET_KEY` is configured,
-/// returning `Some(session_json)` only if `payment_status` is `"paid"` or `"no_payment_required"`.
+/// returning `Some(session_json)` only if it is a verified S3nomi session with `payment_status` `"paid"` or `"no_payment_required"`.
 pub async fn fetch_paid_checkout_session(
     cfg: &StripeConfig,
     session_id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
     match fetch_checkout_session_status(cfg, session_id).await? {
         CheckoutSessionLookup::Paid(body) => Ok(Some(body)),
-        CheckoutSessionLookup::AwaitingAsyncPayment(_) | CheckoutSessionLookup::NotFound => {
-            Ok(None)
-        }
+        CheckoutSessionLookup::AwaitingAsyncPayment(_)
+        | CheckoutSessionLookup::Expired
+        | CheckoutSessionLookup::NonExistent
+        | CheckoutSessionLookup::NotFound => Ok(None),
     }
 }
 
-async fn send_checkout_form(key: &str, form: &[(String, String)]) -> Result<String, String> {
+async fn send_checkout_form(
+    cfg: &StripeConfig,
+    key: &str,
+    form: &[(String, String)],
+    guard: Option<&StripeLookupGuard>,
+) -> Result<String, String> {
+    let endpoint = format!(
+        "{}/v1/checkout/sessions",
+        cfg.api_base.trim_end_matches('/')
+    );
     let resp = http_client()?
-        .post("https://api.stripe.com/v1/checkout/sessions")
+        .post(&endpoint)
         .bearer_auth(key)
         .form(form)
         .send()
@@ -315,6 +759,9 @@ async fn send_checkout_form(key: &str, form: &[(String, String)]) -> Result<Stri
         .map_err(|e| format!("bad stripe response: {e}"))?;
     if !status.is_success() {
         return Err(format!("stripe error {status}: {}", body["error"]["message"]));
+    }
+    if let (Some(g), Some(sid)) = (guard, body["id"].as_str()) {
+        g.record_minted_session(sid);
     }
     body["url"]
         .as_str()
@@ -345,17 +792,145 @@ fn non_empty_field<'a>(
     None
 }
 
-/// Normalizes a Stripe Checkout Session JSON object into a `pending_provisioning` order queue record.
-pub fn normalize_checkout_session_order_record(
-    event_id: &str,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionOwnership {
+    /// Verified S3nomi Checkout Session (`"subscription"` or `"topup"`).
+    S3nomi(&'static str),
+    /// Checkout Session belonging to another product/site on the same Stripe account.
+    Foreign,
+    /// Claims to be an S3nomi session (or violates `livemode`), but fails structural/ownership checks.
+    Invalid(&'static str),
+}
+
+pub(crate) fn classify_s3nomi_session_ownership(
     s: &serde_json::Value,
-    fallback_session_id: Option<&str>,
-) -> serde_json::Value {
-    let order_type = s["metadata"]["order_type"]
+    cfg: Option<&StripeConfig>,
+) -> SessionOwnership {
+    if let Some(obj) = s.get("object").and_then(serde_json::Value::as_str)
+        && obj != "checkout.session"
+    {
+        return SessionOwnership::Invalid("object is not checkout.session");
+    }
+    if let (Some(c), Some(live)) = (cfg, s.get("livemode").and_then(serde_json::Value::as_bool)) {
+        if c.is_live_key() && !live {
+            return SessionOwnership::Invalid("test-mode checkout session rejected in live mode");
+        }
+        if c.is_test_key() && live {
+            return SessionOwnership::Invalid("live-mode checkout session rejected in test mode");
+        }
+    }
+    if let (Some(c), Some(su)) = (
+        cfg,
+        s["success_url"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| !u.is_empty()),
+    ) {
+        let expected_prefix = format!("{}/welcome", c.site_url.trim_end_matches('/'));
+        if !su.starts_with(&expected_prefix) {
+            return SessionOwnership::Foreign;
+        }
+    }
+    let Some(raw_order_type) = s["metadata"]["order_type"]
         .as_str()
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .unwrap_or("subscription");
+    else {
+        return SessionOwnership::Foreign;
+    };
+    let order_type = if raw_order_type.eq_ignore_ascii_case("subscription") {
+        "subscription"
+    } else if raw_order_type.eq_ignore_ascii_case("topup") {
+        "topup"
+    } else {
+        return if s.get("success_url").is_some() {
+            SessionOwnership::Invalid("unsupported S3nomi metadata.order_type")
+        } else {
+            SessionOwnership::Foreign
+        };
+    };
+
+    if let Some(mode) = s["mode"]
+        .as_str()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        if order_type == "subscription" && mode != "subscription" {
+            return SessionOwnership::Invalid(
+                "subscription checkout session must have mode=subscription",
+            );
+        }
+        if order_type == "topup" && mode != "payment" {
+            return SessionOwnership::Invalid("topup checkout session must have mode=payment");
+        }
+    }
+
+    if order_type == "topup" {
+        let Some(ak) = s["metadata"]["access_key_id"]
+            .as_str()
+            .or_else(|| s["client_reference_id"].as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return SessionOwnership::Invalid("topup checkout session missing access_key_id");
+        };
+        if !is_valid_access_key_id(ak) {
+            return SessionOwnership::Invalid("topup checkout session has invalid access_key_id");
+        }
+    }
+
+    if let Some(c) = cfg {
+        let session_price_id = s["metadata"]["price_id"].as_str().or_else(|| {
+            s["line_items"]["data"]
+                .get(0)
+                .and_then(|li| str_or_obj_id(&li["price"]))
+        });
+        if order_type == "subscription"
+            && let (Some(expected), Some(actual)) = (c.price_id.as_deref(), session_price_id)
+            && expected != actual.trim()
+        {
+            return SessionOwnership::Invalid("subscription checkout session price_id mismatch");
+        }
+        if order_type == "topup"
+            && let (Some(expected), Some(actual)) = (c.topup_price_id.as_deref(), session_price_id)
+            && expected != actual.trim()
+        {
+            return SessionOwnership::Invalid("topup checkout session price_id mismatch");
+        }
+    }
+
+    SessionOwnership::S3nomi(order_type)
+}
+
+/// Validates and normalizes a Stripe Checkout Session JSON object into a `pending_provisioning` order record,
+/// using `evt_sync_{session_id}` as the synthetic event identifier.
+pub fn normalize_checkout_session_record(
+    s: &serde_json::Value,
+) -> Result<serde_json::Value, &'static str> {
+    let sid = str_or_obj_id(s)
+        .filter(|id| is_valid_checkout_session_id(id))
+        .ok_or("checkout session missing valid cs_ session_id")?;
+    let evt_id = format!("evt_sync_{sid}");
+    normalize_checkout_session_order_record_with_cfg(&evt_id, s, Some(sid), None)
+}
+
+/// Validates and normalizes a Stripe Checkout Session JSON object into a `pending_provisioning` order queue record
+/// shared by both webhook ingestion and fallback Checkout Session resolution.
+pub fn normalize_checkout_session_order_record_with_cfg(
+    event_id: &str,
+    s: &serde_json::Value,
+    fallback_session_id: Option<&str>,
+    cfg: Option<&StripeConfig>,
+) -> Result<serde_json::Value, &'static str> {
+    let order_type = match classify_s3nomi_session_ownership(s, cfg) {
+        SessionOwnership::S3nomi(ot) => ot,
+        SessionOwnership::Foreign => return Err("not an S3nomi checkout session"),
+        SessionOwnership::Invalid(reason) => return Err(reason),
+    };
+    let session_id = str_or_obj_id(s)
+        .or_else(|| fallback_session_id.map(str::trim).filter(|v| !v.is_empty()))
+        .filter(|id| is_valid_checkout_session_id(id))
+        .ok_or("checkout session missing valid cs_ session_id")?;
     let access_key_id = s["metadata"]["access_key_id"]
         .as_str()
         .or_else(|| s["client_reference_id"].as_str())
@@ -368,8 +943,22 @@ pub fn normalize_checkout_session_order_record(
         .filter(|v| !v.is_empty());
     let customer = str_or_obj_id(&s["customer"]);
     let subscription = str_or_obj_id(&s["subscription"]);
-    let session_id = str_or_obj_id(s).or(fallback_session_id);
-    serde_json::json!({
+    let default_quota = if order_type == "topup" {
+        serde_json::json!(TOPUP_QUOTA_GB.to_string())
+    } else {
+        serde_json::json!(QUOTA_GB.to_string())
+    };
+    let quota_gb = non_empty_field(&[&s["metadata"]], "quota_gb")
+        .cloned()
+        .unwrap_or(default_quota);
+    let monthly_quota_gb = if order_type == "topup" {
+        serde_json::Value::Null
+    } else {
+        non_empty_field(&[&s["metadata"]], "monthly_quota_gb")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!(MONTHLY_QUOTA_GB))
+    };
+    Ok(serde_json::json!({
         "event_id": event_id,
         "session_id": session_id,
         "order_type": order_type,
@@ -377,10 +966,10 @@ pub fn normalize_checkout_session_order_record(
         "email": email,
         "customer": customer,
         "subscription": subscription,
-        "quota_gb": s["metadata"]["quota_gb"],
-        "monthly_quota_gb": s["metadata"]["monthly_quota_gb"],
+        "quota_gb": quota_gb,
+        "monthly_quota_gb": monthly_quota_gb,
         "status": "pending_provisioning",
-    })
+    }))
 }
 
 /// Extracts delayed/asynchronous checkout session state changes that should NOT yet trigger provisioning:
@@ -389,24 +978,49 @@ pub fn normalize_checkout_session_order_record(
 pub fn extract_async_checkout_payment_state(
     event: &serde_json::Value,
 ) -> Option<(String, String, &'static str)> {
-    let event_type = event["type"].as_str()?;
+    extract_async_checkout_payment_state_with_cfg(event, None)
+        .ok()
+        .flatten()
+}
+
+pub fn extract_async_checkout_payment_state_with_cfg(
+    event: &serde_json::Value,
+    cfg: Option<&StripeConfig>,
+) -> Result<Option<(String, String, &'static str)>, &'static str> {
+    if let (Some(c), Some(live)) = (cfg, event.get("livemode").and_then(serde_json::Value::as_bool))
+    {
+        if c.is_live_key() && !live {
+            return Err("test-mode webhook event rejected in live mode");
+        }
+        if c.is_test_key() && live {
+            return Err("live-mode webhook event rejected in test mode");
+        }
+    }
+    let Some(event_type) = event["type"].as_str() else {
+        return Ok(None);
+    };
     let s = &event["data"]["object"];
-    let session_id = str_or_obj_id(s)?.to_owned();
-    let order_type = s["metadata"]["order_type"]
-        .as_str()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or("subscription")
-        .to_owned();
-    match event_type {
+    let async_state = match event_type {
         "checkout.session.completed"
             if s.get("payment_status").and_then(serde_json::Value::as_str) == Some("unpaid") =>
         {
-            Some((session_id, order_type, "awaiting_payment"))
+            "awaiting_payment"
         }
-        "checkout.session.async_payment_failed" => Some((session_id, order_type, "failed")),
-        _ => None,
-    }
+        "checkout.session.async_payment_failed" => "failed",
+        _ => return Ok(None),
+    };
+    let order_type = match classify_s3nomi_session_ownership(s, cfg) {
+        SessionOwnership::S3nomi(ot) => ot,
+        SessionOwnership::Foreign => return Ok(None),
+        SessionOwnership::Invalid(reason) => return Err(reason),
+    };
+    let Some(session_id) = str_or_obj_id(s)
+        .filter(|id| is_valid_checkout_session_id(id))
+        .map(ToOwned::to_owned)
+    else {
+        return Err("async checkout session missing valid cs_ session_id");
+    };
+    Ok(Some((session_id, order_type.to_owned(), async_state)))
 }
 
 /// Extracts an `(event_id, order_record)` pair from a verified Stripe webhook event payload.
@@ -420,6 +1034,13 @@ pub fn extract_async_checkout_payment_state(
 pub fn extract_webhook_order_record(
     event: &serde_json::Value,
 ) -> Result<Option<(String, serde_json::Value)>, &'static str> {
+    extract_webhook_order_record_with_cfg(event, None)
+}
+
+pub fn extract_webhook_order_record_with_cfg(
+    event: &serde_json::Value,
+    cfg: Option<&StripeConfig>,
+) -> Result<Option<(String, serde_json::Value)>, &'static str> {
     let Some(event_id) = event["id"]
         .as_str()
         .map(str::trim)
@@ -430,6 +1051,15 @@ pub fn extract_webhook_order_record(
     let Some(event_type) = event["type"].as_str() else {
         return Err("missing event type");
     };
+    if let (Some(c), Some(live)) = (cfg, event.get("livemode").and_then(serde_json::Value::as_bool))
+    {
+        if c.is_live_key() && !live {
+            return Err("test-mode webhook event rejected in live mode");
+        }
+        if c.is_test_key() && live {
+            return Err("live-mode webhook event rejected in test mode");
+        }
+    }
 
     match event_type {
         "checkout.session.completed" | "checkout.session.async_payment_succeeded" => {
@@ -439,8 +1069,18 @@ pub fn extract_webhook_order_record(
                     Some("paid") | Some("no_payment_required") => {}
                     _ => return Ok(None),
                 }
+            } else if let Some(ps) = s.get("payment_status").and_then(serde_json::Value::as_str)
+                && !matches!(ps, "paid" | "no_payment_required")
+            {
+                return Err("async_payment_succeeded session is not paid");
             }
-            let record = normalize_checkout_session_order_record(event_id, s, None);
+
+            match classify_s3nomi_session_ownership(s, cfg) {
+                SessionOwnership::S3nomi(_) => {}
+                SessionOwnership::Foreign => return Ok(None),
+                SessionOwnership::Invalid(reason) => return Err(reason),
+            }
+            let record = normalize_checkout_session_order_record_with_cfg(event_id, s, None, cfg)?;
             Ok(Some((event_id.to_owned(), record)))
         }
         "invoice.paid" | "invoice.payment_succeeded" => {
@@ -678,6 +1318,7 @@ mod tests {
             secret_key: Some("sk_live_x".into()),
             webhook_secret: Some("whsec_x".into()),
             site_url: "https://s3nomi.example".into(),
+            api_base: "https://api.stripe.com".into(),
             price_id: None,
             topup_price_id: None,
             orders_path: "data/orders.jsonl".into(),
@@ -695,12 +1336,14 @@ mod tests {
         c.secret_key = Some("sk_test_x".into());
         c.webhook_secret = None;
         c.site_url = "http://localhost:3000".into();
+        c.api_base = "http://127.0.0.1:9999".into();
         c.topup_price_id = Some("bad_id".into());
         let p = c.validate_production();
         assert!(p.iter().any(|m| m.contains("test-mode")));
         assert!(p.iter().any(|m| m.contains("STRIPE_WEBHOOK_SECRET")));
         assert!(p.iter().any(|m| m.contains("https://")));
         assert!(p.iter().any(|m| m.contains("localhost")));
+        assert!(p.iter().any(|m| m.contains("STRIPE_API_BASE")));
         assert!(p.iter().any(|m| m.contains("STRIPE_TOPUP_PRICE_ID")));
     }
 
@@ -718,7 +1361,8 @@ mod tests {
         let promo_paid = classify_checkout_session_json(serde_json::json!({
             "id": "cs_promo_100",
             "status": "complete",
-            "payment_status": "no_payment_required"
+            "payment_status": "no_payment_required",
+            "metadata": { "order_type": "subscription" }
         }))
         .unwrap();
         assert!(matches!(promo_paid, CheckoutSessionLookup::Paid(_)));
@@ -726,7 +1370,8 @@ mod tests {
         let sepa_unpaid = classify_checkout_session_json(serde_json::json!({
             "id": "cs_sepa_1",
             "status": "complete",
-            "payment_status": "unpaid"
+            "payment_status": "unpaid",
+            "metadata": { "order_type": "subscription" }
         }))
         .unwrap();
         assert!(matches!(
@@ -737,10 +1382,21 @@ mod tests {
         let open_unpaid = classify_checkout_session_json(serde_json::json!({
             "id": "cs_open_1",
             "status": "open",
-            "payment_status": "unpaid"
+            "payment_status": "unpaid",
+            "metadata": { "order_type": "subscription" }
         }))
         .unwrap();
         assert!(matches!(open_unpaid, CheckoutSessionLookup::NotFound));
+
+        // Foreign paid Checkout Session (missing `metadata.order_type`) MUST NEVER provision!
+        let foreign_paid = classify_checkout_session_json(serde_json::json!({
+            "id": "cs_foreign_1",
+            "status": "complete",
+            "payment_status": "paid",
+            "metadata": {}
+        }))
+        .unwrap();
+        assert!(matches!(foreign_paid, CheckoutSessionLookup::NotFound));
 
         let async_unpaid_ev = serde_json::json!({
             "id": "evt_sepa_unpaid",
@@ -760,6 +1416,174 @@ mod tests {
         assert_eq!(
             extract_async_checkout_payment_state(&async_fail_ev),
             Some(("cs_sepa_1".into(), "subscription".into(), "failed"))
+        );
+    }
+
+    #[test]
+    fn enforces_checkout_session_prefix_mode_ownership_and_lookup_guard_isolation() {
+        let mut live_cfg = cfg();
+        live_cfg.price_id = Some("price_annual_live".into());
+        live_cfg.topup_price_id = Some("price_topup_live".into());
+
+        let mut test_cfg = cfg();
+        test_cfg.secret_key = Some("sk_test_xyz".into());
+
+        // 1. Strict `cs_live_` / `cs_test_` length & mode alignment for outbound Stripe calls
+        assert!(!is_valid_checkout_session_id("evt_1234567890"));
+        assert!(!is_valid_checkout_session_id("in_1234567890"));
+        assert!(is_valid_checkout_session_id("cs_short_local"));
+        assert!(!is_valid_stripe_checkout_session_id(&live_cfg, "cs_short_local"));
+        assert!(!is_valid_stripe_checkout_session_id(
+            &live_cfg,
+            "cs_test_a1b2c3d4e5f6g7h8i9j0"
+        ));
+        assert!(is_valid_stripe_checkout_session_id(
+            &live_cfg,
+            "cs_live_a1b2c3d4e5f6g7h8i9j0"
+        ));
+        assert!(is_valid_stripe_checkout_session_id(
+            &test_cfg,
+            "cs_test_a1b2c3d4e5f6g7h8i9j0"
+        ));
+        assert!(!is_valid_stripe_checkout_session_id(
+            &test_cfg,
+            "cs_live_a1b2c3d4e5f6g7h8i9j0"
+        ));
+
+        // 2. Ownership validation: rejects foreign Payment Links, wrong `success_url`, wrong `price_id`,
+        //    invalid topup `access_key_id`, and `livemode: false` in live mode!
+        let foreign_ev = serde_json::json!({
+            "id": "evt_foreign",
+            "type": "checkout.session.completed",
+            "livemode": true,
+            "data": { "object": { "id": "cs_live_foreign_12345678901234", "payment_status": "paid", "metadata": {} } }
+        });
+        assert!(
+            extract_webhook_order_record_with_cfg(&foreign_ev, Some(&live_cfg))
+                .unwrap()
+                .is_none()
+        );
+
+        let other_site_ev = serde_json::json!({
+            "id": "evt_other_site",
+            "type": "checkout.session.completed",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "cs_live_othersite_123456789012",
+                    "payment_status": "paid",
+                    "success_url": "https://other.example/welcome?session_id=cs_1",
+                    "metadata": { "order_type": "subscription" }
+                }
+            }
+        });
+        assert!(
+            extract_webhook_order_record_with_cfg(&other_site_ev, Some(&live_cfg))
+                .unwrap()
+                .is_none()
+        );
+
+        let wrong_price_ev = serde_json::json!({
+            "id": "evt_wrong_price",
+            "type": "checkout.session.completed",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "cs_live_wrongprice_12345678901",
+                    "payment_status": "paid",
+                    "metadata": { "order_type": "subscription", "price_id": "price_cheap_1usd" }
+                }
+            }
+        });
+        assert!(extract_webhook_order_record_with_cfg(&wrong_price_ev, Some(&live_cfg)).is_err());
+
+        let test_in_live_ev = serde_json::json!({
+            "id": "evt_test_in_live",
+            "type": "checkout.session.completed",
+            "livemode": false,
+            "data": {
+                "object": {
+                    "id": "cs_test_spoof_123456789012345",
+                    "payment_status": "paid",
+                    "metadata": { "order_type": "subscription" }
+                }
+            }
+        });
+        assert!(extract_webhook_order_record_with_cfg(&test_in_live_ev, Some(&live_cfg)).is_err());
+
+        // Shared `normalize_checkout_session_record` normalizes expanded `customer`/`subscription` objects & `customer_email` fallback
+        let norm = normalize_checkout_session_record(&serde_json::json!({
+            "id": "cs_live_norm_1234567890123456",
+            "mode": "subscription",
+            "customer": { "id": "cus_expanded_1" },
+            "subscription": { "id": "sub_expanded_1" },
+            "customer_email": "fallback@example.com",
+            "metadata": { "order_type": "subscription" }
+        }))
+        .unwrap();
+        assert_eq!(norm["customer"], "cus_expanded_1");
+        assert_eq!(norm["subscription"], "sub_expanded_1");
+        assert_eq!(norm["email"], "fallback@example.com");
+        assert_eq!(norm["quota_gb"], "100");
+        assert_eq!(norm["monthly_quota_gb"], "8.4");
+
+        // 3. `StripeLookupGuard`: botnet exhausting un-minted global bucket NEVER blocks minted sessions!
+        let guard = StripeLookupGuard::with_limits(StripeLookupRateLimits {
+            per_ip_burst: 2.0,
+            per_ip_refill_per_sec: 0.1,
+            minted_burst: 4.0,
+            minted_refill_per_sec: 10.0,
+            unminted_burst: 2.0,
+            unminted_refill_per_sec: 0.1,
+        });
+        guard.record_minted_session("cs_live_minted_customer_123456");
+
+        assert_eq!(
+            guard.check_before_stripe_lookup("cs_live_bot_guess_00000000001", Some("198.51.100.1")),
+            StripeLookupGate::Allow { is_minted: false }
+        );
+        assert_eq!(
+            guard.check_before_stripe_lookup("cs_live_bot_guess_00000000002", Some("198.51.100.2")),
+            StripeLookupGate::Allow { is_minted: false }
+        );
+        // 3rd un-minted guess from a fresh IP is blocked by the global un-minted bucket!
+        assert!(matches!(
+            guard.check_before_stripe_lookup("cs_live_bot_guess_00000000003", Some("198.51.100.3")),
+            StripeLookupGate::RateLimited { .. }
+        ));
+        // Meanwhile, the legitimate customer's locally-minted session from a fresh IP STILL succeeds!
+        assert_eq!(
+            guard.check_before_stripe_lookup(
+                "cs_live_minted_customer_123456",
+                Some("203.0.113.42")
+            ),
+            StripeLookupGate::Allow { is_minted: true }
+        );
+
+        // Negative cache short-circuits repeated lookups without burning tokens
+        guard.record_negative_lookup("cs_live_404_cached_1234567890", NEGATIVE_NONEXISTENT_TTL);
+        assert_eq!(
+            guard.check_before_stripe_lookup(
+                "cs_live_404_cached_1234567890",
+                Some("203.0.113.99")
+            ),
+            StripeLookupGate::CachedNotFound
+        );
+
+        // 4. Spoof-resistant IP extraction: ignores `X-Real-IP` on direct non-loopback peers, masks IPv6 to `/64`
+        let mut spoof_hdrs = HeaderMap::new();
+        spoof_hdrs.insert("x-real-ip", "1.2.3.4".parse().unwrap());
+        assert_eq!(
+            extract_client_rate_key(&spoof_hdrs, Some("198.51.100.77:54321".parse().unwrap())),
+            "198.51.100.77"
+        );
+        assert_eq!(
+            extract_client_rate_key(&spoof_hdrs, Some("127.0.0.1:44112".parse().unwrap())),
+            "1.2.3.4"
+        );
+        assert_eq!(
+            normalize_rate_limit_ip("2001:db8:abcd:0012:9999:8888:7777:6666".parse().unwrap()),
+            "2001:db8:abcd:12::/64"
         );
     }
 }

@@ -62,6 +62,7 @@ mod server {
     pub(crate) struct AppState {
         pub(crate) leptos: LeptosOptions,
         pub(crate) stripe: StripeConfig,
+        pub(crate) stripe_lookup_guard: stripe::StripeLookupGuard,
         pub(crate) orders: OrderQueue,
         pub(crate) admin: AdminAuthConfig,
     }
@@ -234,7 +235,9 @@ mod server {
     }
 
     async fn checkout(State(st): State<AppState>, _body: Bytes) -> Redirect {
-        match stripe::create_checkout_session(&st.stripe).await {
+        match stripe::create_checkout_session_tracked(&st.stripe, Some(&st.stripe_lookup_guard))
+            .await
+        {
             Ok(url) => Redirect::to(&url),
             Err(e) => {
                 let reference = error_ref();
@@ -289,7 +292,13 @@ mod server {
             }
         }
 
-        match stripe::create_topup_checkout_session(&st.stripe, ak_trimmed).await {
+        match stripe::create_topup_checkout_session_tracked(
+            &st.stripe,
+            ak_trimmed,
+            Some(&st.stripe_lookup_guard),
+        )
+        .await
+        {
             Ok(url) => Redirect::to(&url),
             Err(e) => {
                 let reference = error_ref();
@@ -321,11 +330,18 @@ mod server {
         let Ok(event) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return StatusCode::BAD_REQUEST;
         };
-        if let Some((sid, order_type, async_state)) =
-            stripe::extract_async_checkout_payment_state(&event)
-        {
+        let async_update =
+            match stripe::extract_async_checkout_payment_state_with_cfg(&event, Some(&st.stripe)) {
+                Ok(v) => v,
+                Err(reason) => {
+                    tracing::warn!("rejected malformed Stripe async webhook payload: {reason}");
+                    return StatusCode::BAD_REQUEST;
+                }
+            };
+        if let Some((sid, order_type, async_state)) = async_update {
             let orders_path = st.stripe.orders_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let sid_for_log = sid.clone();
+            match tokio::task::spawn_blocking(move || {
                 orders::record_awaiting_async_order(
                     &orders_path,
                     &sid,
@@ -333,20 +349,39 @@ mod server {
                     async_state,
                 )
             })
-            .await;
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::error!(
+                        "cannot record async checkout state for {sid_for_log}: {e}"
+                    );
+                    return StatusCode::INTERNAL_SERVER_ERROR;
+                }
+                Err(e) => {
+                    tracing::error!(
+                        "async checkout state task panicked for {sid_for_log}: {e}"
+                    );
+                    return StatusCode::INTERNAL_SERVER_ERROR;
+                }
+            }
         }
-        let extracted = match stripe::extract_webhook_order_record(&event) {
+        let extracted = match stripe::extract_webhook_order_record_with_cfg(&event, Some(&st.stripe))
+        {
             Ok(v) => v,
             Err(reason) => {
                 tracing::warn!("rejected malformed Stripe webhook payload: {reason}");
                 return StatusCode::BAD_REQUEST;
             }
         };
-        if let Some((event_id, record)) = extracted
-            && let Err(e) = st.orders.append(event_id.clone(), &record).await
-        {
-            tracing::error!("cannot record order {event_id}: {e}");
-            return StatusCode::INTERNAL_SERVER_ERROR; // Stripe will retry
+        if let Some((event_id, record)) = extracted {
+            if let Err(e) = st.orders.append(event_id.clone(), &record).await {
+                tracing::error!("cannot record order {event_id}: {e}");
+                return StatusCode::INTERNAL_SERVER_ERROR; // Stripe will retry
+            }
+            if let Some(sid) = record["session_id"].as_str() {
+                st.stripe_lookup_guard.clear_session(sid);
+            }
         }
         StatusCode::OK
     }
@@ -374,8 +409,57 @@ mod server {
             || path.starts_with("/api/")
     }
 
-    async fn apply_sensitive_route_headers(req: Request, next: Next) -> Response {
-        let sensitive = is_sensitive_no_store_path(req.uri().path());
+    async fn apply_sensitive_route_headers(
+        State(st): State<AppState>,
+        mut req: Request,
+        next: Next,
+    ) -> Response {
+        let peer_addr = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|c| c.0);
+        let rate_key = stripe::extract_client_rate_key(req.headers(), peer_addr);
+        req.extensions_mut().insert(stripe::ClientRateKey(rate_key));
+
+        let path = req.uri().path().to_owned();
+        let sensitive = is_sensitive_no_store_path(&path);
+        let is_api_mutation = (path.trim_end_matches('/') == "/api" || path.starts_with("/api/"))
+            && !matches!(
+                *req.method(),
+                axum::http::Method::GET | axum::http::Method::HEAD
+            );
+
+        if is_api_mutation {
+            let production = !matches!(st.leptos.env, Env::DEV);
+            if !verify_same_origin_post(req.headers(), &st.stripe.site_url, production) {
+                let mut resp = (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(serde_json::json!({ "status": "csrf_rejected" })),
+                )
+                    .into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+            if req
+                .headers()
+                .get(axum::http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .is_some_and(|len| len > MAX_CHECKOUT_FORM_BYTES)
+            {
+                let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+            let (parts, body) = req.into_parts();
+            let Ok(bytes) = axum::body::to_bytes(body, MAX_CHECKOUT_FORM_BYTES).await else {
+                let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            };
+            req = Request::from_parts(parts, Body::from(bytes));
+        }
+
         let mut resp = next.run(req).await;
         if sensitive {
             insert_no_store_no_referrer_headers(resp.headers_mut());
@@ -923,7 +1007,7 @@ mod server {
                 output_mode,
             );
         }
-        if !orders::is_valid_lookup_id(sid) {
+        if !orders::is_valid_checkout_session_id(sid) {
             return render_claim_error_response(
                 StatusCode::BAD_REQUEST,
                 "invalid_session_id",
@@ -1088,11 +1172,23 @@ mod server {
 
     pub(crate) async fn order_status_api(
         State(st): State<AppState>,
-        uri: axum::http::Uri,
+        req: Request,
     ) -> (StatusCode, HeaderMap, axum::Json<serde_json::Value>) {
         let mut headers = HeaderMap::new();
         insert_no_store_no_referrer_headers(&mut headers);
-        let sid_owned = uri
+        let client_rate_key = req
+            .extensions()
+            .get::<stripe::ClientRateKey>()
+            .map(|k| k.0.clone())
+            .unwrap_or_else(|| {
+                let peer = req
+                    .extensions()
+                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                    .map(|c| c.0);
+                stripe::extract_client_rate_key(req.headers(), peer)
+            });
+        let sid_owned = req
+            .uri()
             .query()
             .and_then(|q| parse_query_or_form_field_zeroizing(q, "session_id"))
             .map(|z| z.as_str().to_string())
@@ -1100,9 +1196,11 @@ mod server {
 
         match orders::resolve_order_status(
             &st.stripe,
-            Some(&st.orders),
+            &st.orders,
+            &st.stripe_lookup_guard,
             st.admin.admin_token.is_some(),
             &sid_owned,
+            Some(&client_rate_key),
         )
         .await
         {
@@ -1150,6 +1248,30 @@ mod server {
                 headers,
                 axum::Json(serde_json::json!({ "status": "awaiting_payment" })),
             ),
+            OrderStatusResolution::RateLimited { retry_after_secs } => {
+                if let Ok(hv) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+                    headers.insert(axum::http::header::RETRY_AFTER, hv);
+                }
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    headers,
+                    axum::Json(serde_json::json!({
+                        "status": "rate_limited",
+                        "retry_after_secs": retry_after_secs,
+                    })),
+                )
+            }
+            OrderStatusResolution::TemporaryError => {
+                headers.insert(
+                    axum::http::header::RETRY_AFTER,
+                    HeaderValue::from_static("5"),
+                );
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    headers,
+                    axum::Json(serde_json::json!({ "status": "temporarily_unavailable" })),
+                )
+            }
             OrderStatusResolution::NotFound => (
                 StatusCode::OK,
                 headers,
@@ -1199,10 +1321,12 @@ mod server {
         let routes = generate_route_list(App);
         let orders_ctx = state.orders.clone();
         let stripe_ctx = state.stripe.clone();
+        let lookup_guard_ctx = state.stripe_lookup_guard.clone();
         let admin_cap = WelcomeAdminRecoveryCap(state.admin.admin_token.is_some());
         let provide_ssr_ctx = move || {
             provide_context(orders_ctx.clone());
             provide_context(stripe_ctx.clone());
+            provide_context(lookup_guard_ctx.clone());
             provide_context(admin_cap);
         };
 
@@ -1247,7 +1371,10 @@ mod server {
                 "permissions-policy",
                 "camera=(), microphone=(), geolocation=()",
             ))
-            .layer(middleware::from_fn(apply_sensitive_route_headers))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                apply_sensitive_route_headers,
+            ))
             .with_state(state)
     }
 
@@ -1296,6 +1423,7 @@ mod server {
         let state = AppState {
             leptos: leptos_options,
             stripe: stripe_cfg,
+            stripe_lookup_guard: stripe::StripeLookupGuard::new(),
             orders,
             admin: admin_cfg,
         };
@@ -1303,10 +1431,13 @@ mod server {
 
         let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
         tracing::info!("listening on http://{addr}");
-        axum::serve(listener, app.into_make_service())
-            .with_graceful_shutdown(wait_for_shutdown_signal())
-            .await
-            .expect("server");
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(wait_for_shutdown_signal())
+        .await
+        .expect("server");
         orders_for_shutdown.flush().await;
     }
 
@@ -1338,10 +1469,12 @@ mod server {
                     secret_key: None,
                     webhook_secret: Some("whsec_test_secret_821".into()),
                     site_url: "https://s3nomi.com".into(),
+                    api_base: "https://api.stripe.com".into(),
                     price_id: None,
                     topup_price_id: None,
                     orders_path: orders_path.into(),
                 },
+                stripe_lookup_guard: stripe::StripeLookupGuard::new(),
                 orders,
                 admin: AdminAuthConfig {
                     admin_url: admin_url.into(),
@@ -1738,6 +1871,292 @@ mod server {
             }
 
             api_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn checkout_dos_protection_minted_isolation_capability_guard_and_api_csrf_limits() {
+            use axum::extract::Path as AxumPath;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let stripe_get_calls = std::sync::Arc::new(AtomicUsize::new(0));
+            let stripe_post_calls = std::sync::Arc::new(AtomicUsize::new(0));
+            let get_srv = stripe_get_calls.clone();
+            let post_srv = stripe_post_calls.clone();
+
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let mock_stripe = Router::new()
+                .route(
+                    "/v1/checkout/sessions",
+                    post(move || {
+                        let pc = post_srv.clone();
+                        async move {
+                            let idx = pc.fetch_add(1, Ordering::SeqCst) + 1;
+                            let sid = format!("cs_live_minted_session_{idx:012}");
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "object": "checkout.session",
+                                    "url": format!("https://checkout.stripe.com/c/pay/{sid}")
+                                })),
+                            )
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/checkout/sessions/{sid}",
+                    get(move |AxumPath(sid): AxumPath<String>| {
+                        let gc = get_srv.clone();
+                        async move {
+                            gc.fetch_add(1, Ordering::SeqCst);
+                            if sid.starts_with("cs_live_minted_session_") {
+                                (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": sid,
+                                        "object": "checkout.session",
+                                        "livemode": true,
+                                        "mode": "subscription",
+                                        "status": "complete",
+                                        "payment_status": "paid",
+                                        "customer": { "id": "cus_minted_live_1" },
+                                        "subscription": { "id": "sub_minted_live_1" },
+                                        "customer_email": "minted@example.com",
+                                        "success_url": "https://s3nomi.com/welcome?session_id={CHECKOUT_SESSION_ID}",
+                                        "metadata": {
+                                            "order_type": "subscription",
+                                            "quota_gb": "100",
+                                            "monthly_quota_gb": "8.4"
+                                        }
+                                    })),
+                                )
+                            } else if sid == "cs_live_stripe_503_outage_12345" {
+                                (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    axum::Json(serde_json::json!({ "error": { "message": "upstream" } })),
+                                )
+                            } else {
+                                (
+                                    StatusCode::NOT_FOUND,
+                                    axum::Json(serde_json::json!({ "error": { "message": "not found" } })),
+                                )
+                            }
+                        }
+                    }),
+                );
+            let stripe_srv = tokio::spawn(async move {
+                let _ = axum::serve(stripe_listener, mock_stripe).await;
+            });
+
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("s3nomi_site_1_2_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let mut st =
+                make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_1_2")).await;
+            st.stripe.secret_key = Some("sk_live_test_1_2".into());
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            st.stripe_lookup_guard =
+                stripe::StripeLookupGuard::with_limits(stripe::StripeLookupRateLimits {
+                    per_ip_burst: 2.0,
+                    per_ip_refill_per_sec: 0.05,
+                    minted_burst: 10.0,
+                    minted_refill_per_sec: 5.0,
+                    unminted_burst: 3.0,
+                    unminted_refill_per_sec: 0.05,
+                });
+
+            let router = build_app_router(st.clone());
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(
+                    site_listener,
+                    router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await;
+            });
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // 1. Non-`cs_` / `evt_` / `in_` IDs & `cs_test_` in live mode make ZERO Stripe API calls!
+            for bad in ["evt_12345678901234567890", "in_12345678901234567890", "not_a_session"] {
+                let r = client
+                    .get(format!("http://{site_addr}/api/order-status?session_id={bad}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::BAD_REQUEST);
+                let j: serde_json::Value = r.json().await.unwrap();
+                assert_eq!(j["status"], "invalid_session_id");
+            }
+            let r_wrong_mode = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id=cs_test_wrong_mode_1234567890"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_wrong_mode.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                r_wrong_mode.json::<serde_json::Value>().await.unwrap()["status"],
+                "not_found"
+            );
+            assert_eq!(stripe_get_calls.load(Ordering::SeqCst), 0);
+
+            // 2. Legitimate customer starts `POST /checkout` -> `cs_live_minted_session_000000000001` is recorded as minted!
+            let checkout_resp = client
+                .post(format!("http://{site_addr}/checkout"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(checkout_resp.status(), reqwest::StatusCode::SEE_OTHER);
+            let checkout_loc = checkout_resp
+                .headers()
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(checkout_loc.contains("cs_live_minted_session_000000000001"));
+
+            // 3. Distributed botnet floods `/api/order-status` from 20 distinct IPs with random `cs_live_*` IDs:
+            //    - At most `unminted_burst == 3` outbound Stripe GET calls occur globally,
+            //    - Subsequent botnet probes receive HTTP `429 Too Many Requests` + `Retry-After`!
+            let mut saw_429 = false;
+            for i in 1..=10 {
+                let bot_resp = client
+                    .get(format!(
+                        "http://{site_addr}/api/order-status?session_id=cs_live_botnet_probe_{i:012}"
+                    ))
+                    .header("x-real-ip", format!("198.51.100.{i}"))
+                    .send()
+                    .await
+                    .unwrap();
+                if bot_resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    assert!(bot_resp.headers().get("retry-after").is_some());
+                    saw_429 = true;
+                }
+            }
+            assert!(saw_429, "un-minted flood must trigger HTTP 429 rate limiting");
+            assert_eq!(
+                stripe_get_calls.load(Ordering::SeqCst),
+                3,
+                "global un-minted token bucket must cap outbound Stripe GET calls at burst=3"
+            );
+
+            // 4. Even while the un-minted bucket is completely exhausted, the legitimate customer returning
+            //    from Stripe Checkout (`cs_live_minted_session_000000000001`) succeeds immediately, queues
+            //    the normalized order record (`customer`, `subscription`, `email`), and renders `pending`!
+            let legit_welcome = client
+                .get(format!(
+                    "http://{site_addr}/welcome?session_id=cs_live_minted_session_000000000001"
+                ))
+                .header("x-real-ip", "203.0.113.200")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(legit_welcome.status(), reqwest::StatusCode::OK);
+            let legit_html = legit_welcome.text().await.unwrap();
+            assert!(legit_html.contains("Provisioning your S3nomi account"));
+
+            let queued_line: serde_json::Value = serde_json::from_str(
+                std::fs::read_to_string(&orders_path)
+                    .unwrap()
+                    .lines()
+                    .next()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(queued_line["customer"], "cus_minted_live_1");
+            assert_eq!(queued_line["subscription"], "sub_minted_live_1");
+            assert_eq!(queued_line["email"], "minted@example.com");
+
+            // 5. Stripe 503 outage on a minted session returns HTTP `503 Service Unavailable` (`temporarily_unavailable`
+            //    with `<meta http-equiv="refresh" content="5">` on `/welcome`) instead of `"not_found"`!
+            st.stripe_lookup_guard
+                .record_minted_session("cs_live_stripe_503_outage_12345");
+            let r_503_api = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id=cs_live_stripe_503_outage_12345"
+                ))
+                .header("x-real-ip", "203.0.113.201")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                r_503_api.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert_eq!(
+                r_503_api.json::<serde_json::Value>().await.unwrap()["status"],
+                "temporarily_unavailable"
+            );
+
+            let r_503_welcome = client
+                .get(format!(
+                    "http://{site_addr}/welcome?session_id=cs_live_stripe_503_outage_12345"
+                ))
+                .header("x-real-ip", "203.0.113.202")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                r_503_welcome.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE
+            );
+            let html_503 = r_503_welcome.text().await.unwrap();
+            assert!(html_503.contains("Verifying your S3nomi checkout"));
+            assert!(html_503.contains("http-equiv=\"refresh\""));
+
+            // 6. Regression test for 1.11: Cross-site `POST /api/*` is blocked with `403 Forbidden`,
+            //    and oversized `POST /api/*` (> 8 KiB) is rejected with `413 Payload Too Large`!
+            let server_fn_csrf = client
+                .post(format!("http://{site_addr}/api/get_welcome_order_view"))
+                .header("origin", "https://evil.attacker.example")
+                .header("sec-fetch-site", "cross-site")
+                .body("session_id=cs_live_minted_session_000000000001")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(server_fn_csrf.status(), reqwest::StatusCode::FORBIDDEN);
+
+            let server_fn_huge = client
+                .post(format!("http://{site_addr}/api/get_welcome_order_view"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body(vec![b'x'; MAX_CHECKOUT_FORM_BYTES + 512])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                server_fn_huge.status(),
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE
+            );
+
+            // 7. Regression test for 1.10 on `POST /welcome/claim-secret`: `evt_*` is rejected with `400 invalid_session_id`!
+            let evt_claim = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=evt_prov_821&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(evt_claim.status(), reqwest::StatusCode::BAD_REQUEST);
+            assert_eq!(
+                evt_claim.json::<serde_json::Value>().await.unwrap()["status"],
+                "invalid_session_id"
+            );
+
+            site_srv.abort();
+            stripe_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
 

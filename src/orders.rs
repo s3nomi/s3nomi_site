@@ -13,7 +13,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::stripe::{self, CheckoutSessionLookup, StripeConfig};
+use crate::stripe::{
+    self, CheckoutSessionLookup, StripeConfig, StripeLookupGate, StripeLookupGuard,
+};
+pub use crate::stripe::is_valid_checkout_session_id;
 
 /// Default time-to-live (15 minutes) before unclaimed plaintext `secret_key` fields
 /// in `<orders_path>.results.jsonl` expire and are scrubbed from disk.
@@ -66,15 +69,9 @@ fn canonical_queue_key(path: &str) -> PathBuf {
     p.to_path_buf()
 }
 
-/// Validates that `id` is a safe Stripe session, event, or invoice identifier (`1..=128` ASCII `[A-Za-z0-9_-]`).
-pub fn is_valid_lookup_id(id: &str) -> bool {
-    let trimmed = id.trim();
-    !trimmed.is_empty()
-        && trimmed.len() <= 128
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
+/// Cooldown (60 seconds) during which an `"awaiting_payment"` record in `<orders_path>.awaiting.jsonl`
+/// is served from local disk before allowing a rate-limited Stripe API re-verification on manual status check.
+const AWAITING_ASYNC_RECHECK_COOLDOWN_SECS: u64 = 60;
 
 pub fn current_unix_secs() -> u64 {
     std::time::SystemTime::now()
@@ -445,10 +442,8 @@ impl OrderQueue {
     }
 }
 
-fn matches_lookup_id(val: &serde_json::Value, sid: &str) -> bool {
+fn matches_session_id(val: &serde_json::Value, sid: &str) -> bool {
     val["session_id"].as_str().map(str::trim) == Some(sid)
-        || val["event_id"].as_str().map(str::trim) == Some(sid)
-        || val["invoice_id"].as_str().map(str::trim) == Some(sid)
 }
 
 /// Parses `quota_gb` from either a JSON integer (`100`) or numeric string (`"10"`).
@@ -524,6 +519,8 @@ pub enum OrderStatusResolution {
     Failed,
     Pending,
     AwaitingAsyncPayment,
+    RateLimited { retry_after_secs: u64 },
+    TemporaryError,
     NotFound,
 }
 
@@ -644,7 +641,7 @@ pub fn peek_provisioned_result_with_ttl(
     allow_admin_recovery: bool,
 ) -> Option<ProvisionedOrderMetadata> {
     let sid = session_id.trim();
-    if !is_valid_lookup_id(sid) {
+    if !is_valid_checkout_session_id(sid) {
         return None;
     }
     let results_path = format!("{orders_path}.results.jsonl");
@@ -681,7 +678,7 @@ pub fn peek_provisioned_result_with_ttl(
                 continue;
             }
             if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                if matches_lookup_id(&val, sid) {
+                if matches_session_id(&val, sid) {
                     if target_idx.is_none() {
                         target_idx = Some(idx);
                     }
@@ -830,7 +827,7 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
     allow_admin_recovery: bool,
 ) -> SecretClaimAttempt {
     let sid = session_id.trim();
-    if !is_valid_lookup_id(sid) {
+    if !is_valid_checkout_session_id(sid) {
         return SecretClaimAttempt::NotFound;
     }
     let results_path = format!("{orders_path}.results.jsonl");
@@ -868,7 +865,7 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
                 continue;
             }
             if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                if matches_lookup_id(&val, sid) {
+                if matches_session_id(&val, sid) {
                     matched_indices.push(idx);
                     if val
                         .get("secret_key_claimed")
@@ -1092,7 +1089,7 @@ pub fn finalize_admin_secret_claim(
     session_id: &str,
 ) -> std::io::Result<bool> {
     let sid = session_id.trim();
-    if !is_valid_lookup_id(sid) {
+    if !is_valid_checkout_session_id(sid) {
         return Ok(false);
     }
     let results_path = format!("{orders_path}.results.jsonl");
@@ -1112,7 +1109,7 @@ pub fn finalize_admin_secret_claim(
                 out_buf.push('\n');
                 continue;
             };
-            if matches_lookup_id(&disk_val, sid) {
+            if matches_session_id(&disk_val, sid) {
                 matched_any = true;
                 if disk_val
                     .get("secret_key_claimed")
@@ -1153,7 +1150,7 @@ pub fn abort_admin_secret_claim(
     mark_unrecoverable: bool,
 ) {
     let sid = session_id.trim();
-    if !is_valid_lookup_id(sid) {
+    if !is_valid_checkout_session_id(sid) {
         return;
     }
     let results_path = format!("{orders_path}.results.jsonl");
@@ -1172,7 +1169,7 @@ pub fn abort_admin_secret_claim(
                 out_buf.push('\n');
                 continue;
             };
-            if matches_lookup_id(&disk_val, sid)
+            if matches_session_id(&disk_val, sid)
                 && let Some(obj) = disk_val.as_object_mut()
             {
                 if obj.remove("secret_key_claiming_at").is_some() {
@@ -1268,9 +1265,25 @@ pub fn record_awaiting_async_order(
     order_type: &str,
     status: &str,
 ) -> std::io::Result<()> {
+    record_awaiting_async_order_at(
+        orders_path,
+        session_id,
+        order_type,
+        status,
+        current_unix_secs(),
+    )
+}
+
+fn record_awaiting_async_order_at(
+    orders_path: &str,
+    session_id: &str,
+    order_type: &str,
+    status: &str,
+    updated_at: u64,
+) -> std::io::Result<()> {
     use std::io::Write;
     let sid = session_id.trim();
-    if !is_valid_lookup_id(sid) {
+    if !is_valid_checkout_session_id(sid) {
         return Ok(());
     }
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
@@ -1298,7 +1311,7 @@ pub fn record_awaiting_async_order(
             "session_id": sid,
             "order_type": order_type,
             "status": status,
-            "updated_at": current_unix_secs(),
+            "updated_at": updated_at,
         });
         writeln!(f, "{line}")?;
         f.sync_data()
@@ -1310,8 +1323,15 @@ pub fn find_awaiting_async_order(
     orders_path: &str,
     session_id: &str,
 ) -> Option<AsyncOrderState> {
+    find_awaiting_async_order_with_timestamp(orders_path, session_id).map(|(st, _)| st)
+}
+
+fn find_awaiting_async_order_with_timestamp(
+    orders_path: &str,
+    session_id: &str,
+) -> Option<(AsyncOrderState, u64)> {
     let sid = session_id.trim();
-    if !is_valid_lookup_id(sid) {
+    if !is_valid_checkout_session_id(sid) {
         return None;
     }
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
@@ -1322,11 +1342,12 @@ pub fn find_awaiting_async_order(
         };
         let matched = val["session_id"].as_str().map(str::trim) == Some(sid);
         let st = val["status"].as_str().map(str::trim).unwrap_or("").to_owned();
+        let ts = val["updated_at"].as_u64().unwrap_or(0);
         zeroize_json_value(&mut val);
         if matched {
             return match st.as_str() {
-                "failed" => Some(AsyncOrderState::PaymentFailed),
-                "awaiting_payment" => Some(AsyncOrderState::AwaitingPayment),
+                "failed" => Some((AsyncOrderState::PaymentFailed, ts)),
+                "awaiting_payment" => Some((AsyncOrderState::AwaitingPayment, ts)),
                 _ => None,
             };
         }
@@ -1335,80 +1356,144 @@ pub fn find_awaiting_async_order(
 }
 
 /// Resolves the current non-destructive status of `session_id` without blocking Tokio async worker
-/// threads on `flock` or `sync_data`, falling back to Stripe's Checkout Session API when not yet local.
+/// threads on `flock` or `sync_data`, falling back to Stripe's Checkout Session API only when:
+/// 1. `session_id` passes strict `cs_live_` / `cs_test_` validation aligned with `STRIPE_SECRET_KEY`,
+/// 2. `lookup_guard` permits the request under bounded negative caching and per-IP + global token buckets, and
+/// 3. `orders.append` durability and Stripe HTTP errors are propagated (`TemporaryError`) rather than masked as `NotFound`.
 pub async fn resolve_order_status(
     stripe_cfg: &StripeConfig,
-    queue: Option<&OrderQueue>,
+    queue: &OrderQueue,
+    lookup_guard: &StripeLookupGuard,
     allow_admin_recovery: bool,
     session_id: &str,
+    client_rate_key: Option<&str>,
 ) -> OrderStatusResolution {
     let sid = session_id.trim();
     if sid.is_empty() {
         return OrderStatusResolution::MissingSessionId;
     }
-    if !is_valid_lookup_id(sid) {
+    if !is_valid_checkout_session_id(sid) {
         return OrderStatusResolution::InvalidSessionId;
+    }
+
+    enum LocalProbe {
+        Resolved(OrderStatusResolution),
+        StaleAwaitingAsync,
+        Absent,
     }
 
     let orders_path = stripe_cfg.orders_path.clone();
     let sid_owned = sid.to_owned();
-    let local_lookup = tokio::task::spawn_blocking(move || {
+    let now_secs = current_unix_secs();
+    let local_probe = match tokio::task::spawn_blocking(move || {
         if let Some(meta) = peek_provisioned_result(&orders_path, &sid_owned, allow_admin_recovery)
         {
-            return Some(OrderStatusResolution::Provisioned(Box::new(meta)));
+            return LocalProbe::Resolved(OrderStatusResolution::Provisioned(Box::new(meta)));
         }
         // Check `.failed` BEFORE `orders.jsonl` since `orders.jsonl` is append-only!
         if find_failed_order(&orders_path, &sid_owned).is_some() {
-            return Some(OrderStatusResolution::Failed);
+            return LocalProbe::Resolved(OrderStatusResolution::Failed);
         }
         if find_pending_order(&orders_path, &sid_owned).is_some() {
-            return Some(OrderStatusResolution::Pending);
+            return LocalProbe::Resolved(OrderStatusResolution::Pending);
         }
-        match find_awaiting_async_order(&orders_path, &sid_owned) {
-            Some(AsyncOrderState::PaymentFailed) => Some(OrderStatusResolution::Failed),
-            Some(AsyncOrderState::AwaitingPayment) => {
-                Some(OrderStatusResolution::AwaitingAsyncPayment)
+        match find_awaiting_async_order_with_timestamp(&orders_path, &sid_owned) {
+            Some((AsyncOrderState::PaymentFailed, _)) => {
+                LocalProbe::Resolved(OrderStatusResolution::Failed)
             }
-            None => None,
+            Some((AsyncOrderState::AwaitingPayment, updated_at)) => {
+                if now_secs.saturating_sub(updated_at) < AWAITING_ASYNC_RECHECK_COOLDOWN_SECS {
+                    LocalProbe::Resolved(OrderStatusResolution::AwaitingAsyncPayment)
+                } else {
+                    LocalProbe::StaleAwaitingAsync
+                }
+            }
+            None => LocalProbe::Absent,
         }
     })
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::error!("local order lookup task panicked for {sid}: {e}");
+            return OrderStatusResolution::TemporaryError;
+        }
+    };
 
-    if let Some(resolved) = local_lookup {
-        return resolved;
+    let had_stale_awaiting = match local_probe {
+        LocalProbe::Resolved(resolved) => return resolved,
+        LocalProbe::StaleAwaitingAsync => true,
+        LocalProbe::Absent => false,
+    };
+
+    if stripe_cfg.secret_key.is_none()
+        || !stripe::is_valid_stripe_checkout_session_id(stripe_cfg, sid)
+    {
+        return if had_stale_awaiting {
+            OrderStatusResolution::AwaitingAsyncPayment
+        } else {
+            OrderStatusResolution::NotFound
+        };
+    }
+
+    match lookup_guard.check_before_stripe_lookup(sid, client_rate_key) {
+        StripeLookupGate::CachedNotFound => {
+            return if had_stale_awaiting {
+                OrderStatusResolution::AwaitingAsyncPayment
+            } else {
+                OrderStatusResolution::NotFound
+            };
+        }
+        StripeLookupGate::RateLimited { retry_after_secs } => {
+            return if had_stale_awaiting {
+                OrderStatusResolution::AwaitingAsyncPayment
+            } else {
+                OrderStatusResolution::RateLimited { retry_after_secs }
+            };
+        }
+        StripeLookupGate::Allow { .. } => {}
     }
 
     match stripe::fetch_checkout_session_status(stripe_cfg, sid).await {
         Ok(CheckoutSessionLookup::Paid(s)) => {
             let evt_id = format!("evt_sync_{sid}");
-            let record = stripe::normalize_checkout_session_order_record(&evt_id, &s, Some(sid));
-            let append_res = match queue {
-                Some(q) => q.append(evt_id, &record).await,
-                None => match OrderQueue::spawn(&stripe_cfg.orders_path).await {
-                    Ok(q) => q.append(evt_id, &record).await,
-                    Err(e) => Err(e),
-                },
+            let record = match stripe::normalize_checkout_session_order_record_with_cfg(
+                &evt_id,
+                &s,
+                Some(sid),
+                Some(stripe_cfg),
+            ) {
+                Ok(rec) => rec,
+                Err(reason) => {
+                    tracing::warn!("rejected fallback Checkout Session {sid}: {reason}");
+                    lookup_guard
+                        .record_negative_lookup(sid, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
+                    return OrderStatusResolution::NotFound;
+                }
             };
-            match append_res {
-                Ok(()) => OrderStatusResolution::Pending,
+            match queue.append(evt_id, &record).await {
+                Ok(()) => {
+                    lookup_guard.clear_session(sid);
+                    OrderStatusResolution::Pending
+                }
                 Err(e) => {
                     tracing::error!("failed to queue paid fallback session {sid}: {e}");
-                    OrderStatusResolution::NotFound
+                    OrderStatusResolution::TemporaryError
                 }
             }
         }
         Ok(CheckoutSessionLookup::AwaitingAsyncPayment(s)) => {
-            let order_type = s["metadata"]["order_type"]
-                .as_str()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .unwrap_or("subscription")
-                .to_owned();
+            let order_type = match stripe::classify_s3nomi_session_ownership(&s, Some(stripe_cfg)) {
+                stripe::SessionOwnership::S3nomi(ot) => ot.to_owned(),
+                _ => {
+                    lookup_guard
+                        .record_negative_lookup(sid, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
+                    return OrderStatusResolution::NotFound;
+                }
+            };
             let orders_path = stripe_cfg.orders_path.clone();
             let sid_owned = sid.to_owned();
-            let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || {
                 record_awaiting_async_order(
                     &orders_path,
                     &sid_owned,
@@ -1416,20 +1501,52 @@ pub async fn resolve_order_status(
                     "awaiting_payment",
                 )
             })
-            .await;
+            .await
+            {
+                tracing::error!("failed to persist awaiting_payment state for {sid}: {e}");
+            }
             OrderStatusResolution::AwaitingAsyncPayment
         }
-        Ok(CheckoutSessionLookup::NotFound) | Err(_) => OrderStatusResolution::NotFound,
+        Ok(CheckoutSessionLookup::Expired) => {
+            if had_stale_awaiting {
+                let orders_path = stripe_cfg.orders_path.clone();
+                let sid_owned = sid.to_owned();
+                let _ = tokio::task::spawn_blocking(move || {
+                    record_awaiting_async_order(&orders_path, &sid_owned, "subscription", "failed")
+                })
+                .await;
+                OrderStatusResolution::Failed
+            } else {
+                lookup_guard.record_negative_lookup(sid, stripe::NEGATIVE_NONEXISTENT_TTL);
+                OrderStatusResolution::NotFound
+            }
+        }
+        Ok(CheckoutSessionLookup::NonExistent) => {
+            lookup_guard.record_negative_lookup(sid, stripe::NEGATIVE_NONEXISTENT_TTL);
+            OrderStatusResolution::NotFound
+        }
+        Ok(CheckoutSessionLookup::NotFound) => {
+            lookup_guard.record_negative_lookup(sid, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
+            OrderStatusResolution::NotFound
+        }
+        Err(e) => {
+            tracing::error!("outbound Stripe session status lookup failed for {sid}: {e}");
+            if had_stale_awaiting {
+                OrderStatusResolution::AwaitingAsyncPayment
+            } else {
+                OrderStatusResolution::TemporaryError
+            }
+        }
     }
 }
 
-/// Looks up a dead-lettered order in `<orders_path>.failed` by `session_id` (or `event_id` / `invoice_id`).
+/// Looks up a dead-lettered order in `<orders_path>.failed` by `session_id`.
 pub fn find_failed_order(
     orders_path: &str,
     session_id: &str,
 ) -> Option<serde_json::Value> {
     let sid = session_id.trim();
-    if !is_valid_lookup_id(sid) {
+    if !is_valid_checkout_session_id(sid) {
         return None;
     }
     let failed_path = format!("{orders_path}.failed");
@@ -1439,7 +1556,7 @@ pub fn find_failed_order(
         else {
             continue;
         };
-        if matches_lookup_id(&val, sid) {
+        if matches_session_id(&val, sid) {
             return Some(val);
         }
         zeroize_json_value(&mut val);
@@ -1447,13 +1564,13 @@ pub fn find_failed_order(
     None
 }
 
-/// Looks up a pending order in `orders_path` (`orders.jsonl`) by `session_id` (or `event_id` / `invoice_id`).
+/// Looks up a pending order in `orders_path` (`orders.jsonl`) by `session_id`.
 pub fn find_pending_order(
     orders_path: &str,
     session_id: &str,
 ) -> Option<serde_json::Value> {
     let sid = session_id.trim();
-    if !is_valid_lookup_id(sid) {
+    if !is_valid_checkout_session_id(sid) {
         return None;
     }
     let text = read_non_symlink_zeroizing(orders_path).ok()?;
@@ -1462,7 +1579,7 @@ pub fn find_pending_order(
         else {
             continue;
         };
-        if matches_lookup_id(&val, sid) {
+        if matches_session_id(&val, sid) {
             return Some(val);
         }
         zeroize_json_value(&mut val);
@@ -1718,5 +1835,268 @@ mod tests {
         });
         write_mode_0600_atomic(&failed_path, format!("{fail_rec}\n").as_bytes()).unwrap();
         assert!(find_failed_order(&path, "cs_fail_1").is_some());
+
+        // Regression test for 1.10: `evt_*` and `in_*` IDs MUST NEVER match `results.jsonl`,
+        // `orders.jsonl`, or `.failed` as capability tokens!
+        let unburned_sub = serde_json::json!({
+            "event_id": "evt_cap_leak_99",
+            "session_id": "cs_cap_secret_99",
+            "invoice_id": "in_cap_leak_99",
+            "order_type": "subscription",
+            "tenant_id": "cus_cap_99",
+            "bucket": "s3nomi-cus-cap-99",
+            "access_key": "AKIACAP99KEYABCDEF01",
+            "secret_key": "NEVER_CLAIMABLE_BY_EVT_OR_INV_ID_012345",
+            "provisioned_at": now
+        });
+        write_mode_0600_atomic(&results_path, format!("{unburned_sub}\n").as_bytes()).unwrap();
+        for non_session_id in ["evt_cap_leak_99", "in_cap_leak_99", "evt_lookup_1", "evt_fail_1"] {
+            assert!(peek_provisioned_result(&path, non_session_id, true).is_none());
+            assert!(matches!(
+                attempt_claim_provisioned_secret(&path, non_session_id, true),
+                SecretClaimAttempt::NotFound
+            ));
+            assert!(find_pending_order(&path, non_session_id).is_none());
+            assert!(find_failed_order(&path, non_session_id).is_none());
+        }
+        // Confirm the real `cs_*` capability token was NOT burned by the `evt_*` / `in_*` attempts!
+        assert!(matches!(
+            attempt_claim_provisioned_secret(&path, "cs_cap_secret_99", false),
+            SecretClaimAttempt::Claimed(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_order_status_propagates_append_and_stripe_errors_and_heals_stale_awaiting() {
+        let path = tmp("resolve_1_2");
+        let q = OrderQueue::spawn(&path).await.unwrap();
+
+        let stripe_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stripe_hits_srv = stripe_hits.clone();
+        let sepa_settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sepa_settled_srv = sepa_settled.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock_stripe = axum::Router::new().route(
+            "/v1/checkout/sessions/{sid}",
+            axum::routing::get(move |axum::extract::Path(sid): axum::extract::Path<String>| {
+                let hits = stripe_hits_srv.clone();
+                let settled = sepa_settled_srv.clone();
+                async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    match sid.as_str() {
+                        "cs_live_429_rate_limited_123456" => (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            axum::Json(serde_json::json!({ "error": { "message": "rate limit" } })),
+                        ),
+                        "cs_live_404_nonexistent_1234567" => (
+                            axum::http::StatusCode::NOT_FOUND,
+                            axum::Json(serde_json::json!({ "error": { "message": "no such session" } })),
+                        ),
+                        "cs_live_foreign_product_1234567" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": sid,
+                                "object": "checkout.session",
+                                "livemode": true,
+                                "status": "complete",
+                                "payment_status": "paid",
+                                "metadata": {}
+                            })),
+                        ),
+                        "cs_live_sepa_stale_123456789012" => {
+                            let ps = if settled.load(std::sync::atomic::Ordering::SeqCst) {
+                                "paid"
+                            } else {
+                                "unpaid"
+                            };
+                            (
+                                axum::http::StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "object": "checkout.session",
+                                    "livemode": true,
+                                    "mode": "subscription",
+                                    "status": "complete",
+                                    "payment_status": ps,
+                                    "customer": "cus_sepa_healed",
+                                    "metadata": { "order_type": "subscription", "quota_gb": "100", "monthly_quota_gb": "8.4" }
+                                })),
+                            )
+                        }
+                        _ => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": sid,
+                                "object": "checkout.session",
+                                "livemode": true,
+                                "mode": "subscription",
+                                "status": "complete",
+                                "payment_status": "paid",
+                                "customer": "cus_paid_ok",
+                                "metadata": { "order_type": "subscription", "quota_gb": "100", "monthly_quota_gb": "8.4" }
+                            })),
+                        ),
+                    }
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_stripe).await;
+        });
+
+        let cfg = StripeConfig {
+            secret_key: Some("sk_live_mock_key".into()),
+            webhook_secret: Some("whsec_mock".into()),
+            site_url: "https://s3nomi.com".into(),
+            api_base: format!("http://{addr}"),
+            price_id: None,
+            topup_price_id: None,
+            orders_path: path.clone(),
+        };
+        let guard = StripeLookupGuard::new();
+
+        // 1. Stripe HTTP 429 MUST return `TemporaryError` (NOT `NotFound` and NOT negatively cached!)
+        assert_eq!(
+            resolve_order_status(
+                &cfg,
+                &q,
+                &guard,
+                false,
+                "cs_live_429_rate_limited_123456",
+                Some("203.0.113.10"),
+            )
+            .await,
+            OrderStatusResolution::TemporaryError
+        );
+
+        // 2. Stripe HTTP 404 IS negatively cached: 2nd poll makes 0 extra Stripe calls!
+        let before_404 = stripe_hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            resolve_order_status(
+                &cfg,
+                &q,
+                &guard,
+                false,
+                "cs_live_404_nonexistent_1234567",
+                Some("203.0.113.11"),
+            )
+            .await,
+            OrderStatusResolution::NotFound
+        );
+        assert_eq!(
+            stripe_hits.load(std::sync::atomic::Ordering::SeqCst),
+            before_404 + 1
+        );
+        assert_eq!(
+            resolve_order_status(
+                &cfg,
+                &q,
+                &guard,
+                false,
+                "cs_live_404_nonexistent_1234567",
+                Some("203.0.113.12"),
+            )
+            .await,
+            OrderStatusResolution::NotFound
+        );
+        assert_eq!(
+            stripe_hits.load(std::sync::atomic::Ordering::SeqCst),
+            before_404 + 1,
+            "cached 404 session must not re-query Stripe"
+        );
+
+        // 3. Foreign paid Checkout Session is rejected and never appended to `orders.jsonl`!
+        assert_eq!(
+            resolve_order_status(
+                &cfg,
+                &q,
+                &guard,
+                false,
+                "cs_live_foreign_product_1234567",
+                Some("203.0.113.13"),
+            )
+            .await,
+            OrderStatusResolution::NotFound
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 0);
+
+        // 4. Closed `OrderQueue` writer (`orders.append` error) propagates `TemporaryError` instead of `NotFound`!
+        let (dead_tx, dead_rx) = mpsc::channel::<Job>(1);
+        drop(dead_rx);
+        let dead_queue = OrderQueue {
+            tx: Arc::new(dead_tx),
+        };
+        guard.record_minted_session("cs_live_append_fail_12345678901");
+        assert_eq!(
+            resolve_order_status(
+                &cfg,
+                &dead_queue,
+                &guard,
+                false,
+                "cs_live_append_fail_12345678901",
+                Some("203.0.113.14"),
+            )
+            .await,
+            OrderStatusResolution::TemporaryError
+        );
+
+        // 5. Regression test for 1.12: `awaiting.jsonl` serves cached `AwaitingAsyncPayment` within 60s,
+        //    and self-heals to `Pending` once `updated_at` is >= 60s old and SEPA settled in Stripe!
+        let now = current_unix_secs();
+        record_awaiting_async_order_at(
+            &path,
+            "cs_live_sepa_stale_123456789012",
+            "subscription",
+            "awaiting_payment",
+            now,
+        )
+        .unwrap();
+        sepa_settled.store(true, std::sync::atomic::Ordering::SeqCst);
+        let hits_before_fresh = stripe_hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            resolve_order_status(
+                &cfg,
+                &q,
+                &guard,
+                false,
+                "cs_live_sepa_stale_123456789012",
+                Some("203.0.113.15"),
+            )
+            .await,
+            OrderStatusResolution::AwaitingAsyncPayment
+        );
+        assert_eq!(
+            stripe_hits.load(std::sync::atomic::Ordering::SeqCst),
+            hits_before_fresh,
+            "fresh awaiting.jsonl entry (<60s) must not hit Stripe"
+        );
+
+        // Age the awaiting record past the 60s cooldown -> re-verifies against Stripe and queues the settled order!
+        record_awaiting_async_order_at(
+            &path,
+            "cs_live_sepa_stale_123456789012",
+            "subscription",
+            "awaiting_payment",
+            now.saturating_sub(120),
+        )
+        .unwrap();
+        guard.record_minted_session("cs_live_sepa_stale_123456789012");
+        assert_eq!(
+            resolve_order_status(
+                &cfg,
+                &q,
+                &guard,
+                false,
+                "cs_live_sepa_stale_123456789012",
+                Some("203.0.113.15"),
+            )
+            .await,
+            OrderStatusResolution::Pending
+        );
+        assert!(find_pending_order(&path, "cs_live_sepa_stale_123456789012").is_some());
+
+        srv.abort();
     }
 }
