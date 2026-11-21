@@ -8,9 +8,10 @@
 //! and hydrated deterministically from `<head>` `<meta name="s3nomi-legal-*">` tags on WASM.
 
 use leptos::prelude::*;
-use leptos_meta::Title;
 
-use crate::app::{MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB};
+use crate::app::{
+    MONTHLY_QUOTA_GB, PRICE_USD, PageMeta, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB,
+};
 
 pub const DEFAULT_COMPANY_NAME: &str = "s3nomi LLC";
 pub const DEFAULT_COMPANY_ADDRESS: &str = "Bremerton, WA";
@@ -27,6 +28,100 @@ pub const META_LEGAL_COMPANY: &str = "s3nomi-legal-company";
 pub const META_LEGAL_ADDRESS: &str = "s3nomi-legal-address";
 pub const META_LEGAL_STATE: &str = "s3nomi-legal-state";
 pub const META_LEGAL_EMAIL: &str = "s3nomi-legal-email";
+pub const META_SITE_URL: &str = "s3nomi-site-url";
+pub const DEFAULT_PUBLIC_SITE_URL: &str = "https://s3nomi.net";
+
+/// Validated, trailing-slash-free public site origin (`http(s)://host[:port]`) used for
+/// `<link rel="canonical">` and OpenGraph `og:url` across SSR and WASM hydration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteOrigin(pub String);
+
+/// Normalizes a configured `SITE_URL` into a clean `http(s)://host[:port]` origin without
+/// trailing slashes, userinfo, paths, queries, fragments, or control characters, falling
+/// back to [`DEFAULT_PUBLIC_SITE_URL`] (`https://s3nomi.net`) if malformed or empty.
+pub fn sanitize_public_site_origin(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return DEFAULT_PUBLIC_SITE_URL.to_string();
+    };
+    let scheme_lc = scheme.to_ascii_lowercase();
+    if scheme_lc != "http" && scheme_lc != "https" {
+        return DEFAULT_PUBLIC_SITE_URL.to_string();
+    }
+    if rest.contains(['?', '#']) {
+        return DEFAULT_PUBLIC_SITE_URL.to_string();
+    }
+    let (authority, path_rest) = match rest.split_once('/') {
+        Some((a, p)) => (a, p),
+        None => (rest, ""),
+    };
+    if !path_rest.trim_matches('/').is_empty()
+        || authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return DEFAULT_PUBLIC_SITE_URL.to_string();
+    }
+    let authority_lc = authority.to_ascii_lowercase();
+    let (host_norm, port_opt) = if let Some(after_bracket) = authority_lc.strip_prefix('[') {
+        let Some((v6_str, rem)) = after_bracket.split_once(']') else {
+            return DEFAULT_PUBLIC_SITE_URL.to_string();
+        };
+        let Ok(v6) = v6_str.parse::<std::net::Ipv6Addr>() else {
+            return DEFAULT_PUBLIC_SITE_URL.to_string();
+        };
+        let port = if rem.is_empty() {
+            None
+        } else {
+            let Some(p_str) = rem.strip_prefix(':') else {
+                return DEFAULT_PUBLIC_SITE_URL.to_string();
+            };
+            let Ok(p) = p_str.parse::<u16>() else {
+                return DEFAULT_PUBLIC_SITE_URL.to_string();
+            };
+            if p == 0 {
+                return DEFAULT_PUBLIC_SITE_URL.to_string();
+            }
+            Some(p)
+        };
+        (format!("[{v6}]"), port)
+    } else {
+        let colons = authority_lc.bytes().filter(|&b| b == b':').count();
+        if colons == 0 {
+            (authority_lc, None)
+        } else if colons == 1 {
+            let Some((h, p_str)) = authority_lc.split_once(':') else {
+                return DEFAULT_PUBLIC_SITE_URL.to_string();
+            };
+            if h.is_empty() {
+                return DEFAULT_PUBLIC_SITE_URL.to_string();
+            }
+            let Ok(p) = p_str.parse::<u16>() else {
+                return DEFAULT_PUBLIC_SITE_URL.to_string();
+            };
+            if p == 0 {
+                return DEFAULT_PUBLIC_SITE_URL.to_string();
+            }
+            (h.to_string(), Some(p))
+        } else {
+            return DEFAULT_PUBLIC_SITE_URL.to_string();
+        }
+    };
+    if host_norm
+        .bytes()
+        .any(|b| !(0x21..=0x7E).contains(&b) || matches!(b, b'"' | b'\'' | b'<' | b'>'))
+    {
+        return DEFAULT_PUBLIC_SITE_URL.to_string();
+    }
+    let default_port = if scheme_lc == "http" { 80 } else { 443 };
+    match port_opt.filter(|&p| p != default_port) {
+        Some(p) => format!("{scheme_lc}://{host_norm}:{p}"),
+        None => format!("{scheme_lc}://{host_norm}"),
+    }
+}
 
 const INVALID_UTF8_SENTINEL: &str = "\0<invalid-non-utf8>";
 
@@ -131,9 +226,7 @@ pub fn validate_contact_email_syntax(val: &str) -> Result<(&str, String), String
             "LEGAL_CONTACT_EMAIL contains an unfilled placeholder or bracketed marker".into(),
         );
     }
-    if trimmed.contains([
-        '?', '#', '&', '=', '%', '/', '\\', ':', ';', ',', '"', '\'',
-    ]) {
+    if trimmed.contains(['?', '#', '&', '=', '%', '/', '\\', ':', ';', ',', '"', '\'']) {
         return Err(
             "LEGAL_CONTACT_EMAIL must be a bare mailbox address without mailto: scheme, query parameters, or header delimiters"
                 .into(),
@@ -159,9 +252,7 @@ pub fn validate_contact_email_syntax(val: &str) -> Result<(&str, String), String
     if matches!(
         local.to_ascii_lowercase().as_str(),
         "changeme" | "replace_me" | "placeholder" | "todo" | "tbd" | "your_email"
-    ) || local
-        .to_ascii_lowercase()
-        .starts_with("replace_with_")
+    ) || local.to_ascii_lowercase().starts_with("replace_with_")
     {
         return Err("LEGAL_CONTACT_EMAIL uses a placeholder mailbox local-part".into());
     }
@@ -406,6 +497,16 @@ extern "C" {
 static HYDRATED_LEGAL_CONFIG: std::sync::OnceLock<LegalConfig> = std::sync::OnceLock::new();
 
 #[cfg(feature = "hydrate")]
+static HYDRATED_SITE_ORIGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[cfg(feature = "hydrate")]
+fn read_site_origin_from_dom_meta() -> String {
+    s3nomi_read_meta_content(META_SITE_URL)
+        .map(|s| sanitize_public_site_origin(&s))
+        .unwrap_or_else(|| DEFAULT_PUBLIC_SITE_URL.to_string())
+}
+
+#[cfg(feature = "hydrate")]
 fn read_legal_config_from_dom_meta() -> LegalConfig {
     let company_name = s3nomi_read_meta_content(META_LEGAL_COMPANY)
         .filter(|s| !s.trim().is_empty())
@@ -429,13 +530,14 @@ fn read_legal_config_from_dom_meta() -> LegalConfig {
     .sanitized_for_render()
 }
 
-/// Synchronously caches SSR-emitted `<meta name="s3nomi-legal-*">` values in WASM prior to
-/// `hydrate_body(App)` so initial hydration and subsequent client-side SPA route transitions
-/// (`<A href="/terms">`, `<A href="/privacy">`, etc.) match the server's runtime `LegalConfig`
-/// byte-for-byte without requiring `<Suspense>` or breaking No-JS rendering.
+/// Synchronously caches SSR-emitted `<meta name="s3nomi-legal-*">` and `<meta name="s3nomi-site-url">`
+/// values in WASM prior to `hydrate_body(App)` so initial hydration and subsequent client-side SPA
+/// route transitions (`<A href="/terms">`, `<A href="/privacy">`, etc.) match the server's runtime
+/// configuration byte-for-byte without requiring `<Suspense>` or breaking No-JS rendering.
 #[cfg(feature = "hydrate")]
 pub fn init_hydrated_legal_config_from_dom() {
     let _ = HYDRATED_LEGAL_CONFIG.get_or_init(read_legal_config_from_dom_meta);
+    let _ = HYDRATED_SITE_ORIGIN.get_or_init(read_site_origin_from_dom_meta);
 }
 
 /// Resolves the active `LegalConfig` for component rendering across both SSR and WASM hydration.
@@ -452,6 +554,23 @@ pub fn active_legal_config() -> LegalConfig {
     #[cfg(not(feature = "hydrate"))]
     {
         LegalConfig::default()
+    }
+}
+
+/// Resolves the active canonical site origin (`http(s)://host[:port]`) across SSR and WASM hydration.
+pub fn active_site_origin() -> String {
+    if let Some(origin) = use_context::<SiteOrigin>() {
+        return sanitize_public_site_origin(&origin.0);
+    }
+    #[cfg(feature = "hydrate")]
+    {
+        HYDRATED_SITE_ORIGIN
+            .get_or_init(read_site_origin_from_dom_meta)
+            .clone()
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        DEFAULT_PUBLIC_SITE_URL.to_string()
     }
 }
 
@@ -473,7 +592,11 @@ pub fn Terms() -> impl IntoView {
     let email_clause = contact_email.clone();
 
     view! {
-        <Title text="Terms of Service — S3nomi" />
+        <PageMeta
+            title="Terms of Service — S3nomi"
+            description="Terms of Service for S3nomi zero-knowledge, client-side-encrypted S3 storage on the Autonomi network ($89/year plan and $10/10 GB top-ups)."
+            canonical_path="/terms"
+        />
         <article class="wrap section narrow prose legal">
             <h1>"Terms of Service"</h1>
             <p class="fine">"Last updated: "{UPDATED}</p>
@@ -761,7 +884,11 @@ pub fn Privacy() -> impl IntoView {
     let email_rights = contact_email.clone();
 
     view! {
-        <Title text="Privacy Policy — S3nomi" />
+        <PageMeta
+            title="Privacy Policy — S3nomi"
+            description="Privacy Policy for S3nomi: client-side encryption with keys we never hold, zero analytics or advertising trackers, and minimal billing metadata."
+            canonical_path="/privacy"
+        />
         <article class="wrap section narrow prose legal">
             <h1>"Privacy Policy"</h1>
             <p class="fine">"Last updated: "{UPDATED}</p>
@@ -926,7 +1053,9 @@ mod tests {
             };
             let probs = c.validate_production(Some("https://s3nomi.net"));
             assert!(
-                probs.iter().any(|p| p.contains("reserved, local, or legacy")),
+                probs
+                    .iter()
+                    .any(|p| p.contains("reserved, local, or legacy")),
                 "expected legacy/reserved rejection for {legacy_or_reserved}, got {probs:?}"
             );
         }
@@ -985,5 +1114,102 @@ mod tests {
                 .any(|p| p.contains("LEGAL_CONTACT_EMAIL contains invalid non-UTF-8")),
             "got {probs:?}"
         );
+    }
+
+    #[test]
+    fn sanitize_public_site_origin_normalizes_origins_and_falls_back_on_malformed_inputs() {
+        assert_eq!(
+            sanitize_public_site_origin("https://S3NOMI.NET/"),
+            "https://s3nomi.net"
+        );
+        assert_eq!(
+            sanitize_public_site_origin("https://s3nomi.net:443"),
+            "https://s3nomi.net"
+        );
+        assert_eq!(
+            sanitize_public_site_origin("http://127.0.0.1:3000/"),
+            "http://127.0.0.1:3000"
+        );
+        assert_eq!(
+            sanitize_public_site_origin("http://[::1]:3000"),
+            "http://[::1]:3000"
+        );
+        for bad in [
+            "",
+            "ftp://s3nomi.net",
+            "https://user@s3nomi.net",
+            "https://s3nomi.net/subpath",
+            "https://s3nomi.net?x=1",
+            "https://s3nomi.net#frag",
+            "https://s3nomi.net:0",
+            "https://s3nomi.net:99999",
+            "https://s3nomi.net\r\nInjected: 1",
+        ] {
+            assert_eq!(
+                sanitize_public_site_origin(bad),
+                DEFAULT_PUBLIC_SITE_URL,
+                "expected fallback for bad origin {bad:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn terms_and_privacy_ssr_render_canonical_opengraph_toc_anchors_and_sanitized_legal_config()
+     {
+        let (terms_status, terms_html) =
+            crate::app::render_ssr_for_test("/terms", LegalConfig::default(), "https://s3nomi.net")
+                .await;
+        assert_eq!(terms_status, axum::http::StatusCode::OK);
+        assert!(terms_html.contains("<title>Terms of Service — S3nomi</title>"));
+        assert!(terms_html.contains("rel=\"canonical\""));
+        assert!(terms_html.contains("href=\"https://s3nomi.net/terms\""));
+        assert!(terms_html.contains("property=\"og:url\" content=\"https://s3nomi.net/terms\""));
+        assert!(terms_html.contains("s3nomi LLC"));
+        assert!(terms_html.contains("Bremerton, WA"));
+        assert!(terms_html.contains("the State of Washington"));
+        assert!(terms_html.contains("href=\"mailto:info@s3nomi.net\">info@s3nomi.net</a>"));
+
+        // Every table-of-contents `#anchor` in `/terms` must resolve to an actual `id="..."` on the page.
+        let mut rest = terms_html.as_str();
+        let mut checked_anchors = 0usize;
+        while let Some(pos) = rest.find("href=\"#") {
+            let after = &rest[pos + "href=\"#".len()..];
+            let end = after.find('"').expect("closing quote on href");
+            let anchor = &after[..end];
+            if anchor != "main" {
+                assert!(
+                    terms_html.contains(&format!("id=\"{anchor}\"")),
+                    "/terms TOC anchor #{anchor} missing matching id attribute"
+                );
+                checked_anchors += 1;
+            }
+            rest = &after[end + 1..];
+        }
+        assert_eq!(checked_anchors, 11, "expected all 11 Terms TOC anchors");
+
+        // Custom `LegalConfig` + custom `SiteOrigin` propagate into both `<head>` and `<body>`
+        let custom_legal = LegalConfig {
+            company_name: "Example Storage Co".into(),
+            company_address: "Seattle, WA".into(),
+            governing_state: "the State of Washington".into(),
+            contact_email: "legal@s3nomi.net".into(),
+            allow_external_email_domain: false,
+        };
+        let (priv_status, priv_html) = crate::app::render_ssr_for_test(
+            "/privacy",
+            custom_legal,
+            "https://staging.s3nomi.net/",
+        )
+        .await;
+        assert_eq!(priv_status, axum::http::StatusCode::OK);
+        assert!(priv_html.contains("<title>Privacy Policy — S3nomi</title>"));
+        assert!(priv_html.contains("href=\"https://staging.s3nomi.net/privacy\""));
+        assert!(
+            priv_html.contains("name=\"s3nomi-site-url\" content=\"https://staging.s3nomi.net\"")
+        );
+        assert!(priv_html.contains("Example Storage Co"));
+        assert!(priv_html.contains("Seattle, WA"));
+        assert!(priv_html.contains("mailto:legal@s3nomi.net"));
     }
 }

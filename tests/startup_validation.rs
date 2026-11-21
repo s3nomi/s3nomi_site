@@ -44,8 +44,7 @@ async fn run_expecting_startup_exit(vars: &[(&str, &str)]) -> (Option<i32>, Stri
 #[tokio::test]
 async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_secrets_and_live_key_in_dev()
  {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("s3nomi_site_boot_1_5_{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("s3nomi_site_boot_1_5_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -144,7 +143,10 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
     ])
     .await;
     assert_eq!(code_legal_bad, Some(1), "output:\n{out_legal_bad}");
-    assert!(out_legal_bad.contains("LEGAL_COMPANY_NAME"), "{out_legal_bad}");
+    assert!(
+        out_legal_bad.contains("LEGAL_COMPANY_NAME"),
+        "{out_legal_bad}"
+    );
     assert!(
         out_legal_bad.contains("LEGAL_COMPANY_ADDRESS must not be empty"),
         "{out_legal_bad}"
@@ -187,23 +189,22 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
         ("ORDERS_FILE", &orders_path),
     ])
     .await;
-    assert_eq!(code_allow_dev_prod, Some(1), "output:\n{out_allow_dev_prod}");
+    assert_eq!(
+        code_allow_dev_prod,
+        Some(1),
+        "output:\n{out_allow_dev_prod}"
+    );
     assert!(
         out_allow_dev_prod.contains("S3NOMI_ALLOW_DEV must not be enabled in production"),
         "{out_allow_dev_prod}"
     );
 
     if cfg!(not(debug_assertions)) {
-        let (code_rel_dev, out_rel_dev) = run_expecting_startup_exit(&[
-            ("LEPTOS_ENV", "DEV"),
-            ("ORDERS_FILE", &orders_path),
-        ])
-        .await;
+        let (code_rel_dev, out_rel_dev) =
+            run_expecting_startup_exit(&[("LEPTOS_ENV", "DEV"), ("ORDERS_FILE", &orders_path)])
+                .await;
         assert_eq!(code_rel_dev, Some(1), "output:\n{out_rel_dev}");
-        assert!(
-            out_rel_dev.contains("S3NOMI_ALLOW_DEV=1"),
-            "{out_rel_dev}"
-        );
+        assert!(out_rel_dev.contains("S3NOMI_ALLOW_DEV=1"), "{out_rel_dev}");
     }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -211,8 +212,7 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
 
 #[tokio::test]
 async fn dev_startup_logs_warnings_clamps_zero_secret_ttl_to_60s_and_preserves_fresh_secrets() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("s3nomi_site_dev_ttl_{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("s3nomi_site_dev_ttl_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -358,8 +358,7 @@ async fn dev_startup_logs_warnings_clamps_zero_secret_ttl_to_60s_and_preserves_f
 
 #[tokio::test]
 async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_legal_pages() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("s3nomi_site_prod_2_2_{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("s3nomi_site_prod_2_2_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -381,10 +380,7 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
         .env("LEPTOS_SITE_PKG_DIR", "pkg")
         .env("SITE_URL", "https://s3nomi.net")
         .env("STRIPE_SECRET_KEY", "sk_live_prod_boot_test_key_12345")
-        .env(
-            "STRIPE_WEBHOOK_SECRET",
-            "whsec_prod_boot_test_secret_12345",
-        )
+        .env("STRIPE_WEBHOOK_SECRET", "whsec_prod_boot_test_secret_12345")
         .env("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345")
         .env("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080")
         .env("ORDERS_FILE", &orders_path)

@@ -88,17 +88,14 @@ export ORDERS_FILE="/var/lib/s3nomi_site/orders.jsonl"
 ```
 
 ### Running the Test Suite
-Run the unit and concurrency tests (covering HMAC-SHA256 webhook signature verification, production config validation, concurrent JSONL appends, and restart idempotency):
+Run formatting, Clippy lints (across both `ssr` and `wasm32-unknown-unknown` `hydrate` targets), and the unit/SSR/concurrency integration test suite:
 
 ```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --features ssr -- -D warnings
+cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
 cargo test --features ssr
-```
-
-Check both SSR and WASM hydrate targets:
-
-```bash
-cargo check --features ssr
-cargo check --lib --target wasm32-unknown-unknown --no-default-features --features hydrate
+cargo test --release --test startup_validation --features ssr
 ```
 
 ---

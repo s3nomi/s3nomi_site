@@ -1,0 +1,83 @@
+name: s3nomi_site CI
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master, develop ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Format, Clippy, WASM Hydrate & SSR Test Suite
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo Dependencies & Target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint SSR Targets with Clippy
+        run: cargo clippy --all-targets --features ssr -- -D warnings
+
+      - name: Lint & Check WASM Hydrate Target
+        run: |
+          cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
+          cargo check --lib --target wasm32-unknown-unknown --no-default-features --features hydrate
+
+      - name: Verify Static Assets & Documentation Links
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          assert not (root / "nots").exists(), "dead scratch file 'nots' must not exist"
+          pub_files = sorted(p.name for p in (root / "public").iterdir())
+          assert pub_files == ["favicon.svg", "robots.txt"], f"unexpected public/ files: {pub_files}"
+
+          readme = (root / "README.md").read_text(encoding="utf-8")
+          headings = set()
+          for line in readme.splitlines():
+              m = re.match(r"^#{1,6}\s+(.+?)\s*$", line)
+              if m:
+                  slug = re.sub(r"[^\w\s-]", "", m.group(1).lower())
+                  slug = re.sub(r"\s+", "-", slug.strip())
+                  headings.add(slug)
+
+          for label, target in re.findall(r"\[([^\]]+)\]\(([^)]+)\)", readme):
+              target = target.strip()
+              if target.startswith(("http://", "https://", "mailto:")):
+                  continue
+              if target.startswith("#"):
+                  anchor = target[1:]
+                  if anchor not in headings:
+                      sys.exit(f"Broken README anchor link [{label}]({target})")
+              else:
+                  rel_path = target.split("#", 1)[0]
+                  if rel_path and not (root / rel_path).exists():
+                      sys.exit(f"Broken README relative path link [{label}]({target})")
+          print("Static assets and README links verified.")
+          PY
+
+      - name: Run SSR Unit & Integration Test Suite
+        run: cargo test --features ssr
+
+      - name: Run Release-Mode Startup Validation Gate
+        run: cargo test --release --test startup_validation --features ssr

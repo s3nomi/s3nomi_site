@@ -21,8 +21,7 @@ const DEFAULT_STRIPE_API_BASE: &str = "https://api.stripe.com";
 
 /// Publicly-known Void VM staging webhook secret seeded by `../s3nomi/deploy.sh`;
 /// MUST NEVER be accepted in production (`LEPTOS_ENV=PROD` or live Stripe key).
-pub const INSECURE_STAGING_WEBHOOK_SECRET: &str =
-    "whsec_staging_void_vm_secret_key_0123456789";
+pub const INSECURE_STAGING_WEBHOOK_SECRET: &str = "whsec_staging_void_vm_secret_key_0123456789";
 
 const INVALID_UTF8_SENTINEL: &str = "\0<invalid-non-utf8>";
 
@@ -125,10 +124,7 @@ fn is_placeholder_token_body(body: &str) -> bool {
 /// Returns the parsed lowercase host string on success.
 pub(crate) fn validate_origin_base_url(raw: &str, var_name: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace())
-    {
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(format!(
             "{var_name} must not contain whitespace or control characters"
         ));
@@ -211,7 +207,9 @@ pub(crate) fn validate_origin_base_url(raw: &str, var_name: &str) -> Result<Stri
                 && label.len() <= 63
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
         || host_lc
             .rsplit('.')
@@ -376,9 +374,8 @@ impl StripeConfig {
                     .or_else(|| k.strip_prefix("rk_"))
                     .unwrap_or("");
                 if is_placeholder_token_body(body) {
-                    problems.push(
-                        "STRIPE_SECRET_KEY is incomplete or uses a placeholder value".into(),
-                    );
+                    problems
+                        .push("STRIPE_SECRET_KEY is incomplete or uses a placeholder value".into());
                 }
             }
         }
@@ -414,8 +411,7 @@ impl StripeConfig {
             } else if !id.starts_with("price_") {
                 problems.push("STRIPE_PRICE_ID must start with price_".into());
             } else if is_placeholder_token_body(id.strip_prefix("price_").unwrap_or("")) {
-                problems
-                    .push("STRIPE_PRICE_ID is incomplete or uses a placeholder value".into());
+                problems.push("STRIPE_PRICE_ID is incomplete or uses a placeholder value".into());
             }
         }
         if let Some(id) = self.topup_price_id.as_deref() {
@@ -429,23 +425,20 @@ impl StripeConfig {
             } else if !id.starts_with("price_") {
                 problems.push("STRIPE_TOPUP_PRICE_ID must start with price_".into());
             } else if is_placeholder_token_body(id.strip_prefix("price_").unwrap_or("")) {
-                problems.push(
-                    "STRIPE_TOPUP_PRICE_ID is incomplete or uses a placeholder value".into(),
-                );
+                problems
+                    .push("STRIPE_TOPUP_PRICE_ID is incomplete or uses a placeholder value".into());
             }
         }
         if self.site_url == INVALID_UTF8_SENTINEL {
             problems.push("SITE_URL contains invalid non-UTF-8 bytes".into());
-        } else if !(self.site_url.starts_with("http://") || self.site_url.starts_with("https://"))
-        {
+        } else if !(self.site_url.starts_with("http://") || self.site_url.starts_with("https://")) {
             problems.push("SITE_URL must start with http:// or https://".into());
         } else if let Err(e) = validate_origin_base_url(&self.site_url, "SITE_URL") {
             problems.push(e);
         }
         if self.api_base == INVALID_UTF8_SENTINEL {
             problems.push("STRIPE_API_BASE contains invalid non-UTF-8 bytes".into());
-        } else if !(self.api_base.starts_with("http://") || self.api_base.starts_with("https://"))
-        {
+        } else if !(self.api_base.starts_with("http://") || self.api_base.starts_with("https://")) {
             problems.push("STRIPE_API_BASE must start with http:// or https://".into());
         } else if let Err(e) = validate_origin_base_url(&self.api_base, "STRIPE_API_BASE") {
             problems.push(e);
@@ -465,7 +458,8 @@ impl StripeConfig {
             problems.push("SITE_URL must be https:// in production".into());
         }
         if site_url_points_to_local_or_private(&self.site_url) {
-            problems.push("SITE_URL points at localhost or a non-public address in production".into());
+            problems
+                .push("SITE_URL points at localhost or a non-public address in production".into());
         }
         if self.api_base.trim_end_matches('/') != DEFAULT_STRIPE_API_BASE {
             problems.push("STRIPE_API_BASE must be https://api.stripe.com in production".into());
@@ -626,7 +620,9 @@ impl TokenBucket {
     }
 
     fn refill(&mut self, burst: f64, refill_per_sec: f64, now: Instant) {
-        let elapsed = now.saturating_duration_since(self.last_refill).as_secs_f64();
+        let elapsed = now
+            .saturating_duration_since(self.last_refill)
+            .as_secs_f64();
         if elapsed > 0.0 {
             self.tokens = (self.tokens + elapsed * refill_per_sec).min(burst);
             self.last_refill = now;
@@ -966,7 +962,10 @@ struct ExponentialBackoffEntry {
 impl ExponentialBackoffEntry {
     fn active_retry_after_secs(&self, now: Instant) -> Option<u64> {
         if self.backoff_until > now {
-            let rem = self.backoff_until.saturating_duration_since(now).as_secs_f64();
+            let rem = self
+                .backoff_until
+                .saturating_duration_since(now)
+                .as_secs_f64();
             Some(rem.ceil().max(1.0) as u64)
         } else {
             None
@@ -1090,7 +1089,11 @@ impl EndpointRateLimiter {
                 .checkout_ip_buckets
                 .entry(ip_key.to_owned())
                 .or_insert_with(|| TokenBucket::new(lim.checkout_per_ip_burst, now));
-            b.refill(lim.checkout_per_ip_burst, lim.checkout_per_ip_refill_per_sec, now);
+            b.refill(
+                lim.checkout_per_ip_burst,
+                lim.checkout_per_ip_refill_per_sec,
+                now,
+            );
             b.retry_after_secs(lim.checkout_per_ip_refill_per_sec)
         };
         g.checkout_global.refill(
@@ -1160,7 +1163,11 @@ impl EndpointRateLimiter {
                 .topup_key_buckets
                 .entry(ak_key.clone())
                 .or_insert_with(|| TokenBucket::new(lim.topup_per_key_burst, now));
-            b.refill(lim.topup_per_key_burst, lim.topup_per_key_refill_per_sec, now);
+            b.refill(
+                lim.topup_per_key_burst,
+                lim.topup_per_key_refill_per_sec,
+                now,
+            );
             b.retry_after_secs(lim.topup_per_key_refill_per_sec)
         };
         g.checkout_global.refill(
@@ -1285,7 +1292,10 @@ pub async fn create_checkout_session_tracked(
         ("mode".into(), "subscription".into()),
         (
             "success_url".into(),
-            format!("{}/welcome?session_id={{CHECKOUT_SESSION_ID}}", cfg.site_url),
+            format!(
+                "{}/welcome?session_id={{CHECKOUT_SESSION_ID}}",
+                cfg.site_url
+            ),
         ),
         ("cancel_url".into(), format!("{}/pricing", cfg.site_url)),
         ("allow_promotion_codes".into(), "true".into()),
@@ -1301,9 +1311,18 @@ pub async fn create_checkout_session_tracked(
         ("metadata[order_type]".into(), "subscription".into()),
         ("metadata[quota_gb]".into(), QUOTA_GB.to_string()),
         ("metadata[monthly_quota_gb]".into(), MONTHLY_QUOTA_GB.into()),
-        ("subscription_data[metadata][order_type]".into(), "subscription".into()),
-        ("subscription_data[metadata][quota_gb]".into(), QUOTA_GB.to_string()),
-        ("subscription_data[metadata][monthly_quota_gb]".into(), MONTHLY_QUOTA_GB.into()),
+        (
+            "subscription_data[metadata][order_type]".into(),
+            "subscription".into(),
+        ),
+        (
+            "subscription_data[metadata][quota_gb]".into(),
+            QUOTA_GB.to_string(),
+        ),
+        (
+            "subscription_data[metadata][monthly_quota_gb]".into(),
+            MONTHLY_QUOTA_GB.into(),
+        ),
     ];
     match &cfg.price_id {
         Some(id) => {
@@ -1406,7 +1425,10 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
         ("client_reference_id".into(), ak.to_string()),
         (
             "success_url".into(),
-            format!("{}/welcome?session_id={{CHECKOUT_SESSION_ID}}", cfg.site_url),
+            format!(
+                "{}/welcome?session_id={{CHECKOUT_SESSION_ID}}",
+                cfg.site_url
+            ),
         ),
         ("cancel_url".into(), format!("{}/pricing", cfg.site_url)),
         ("allow_promotion_codes".into(), "true".into()),
@@ -1422,8 +1444,14 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
         ("metadata[order_type]".into(), "topup".into()),
         ("metadata[access_key_id]".into(), ak.to_string()),
         ("metadata[quota_gb]".into(), TOPUP_QUOTA_GB.to_string()),
-        ("payment_intent_data[metadata][order_type]".into(), "topup".into()),
-        ("payment_intent_data[metadata][access_key_id]".into(), ak.to_string()),
+        (
+            "payment_intent_data[metadata][order_type]".into(),
+            "topup".into(),
+        ),
+        (
+            "payment_intent_data[metadata][access_key_id]".into(),
+            ak.to_string(),
+        ),
         (
             "payment_intent_data[metadata][quota_gb]".into(),
             TOPUP_QUOTA_GB.to_string(),
@@ -1439,7 +1467,10 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
             let p = "line_items[0][price_data]";
             base_form.extend([
                 (format!("{p}[currency]"), "usd".into()),
-                (format!("{p}[unit_amount]"), (TOPUP_PRICE_USD * 100).to_string()),
+                (
+                    format!("{p}[unit_amount]"),
+                    (TOPUP_PRICE_USD * 100).to_string(),
+                ),
                 (
                     format!("{p}[product_data][name]"),
                     format!("S3nomi {TOPUP_QUOTA_GB} GB top-up ({ak})"),
@@ -1735,11 +1766,7 @@ pub(crate) fn classify_s3nomi_session_ownership(
         };
     };
 
-    if let Some(mode) = s["mode"]
-        .as_str()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-    {
+    if let Some(mode) = s["mode"].as_str().map(str::trim).filter(|m| !m.is_empty()) {
         if order_type == "subscription" && mode != "subscription" {
             return SessionOwnership::Invalid(
                 "subscription checkout session must have mode=subscription",
@@ -1872,8 +1899,10 @@ pub fn extract_async_checkout_payment_state_with_cfg(
     event: &serde_json::Value,
     cfg: Option<&StripeConfig>,
 ) -> Result<Option<(String, String, &'static str)>, &'static str> {
-    if let (Some(c), Some(live)) = (cfg, event.get("livemode").and_then(serde_json::Value::as_bool))
-    {
+    if let (Some(c), Some(live)) = (
+        cfg,
+        event.get("livemode").and_then(serde_json::Value::as_bool),
+    ) {
         if c.is_live_key() && !live {
             return Err("test-mode webhook event rejected in live mode");
         }
@@ -1919,7 +1948,11 @@ pub fn dispute_event_needs_charge_hydration(
     let Some(c) = cfg else {
         return false;
     };
-    if c.secret_key_str().map(str::trim).filter(|k| !k.is_empty()).is_none() {
+    if c.secret_key_str()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .is_none()
+    {
         return false;
     }
     if let Some(live) = event.get("livemode").and_then(serde_json::Value::as_bool) {
@@ -1969,7 +2002,11 @@ pub async fn hydrate_dispute_webhook_charge(
     else {
         return Ok(());
     };
-    let Some(key) = cfg.secret_key_str().map(str::trim).filter(|k| !k.is_empty()) else {
+    let Some(key) = cfg
+        .secret_key_str()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    else {
         return Ok(());
     };
     if !is_visible_ascii_token(key) {
@@ -2013,7 +2050,8 @@ fn select_primary_subscription_invoice_line(inv: &serde_json::Value) -> Option<&
     lines
         .iter()
         .find(|l| {
-            let is_proration = l.get("proration").and_then(serde_json::Value::as_bool) == Some(true)
+            let is_proration = l.get("proration").and_then(serde_json::Value::as_bool)
+                == Some(true)
                 || l["parent"]["subscription_item_details"]["proration"]
                     .as_bool()
                     .unwrap_or(false);
@@ -2024,9 +2062,9 @@ fn select_primary_subscription_invoice_line(inv: &serde_json::Value) -> Option<&
             !is_proration && is_sub_line && non_negative
         })
         .or_else(|| {
-            lines.iter().find(|l| {
-                l.get("proration").and_then(serde_json::Value::as_bool) != Some(true)
-            })
+            lines
+                .iter()
+                .find(|l| l.get("proration").and_then(serde_json::Value::as_bool) != Some(true))
         })
         .or_else(|| lines.first())
 }
@@ -2268,8 +2306,10 @@ pub fn extract_webhook_order_record_with_cfg(
     let Some(event_type) = event["type"].as_str() else {
         return Err("missing event type");
     };
-    if let (Some(c), Some(live)) = (cfg, event.get("livemode").and_then(serde_json::Value::as_bool))
-    {
+    if let (Some(c), Some(live)) = (
+        cfg,
+        event.get("livemode").and_then(serde_json::Value::as_bool),
+    ) {
         if c.is_live_key() && !live {
             return Err("test-mode webhook event rejected in live mode");
         }
@@ -2316,21 +2356,14 @@ pub fn extract_webhook_order_record_with_cfg(
                 .filter(|s| !s.is_empty());
             if matches!(
                 billing_reason,
-                Some(
-                    "subscription_create"
-                        | "subscription_update"
-                        | "upcoming"
-                        | "manual"
-                )
+                Some("subscription_create" | "subscription_update" | "upcoming" | "manual")
             ) {
                 return Ok(None);
             }
 
             let primary_line = select_primary_subscription_invoice_line(inv);
             let subscription = str_or_obj_id(&inv["subscription"])
-                .or_else(|| {
-                    str_or_obj_id(&inv["parent"]["subscription_details"]["subscription"])
-                })
+                .or_else(|| str_or_obj_id(&inv["parent"]["subscription_details"]["subscription"]))
                 .or_else(|| primary_line.and_then(|line| str_or_obj_id(&line["subscription"])));
             if subscription.is_none() && billing_reason != Some("subscription_cycle") {
                 return Ok(None);
@@ -2482,8 +2515,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 .or_else(|| {
                     str_or_obj_id(&ch_inv["parent"]["subscription_details"]["subscription"])
                 });
-            let target_invoice_id =
-                str_or_obj_id(&d["invoice"]).or_else(|| str_or_obj_id(ch_inv));
+            let target_invoice_id = str_or_obj_id(&d["invoice"]).or_else(|| str_or_obj_id(ch_inv));
             let target_session_id = non_empty_field(&meta_sources, "session_id")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
@@ -2697,11 +2729,9 @@ pub fn extract_webhook_order_record_with_cfg(
                 && let Some(c) = cfg
                 && let Some(expected_pid) = c.price_id.as_deref()
             {
-                let item_pid = sub["items"]["data"]
-                    .get(0)
-                    .and_then(|item| {
-                        str_or_obj_id(&item["price"]).or_else(|| str_or_obj_id(&item["plan"]))
-                    });
+                let item_pid = sub["items"]["data"].get(0).and_then(|item| {
+                    str_or_obj_id(&item["price"]).or_else(|| str_or_obj_id(&item["plan"]))
+                });
                 if let Some(actual_pid) = item_pid
                     && expected_pid != actual_pid.trim()
                 {
@@ -2799,9 +2829,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 return Err("failed renewal invoice missing id");
             };
             let subscription = str_or_obj_id(&inv["subscription"])
-                .or_else(|| {
-                    str_or_obj_id(&inv["parent"]["subscription_details"]["subscription"])
-                })
+                .or_else(|| str_or_obj_id(&inv["parent"]["subscription_details"]["subscription"]))
                 .or_else(|| primary_line.and_then(|line| str_or_obj_id(&line["subscription"])));
             let customer = str_or_obj_id(&inv["customer"]);
             let email = inv["customer_email"]
@@ -3164,7 +3192,11 @@ mod tests {
         });
         assert_eq!(
             extract_async_checkout_payment_state(&async_unpaid_ev),
-            Some(("cs_sepa_1".into(), "subscription".into(), "awaiting_payment"))
+            Some((
+                "cs_sepa_1".into(),
+                "subscription".into(),
+                "awaiting_payment"
+            ))
         );
 
         let async_fail_ev = serde_json::json!({
@@ -3191,7 +3223,10 @@ mod tests {
         assert!(!is_valid_checkout_session_id("evt_1234567890"));
         assert!(!is_valid_checkout_session_id("in_1234567890"));
         assert!(is_valid_checkout_session_id("cs_short_local"));
-        assert!(!is_valid_stripe_checkout_session_id(&live_cfg, "cs_short_local"));
+        assert!(!is_valid_stripe_checkout_session_id(
+            &live_cfg,
+            "cs_short_local"
+        ));
         assert!(!is_valid_stripe_checkout_session_id(
             &live_cfg,
             "cs_test_a1b2c3d4e5f6g7h8i9j0"
@@ -3312,20 +3347,15 @@ mod tests {
         ));
         // Meanwhile, the legitimate customer's locally-minted session from a fresh IP STILL succeeds!
         assert_eq!(
-            guard.check_before_stripe_lookup(
-                "cs_live_minted_customer_123456",
-                Some("203.0.113.42")
-            ),
+            guard
+                .check_before_stripe_lookup("cs_live_minted_customer_123456", Some("203.0.113.42")),
             StripeLookupGate::Allow { is_minted: true }
         );
 
         // Negative cache short-circuits repeated lookups without burning tokens
         guard.record_negative_lookup("cs_live_404_cached_1234567890", NEGATIVE_NONEXISTENT_TTL);
         assert_eq!(
-            guard.check_before_stripe_lookup(
-                "cs_live_404_cached_1234567890",
-                Some("203.0.113.99")
-            ),
+            guard.check_before_stripe_lookup("cs_live_404_cached_1234567890", Some("203.0.113.99")),
             StripeLookupGate::CachedNotFound
         );
 
@@ -3350,9 +3380,13 @@ mod tests {
     fn stripe_config_rejects_staging_secrets_placeholders_whitespace_and_malformed_origins() {
         // 1. `from_env_with` trims outer whitespace, treats blank as unset, and preserves non-UTF-8 error markers
         let env_cfg = StripeConfig::from_env_with(|k| match k {
-            "STRIPE_SECRET_KEY" => Ok(Some(zeroize::Zeroizing::new("  sk_live_trimmed_123  \n".into()))),
+            "STRIPE_SECRET_KEY" => Ok(Some(zeroize::Zeroizing::new(
+                "  sk_live_trimmed_123  \n".into(),
+            ))),
             "STRIPE_WEBHOOK_SECRET" => Ok(Some(zeroize::Zeroizing::new("   ".into()))),
-            "SITE_URL" => Ok(Some(zeroize::Zeroizing::new(" https://s3nomi.com/// ".into()))),
+            "SITE_URL" => Ok(Some(zeroize::Zeroizing::new(
+                " https://s3nomi.com/// ".into(),
+            ))),
             "STRIPE_PRICE_ID" => Err("STRIPE_PRICE_ID contains invalid non-UTF-8 bytes".into()),
             _ => Ok(None),
         });
@@ -3360,21 +3394,38 @@ mod tests {
         assert!(env_cfg.webhook_secret.is_none());
         assert_eq!(env_cfg.site_url, "https://s3nomi.com");
         let env_probs = env_cfg.validate();
-        assert!(env_probs.iter().any(|m| m.contains("STRIPE_WEBHOOK_SECRET is not set")));
-        assert!(env_probs.iter().any(|m| m.contains("STRIPE_PRICE_ID contains invalid non-UTF-8")));
+        assert!(
+            env_probs
+                .iter()
+                .any(|m| m.contains("STRIPE_WEBHOOK_SECRET is not set"))
+        );
+        assert!(
+            env_probs
+                .iter()
+                .any(|m| m.contains("STRIPE_PRICE_ID contains invalid non-UTF-8"))
+        );
 
         // 2. Rejects git-committed Void VM staging webhook secret (`whsec_staging_void_vm_secret_key_0123456789`) in production!
         let mut staging_wh = cfg();
         staging_wh.webhook_secret = Some(shared_secret(INSECURE_STAGING_WEBHOOK_SECRET));
         let p_staging = staging_wh.validate_production();
         assert!(
-            p_staging.iter().any(|m| m.contains("hardcoded staging secret")),
+            p_staging
+                .iter()
+                .any(|m| m.contains("hardcoded staging secret")),
             "production must reject whsec_staging_void_vm_secret_key_0123456789, got {p_staging:?}"
         );
 
         // 3. Rejects README copy-paste placeholders (`sk_live_...`, `whsec_...`, `price_...`), bare prefixes,
         //    non-live `sk_custom` keys, and control/whitespace chars!
-        for bad_sk in ["sk_live_", "sk_live_...", "sk_live_<key>", "sk_custom_nonlive", "sk_live_a b", "sk_live_a\rb"] {
+        for bad_sk in [
+            "sk_live_",
+            "sk_live_...",
+            "sk_live_<key>",
+            "sk_custom_nonlive",
+            "sk_live_a b",
+            "sk_live_a\rb",
+        ] {
             let mut c = cfg();
             c.secret_key = Some(shared_secret(bad_sk));
             assert!(
@@ -3447,7 +3498,9 @@ mod tests {
             &test_dispute_in_live,
             Some(&live_cfg)
         ));
-        assert!(extract_webhook_order_record_with_cfg(&test_dispute_in_live, Some(&live_cfg)).is_err());
+        assert!(
+            extract_webhook_order_record_with_cfg(&test_dispute_in_live, Some(&live_cfg)).is_err()
+        );
 
         //    (b) Hydrated/expanded subscription dispute -> `"order_type": "deactivate"`
         let sub_dispute = serde_json::json!({
@@ -3668,10 +3721,9 @@ mod tests {
                 }
             }
         });
-        let (_, sub_del_rec) =
-            extract_webhook_order_record_with_cfg(&sub_del, Some(&live_cfg))
-                .unwrap()
-                .unwrap();
+        let (_, sub_del_rec) = extract_webhook_order_record_with_cfg(&sub_del, Some(&live_cfg))
+            .unwrap()
+            .unwrap();
         assert_eq!(sub_del_rec["order_type"], "deactivate");
         assert_eq!(sub_del_rec["reason"], "subscription_deleted");
         assert_eq!(sub_del_rec["subscription"], "sub_canceled_1");
@@ -3679,7 +3731,12 @@ mod tests {
 
         // 4. `invoice.payment_failed`:
         //    (a) Year-1 checkout card decline (`subscription_create`) & `subscription_update` are ignored!
-        for non_cycle in ["subscription_create", "subscription_update", "manual", "upcoming"] {
+        for non_cycle in [
+            "subscription_create",
+            "subscription_update",
+            "manual",
+            "upcoming",
+        ] {
             let ev = serde_json::json!({
                 "id": format!("evt_inv_fail_{non_cycle}"),
                 "type": "invoice.payment_failed",
@@ -3720,10 +3777,9 @@ mod tests {
                 }
             }
         });
-        let (_, inv_fail_rec) =
-            extract_webhook_order_record_with_cfg(&cycle_fail, Some(&live_cfg))
-                .unwrap()
-                .unwrap();
+        let (_, inv_fail_rec) = extract_webhook_order_record_with_cfg(&cycle_fail, Some(&live_cfg))
+            .unwrap()
+            .unwrap();
         assert_eq!(inv_fail_rec["order_type"], "deactivate");
         assert_eq!(inv_fail_rec["reason"], "invoice_payment_failed");
         assert!(inv_fail_rec["invoice_id"].is_null());
@@ -3942,11 +3998,9 @@ mod tests {
             assert!(!f0.contains("customer_creation"));
             assert!(f0.contains("customer=cus_existing_42"));
             assert!(f0.contains("payment_intent_data%5Bmetadata%5D%5Border_type%5D=topup"));
-            assert!(
-                f0.contains(
-                    "payment_intent_data%5Bmetadata%5D%5Baccess_key_id%5D=AKIA1234567890ABCDEF"
-                )
-            );
+            assert!(f0.contains(
+                "payment_intent_data%5Bmetadata%5D%5Baccess_key_id%5D=AKIA1234567890ABCDEF"
+            ));
             assert!(f0.contains("payment_intent_data%5Bmetadata%5D%5Bquota_gb%5D=10"));
             assert!(
                 f0.contains("payment_intent_data%5Bmetadata%5D%5Bprice_id%5D=price_topup_10gb")
@@ -4141,12 +4195,16 @@ mod tests {
         let valid_sig = sign("whsec_test", 1_700_000_000, b"{}");
         assert!(has_plausible_signature_header(&valid_sig, 1_700_000_100));
         assert!(!has_plausible_signature_header(&valid_sig, 1_700_000_500));
-        assert!(!has_plausible_signature_header("t=1700000000,v1=nothex", 1_700_000_000));
+        assert!(!has_plausible_signature_header(
+            "t=1700000000,v1=nothex",
+            1_700_000_000
+        ));
         assert!(!has_plausible_signature_header("", 1_700_000_000));
     }
 
     #[test]
-    fn signature_verification_rejects_duplicate_t_noncanonical_ts_oversized_v1_and_shares_zeroized_secrets() {
+    fn signature_verification_rejects_duplicate_t_noncanonical_ts_oversized_v1_and_shares_zeroized_secrets()
+     {
         let payload = br#"{"id":"evt_2_3","type":"checkout.session.completed"}"#;
         let ts = 1_700_000_000i64;
         let good = sign("whsec_real_2_3", ts, payload);
@@ -4154,9 +4212,15 @@ mod tests {
         let old_rollover_hex = "a".repeat(64);
 
         // 1. Accepts dual-`v1=` header during Stripe webhook secret rotation + ignored `v0=` tag
-        let rollover_hdr = format!("t={ts},v1={old_rollover_hex},v1={v1_hex},v0={old_rollover_hex}");
+        let rollover_hdr =
+            format!("t={ts},v1={old_rollover_hex},v1={v1_hex},v0={old_rollover_hex}");
         assert!(has_plausible_signature_header(&rollover_hdr, ts + 30));
-        assert!(verify_signature("whsec_real_2_3", &rollover_hdr, payload, ts + 30));
+        assert!(verify_signature(
+            "whsec_real_2_3",
+            &rollover_hdr,
+            payload,
+            ts + 30
+        ));
 
         // 2. Regression test for 2.3.3: Rejects ANY header containing multiple `t=` parameters
         //    (stale+fresh, identical duplicate, or invalid+fresh) in both pre-body and HMAC checks!
@@ -4208,7 +4272,10 @@ mod tests {
         assert!(!has_plausible_signature_header(&nine_v1, ts));
         assert!(!verify_signature("whsec_real_2_3", &nine_v1, payload, ts));
 
-        let oversized = format!("{good},v0={}", "b".repeat(MAX_STRIPE_SIGNATURE_HEADER_BYTES));
+        let oversized = format!(
+            "{good},v0={}",
+            "b".repeat(MAX_STRIPE_SIGNATURE_HEADER_BYTES)
+        );
         assert!(!has_plausible_signature_header(&oversized, ts));
         assert!(!verify_signature("whsec_real_2_3", &oversized, payload, ts));
 

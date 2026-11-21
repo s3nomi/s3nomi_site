@@ -266,7 +266,8 @@ impl ResultsCacheState {
             && !entry.any_claimed
             && !entry.any_revoked
             && entry.has_tenant_and_ref
-            && now_secs.saturating_sub(entry.latest_prov_at) <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
+            && now_secs.saturating_sub(entry.latest_prov_at)
+                <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
         let secret_claimable = entry.is_subscription
             && !entry.is_tombstone
             && !entry.any_claimed
@@ -285,14 +286,13 @@ impl ResultsCacheState {
     fn needs_compaction(&self, now_secs: u64, policy: &QueueRetentionPolicy) -> bool {
         self.full_burned_count > policy.max_full_results_records
             || self.tombstone_count > policy.max_results_tombstones
-            || self
-                .earliest_full_burned_prov_at
-                .is_some_and(|ts| now_secs.saturating_sub(ts) > policy.results_full_metadata_retention_secs)
+            || self.earliest_full_burned_prov_at.is_some_and(|ts| {
+                now_secs.saturating_sub(ts) > policy.results_full_metadata_retention_secs
+            })
     }
 }
 
-static ACTIVE_QUEUES: OnceLock<Mutex<HashMap<PathBuf, Weak<mpsc::Sender<Job>>>>> =
-    OnceLock::new();
+static ACTIVE_QUEUES: OnceLock<Mutex<HashMap<PathBuf, Weak<mpsc::Sender<Job>>>>> = OnceLock::new();
 
 static SPAWN_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
@@ -529,7 +529,10 @@ fn count_subslice(haystack: &[u8], needle: &[u8]) -> usize {
     if needle.is_empty() || haystack.len() < needle.len() {
         return 0;
     }
-    haystack.windows(needle.len()).filter(|&w| w == needle).count()
+    haystack
+        .windows(needle.len())
+        .filter(|&w| w == needle)
+        .count()
 }
 
 fn line_may_match_sid(clean: &[u8], sid: &str) -> bool {
@@ -559,14 +562,20 @@ fn read_path_counter(lock: &OnceLock<Mutex<HashMap<PathBuf, usize>>>, path_or_di
 
 fn parse_results_json_line(orders_path: &str, s: &str) -> Option<serde_json::Value> {
     #[cfg(test)]
-    bump_path_counter(&TEST_RESULTS_PARSE_COUNTS, &canonical_queue_key(orders_path));
+    bump_path_counter(
+        &TEST_RESULTS_PARSE_COUNTS,
+        &canonical_queue_key(orders_path),
+    );
     let _ = orders_path;
     serde_json::from_str::<serde_json::Value>(s)
         .ok()
         .filter(serde_json::Value::is_object)
 }
 
-fn serialize_results_json_line(orders_path: &str, val: &serde_json::Value) -> Option<Zeroizing<String>> {
+fn serialize_results_json_line(
+    orders_path: &str,
+    val: &serde_json::Value,
+) -> Option<Zeroizing<String>> {
     #[cfg(test)]
     bump_path_counter(
         &TEST_RESULTS_SERIALIZE_COUNTS,
@@ -578,7 +587,10 @@ fn serialize_results_json_line(orders_path: &str, val: &serde_json::Value) -> Op
 
 #[cfg(test)]
 fn test_results_parse_count(orders_path: &str) -> usize {
-    read_path_counter(&TEST_RESULTS_PARSE_COUNTS, &canonical_queue_key(orders_path))
+    read_path_counter(
+        &TEST_RESULTS_PARSE_COUNTS,
+        &canonical_queue_key(orders_path),
+    )
 }
 
 #[cfg(test)]
@@ -822,7 +834,9 @@ fn read_non_symlink_bytes_zeroizing(path: &str) -> std::io::Result<Zeroizing<Vec
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW);
     }
-    let cap = usize::try_from(meta.len()).unwrap_or(0).min(64 * 1024 * 1024);
+    let cap = usize::try_from(meta.len())
+        .unwrap_or(0)
+        .min(64 * 1024 * 1024);
     let mut out = Zeroizing::new(Vec::with_capacity(cap));
     opts.open(path)?.read_to_end(&mut out)?;
     Ok(out)
@@ -882,7 +896,9 @@ fn best_effort_wipe_and_unlink_file(path: &Path) -> bool {
         opts.custom_flags(libc::O_NOFOLLOW);
     }
     if let Ok(mut f) = opts.open(path) {
-        let to_wipe = usize::try_from(meta.len()).unwrap_or(0).min(16 * 1024 * 1024);
+        let to_wipe = usize::try_from(meta.len())
+            .unwrap_or(0)
+            .min(16 * 1024 * 1024);
         let zeros = [0u8; 4096];
         let mut remaining = to_wipe;
         while remaining > 0 {
@@ -1062,9 +1078,7 @@ fn append_bounded_rotated_mode_0600(
     let len = f.metadata()?.len();
     if len > 0 {
         let mut last = [0u8; 1];
-        if f.seek(SeekFrom::End(-1)).is_ok()
-            && f.read_exact(&mut last).is_ok()
-            && last[0] != b'\n'
+        if f.seek(SeekFrom::End(-1)).is_ok() && f.read_exact(&mut last).is_ok() && last[0] != b'\n'
         {
             f.write_all(b"\n")?;
         }
@@ -1119,10 +1133,18 @@ fn is_complete_jsonl_record(s: &str, require_order_key: bool) -> bool {
     let ok = if !val.is_object() {
         false
     } else if require_order_key {
-        val["event_id"].as_str().is_some_and(|v| !v.trim().is_empty())
-            || val["session_id"].as_str().is_some_and(|v| !v.trim().is_empty())
-            || val["invoice_id"].as_str().is_some_and(|v| !v.trim().is_empty())
-            || val["revocation_id"].as_str().is_some_and(|v| !v.trim().is_empty())
+        val["event_id"]
+            .as_str()
+            .is_some_and(|v| !v.trim().is_empty())
+            || val["session_id"]
+                .as_str()
+                .is_some_and(|v| !v.trim().is_empty())
+            || val["invoice_id"]
+                .as_str()
+                .is_some_and(|v| !v.trim().is_empty())
+            || val["revocation_id"]
+                .as_str()
+                .is_some_and(|v| !v.trim().is_empty())
     } else {
         true
     };
@@ -1497,7 +1519,9 @@ where
             }
         }
     };
-    let rem_timeout = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(5));
+    let rem_timeout = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(5));
     let _flock = open_and_flock_results_lock_file(orders_path, false, rem_timeout)?;
     f(&read_guard)
 }
@@ -1528,7 +1552,9 @@ where
             }
         }
     };
-    let rem_timeout = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(5));
+    let rem_timeout = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(5));
     let _flock = open_and_flock_results_lock_file(orders_path, true, rem_timeout)?;
     sweep_results_and_awaiting_orphan_tmps_locked(orders_path, false);
     f(&mut write_guard)
@@ -1536,7 +1562,12 @@ where
 
 fn extract_ids_from_json_val(
     v: &serde_json::Value,
-) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
     let evt = v["event_id"]
         .as_str()
         .map(str::trim)
@@ -1699,7 +1730,11 @@ fn build_results_tombstone_json(
         "revocation_id",
         "order_type",
     ] {
-        if let Some(s) = disk_val[key].as_str().map(str::trim).filter(|v| !v.is_empty()) {
+        if let Some(s) = disk_val[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
             map.insert(key.to_string(), serde_json::Value::String(s.to_owned()));
         }
     }
@@ -1707,16 +1742,15 @@ fn build_results_tombstone_json(
         "provisioned_at".to_string(),
         serde_json::Value::Number(prov_at.into()),
     );
-    map.insert("secret_key_burned".to_string(), serde_json::Value::Bool(true));
+    map.insert(
+        "secret_key_burned".to_string(),
+        serde_json::Value::Bool(true),
+    );
     map.insert(
         "secret_key_claimed".to_string(),
         serde_json::Value::Bool(claimed),
     );
-    if disk_val
-        .get("revoked")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
-    {
+    if disk_val.get("revoked").and_then(serde_json::Value::as_bool) == Some(true) {
         map.insert("revoked".to_string(), serde_json::Value::Bool(true));
     }
     map.insert("tombstone".to_string(), serde_json::Value::Bool(true));
@@ -1801,7 +1835,10 @@ fn compact_results_jsonl_locked(
             .or_else(|| rev.as_ref().map(|r| format!("r:{r}")))
             .or_else(|| evt.as_ref().map(|e| format!("e:{e}")));
 
-        let prov_at = match val.get("provisioned_at").and_then(serde_json::Value::as_u64) {
+        let prov_at = match val
+            .get("provisioned_at")
+            .and_then(serde_json::Value::as_u64)
+        {
             Some(ts) => ts,
             None => {
                 if let Some(obj) = val.as_object_mut() {
@@ -2248,7 +2285,10 @@ struct CompactedOrdersOutcome {
     pending_pins: CompletedMarkers,
 }
 
-fn open_orders_append_file(orders_path: &str, existed_before: bool) -> Result<(std::fs::File, u64), String> {
+fn open_orders_append_file(
+    orders_path: &str,
+    existed_before: bool,
+) -> Result<(std::fs::File, u64), String> {
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).write(true).append(true);
     #[cfg(unix)]
@@ -2339,15 +2379,14 @@ fn compact_all_queue_files_blocking(
                     });
                 }
 
-                let evict_completed_count = if completed_positions.len()
-                    > policy.max_completed_orders_in_queue
-                {
-                    completed_positions
-                        .len()
-                        .saturating_sub(policy.keep_completed_orders_in_queue)
-                } else {
-                    0
-                };
+                let evict_completed_count =
+                    if completed_positions.len() > policy.max_completed_orders_in_queue {
+                        completed_positions
+                            .len()
+                            .saturating_sub(policy.keep_completed_orders_in_queue)
+                    } else {
+                        0
+                    };
 
                 let mut evict_set: HashSet<usize> = HashSet::with_capacity(evict_completed_count);
                 for &pos in completed_positions.iter().take(evict_completed_count) {
@@ -2453,8 +2492,8 @@ fn compact_all_queue_files_blocking(
         compact_processed_and_failed_locked(orders_path, &done, &active_markers, policy)?;
 
         let reopened_file = if orders_rewritten {
-            let (f, len) = open_orders_append_file(orders_path, true)
-                .map_err(std::io::Error::other)?;
+            let (f, len) =
+                open_orders_append_file(orders_path, true).map_err(std::io::Error::other)?;
             Some((f, len))
         } else {
             None
@@ -2484,8 +2523,7 @@ impl OrderQueue {
         let path_owned = path.to_owned();
         let path_for_setup = path_owned.clone();
         let key = tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
-            if std::fs::symlink_metadata(&path_for_setup)
-                .is_ok_and(|m| m.file_type().is_symlink())
+            if std::fs::symlink_metadata(&path_for_setup).is_ok_and(|m| m.file_type().is_symlink())
             {
                 return Err(format!(
                     "refusing to open symlinked orders file {path_for_setup}"
@@ -2525,127 +2563,120 @@ impl OrderQueue {
             mut seen_invoices,
             mut seen_revocations,
             mut pending_pins,
-        ) =
-            tokio::task::spawn_blocking(move || -> Result<_, String> {
-                if std::fs::symlink_metadata(&path_for_open)
-                    .is_ok_and(|m| m.file_type().is_symlink())
-                {
+        ) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            if std::fs::symlink_metadata(&path_for_open).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!(
+                    "refusing to open symlinked orders file {path_for_open}"
+                ));
+            }
+
+            if let Some(base_name) = Path::new(&path_for_open)
+                .file_name()
+                .and_then(|n| n.to_str())
+            {
+                let prefixes = [
+                    format!("{base_name}.tmp."),
+                    format!("{base_name}.corrupt.tmp."),
+                ];
+                let _ =
+                    wipe_and_remove_orphan_tmp_files(parent_dir_or_dot(&path_for_open), &prefixes);
+            }
+
+            let results_candidate = format!("{path_for_open}.results.jsonl");
+            let awaiting_candidate = format!("{path_for_open}.awaiting.jsonl");
+            if let Err(e) = with_results_file_lock(&path_for_open, |cache| {
+                sweep_results_and_awaiting_orphan_tmps_locked(&path_for_open, true);
+                repair_results_jsonl_locked(&path_for_open, &results_candidate, cache)?;
+                repair_append_jsonl_file(&awaiting_candidate, false)?;
+                Ok(())
+            }) {
+                tracing::warn!("startup auxiliary state repair warning for {path_for_open}: {e}");
+            }
+
+            let existed_before = match std::fs::symlink_metadata(&path_for_open) {
+                Ok(m) if m.file_type().is_symlink() => {
                     return Err(format!(
                         "refusing to open symlinked orders file {path_for_open}"
                     ));
                 }
-
-                if let Some(base_name) = Path::new(&path_for_open)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                {
-                    let prefixes = [
-                        format!("{base_name}.tmp."),
-                        format!("{base_name}.corrupt.tmp."),
-                    ];
-                    let _ = wipe_and_remove_orphan_tmp_files(
-                        parent_dir_or_dot(&path_for_open),
-                        &prefixes,
-                    );
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => {
+                    return Err(format!("cannot stat orders file {path_for_open}: {e}"));
                 }
+            };
 
-                let results_candidate = format!("{path_for_open}.results.jsonl");
-                let awaiting_candidate = format!("{path_for_open}.awaiting.jsonl");
-                if let Err(e) = with_results_file_lock(&path_for_open, |cache| {
-                    sweep_results_and_awaiting_orphan_tmps_locked(&path_for_open, true);
-                    repair_results_jsonl_locked(&path_for_open, &results_candidate, cache)?;
-                    repair_append_jsonl_file(&awaiting_candidate, false)?;
-                    Ok(())
-                }) {
-                    tracing::warn!(
-                        "startup auxiliary state repair warning for {path_for_open}: {e}"
-                    );
-                }
+            if existed_before {
+                repair_append_jsonl_file(&path_for_open, true)
+                    .map_err(|e| format!("cannot repair orders file {path_for_open}: {e}"))?;
+            }
 
-                let existed_before = match std::fs::symlink_metadata(&path_for_open) {
-                    Ok(m) if m.file_type().is_symlink() => {
-                        return Err(format!(
-                            "refusing to open symlinked orders file {path_for_open}"
-                        ));
+            let mut pending_pins = CompletedMarkers::default();
+            if existed_before {
+                match compact_all_queue_files_blocking(&path_for_open, &policy, false) {
+                    Ok(outcome) => {
+                        pending_pins = outcome.pending_pins;
                     }
-                    Ok(_) => true,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
                     Err(e) => {
-                        return Err(format!("cannot stat orders file {path_for_open}: {e}"));
+                        tracing::warn!("startup compaction warning for {path_for_open}: {e}");
                     }
-                };
-
-                if existed_before {
-                    repair_append_jsonl_file(&path_for_open, true)
-                        .map_err(|e| format!("cannot repair orders file {path_for_open}: {e}"))?;
                 }
+            }
 
-                let mut pending_pins = CompletedMarkers::default();
-                if existed_before {
-                    match compact_all_queue_files_blocking(&path_for_open, &policy, false) {
-                        Ok(outcome) => {
-                            pending_pins = outcome.pending_pins;
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                "startup compaction warning for {path_for_open}: {e}"
+            let mut seen = BoundedDedupSet::new(policy.max_seen_ids);
+            let mut seen_sessions = BoundedDedupSet::new(policy.max_seen_ids);
+            let mut seen_invoices = BoundedDedupSet::new(policy.max_seen_ids);
+            let mut seen_revocations = BoundedDedupSet::new(policy.max_seen_ids);
+
+            // Hydrate auxiliary files first, then active `orders.jsonl` last so active/recent orders
+            // sit at the newest end of the bounded FIFO ring (with pending orders pinned).
+            for candidate in [
+                format!("{path_for_open}.archive.1.jsonl"),
+                format!("{path_for_open}.archive.jsonl"),
+                format!("{path_for_open}.processed"),
+                results_candidate,
+                format!("{path_for_open}.failed"),
+                path_for_open.clone(),
+            ] {
+                if let Ok(raw) = read_non_symlink_bytes_zeroizing(&candidate) {
+                    let lines = split_nonempty_byte_lines(&raw);
+                    let start = lines
+                        .len()
+                        .saturating_sub(policy.max_seen_ids.saturating_mul(2));
+                    for line_bytes in &lines[start..] {
+                        let clean = trim_nul_and_ascii_ws_bytes(line_bytes);
+                        if !clean.contains(&0)
+                            && let Ok(line_str) = std::str::from_utf8(clean)
+                        {
+                            record_seen_markers_from_json_line(
+                                line_str,
+                                &mut seen,
+                                &mut seen_sessions,
+                                &mut seen_invoices,
+                                &mut seen_revocations,
+                                Some(&pending_pins.events),
+                                Some(&pending_pins.sessions),
+                                Some(&pending_pins.invoices),
+                                Some(&pending_pins.revocations),
                             );
                         }
                     }
                 }
+            }
 
-                let mut seen = BoundedDedupSet::new(policy.max_seen_ids);
-                let mut seen_sessions = BoundedDedupSet::new(policy.max_seen_ids);
-                let mut seen_invoices = BoundedDedupSet::new(policy.max_seen_ids);
-                let mut seen_revocations = BoundedDedupSet::new(policy.max_seen_ids);
-
-                // Hydrate auxiliary files first, then active `orders.jsonl` last so active/recent orders
-                // sit at the newest end of the bounded FIFO ring (with pending orders pinned).
-                for candidate in [
-                    format!("{path_for_open}.archive.1.jsonl"),
-                    format!("{path_for_open}.archive.jsonl"),
-                    format!("{path_for_open}.processed"),
-                    results_candidate,
-                    format!("{path_for_open}.failed"),
-                    path_for_open.clone(),
-                ] {
-                    if let Ok(raw) = read_non_symlink_bytes_zeroizing(&candidate) {
-                        let lines = split_nonempty_byte_lines(&raw);
-                        let start = lines.len().saturating_sub(policy.max_seen_ids.saturating_mul(2));
-                        for line_bytes in &lines[start..] {
-                            let clean = trim_nul_and_ascii_ws_bytes(line_bytes);
-                            if !clean.contains(&0)
-                                && let Ok(line_str) = std::str::from_utf8(clean)
-                            {
-                                record_seen_markers_from_json_line(
-                                    line_str,
-                                    &mut seen,
-                                    &mut seen_sessions,
-                                    &mut seen_invoices,
-                                    &mut seen_revocations,
-                                    Some(&pending_pins.events),
-                                    Some(&pending_pins.sessions),
-                                    Some(&pending_pins.invoices),
-                                    Some(&pending_pins.revocations),
-                                );
-                            }
-                        }
-                    }
-                }
-
-                let (f, len) = open_orders_append_file(&path_for_open, existed_before)?;
-                Ok((
-                    f,
-                    len,
-                    seen,
-                    seen_sessions,
-                    seen_invoices,
-                    seen_revocations,
-                    pending_pins,
-                ))
-            })
-            .await
-            .map_err(|e| format!("orders queue startup task panicked for {path}: {e}"))??;
+            let (f, len) = open_orders_append_file(&path_for_open, existed_before)?;
+            Ok((
+                f,
+                len,
+                seen,
+                seen_sessions,
+                seen_invoices,
+                seen_revocations,
+                pending_pins,
+            ))
+        })
+        .await
+        .map_err(|e| format!("orders queue startup task panicked for {path}: {e}"))??;
 
         let mut file = tokio::fs::File::from_std(std_file);
 
@@ -2841,11 +2872,7 @@ impl OrderQueue {
 
     /// Queues one order. Returns once it is durably on disk (or an error, in
     /// which case the webhook should fail so Stripe retries).
-    pub async fn append(
-        &self,
-        event_id: String,
-        record: &serde_json::Value,
-    ) -> Result<(), String> {
+    pub async fn append(&self, event_id: String, record: &serde_json::Value) -> Result<(), String> {
         let (reply, rx) = oneshot::channel();
         let session_id = record["session_id"]
             .as_str()
@@ -2874,7 +2901,8 @@ impl OrderQueue {
             })
             .await
             .map_err(|_| "order writer stopped".to_string())?;
-        rx.await.map_err(|_| "order writer dropped reply".to_string())?
+        rx.await
+            .map_err(|_| "order writer dropped reply".to_string())?
     }
 
     /// Runs an immediate compaction pass inside the single-writer actor task, preserving all
@@ -2885,7 +2913,8 @@ impl OrderQueue {
             .send(Job::Compact { reply })
             .await
             .map_err(|_| "order writer stopped".to_string())?;
-        rx.await.map_err(|_| "order writer dropped reply".to_string())?
+        rx.await
+            .map_err(|_| "order writer dropped reply".to_string())?
     }
 
     /// Flushes all previously queued order writes to disk before graceful shutdown exits.
@@ -3428,8 +3457,8 @@ fn can_bypass_json_parse_on_clean_burned_line(
         return false;
     }
     let sk_mentions = count_subslice(clean, b"\"secret_key\"");
-    let secret_already_null = sk_mentions == 0
-        || (sk_mentions == 1 && contains_bytes(clean, b"\"secret_key\":null"));
+    let secret_already_null =
+        sk_mentions == 0 || (sk_mentions == 1 && contains_bytes(clean, b"\"secret_key\":null"));
     if !secret_already_null {
         return false;
     }
@@ -3482,7 +3511,9 @@ pub fn try_peek_provisioned_result_with_ttl(
                 ));
             }
             Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SharedProbe::Hit(None)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(SharedProbe::Hit(None));
+            }
             Err(e) => return Err(e),
         };
         if is_orphan_tmp_sweep_due(orders_path, now_secs) {
@@ -3582,12 +3613,8 @@ pub fn try_peek_provisioned_result_with_ttl(
 
         for (idx, &line) in raw_lines.iter().enumerate() {
             let clean = trim_nul_and_ascii_ws_bytes(line);
-            if can_bypass_json_parse_on_clean_burned_line(
-                clean,
-                line,
-                Some(sid),
-                is_cache_verified,
-            ) {
+            if can_bypass_json_parse_on_clean_burned_line(clean, line, Some(sid), is_cache_verified)
+            {
                 out_lines.push(OutLine::Borrowed(clean));
                 continue;
             }
@@ -3790,9 +3817,7 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
             return SecretClaimAttempt::NotFound;
         }
         Err(e) => {
-            return SecretClaimAttempt::StorageError(format!(
-                "cannot stat {results_path}: {e}"
-            ));
+            return SecretClaimAttempt::StorageError(format!("cannot stat {results_path}: {e}"));
         }
     }
 
@@ -4001,8 +4026,7 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
                     if idx == target_idx
                         && let Some(sk) = claimed_secret.take()
                     {
-                        let metadata =
-                            extract_metadata_from_disk_val(&disk_val, false, true, true);
+                        let metadata = extract_metadata_from_disk_val(&disk_val, false, true, true);
                         out_attempt = Some(SecretClaimAttempt::Claimed(ClaimedCredentials {
                             metadata,
                             secret_key: sk,
@@ -4010,30 +4034,21 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
                     }
                 } else if idx == target_idx {
                     if any_revoked {
-                        if has_secret
-                            && let Some(obj) = disk_val.as_object_mut()
-                        {
+                        if has_secret && let Some(obj) = disk_val.as_object_mut() {
                             scrub_secret_field_in_obj(obj, true);
                             line_mod = true;
                             dirty = true;
                         }
-                        let metadata =
-                            extract_metadata_from_disk_val(&disk_val, false, true, true);
+                        let metadata = extract_metadata_from_disk_val(&disk_val, false, true, true);
                         out_attempt = Some(SecretClaimAttempt::Expired(metadata));
                     } else if !is_subscription || any_claimed {
-                        if has_secret
-                            && let Some(obj) = disk_val.as_object_mut()
-                        {
+                        if has_secret && let Some(obj) = disk_val.as_object_mut() {
                             scrub_secret_field_in_obj(obj, any_claimed);
                             line_mod = true;
                             dirty = true;
                         }
-                        let metadata = extract_metadata_from_disk_val(
-                            &disk_val,
-                            false,
-                            true,
-                            any_claimed,
-                        );
+                        let metadata =
+                            extract_metadata_from_disk_val(&disk_val, false, true, any_claimed);
                         out_attempt = Some(SecretClaimAttempt::AlreadyClaimed(metadata));
                     } else if active_lease {
                         out_attempt = Some(SecretClaimAttempt::ClaimInProgress);
@@ -4170,10 +4185,7 @@ pub fn attempt_claim_provisioned_secret(
 /// across all matching records in `<orders_path>.results.jsonl` (copying non-matching lines verbatim).
 /// Returns `Ok(false)` if another caller already finalized the claim (still persisting any pending
 /// duplicate-line secret scrubs!).
-pub fn finalize_admin_secret_claim(
-    orders_path: &str,
-    session_id: &str,
-) -> std::io::Result<bool> {
+pub fn finalize_admin_secret_claim(orders_path: &str, session_id: &str) -> std::io::Result<bool> {
     let sid = session_id.trim();
     if !is_valid_checkout_session_id(sid) {
         return Ok(false);
@@ -4233,9 +4245,7 @@ pub fn finalize_admin_secret_claim(
                 if line_claimed {
                     already_claimed = true;
                 }
-                let had_secret_or_lease = disk_val
-                    .get("secret_key")
-                    .is_some_and(|v| !v.is_null())
+                let had_secret_or_lease = disk_val.get("secret_key").is_some_and(|v| !v.is_null())
                     || disk_val.get("secret_key_claiming_at").is_some();
                 if !line_claimed || had_secret_or_lease {
                     if let Some(obj) = disk_val.as_object_mut() {
@@ -4273,11 +4283,7 @@ pub fn finalize_admin_secret_claim(
 
 /// Releases an in-flight `secret_key_claiming_at` lease after a failed admin-recovery attempt
 /// (optionally marking `secret_key_claimed: true` on permanent deactivation/rejection).
-pub fn abort_admin_secret_claim(
-    orders_path: &str,
-    session_id: &str,
-    mark_unrecoverable: bool,
-) {
+pub fn abort_admin_secret_claim(orders_path: &str, session_id: &str, mark_unrecoverable: bool) {
     let sid = session_id.trim();
     if !is_valid_checkout_session_id(sid) {
         return;
@@ -4510,9 +4516,7 @@ pub fn revoke_provisioned_secrets_for_deactivation(
                     .get("revoked")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
-                let had_secret_or_lease = disk_val
-                    .get("secret_key")
-                    .is_some_and(|v| !v.is_null())
+                let had_secret_or_lease = disk_val.get("secret_key").is_some_and(|v| !v.is_null())
                     || disk_val.get("secret_key_claiming_at").is_some();
                 if !already_revoked || had_secret_or_lease {
                     if let Some(obj) = disk_val.as_object_mut() {
@@ -4779,7 +4783,11 @@ pub fn try_find_awaiting_async_order_details(
                 continue;
             };
             let matched = matches_session_id(&val, sid);
-            let st = val["status"].as_str().map(str::trim).unwrap_or("").to_owned();
+            let st = val["status"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned();
             let ot = val["order_type"]
                 .as_str()
                 .map(str::trim)
@@ -4801,10 +4809,7 @@ pub fn try_find_awaiting_async_order_details(
 }
 
 /// Looks up the latest asynchronous payment state in `<orders_path>.awaiting.jsonl` for `session_id`.
-pub fn find_awaiting_async_order(
-    orders_path: &str,
-    session_id: &str,
-) -> Option<AsyncOrderState> {
+pub fn find_awaiting_async_order(orders_path: &str, session_id: &str) -> Option<AsyncOrderState> {
     match try_find_awaiting_async_order_details(orders_path, session_id) {
         Ok(opt) => opt.map(|(st, _, _)| st),
         Err(e) => {
@@ -5002,7 +5007,9 @@ pub async fn resolve_order_status(
                 })
                 .await
                 {
-                    tracing::error!("failed to persist expired async checkout failure for {sid}: {e}");
+                    tracing::error!(
+                        "failed to persist expired async checkout failure for {sid}: {e}"
+                    );
                 }
                 OrderStatusResolution::Failed
             } else {
@@ -5072,10 +5079,7 @@ pub fn try_find_failed_order(
 }
 
 /// Looks up a dead-lettered order in `<orders_path>.failed` by `session_id`.
-pub fn find_failed_order(
-    orders_path: &str,
-    session_id: &str,
-) -> Option<serde_json::Value> {
+pub fn find_failed_order(orders_path: &str, session_id: &str) -> Option<serde_json::Value> {
     match try_find_failed_order(orders_path, session_id) {
         Ok(v) => v,
         Err(e) => {
@@ -5097,10 +5101,7 @@ pub fn try_find_pending_order(
 }
 
 /// Looks up a pending order in `orders_path` (`orders.jsonl`) by `session_id`.
-pub fn find_pending_order(
-    orders_path: &str,
-    session_id: &str,
-) -> Option<serde_json::Value> {
+pub fn find_pending_order(orders_path: &str, session_id: &str) -> Option<serde_json::Value> {
     match try_find_pending_order(orders_path, session_id) {
         Ok(v) => v,
         Err(e) => {
@@ -5153,7 +5154,8 @@ mod tests {
         for i in 0..100 {
             let q = q.clone();
             tasks.push(tokio::spawn(async move {
-                let rec = serde_json::json!({"event_id": format!("evt_{i}"), "pad": "x".repeat(8000)});
+                let rec =
+                    serde_json::json!({"event_id": format!("evt_{i}"), "pad": "x".repeat(8000)});
                 q.append(format!("evt_{i}"), &rec).await.unwrap();
             }));
         }
@@ -5367,7 +5369,12 @@ mod tests {
             "provisioned_at": now
         });
         write_mode_0600_atomic(&results_path, format!("{unburned_sub}\n").as_bytes()).unwrap();
-        for non_session_id in ["evt_cap_leak_99", "in_cap_leak_99", "evt_lookup_1", "evt_fail_1"] {
+        for non_session_id in [
+            "evt_cap_leak_99",
+            "in_cap_leak_99",
+            "evt_lookup_1",
+            "evt_fail_1",
+        ] {
             assert!(peek_provisioned_result(&path, non_session_id, true).is_none());
             assert!(matches!(
                 attempt_claim_provisioned_secret(&path, non_session_id, true),
@@ -5664,12 +5671,15 @@ mod tests {
     async fn crash_truncated_orders_eof_quarantine_utf8_nul_repair_and_parent_dir_fsync() {
         use std::io::Write;
 
-        let root_dir = std::env::temp_dir()
-            .join(format!("s3nomi_orders_1_3_crash_{}", std::process::id()));
+        let root_dir =
+            std::env::temp_dir().join(format!("s3nomi_orders_1_3_crash_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root_dir);
         std::fs::create_dir_all(&root_dir).unwrap();
         let nested_dir = root_dir.join("nested");
-        let orders_path = nested_dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let orders_path = nested_dir
+            .join("orders.jsonl")
+            .to_string_lossy()
+            .into_owned();
         let corrupt_path = format!("{orders_path}.corrupt");
 
         assert_eq!(
@@ -5691,7 +5701,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&orders_path).unwrap().permissions().mode() & 0o777;
+            let mode = std::fs::metadata(&orders_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o600);
         }
 
@@ -5720,7 +5734,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let cmode = std::fs::metadata(&corrupt_path).unwrap().permissions().mode() & 0o777;
+            let cmode = std::fs::metadata(&corrupt_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(cmode, 0o600, "orders.jsonl.corrupt must be mode 0600");
         }
         let corrupt_text = std::fs::read_to_string(&corrupt_path).unwrap();
@@ -5757,7 +5775,9 @@ mod tests {
         assert!(after_q2.ends_with('\n'));
         let parsed_q2: Vec<serde_json::Value> = after_q2
             .lines()
-            .map(|l| serde_json::from_str(l).expect("every line after crash recovery must be valid JSON"))
+            .map(|l| {
+                serde_json::from_str(l).expect("every line after crash recovery must be valid JSON")
+            })
             .collect();
         assert_eq!(parsed_q2.len(), 3);
         assert_eq!(parsed_q2[0]["event_id"], "evt_before_crash");
@@ -5800,8 +5820,10 @@ mod tests {
                 .append(true)
                 .open(&orders_path)
                 .unwrap();
-            f.write_all(b"\0\0\0{\"event_id\":\"evt_nul_salvaged\",\"session_id\":\"cs_nul_salvaged\"}\n")
-                .unwrap();
+            f.write_all(
+                b"\0\0\0{\"event_id\":\"evt_nul_salvaged\",\"session_id\":\"cs_nul_salvaged\"}\n",
+            )
+            .unwrap();
             f.write_all(b"\xff\xfe_corrupt_sector_line\n").unwrap();
             f.write_all(b"{\"event_id\":\"evt_utf8_cut\",\"email\":\"jos\xc3")
                 .unwrap();
@@ -5841,7 +5863,10 @@ mod tests {
         .unwrap();
         q4.flush().await;
         assert_eq!(
-            std::fs::read_to_string(&orders_path).unwrap().lines().count(),
+            std::fs::read_to_string(&orders_path)
+                .unwrap()
+                .lines()
+                .count(),
             count_before_dedup,
             "non-UTF-8 line in .processed must not blind deduplication of valid lines"
         );
@@ -5874,8 +5899,8 @@ mod tests {
 
     #[tokio::test]
     async fn secret_burn_fsyncs_parent_dir_wipes_orphan_tmps_and_scrubs_truncated_results() {
-        let dir = std::env::temp_dir()
-            .join(format!("s3nomi_orders_1_3_burn_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_orders_1_3_burn_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -5977,8 +6002,7 @@ mod tests {
     async fn o1_results_cache_zero_reserialize_incremental_append_and_single_line_claim() {
         use std::io::Write;
 
-        let dir = std::env::temp_dir()
-            .join(format!("s3nomi_orders_1_4_o1_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("s3nomi_orders_1_4_o1_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -6009,9 +6033,10 @@ mod tests {
 
         // Warm cache on first peek (`dirty == false` -> 0 serializations, 0 disk writes!)
         let ser_before_warm = test_results_serialize_count(&orders_path);
-        let m0 = try_peek_provisioned_result_with_ttl(&orders_path, "cs_hist_000042", 900, now, false)
-            .unwrap()
-            .unwrap();
+        let m0 =
+            try_peek_provisioned_result_with_ttl(&orders_path, "cs_hist_000042", 900, now, false)
+                .unwrap()
+                .unwrap();
         assert_eq!(m0.access_key, "AKIAHIST000000000042");
         assert_eq!(
             test_results_serialize_count(&orders_path),
@@ -6029,7 +6054,8 @@ mod tests {
             } else {
                 format!("cs_unknown_poll_{i:06}")
             };
-            let _ = try_peek_provisioned_result_with_ttl(&orders_path, &sid, 900, now, false).unwrap();
+            let _ =
+                try_peek_provisioned_result_with_ttl(&orders_path, &sid, 900, now, false).unwrap();
         }
         assert_eq!(
             test_results_parse_count(&orders_path),
@@ -6116,9 +6142,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn storage_errors_and_held_flock_surface_temporary_error_without_blocking_pool_starvation() {
-        let dir = std::env::temp_dir()
-            .join(format!("s3nomi_orders_1_4_err_{}", std::process::id()));
+    async fn storage_errors_and_held_flock_surface_temporary_error_without_blocking_pool_starvation()
+     {
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_orders_1_4_err_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -6200,7 +6227,8 @@ mod tests {
                 .write(true)
                 .open(&lock_path)
                 .unwrap();
-            let rc = unsafe { libc::flock(ext_lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            let rc =
+                unsafe { libc::flock(ext_lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             assert_eq!(rc, 0);
 
             let mut flood = Vec::new();
@@ -6314,9 +6342,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bounded_dedup_set_and_automatic_multi_file_compaction_preserve_pending_orders_and_live_inode() {
-        let dir = std::env::temp_dir()
-            .join(format!("s3nomi_orders_1_4_compact_{}", std::process::id()));
+    async fn bounded_dedup_set_and_automatic_multi_file_compaction_preserve_pending_orders_and_live_inode()
+     {
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_orders_1_4_compact_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -6438,8 +6467,22 @@ mod tests {
             ));
         }
         write_mode_0600_atomic(&failed_path, fail_buf.as_bytes()).unwrap();
-        record_awaiting_async_order_at(&orders_path, "cs_done_0001", "subscription", "awaiting_payment", now).unwrap();
-        record_awaiting_async_order_at(&orders_path, "cs_still_awaiting", "subscription", "awaiting_payment", now).unwrap();
+        record_awaiting_async_order_at(
+            &orders_path,
+            "cs_done_0001",
+            "subscription",
+            "awaiting_payment",
+            now,
+        )
+        .unwrap();
+        record_awaiting_async_order_at(
+            &orders_path,
+            "cs_still_awaiting",
+            "subscription",
+            "awaiting_payment",
+            now,
+        )
+        .unwrap();
 
         // Append 2 UNPROCESSED pending orders BEFORE compaction!
         for k in [1, 2] {
@@ -6480,7 +6523,13 @@ mod tests {
             find_pending_order(&orders_path, "cs_post_compact_new").is_some(),
             "post-compaction OrderQueue appends must write to the newly compacted orders.jsonl inode"
         );
-        assert_eq!(std::fs::read_to_string(&orders_path).unwrap().lines().count(), 6);
+        assert_eq!(
+            std::fs::read_to_string(&orders_path)
+                .unwrap()
+                .lines()
+                .count(),
+            6
+        );
 
         // Verify bounded archive files (`orders.jsonl.archive.jsonl` & `.archive.1.jsonl`) exist with mode `0600`!
         let arch_path = format!("{orders_path}.archive.jsonl");
@@ -6516,20 +6565,38 @@ mod tests {
         assert!(tomb_meta.secret_key_burned);
 
         // Verify `.processed`, `.failed`, and `.awaiting.jsonl` were all compacted cleanly!
-        assert!(std::fs::read_to_string(&processed_path).unwrap().lines().count() <= 6);
-        assert_eq!(std::fs::read_to_string(&failed_path).unwrap().lines().count(), 2);
+        assert!(
+            std::fs::read_to_string(&processed_path)
+                .unwrap()
+                .lines()
+                .count()
+                <= 6
+        );
+        assert_eq!(
+            std::fs::read_to_string(&failed_path)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
         assert!(
             !std::fs::read_to_string(format!("{failed_path}.1"))
                 .unwrap()
                 .contains("MUST_BE_REDACTED_IN_FAILED_ROTATION")
         );
-        assert_eq!(find_awaiting_async_order(&orders_path, "cs_done_0001"), None);
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, "cs_done_0001"),
+            None
+        );
         assert_eq!(
             find_awaiting_async_order(&orders_path, "cs_still_awaiting"),
             Some(AsyncOrderState::AwaitingPayment)
         );
         assert_eq!(
-            std::fs::read_to_string(&awaiting_path).unwrap().lines().count(),
+            std::fs::read_to_string(&awaiting_path)
+                .unwrap()
+                .lines()
+                .count(),
             1
         );
 
@@ -6559,7 +6626,11 @@ mod tests {
         for valid in ["60", " 900 ", "86400"] {
             let r = resolve_secret_key_ttl_from_env_result(Ok(Some(valid)));
             assert_eq!(r.ttl_secs, valid.trim().parse::<u64>().unwrap());
-            assert!(r.warning.is_none(), "unexpected warning for {valid}: {:?}", r.warning);
+            assert!(
+                r.warning.is_none(),
+                "unexpected warning for {valid}: {:?}",
+                r.warning
+            );
         }
 
         // 3. Below minimum (0, 1, 59) -> clamped to 60s with warning!
@@ -6581,9 +6652,9 @@ mod tests {
             let r = resolve_secret_key_ttl_from_env_result(Ok(Some(high)));
             assert_eq!(r.ttl_secs, MAX_SECRET_KEY_TTL_SECS);
             assert!(
-                r.warning
-                    .as_deref()
-                    .is_some_and(|w| w.contains("exceeds maximum") && w.contains("clamping to 86400s")),
+                r.warning.as_deref().is_some_and(
+                    |w| w.contains("exceeds maximum") && w.contains("clamping to 86400s")
+                ),
                 "expected high-clamp warning for {high}, got {:?}",
                 r.warning
             );
@@ -6624,10 +6695,8 @@ mod tests {
     #[tokio::test]
     async fn revocation_dedup_preserves_post_failure_renewals_compaction_pins_and_revokes_unclaimed_secrets()
      {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "s3nomi_site_orders_1_19_{}",
-            std::process::id()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("s3nomi_site_orders_1_19_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();

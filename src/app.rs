@@ -14,9 +14,60 @@ pub const MONTHLY_QUOTA_GB: &str = "8.4";
 pub const TOPUP_PRICE_USD: u32 = 10;
 pub const TOPUP_QUOTA_GB: u32 = 10;
 
+const HOME_CLI_SNIPPET: &str = r#"export AWS_ENDPOINT_URL="https://YOUR-ENDPOINT"
+# encrypt first: the gateway rejects plaintext
+age -p -o backup.tar.enc backup.tar
+aws s3 cp backup.tar.enc s3://my-bucket/
+aws s3api put-bucket-versioning --bucket my-bucket \
+  --versioning-configuration Status=Enabled
+aws s3 ls s3://my-bucket/"#;
+
+/// Per-route SEO, canonical URL, and OpenGraph `<head>` metadata for public indexable pages.
+#[component]
+pub(crate) fn PageMeta(
+    title: &'static str,
+    description: &'static str,
+    canonical_path: &'static str,
+) -> impl IntoView {
+    let origin = crate::legal::active_site_origin();
+    let canonical_url = if canonical_path.is_empty() || canonical_path == "/" {
+        format!("{origin}/")
+    } else if canonical_path.starts_with('/') {
+        format!("{origin}{canonical_path}")
+    } else {
+        format!("{origin}/{canonical_path}")
+    };
+    let og_url = canonical_url.clone();
+
+    view! {
+        <Title text=title />
+        <Meta name="description" content=description />
+        <Link rel="canonical" href=canonical_url />
+        <Meta property="og:type" content="website" />
+        <Meta property="og:site_name" content="S3nomi" />
+        <Meta property="og:locale" content="en_US" />
+        <Meta property="og:title" content=title />
+        <Meta property="og:description" content=description />
+        <Meta property="og:url" content=og_url />
+        <Meta name="twitter:card" content="summary" />
+    }
+}
+
+/// Per-route `<head>` metadata for non-indexable pages (`/welcome` and `404 NotFound`),
+/// omitting `canonical` and `og:url` so query parameters (`session_id`) are never echoed into DOM metadata.
+#[component]
+fn NoIndexPageMeta(title: &'static str, description: &'static str) -> impl IntoView {
+    view! {
+        <Title text=title />
+        <Meta name="description" content=description />
+        <Meta name="robots" content="noindex, nofollow" />
+    }
+}
+
 /// Full HTML document used by the server renderer.
 pub fn shell(options: LeptosOptions) -> impl IntoView {
     let legal = crate::legal::active_legal_config();
+    let site_origin = crate::legal::active_site_origin();
     view! {
         <!DOCTYPE html>
         <html lang="en">
@@ -28,6 +79,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta name=crate::legal::META_LEGAL_ADDRESS content=legal.company_address />
                 <meta name=crate::legal::META_LEGAL_STATE content=legal.governing_state />
                 <meta name=crate::legal::META_LEGAL_EMAIL content=legal.contact_email />
+                <meta name=crate::legal::META_SITE_URL content=site_origin />
                 <AutoReload options=options.clone() />
                 <HydrationScripts options=options.clone() />
                 <MetaTags />
@@ -46,11 +98,6 @@ pub fn App() -> impl IntoView {
     view! {
         <Stylesheet id="leptos" href="/pkg/s3nomi_site.css" />
         <Link rel="icon" href="/favicon.svg" type_="image/svg+xml" />
-        <Meta
-            name="description"
-            content="S3-compatible, client-side-encrypted storage on the Autonomi network. $89/year for 8.4 GB/month (100 GB/year) with $10/10 GB top-ups, funding a formally verified seL4 node."
-        />
-        <Title text="S3nomi — private S3 storage that funds verifiable infrastructure" />
 
         <a class="skip-link" href="#main">"Skip to main content"</a>
         <Router>
@@ -232,6 +279,11 @@ fn TopupCheckoutForm() -> impl IntoView {
 #[component]
 fn Home() -> impl IntoView {
     view! {
+        <PageMeta
+            title="S3nomi — private S3 storage that funds verifiable infrastructure"
+            description="S3-compatible, client-side-encrypted storage on the Autonomi network. $89/year for 8.4 GB/month (100 GB/year) with $10/10 GB top-ups, funding a formally verified seL4 node."
+            canonical_path="/"
+        />
         <section class="hero">
             <div class="wrap hero-grid">
                 <div>
@@ -331,15 +383,7 @@ fn Home() -> impl IntoView {
                 <article class="panel">
                     <h3>"1. Standard S3 endpoint"</h3>
                     <p>"After checkout you receive an endpoint, an access key and a secret."</p>
-                    <pre tabindex="0" aria-label="Example AWS CLI commands"><code>
-"export AWS_ENDPOINT_URL=\"https://YOUR-ENDPOINT\"\n\
-# encrypt first: the gateway rejects plaintext\n\
-age -p -o backup.tar.enc backup.tar\n\
-aws s3 cp backup.tar.enc s3://my-bucket/\n\
-aws s3api put-bucket-versioning --bucket my-bucket \\\n\
-  --versioning-configuration Status=Enabled\n\
-aws s3 ls s3://my-bucket/"
-                    </code></pre>
+                    <pre tabindex="0" aria-label="Example AWS CLI commands"><code>{HOME_CLI_SNIPPET}</code></pre>
                     <p class="fine">
                         "Building on S3nomi? Read about "<a href="/docs">"out-of-band reads and the manifest API"</a>"."
                     </p>
@@ -388,14 +432,17 @@ fn Pricing() -> impl IntoView {
     };
     // Support reference from the failed checkout; only a short alphanumeric id is shown.
     let reference = move || {
-        query
-            .read()
-            .get("ref")
-            .filter(|r| !r.is_empty() && r.len() <= 16 && r.chars().all(|c| c.is_ascii_alphanumeric()))
+        query.read().get("ref").filter(|r| {
+            !r.is_empty() && r.len() <= 16 && r.chars().all(|c| c.is_ascii_alphanumeric())
+        })
     };
 
     view! {
-        <Title text="Pricing — S3nomi" />
+        <PageMeta
+            title="Pricing — S3nomi"
+            description="Simple S3nomi storage pricing: $89/year for 8.4 GB/month (100 GB/year) on the Autonomi network, plus optional $10 / 10 GB top-ups with zero surprise overages."
+            canonical_path="/pricing"
+        />
         <section class="wrap section narrow">
             <h1>"Simple pricing. Top up only when you need to."</h1>
             <Show when=failed>
@@ -465,7 +512,11 @@ fn Pricing() -> impl IntoView {
 #[component]
 fn Mission() -> impl IntoView {
     view! {
-        <Title text="Mission — S3nomi" />
+        <PageMeta
+            title="Mission — S3nomi"
+            description="How S3nomi subscriptions fund bigger_picture and ant-node-sel4: our 7-layer Lean 4 and seL4 MCS formal verification stack and 2,000-subscriber open-source goal."
+            canonical_path="/mission"
+        />
         <section class="wrap section narrow prose">
             <h1>"Where the money goes"</h1>
             <p class="lead">
@@ -703,7 +754,11 @@ fn Mission() -> impl IntoView {
 #[component]
 fn Faq() -> impl IntoView {
     view! {
-        <Title text="FAQ — S3nomi" />
+        <PageMeta
+            title="FAQ — S3nomi"
+            description="Frequently asked questions about S3nomi client-side encryption, Autonomi storage durability, 8.4 GB/month and 100 GB/year quotas, top-ups, and billing."
+            canonical_path="/faq"
+        />
         <section class="wrap section narrow prose">
             <h1>"Frequently asked questions"</h1>
             <div class="faq">
@@ -882,29 +937,19 @@ impl WelcomeOrderView {
             secret_key_claimed: v.get(6).is_some_and(|s| s == "1"),
             endpoint_url: v.get(7).cloned().unwrap_or_default(),
             quota_gb: v.get(8).and_then(|s| s.parse().ok()).unwrap_or(100),
-            monthly_quota_bytes: v
-                .get(9)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0),
-            yearly_quota_bytes: v
-                .get(10)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0),
+            monthly_quota_bytes: v.get(9).and_then(|s| s.parse().ok()).unwrap_or(0),
+            yearly_quota_bytes: v.get(10).and_then(|s| s.parse().ok()).unwrap_or(0),
         }
     }
 }
 
 #[server]
-pub async fn get_welcome_order_view(
-    session_id: String,
-) -> Result<Vec<String>, ServerFnError> {
+pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, ServerFnError> {
     let resp_opts = use_context::<leptos_axum::ResponseOptions>();
     if let Some(ref resp) = resp_opts {
         resp.insert_header(
             axum::http::header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static(
-                "no-store, no-cache, must-revalidate",
-            ),
+            axum::http::HeaderValue::from_static("no-store, no-cache, must-revalidate"),
         );
         resp.insert_header(
             axum::http::header::PRAGMA,
@@ -1036,7 +1081,10 @@ fn Welcome() -> impl IntoView {
     });
 
     view! {
-        <Title text="Your S3nomi Account — S3nomi" />
+        <NoIndexPageMeta
+            title="Your S3nomi Account — S3nomi"
+            description="Post-checkout S3nomi account provisioning and one-time credential claim."
+        />
         <section class="wrap section narrow prose">
             <Suspense fallback=move || view! {
                 <h1>"Preparing your S3nomi account…"</h1>
@@ -1302,10 +1350,175 @@ fn NotFound() -> impl IntoView {
         }
     }
     view! {
-        <Title text="Page not found — S3nomi" />
+        <NoIndexPageMeta
+            title="Page not found — S3nomi"
+            description="The requested page could not be found on S3nomi."
+        />
         <section class="wrap section narrow prose">
             <h1>"Page not found"</h1>
             <p>"That page doesn't exist. Try the "<a href="/">"home page"</a>"."</p>
         </section>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+pub(crate) async fn render_ssr_for_test(
+    uri: &str,
+    legal_cfg: crate::legal::LegalConfig,
+    site_url: &str,
+) -> (axum::http::StatusCode, String) {
+    use http_body_util::BodyExt;
+
+    let _ = leptos_axum::generate_route_list(App);
+    let options = LeptosOptions::builder()
+        .output_name("s3nomi_site")
+        .site_root("target/site")
+        .build();
+    let origin = crate::legal::SiteOrigin(crate::legal::sanitize_public_site_origin(site_url));
+    let handler = leptos_axum::render_app_to_stream_in_order_with_context(
+        move || {
+            provide_context(legal_cfg.clone());
+            provide_context(origin.clone());
+        },
+        move || shell(options.clone()),
+    );
+    let req = axum::http::Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header("accept", "text/html")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = handler(req).await;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_gib_and_welcome_order_view_roundtrip_and_defaults_are_deterministic() {
+        assert_eq!(format_gib(0), "0.0 GB (0 bytes)");
+        assert_eq!(format_gib(-500), "0.0 GB (-500 bytes)");
+        assert_eq!(format_gib(107_374_182_400), "100.0 GB (107374182400 bytes)");
+        assert_eq!(format_gib(9_019_431_321), "8.4 GB (9019431321 bytes)");
+
+        let empty = WelcomeOrderView::from_vec(&[]);
+        assert_eq!(empty.status, "");
+        assert!(!empty.secret_claimable);
+        assert!(!empty.secret_key_claimed);
+        assert_eq!(empty.quota_gb, 100);
+        assert_eq!(empty.monthly_quota_bytes, 0);
+        assert_eq!(empty.yearly_quota_bytes, 0);
+
+        #[cfg(feature = "ssr")]
+        {
+            let orig = WelcomeOrderView {
+                status: "provisioned".into(),
+                order_type: "subscription".into(),
+                tenant_id: "cus_test_123".into(),
+                bucket: "s3nomi-cus-test".into(),
+                access_key: "AKIATEST1234567890AB".into(),
+                secret_claimable: true,
+                secret_key_claimed: false,
+                endpoint_url: "https://s3.s3nomi.net".into(),
+                quota_gb: 100,
+                monthly_quota_bytes: 9_019_431_321,
+                yearly_quota_bytes: 107_374_182_400,
+            };
+            let encoded = orig.clone().into_vec();
+            assert_eq!(encoded.len(), 11);
+            assert_eq!(WelcomeOrderView::from_vec(&encoded), orig);
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn home_pricing_mission_faq_and_not_found_ssr_render_expected_html_forms_and_metadata() {
+        let legal = crate::legal::LegalConfig::default();
+
+        // 1. Home (`/`)
+        let (home_status, home_html) =
+            render_ssr_for_test("/", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(home_status, axum::http::StatusCode::OK);
+        assert!(home_html.contains(
+            "<title>S3nomi — private S3 storage that funds verifiable infrastructure</title>"
+        ));
+        assert_eq!(home_html.matches("name=\"description\"").count(), 1);
+        assert!(home_html.contains("rel=\"canonical\""));
+        assert!(home_html.contains("href=\"https://s3nomi.net/\""));
+        assert!(home_html.contains("property=\"og:url\" content=\"https://s3nomi.net/\""));
+        assert!(home_html.contains("action=\"/checkout\""));
+        assert!(home_html.contains("  --versioning-configuration Status=Enabled"));
+        assert!(home_html.contains("id=\"main\""));
+        assert!(home_html.contains("id=\"how\""));
+
+        // 2. Pricing (`/pricing`, `?error=1&ref=...`, malicious `ref` filtering, and `?topup_error=invalid_key`)
+        let (pr_status, pr_html) =
+            render_ssr_for_test("/pricing", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(pr_status, axum::http::StatusCode::OK);
+        assert!(pr_html.contains("<title>Pricing — S3nomi</title>"));
+        assert_eq!(pr_html.matches("name=\"description\"").count(), 1);
+        assert!(pr_html.contains("href=\"https://s3nomi.net/pricing\""));
+        assert!(pr_html.contains("action=\"/checkout\""));
+        assert!(pr_html.contains("action=\"/checkout/topup\""));
+        assert!(!pr_html.contains("role=\"alert\""));
+
+        let (_, pr_err_html) = render_ssr_for_test(
+            "/pricing?error=1&ref=a1b2c3d4",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(pr_err_html.contains("role=\"alert\""));
+        assert!(pr_err_html.contains("<code>a1b2c3d4</code>"));
+        assert!(pr_err_html.contains("mailto:info@s3nomi.net"));
+        // Query parameters must never pollute canonical or OpenGraph URLs
+        assert!(pr_err_html.contains("property=\"og:url\" content=\"https://s3nomi.net/pricing\""));
+
+        let (_, pr_xss_ref_html) = render_ssr_for_test(
+            "/pricing?error=1&ref=%3Cscript%3Ealert(1)%3C/script%3E",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(!pr_xss_ref_html.contains("alert(1)"));
+        assert!(!pr_xss_ref_html.contains("quote reference"));
+
+        let (_, pr_topup_err_html) = render_ssr_for_test(
+            "/pricing?topup_error=invalid_key",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(pr_topup_err_html.contains("valid, active S3 Access Key ID"));
+
+        // 3. Mission (`/mission`) and FAQ (`/faq`)
+        let (mission_status, mission_html) =
+            render_ssr_for_test("/mission", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(mission_status, axum::http::StatusCode::OK);
+        assert!(mission_html.contains("<title>Mission — S3nomi</title>"));
+        assert!(mission_html.contains("href=\"https://s3nomi.net/mission\""));
+        assert!(mission_html.contains("bigger_picture"));
+        assert!(mission_html.contains("2,000 active paying subscribers"));
+
+        let (faq_status, faq_html) =
+            render_ssr_for_test("/faq", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(faq_status, axum::http::StatusCode::OK);
+        assert!(faq_html.contains("<title>FAQ — S3nomi</title>"));
+        assert!(faq_html.contains("href=\"https://s3nomi.net/faq\""));
+        assert!(faq_html.contains("Frequently asked questions"));
+
+        // 4. Fallback `NotFound` (`404`) sets HTTP 404 + `noindex, nofollow` and omits canonical/og:url
+        let (nf_status, nf_html) =
+            render_ssr_for_test("/nonexistent-route-check", legal, "https://s3nomi.net").await;
+        assert_eq!(nf_status, axum::http::StatusCode::NOT_FOUND);
+        assert!(nf_html.contains("<title>Page not found — S3nomi</title>"));
+        assert!(nf_html.contains("Page not found"));
+        assert!(nf_html.contains("name=\"robots\" content=\"noindex, nofollow\""));
+        assert!(!nf_html.contains("rel=\"canonical\""));
+        assert!(!nf_html.contains("property=\"og:url\""));
     }
 }

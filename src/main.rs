@@ -26,8 +26,8 @@ mod server {
         app::{App, format_gib, shell},
         legal::LegalConfig,
         orders::{
-            self, ClaimedCredentials, OrderQueue, OrderStatusResolution,
-            ProvisionedOrderMetadata, SecretClaimAttempt, WelcomeAdminRecoveryCap,
+            self, ClaimedCredentials, OrderQueue, OrderStatusResolution, ProvisionedOrderMetadata,
+            SecretClaimAttempt, WelcomeAdminRecoveryCap,
         },
         stripe::{self, StripeConfig},
     };
@@ -37,6 +37,8 @@ mod server {
 
     const MAX_CHECKOUT_FORM_BYTES: usize = 8 * 1024;
     const MAX_STRIPE_WEBHOOK_BYTES: usize = 256 * 1024;
+    pub(crate) const FAVICON_SVG: &str = include_str!("../public/favicon.svg");
+    pub(crate) const ROBOTS_TXT: &str = include_str!("../public/robots.txt");
 
     /// Publicly-known Void VM demo bearer token seeded by `../s3nomi/deploy.sh`;
     /// MUST NEVER be accepted in production (`LEPTOS_ENV=PROD` or live Stripe key).
@@ -100,10 +102,7 @@ mod server {
         if trimmed.is_empty() {
             return Err("S3NOMI_ADMIN_URL must not be empty".into());
         }
-        if trimmed
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace())
-        {
+        if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(
                 "S3NOMI_ADMIN_URL must not contain whitespace or control characters".into(),
             );
@@ -224,14 +223,18 @@ mod server {
                         && label.len() <= 63
                         && !label.starts_with('-')
                         && !label.ends_with('-')
-                        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 })
                 && !host_lc
                     .rsplit('.')
                     .next()
                     .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()));
             if !valid_hostname {
-                return Err(format!("S3NOMI_ADMIN_URL contains an invalid host '{host_part}'"));
+                return Err(format!(
+                    "S3NOMI_ADMIN_URL contains an invalid host '{host_part}'"
+                ));
             }
             let is_local_service_name = host_lc == "localhost"
                 || host_lc.ends_with(".localhost")
@@ -319,15 +322,11 @@ mod server {
                 return Err(err.clone());
             }
             let Some(ref raw_tok) = self.admin_token else {
-                return Err(
-                    "S3NOMI_ADMIN_TOKEN (or S3NOMI_METRICS_TOKEN) is not set".into(),
-                );
+                return Err("S3NOMI_ADMIN_TOKEN (or S3NOMI_METRICS_TOKEN) is not set".into());
             };
             let trimmed = raw_tok.trim();
             if trimmed.is_empty() {
-                return Err(
-                    "S3NOMI_ADMIN_TOKEN (or S3NOMI_METRICS_TOKEN) is not set".into(),
-                );
+                return Err("S3NOMI_ADMIN_TOKEN (or S3NOMI_METRICS_TOKEN) is not set".into());
             }
             if !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
                 return Err(
@@ -671,10 +670,7 @@ mod server {
         Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    fn parse_query_or_form_field_zeroizing(
-        encoded: &str,
-        key: &str,
-    ) -> Option<Zeroizing<String>> {
+    fn parse_query_or_form_field_zeroizing(encoded: &str, key: &str) -> Option<Zeroizing<String>> {
         for pair in encoded.split('&') {
             if let Some((k, v)) = pair.split_once('=')
                 && url_decode_zeroizing(k.trim()).as_str() == key
@@ -874,7 +870,8 @@ mod server {
         if let Some(secs) = retry_after_secs
             && let Ok(hv) = HeaderValue::from_str(&secs.max(1).to_string())
         {
-            resp.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
+            resp.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, hv);
         }
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
@@ -925,17 +922,19 @@ mod server {
             return resp;
         }
 
-        let mut resp =
-            match stripe::create_checkout_session_tracked(&st.stripe, Some(&st.stripe_lookup_guard))
-                .await
-            {
-                Ok(url) => Redirect::to(&url).into_response(),
-                Err(e) => {
-                    let reference = error_ref();
-                    tracing::error!(error_ref = %reference, "checkout failed: {e}");
-                    Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response()
-                }
-            };
+        let mut resp = match stripe::create_checkout_session_tracked(
+            &st.stripe,
+            Some(&st.stripe_lookup_guard),
+        )
+        .await
+        {
+            Ok(url) => Redirect::to(&url).into_response(),
+            Err(e) => {
+                let reference = error_ref();
+                tracing::error!(error_ref = %reference, "checkout failed: {e}");
+                Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response()
+            }
+        };
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
     }
@@ -1029,12 +1028,9 @@ mod server {
             );
         }
 
-        let validation = validate_key_against_s3nomi(
-            &st.admin,
-            ak_trimmed,
-            sk.as_deref().map(String::as_str),
-        )
-        .await;
+        let validation =
+            validate_key_against_s3nomi(&st.admin, ak_trimmed, sk.as_deref().map(String::as_str))
+                .await;
         if let Some(ref mut s) = sk {
             s.zeroize();
         }
@@ -1186,9 +1182,7 @@ mod server {
             {
                 Ok(()) => {}
                 Err(e) => {
-                    tracing::error!(
-                        "cannot record async checkout state for {sid_for_log}: {e}"
-                    );
+                    tracing::error!("cannot record async checkout state for {sid_for_log}: {e}");
                     return StatusCode::INTERNAL_SERVER_ERROR;
                 }
             }
@@ -1199,14 +1193,14 @@ mod server {
             tracing::error!("cannot hydrate disputed charge on Stripe webhook: {e}");
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
-        let extracted = match stripe::extract_webhook_order_record_with_cfg(&event, Some(&st.stripe))
-        {
-            Ok(v) => v,
-            Err(reason) => {
-                tracing::warn!("rejected malformed Stripe webhook payload: {reason}");
-                return StatusCode::BAD_REQUEST;
-            }
-        };
+        let extracted =
+            match stripe::extract_webhook_order_record_with_cfg(&event, Some(&st.stripe)) {
+                Ok(v) => v,
+                Err(reason) => {
+                    tracing::warn!("rejected malformed Stripe webhook payload: {reason}");
+                    return StatusCode::BAD_REQUEST;
+                }
+            };
         if let Some((event_id, record)) = extracted {
             if let Err(e) = st.orders.append(event_id.clone(), &record).await {
                 tracing::error!("cannot record order {event_id}: {e}");
@@ -1258,6 +1252,53 @@ mod server {
             HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("no-referrer"),
         );
+        headers.insert(
+            HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static("noindex, nofollow, noarchive, nosnippet"),
+        );
+    }
+
+    fn base64_encode_32(bytes: &[u8; 32]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(44);
+        let mut i = 0;
+        while i + 3 <= 30 {
+            let n =
+                ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+            i += 3;
+        }
+        let n = ((bytes[30] as u32) << 16) | ((bytes[31] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push('=');
+        out
+    }
+
+    fn favicon_svg_csp_header_value() -> HeaderValue {
+        static SVG_CSP: OnceLock<HeaderValue> = OnceLock::new();
+        SVG_CSP
+            .get_or_init(|| {
+                use sha2::{Digest, Sha256};
+                let style_src = if let Some((_, after_open)) = FAVICON_SVG.split_once("<style>")
+                    && let Some((css_body, _)) = after_open.split_once("</style>")
+                {
+                    let digest: [u8; 32] = Sha256::digest(css_body.as_bytes()).into();
+                    format!("'sha256-{}'", base64_encode_32(&digest))
+                } else {
+                    "'none'".to_string()
+                };
+                let csp = format!(
+                    "default-src 'none'; script-src 'none'; style-src {style_src}; img-src 'none'; font-src 'none'; connect-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+                );
+                HeaderValue::from_str(&csp).expect("valid SVG CSP header")
+            })
+            .clone()
     }
 
     fn is_sensitive_no_store_path(path: &str) -> bool {
@@ -1289,6 +1330,7 @@ mod server {
     ) -> HeaderValue {
         const ZERO_JS_STANDALONE_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; media-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
         const NON_HTML_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'none'; img-src 'self' data:; connect-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+        const CSS_ASSET_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
         const JS_ASSET_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
         if is_standalone_zero_js {
@@ -1318,6 +1360,10 @@ mod server {
             );
             HeaderValue::from_str(&dynamic_csp)
                 .unwrap_or_else(|_| HeaderValue::from_static(ZERO_JS_STANDALONE_CSP))
+        } else if ct_lc.starts_with("image/svg+xml") {
+            favicon_svg_csp_header_value()
+        } else if ct_lc.starts_with("text/css") {
+            HeaderValue::from_static(CSS_ASSET_CSP)
         } else if ct_lc.starts_with("application/javascript")
             || ct_lc.starts_with("text/javascript")
         {
@@ -1445,7 +1491,8 @@ mod server {
                 )
                     .into_response();
                 if let Ok(hv) = HeaderValue::from_str(&retry_secs.max(1).to_string()) {
-                    resp.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
+                    resp.headers_mut()
+                        .insert(axum::http::header::RETRY_AFTER, hv);
                 }
                 insert_no_store_no_referrer_headers(resp.headers_mut());
                 return resp;
@@ -1475,14 +1522,45 @@ mod server {
         resp
     }
 
-    async fn redirect_welcome_trailing_slash(uri: axum::http::Uri) -> Response {
+    fn redirect_canonical_trailing_slash(
+        canonical_path: &'static str,
+        sensitive: bool,
+        uri: axum::http::Uri,
+    ) -> Response {
         let target = match uri.query() {
-            Some(q) if !q.is_empty() => format!("/welcome?{q}"),
-            _ => "/welcome".to_string(),
+            Some(q) if !q.is_empty() => format!("{canonical_path}?{q}"),
+            _ => canonical_path.to_string(),
         };
         let mut resp = Redirect::permanent(&target).into_response();
-        insert_no_store_no_referrer_headers(resp.headers_mut());
+        if sensitive {
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+        }
         resp
+    }
+
+    async fn redirect_welcome_trailing_slash(uri: axum::http::Uri) -> Response {
+        redirect_canonical_trailing_slash("/welcome", true, uri)
+    }
+
+    async fn serve_favicon_svg() -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "image/svg+xml")
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(FAVICON_SVG))
+            .unwrap()
+    }
+
+    async fn serve_robots_txt() -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            )
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=3600")
+            .body(Body::from(ROBOTS_TXT))
+            .unwrap()
     }
 
     fn normalize_origin_scheme_authority(raw_url: &str) -> Option<String> {
@@ -1650,7 +1728,10 @@ mod server {
             positive_proof = true;
         }
 
-        let ref_vals: Vec<_> = headers.get_all(axum::http::header::REFERER).iter().collect();
+        let ref_vals: Vec<_> = headers
+            .get_all(axum::http::header::REFERER)
+            .iter()
+            .collect();
         if ref_vals.len() > 1 {
             return false;
         }
@@ -1810,6 +1891,7 @@ mod server {
                 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\
                 <meta name=\"color-scheme\" content=\"light dark\" />\
                 <meta name=\"referrer\" content=\"no-referrer\" />\
+                <meta name=\"robots\" content=\"noindex, nofollow\" />\
                 <link id=\"leptos\" rel=\"stylesheet\" href=\"/pkg/s3nomi_site.css\" />\
                 <link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" />\
                 <title>{}</title>\
@@ -1818,7 +1900,14 @@ mod server {
                 <a class=\"skip-link\" href=\"#main\">Skip to main content</a>\
                 <header class=\"site-header\">\
                     <div class=\"wrap header-row\">\
-                        <a class=\"brand\" href=\"/\" aria-label=\"S3nomi home\"><span>S3nomi</span></a>\
+                        <a class=\"brand\" href=\"/\" aria-label=\"S3nomi home\">\
+                            <svg id=\"s3nomi-snake-icon\" class=\"brand-mark s3nomi-snake-icon\" viewBox=\"0 0 32 32\" aria-hidden=\"true\" focusable=\"false\">\
+                                <rect width=\"32\" height=\"32\" rx=\"9\" fill=\"currentColor\" />\
+                                <path class=\"snake-tongue\" d=\"M20.8 10.5L22.8 12.3L24.8 12.0M22.8 12.3L23.1 14.3\" fill=\"none\" stroke=\"var(--snake-tongue, #ff6b9d)\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" />\
+                                <path class=\"snake-body\" d=\"M10 21c1.2 1.4 3 2 5.4 2 3 0 4.7-1.1 4.7-2.9 0-4.1-9.6-1.9-9.6-7 0-2.5 2.2-4.2 5.4-4.2 2 0 3.7.5 4.9 1.6\" fill=\"none\" stroke=\"var(--on-accent)\" stroke-width=\"2.4\" stroke-linecap=\"round\" />\
+                            </svg>\
+                            <span>S3nomi</span>\
+                        </a>\
                         <nav aria-label=\"Main\">\
                             <ul class=\"nav-list\">\
                                 <li><a href=\"/pricing\">Pricing</a></li>\
@@ -1991,10 +2080,7 @@ mod server {
                 );
                 let mut r = Response::builder()
                     .status(StatusCode::OK)
-                    .header(
-                        axum::http::header::CONTENT_TYPE,
-                        "text/html; charset=utf-8",
-                    )
+                    .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
                     .body(Body::from(Bytes::from_owner(full_page)))
                     .unwrap();
                 r.extensions_mut().insert(StandaloneZeroJsHtml);
@@ -2040,10 +2126,7 @@ mod server {
         resp
     }
 
-    pub(crate) async fn claim_welcome_secret(
-        State(st): State<AppState>,
-        req: Request,
-    ) -> Response {
+    pub(crate) async fn claim_welcome_secret(State(st): State<AppState>, req: Request) -> Response {
         if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
             let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
             insert_no_store_no_referrer_headers(resp.headers_mut());
@@ -2058,8 +2141,12 @@ mod server {
         let prefers_json = prefers_json_response(req.headers());
         let pre_output_mode = if prefers_json { "json" } else { "html" };
 
-        if !verify_same_origin_post_ext(req.headers(), &st.stripe.site_url, st.is_production(), true)
-        {
+        if !verify_same_origin_post_ext(
+            req.headers(),
+            &st.stripe.site_url,
+            st.is_production(),
+            true,
+        ) {
             return render_claim_error_response(
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
@@ -2083,7 +2170,8 @@ mod server {
                 &st.legal,
             );
             if let Ok(hv) = HeaderValue::from_str(&retry_secs.max(1).to_string()) {
-                resp.headers_mut().insert(axum::http::header::RETRY_AFTER, hv);
+                resp.headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, hv);
             }
             return resp;
         }
@@ -2107,11 +2195,7 @@ mod server {
         let (sid_owned, fmt_owned) = if is_json_body {
             match serde_json::from_slice::<serde_json::Value>(&body) {
                 Ok(mut j) => {
-                    let s = j["session_id"]
-                        .as_str()
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
+                    let s = j["session_id"].as_str().unwrap_or("").trim().to_string();
                     let f = j["format"]
                         .as_str()
                         .unwrap_or("json")
@@ -2189,8 +2273,7 @@ mod server {
                 metadata,
                 payment_ref,
             } => {
-                match recover_unclaimed_secret_from_s3nomi(&st.admin, &metadata, &payment_ref)
-                    .await
+                match recover_unclaimed_secret_from_s3nomi(&st.admin, &metadata, &payment_ref).await
                 {
                     Ok(mut secret_key) => {
                         let orders_path = st.stripe.orders_path.clone();
@@ -2246,7 +2329,9 @@ mod server {
                         }
                     }
                     Err(AdminRecoverFailure::Permanent(reason)) => {
-                        tracing::warn!("permanent failure recovering unclaimed secret for {sid}: {reason}");
+                        tracing::warn!(
+                            "permanent failure recovering unclaimed secret for {sid}: {reason}"
+                        );
                         let orders_path = st.stripe.orders_path.clone();
                         let orders_path_ab = orders_path.clone();
                         let sid_ab = sid.to_owned();
@@ -2463,10 +2548,8 @@ mod server {
     pub(crate) async fn wait_for_shutdown_signal() {
         #[cfg(unix)]
         {
-            let mut sigterm = tokio::signal::unix::signal(
-                tokio::signal::unix::SignalKind::terminate(),
-            )
-            .ok();
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {
                     tracing::info!("received SIGINT; shutting down s3nomi_site cleanly");
@@ -2497,6 +2580,9 @@ mod server {
         let lookup_guard_ctx = state.stripe_lookup_guard.clone();
         let admin_cap = WelcomeAdminRecoveryCap(state.admin.can_talk_to_local_admin());
         let legal_ctx = state.legal.clone();
+        let site_origin_ctx = s3nomi_site::legal::SiteOrigin(
+            s3nomi_site::legal::sanitize_public_site_origin(&stripe_ctx.site_url),
+        );
         let provide_ssr_ctx = move || {
             if let Some(req_nonce) = use_context::<axum::http::request::Parts>()
                 .and_then(|p| p.extensions.get::<leptos::nonce::Nonce>().cloned())
@@ -2508,6 +2594,7 @@ mod server {
             provide_context(lookup_guard_ctx.clone());
             provide_context(admin_cap);
             provide_context(legal_ctx.clone());
+            provide_context(site_origin_ctx.clone());
         };
 
         let max_concurrent = state.server_limits.max_concurrent_requests.max(1);
@@ -2517,22 +2604,61 @@ mod server {
         let outer_state = state.clone();
 
         Router::new()
+            .route("/favicon.svg", get(serve_favicon_svg))
+            .route("/robots.txt", get(serve_robots_txt))
             .route("/checkout", post(checkout))
             .route("/checkout/topup", post(checkout_topup))
             .route("/welcome/claim-secret", post(claim_welcome_secret))
             .route("/welcome/", get(redirect_welcome_trailing_slash))
+            .route(
+                "/pricing/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/pricing", false, uri)
+                }),
+            )
+            .route(
+                "/docs/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/docs", false, uri)
+                }),
+            )
+            .route(
+                "/mission/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/mission", false, uri)
+                }),
+            )
+            .route(
+                "/faq/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/faq", false, uri)
+                }),
+            )
+            .route(
+                "/terms/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/terms", false, uri)
+                }),
+            )
+            .route(
+                "/privacy/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/privacy", false, uri)
+                }),
+            )
+            .route(
+                "/healthz/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/healthz", false, uri)
+                }),
+            )
             .route("/stripe/webhook", post(webhook_http))
             .route("/api/order-status", get(order_status_api))
             .route("/healthz", get(|| async { "ok" }))
-            .leptos_routes_with_context(
-                &state,
-                routes,
-                provide_ssr_ctx.clone(),
-                {
-                    let o = leptos_options.clone();
-                    move || shell(o.clone())
-                },
-            )
+            .leptos_routes_with_context(&state, routes, provide_ssr_ctx.clone(), {
+                let o = leptos_options.clone();
+                move || shell(o.clone())
+            })
             .fallback(file_and_error_handler_with_context::<AppState, _>(
                 provide_ssr_ctx,
                 shell,
@@ -2674,10 +2800,7 @@ mod server {
             }
         }
 
-        fn poll_flush(
-            mut self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-        ) -> Poll<std::io::Result<()>> {
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             Pin::new(&mut self.inner).poll_flush(cx)
         }
 
@@ -2792,7 +2915,8 @@ mod server {
                     .keep_alive_interval(Some(limits.h2_keep_alive_interval))
                     .keep_alive_timeout(limits.header_read_timeout);
 
-                let mut conn = std::pin::pin!(builder.serve_connection_with_upgrades(io, hyper_svc));
+                let mut conn =
+                    std::pin::pin!(builder.serve_connection_with_upgrades(io, hyper_svc));
                 let mut graceful_triggered = false;
 
                 loop {
@@ -2818,9 +2942,7 @@ mod server {
 
         drop(listener);
         if !conn_tasks.is_empty() {
-            let drain = async {
-                while conn_tasks.join_next().await.is_some() {}
-            };
+            let drain = async { while conn_tasks.join_next().await.is_some() {} };
             if tokio::time::timeout(limits.shutdown_drain_timeout, drain)
                 .await
                 .is_err()
@@ -2914,14 +3036,9 @@ mod server {
 
         let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
         tracing::info!("listening on http://{addr}");
-        serve_http_with_limits(
-            listener,
-            app,
-            server_limits,
-            wait_for_shutdown_signal(),
-        )
-        .await
-        .expect("server");
+        serve_http_with_limits(listener, app, server_limits, wait_for_shutdown_signal())
+            .await
+            .expect("server");
         orders_for_shutdown.flush().await;
     }
 
@@ -3004,10 +3121,9 @@ mod server {
             let mock_app = Router::new().route(
                 "/_s3nomi/admin/onboard",
                 post(move || {
-                    let code = StatusCode::from_u16(
-                        ns_srv.load(std::sync::atomic::Ordering::SeqCst),
-                    )
-                    .unwrap();
+                    let code =
+                        StatusCode::from_u16(ns_srv.load(std::sync::atomic::Ordering::SeqCst))
+                            .unwrap();
                     async move {
                         if code == StatusCode::OK {
                             (
@@ -3064,12 +3180,13 @@ mod server {
             );
 
             // Verify `/checkout/topup` redirects to `/pricing?error=1&ref=...` on 503 and `/pricing?topup_error=invalid_key` on 400
-            let tmp_dir = std::env::temp_dir()
-                .join(format!("s3nomi_site_821_{}", std::process::id()));
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_821_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
             std::fs::create_dir_all(&tmp_dir).unwrap();
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
-            let st = make_test_state(&orders_path, &format!("http://{addr}"), Some("tok_test")).await;
+            let st =
+                make_test_state(&orders_path, &format!("http://{addr}"), Some("tok_test")).await;
 
             next_status.store(503, std::sync::atomic::Ordering::SeqCst);
             let req_503 = Request::builder()
@@ -3113,8 +3230,8 @@ mod server {
 
         #[tokio::test]
         async fn webhook_renewals_and_order_status_burn_failed_headers_and_not_found() {
-            let tmp_dir = std::env::temp_dir()
-                .join(format!("s3nomi_site_api_821_{}", std::process::id()));
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_api_821_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
             std::fs::create_dir_all(&tmp_dir).unwrap();
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -3144,13 +3261,21 @@ mod server {
             let mut hdrs = HeaderMap::new();
             hdrs.insert(
                 "stripe-signature",
-                sign_webhook("whsec_test_secret_821", now, &yr1_body).parse().unwrap(),
+                sign_webhook("whsec_test_secret_821", now, &yr1_body)
+                    .parse()
+                    .unwrap(),
             );
             assert_eq!(
                 webhook(State(st.clone()), hdrs, Bytes::from(yr1_body)).await,
                 StatusCode::OK
             );
-            assert_eq!(std::fs::read_to_string(&orders_path).unwrap().lines().count(), 0);
+            assert_eq!(
+                std::fs::read_to_string(&orders_path)
+                    .unwrap()
+                    .lines()
+                    .count(),
+                0
+            );
 
             // 2. Send Year-2 `invoice.paid` AND `invoice.payment_succeeded` for `in_yr2_821` -> queued ONCE as `"order_type": "renewal"`!
             for (eid, etype) in [
@@ -3176,7 +3301,9 @@ mod server {
                 let mut h = HeaderMap::new();
                 h.insert(
                     "stripe-signature",
-                    sign_webhook("whsec_test_secret_821", now, &body).parse().unwrap(),
+                    sign_webhook("whsec_test_secret_821", now, &body)
+                        .parse()
+                        .unwrap(),
                 );
                 assert_eq!(
                     webhook(State(st.clone()), h, Bytes::from(body)).await,
@@ -3206,10 +3333,7 @@ mod server {
                 resp_unknown.headers().get("referrer-policy").unwrap(),
                 "no-referrer"
             );
-            assert_eq!(
-                resp_unknown.headers().get("pragma").unwrap(),
-                "no-cache"
-            );
+            assert_eq!(resp_unknown.headers().get("pragma").unwrap(), "no-cache");
             assert!(
                 resp_unknown
                     .headers()
@@ -3228,7 +3352,10 @@ mod server {
                 "session_id": "cs_dead_821",
                 "order_type": "topup"
             });
-            st.orders.append("evt_dead_821".into(), &dead_rec).await.unwrap();
+            st.orders
+                .append("evt_dead_821".into(), &dead_rec)
+                .await
+                .unwrap();
             std::fs::write(format!("{orders_path}.failed"), format!("{dead_rec}\n")).unwrap();
             let resp_failed = client
                 .get(format!(
@@ -3342,7 +3469,10 @@ mod server {
                 .await
                 .unwrap();
             assert_eq!(claim_ok.status(), reqwest::StatusCode::OK);
-            assert_eq!(claim_ok.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert_eq!(
+                claim_ok.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
             assert!(
                 claim_ok
                     .headers()
@@ -3476,14 +3606,13 @@ mod server {
                 let _ = axum::serve(stripe_listener, mock_stripe).await;
             });
 
-            let tmp_dir = std::env::temp_dir()
-                .join(format!("s3nomi_site_1_2_{}", std::process::id()));
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_1_2_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
             std::fs::create_dir_all(&tmp_dir).unwrap();
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
 
-            let mut st =
-                make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_1_2")).await;
+            let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_1_2")).await;
             st.stripe.secret_key = Some(stripe::shared_secret("sk_live_test_1_2"));
             st.stripe.api_base = format!("http://{stripe_addr}");
             st.stripe_lookup_guard =
@@ -3512,9 +3641,15 @@ mod server {
                 .unwrap();
 
             // 1. Non-`cs_` / `evt_` / `in_` IDs & `cs_test_` in live mode make ZERO Stripe API calls!
-            for bad in ["evt_12345678901234567890", "in_12345678901234567890", "not_a_session"] {
+            for bad in [
+                "evt_12345678901234567890",
+                "in_12345678901234567890",
+                "not_a_session",
+            ] {
                 let r = client
-                    .get(format!("http://{site_addr}/api/order-status?session_id={bad}"))
+                    .get(format!(
+                        "http://{site_addr}/api/order-status?session_id={bad}"
+                    ))
                     .send()
                     .await
                     .unwrap();
@@ -3572,7 +3707,10 @@ mod server {
                     saw_429 = true;
                 }
             }
-            assert!(saw_429, "un-minted flood must trigger HTTP 429 rate limiting");
+            assert!(
+                saw_429,
+                "un-minted flood must trigger HTTP 429 rate limiting"
+            );
             assert_eq!(
                 stripe_get_calls.load(Ordering::SeqCst),
                 3,
@@ -3618,10 +3756,7 @@ mod server {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(
-                r_503_api.status(),
-                reqwest::StatusCode::SERVICE_UNAVAILABLE
-            );
+            assert_eq!(r_503_api.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(
                 r_503_api.json::<serde_json::Value>().await.unwrap()["status"],
                 "temporarily_unavailable"
@@ -3766,7 +3901,10 @@ mod server {
                 slash_resp.headers().get("location").unwrap(),
                 "/welcome?session_id=cs_sepa_11"
             );
-            assert_eq!(slash_resp.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert_eq!(
+                slash_resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
             assert!(
                 slash_resp
                     .headers()
@@ -3878,7 +4016,10 @@ mod server {
                 .await
                 .unwrap();
             assert_eq!(head_resp.status(), reqwest::StatusCode::OK);
-            assert_eq!(head_resp.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert_eq!(
+                head_resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
 
             let welcome_html = client
                 .get(format!("http://{site_addr}/welcome?session_id=cs_card_11"))
@@ -3907,7 +4048,10 @@ mod server {
                 .await
                 .unwrap();
             assert_eq!(revealed_resp.status(), reqwest::StatusCode::OK);
-            assert_eq!(revealed_resp.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert_eq!(
+                revealed_resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
             let revealed_html = revealed_resp.text().await.unwrap();
             assert!(revealed_html.contains("Your S3nomi Credentials"));
             assert!(
@@ -3997,10 +4141,9 @@ mod server {
                     .contains("s3nomi-credentials.env")
             );
             let env_dl_text = env_dl_resp.text().await.unwrap();
-            assert!(
-                env_dl_text
-                    .contains("export AWS_SECRET_ACCESS_KEY='RECOVERED_SEPA_SECRET_KEY_VALUE_01234567'")
-            );
+            assert!(env_dl_text.contains(
+                "export AWS_SECRET_ACCESS_KEY='RECOVERED_SEPA_SECRET_KEY_VALUE_01234567'"
+            ));
             assert_eq!(admin_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 
             // Replay of `cs_sepa_11` after claim MUST return 410 Gone WITHOUT calling admin endpoint again!
@@ -4073,7 +4216,9 @@ mod server {
                 std::os::unix::fs::symlink(&res_bak, &res_file).unwrap();
 
                 let api_err = client
-                    .get(format!("http://{site_addr}/api/order-status?session_id=cs_sepa_11"))
+                    .get(format!(
+                        "http://{site_addr}/api/order-status?session_id=cs_sepa_11"
+                    ))
                     .send()
                     .await
                     .unwrap();
@@ -4117,7 +4262,9 @@ mod server {
             )
             .unwrap();
             let tomb_resp = client
-                .get(format!("http://{site_addr}/welcome?session_id=cs_tomb_hist_1"))
+                .get(format!(
+                    "http://{site_addr}/welcome?session_id=cs_tomb_hist_1"
+                ))
                 .send()
                 .await
                 .unwrap();
@@ -4143,7 +4290,8 @@ mod server {
         }
 
         #[tokio::test]
-        async fn admin_auth_config_and_startup_validation_enforce_token_local_url_and_no_downgrade() {
+        async fn admin_auth_config_and_startup_validation_enforce_token_local_url_and_no_downgrade()
+        {
             // 1. Valid production configuration passes cleanly
             let valid_stripe = StripeConfig {
                 secret_key: Some(stripe::shared_secret("sk_live_prod_secret_123")),
@@ -4156,7 +4304,9 @@ mod server {
             };
             let valid_legal = LegalConfig::default();
             let valid_admin = AdminAuthConfig::from_env_with(|k| match k {
-                "S3NOMI_ADMIN_TOKEN" => Ok(Some(Zeroizing::new("  live_admin_bearer_tok_123  ".into()))),
+                "S3NOMI_ADMIN_TOKEN" => {
+                    Ok(Some(Zeroizing::new("  live_admin_bearer_tok_123  ".into())))
+                }
                 "S3NOMI_BIND" => Ok(Some(Zeroizing::new("0.0.0.0:9080".into()))),
                 _ => Ok(None),
             });
@@ -4171,7 +4321,11 @@ mod server {
                 orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
             );
             assert!(ok_report.effective_production);
-            assert!(ok_report.problems.is_empty(), "got: {:?}", ok_report.problems);
+            assert!(
+                ok_report.problems.is_empty(),
+                "got: {:?}",
+                ok_report.problems
+            );
             assert!(ok_report.warnings.is_empty());
             assert_eq!(ok_report.secret_ttl_secs, 900);
 
@@ -4202,7 +4356,9 @@ mod server {
 
             let metrics_fallback = AdminAuthConfig::from_env_with(|k| match k {
                 "S3NOMI_ADMIN_TOKEN" => Ok(Some(Zeroizing::new("   ".into()))),
-                "S3NOMI_METRICS_TOKEN" => Ok(Some(Zeroizing::new("metrics_tok_fallback_99".into()))),
+                "S3NOMI_METRICS_TOKEN" => {
+                    Ok(Some(Zeroizing::new("metrics_tok_fallback_99".into())))
+                }
                 "S3NOMI_BIND" => Ok(Some(Zeroizing::new("[::]:9090".into()))),
                 _ => Ok(None),
             });
@@ -4214,8 +4370,12 @@ mod server {
 
             // Regression test for 1.17.2: Non-UTF-8 `S3NOMI_ADMIN_TOKEN` MUST NOT silently downgrade to `S3NOMI_METRICS_TOKEN`!
             let non_utf8_admin = AdminAuthConfig::from_env_with(|k| match k {
-                "S3NOMI_ADMIN_TOKEN" => Err("S3NOMI_ADMIN_TOKEN contains invalid non-UTF-8 bytes".into()),
-                "S3NOMI_METRICS_TOKEN" => Ok(Some(Zeroizing::new("metrics_tok_should_not_be_used".into()))),
+                "S3NOMI_ADMIN_TOKEN" => {
+                    Err("S3NOMI_ADMIN_TOKEN contains invalid non-UTF-8 bytes".into())
+                }
+                "S3NOMI_METRICS_TOKEN" => Ok(Some(Zeroizing::new(
+                    "metrics_tok_should_not_be_used".into(),
+                ))),
                 _ => Ok(None),
             });
             assert!(!non_utf8_admin.can_talk_to_local_admin());
@@ -4319,16 +4479,17 @@ mod server {
                     .any(|p| p.contains("LEPTOS_ENV must be set to PROD"))
             );
 
-            let tmp_dir = std::env::temp_dir()
-                .join(format!("s3nomi_site_1_18_wh_{}", std::process::id()));
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_1_18_wh_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
             std::fs::create_dir_all(&tmp_dir).unwrap();
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
             let mut st_staging =
                 make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_ok")).await;
             st_staging.stripe.secret_key = Some(stripe::shared_secret("sk_live_prod_123"));
-            st_staging.stripe.webhook_secret =
-                Some(stripe::shared_secret(stripe::INSECURE_STAGING_WEBHOOK_SECRET));
+            st_staging.stripe.webhook_secret = Some(stripe::shared_secret(
+                stripe::INSECURE_STAGING_WEBHOOK_SECRET,
+            ));
             let now = orders::current_unix_secs() as i64;
             let forged_payload = serde_json::to_vec(&serde_json::json!({
                 "id": "evt_forged_staging_secret",
@@ -4361,17 +4522,21 @@ mod server {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "webhook handler must refuse forged payloads signed with the public staging secret in live/prod mode"
             );
-            assert_eq!(std::fs::read_to_string(&orders_path).unwrap().lines().count(), 0);
+            assert_eq!(
+                std::fs::read_to_string(&orders_path)
+                    .unwrap()
+                    .lines()
+                    .count(),
+                0
+            );
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
 
         #[tokio::test]
         async fn end_to_end_webhook_dispute_hydration_secret_revocation_and_topup_customer_binding()
-         {
-            let tmp_dir = std::env::temp_dir().join(format!(
-                "s3nomi_site_1_6_e2e_{}",
-                std::process::id()
-            ));
+        {
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_1_6_e2e_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
             std::fs::create_dir_all(&tmp_dir).unwrap();
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -4697,22 +4862,23 @@ mod server {
             // Simulate `S3NOMI_DEVNET=false` while `LEPTOS_ENV=DEV`: `effective_production = true`
             // MUST block loopback `Host:` CSRF fallback (2.5.3)!
             st.effective_production = true;
-            st.rate_limiter = stripe::EndpointRateLimiter::with_limits(stripe::EndpointRateLimits {
-                checkout_per_ip_burst: 2.0,
-                checkout_per_ip_refill_per_sec: 0.05,
-                topup_per_ip_burst: 5.0,
-                topup_per_ip_refill_per_sec: 5.0 / 60.0,
-                topup_per_key_burst: 2.0,
-                topup_per_key_refill_per_sec: 0.05,
-                checkout_global_burst: 20.0,
-                checkout_global_refill_per_sec: 5.0,
-                order_status_per_ip_burst: 4.0,
-                order_status_per_ip_refill_per_sec: 0.1,
-                claim_secret_per_ip_burst: 2.0,
-                claim_secret_per_ip_refill_per_sec: 0.1,
-                invalid_key_base_backoff: Duration::from_secs(2),
-                invalid_key_max_backoff: Duration::from_secs(60),
-            });
+            st.rate_limiter =
+                stripe::EndpointRateLimiter::with_limits(stripe::EndpointRateLimits {
+                    checkout_per_ip_burst: 2.0,
+                    checkout_per_ip_refill_per_sec: 0.05,
+                    topup_per_ip_burst: 5.0,
+                    topup_per_ip_refill_per_sec: 5.0 / 60.0,
+                    topup_per_key_burst: 2.0,
+                    topup_per_key_refill_per_sec: 0.05,
+                    checkout_global_burst: 20.0,
+                    checkout_global_refill_per_sec: 5.0,
+                    order_status_per_ip_burst: 4.0,
+                    order_status_per_ip_refill_per_sec: 0.1,
+                    claim_secret_per_ip_burst: 2.0,
+                    claim_secret_per_ip_refill_per_sec: 0.1,
+                    invalid_key_base_backoff: Duration::from_secs(2),
+                    invalid_key_max_backoff: Duration::from_secs(60),
+                });
             st.stripe_lookup_guard =
                 stripe::StripeLookupGuard::new().with_local_probe_limits(3.0, 0.1);
 
@@ -4949,7 +5115,10 @@ mod server {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(spam_topup_d.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(
+                spam_topup_d.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS
+            );
 
             // 5. `GET /api/order-status`, `GET /welcome`, and `POST /welcome/claim-secret` enforce per-IP rate limits
             //    even on local/short `cs_*` IDs that never touch Stripe (`2.6.1`)!
@@ -5013,10 +5182,8 @@ mod server {
          {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-            let tmp_dir = std::env::temp_dir().join(format!(
-                "s3nomi_site_2_1_timeouts_{}",
-                std::process::id()
-            ));
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("s3nomi_site_2_1_timeouts_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
             std::fs::create_dir_all(&tmp_dir).unwrap();
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -5079,7 +5246,11 @@ mod server {
 
             // 1. Pre-preface 0-byte Slowloris TCP socket AND partial `"PRI "` H2-preface Slowloris socket
             //    AND partial HTTP/1 header Slowloris socket are ALL closed within < 1s (`header_read_timeout`)!
-            for payload in [&b""[..], &b"PRI "[..], &b"GET /healthz HTTP/1.1\r\nX-Slow: a"[..]] {
+            for payload in [
+                &b""[..],
+                &b"PRI "[..],
+                &b"GET /healthz HTTP/1.1\r\nX-Slow: a"[..],
+            ] {
                 let mut sock = tokio::net::TcpStream::connect(site_addr).await.unwrap();
                 if !payload.is_empty() {
                     sock.write_all(payload).await.unwrap();
@@ -5217,7 +5388,10 @@ mod server {
                 .expect("bounded graceful shutdown drain must not hang on stalled sockets")
                 .unwrap();
             assert_eq!(
-                std::fs::read_to_string(&orders_path).unwrap().lines().count(),
+                std::fs::read_to_string(&orders_path)
+                    .unwrap()
+                    .lines()
+                    .count(),
                 1
             );
 
@@ -5227,9 +5401,9 @@ mod server {
 
         #[tokio::test]
         async fn legal_ssr_pages_hydration_meta_error_support_links_and_standalone_footer_regression()
-        {
-            let tmp_dir = std::env::temp_dir()
-                .join(format!("s3nomi_site_2_2_legal_{}", std::process::id()));
+         {
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_2_2_legal_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
             std::fs::create_dir_all(&tmp_dir).unwrap();
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -5268,8 +5442,7 @@ mod server {
             )
             .unwrap();
 
-            let mut st =
-                make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_2_2")).await;
+            let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_2_2")).await;
             st.stripe.site_url = "https://s3nomi.net".into();
             let app = build_app_router(st);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -5375,10 +5548,7 @@ mod server {
                 .unwrap();
             assert_eq!(claim_resp.status(), reqwest::StatusCode::OK);
             let claim_html = claim_resp.text().await.unwrap();
-            assert!(
-                claim_html.contains("https://s3.s3nomi.net"),
-                "{claim_html}"
-            );
+            assert!(claim_html.contains("https://s3.s3nomi.net"), "{claim_html}");
             assert!(
                 claim_html.contains("© 2026 s3nomi LLC. Bremerton, WA"),
                 "{claim_html}"
@@ -5413,9 +5583,9 @@ mod server {
                     break;
                 };
                 let attrs = &after[..end_tag];
-                let nonce = attrs.split_once("nonce=\"").and_then(|(_, r)| {
-                    r.split_once('"').map(|(n, _)| n.to_string())
-                });
+                let nonce = attrs
+                    .split_once("nonce=\"")
+                    .and_then(|(_, r)| r.split_once('"').map(|(n, _)| n.to_string()));
                 out.push(nonce);
                 rest = &after[end_tag + 1..];
             }
@@ -5423,7 +5593,8 @@ mod server {
         }
 
         #[tokio::test]
-        async fn csp_coop_corp_hsts_nonce_alignment_timeout_headers_duplicate_sig_and_release_allow_dev() {
+        async fn csp_coop_corp_hsts_nonce_alignment_timeout_headers_duplicate_sig_and_release_allow_dev()
+         {
             let tmp_dir =
                 std::env::temp_dir().join(format!("s3nomi_site_2_3_sec_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -5503,7 +5674,10 @@ mod server {
             let dev_nonce_1 = extract_csp_nonce_from_header(&dev_csp).expect("CSP nonce");
             let dev_html = dev_home.text().await.unwrap();
             let dev_scripts = extract_script_nonces_from_html(&dev_html);
-            assert!(!dev_scripts.is_empty(), "expected HydrationScripts <script>");
+            assert!(
+                !dev_scripts.is_empty(),
+                "expected HydrationScripts <script>"
+            );
             for sn in &dev_scripts {
                 assert_eq!(
                     sn.as_deref(),
@@ -5690,13 +5864,17 @@ mod server {
                 "data": { "object": { "id": "in_1", "status": "paid", "paid": true, "billing_reason": "subscription_create", "customer": "cus_1", "subscription": "sub_1" } }
             }))
             .unwrap();
-            let valid_wh_sig =
-                sign_webhook("whsec_2_3_prod_secret", now_u64 as i64, &wh_body);
+            let valid_wh_sig = sign_webhook("whsec_2_3_prod_secret", now_u64 as i64, &wh_body);
             let mut dup_hdr_req = HeaderMap::new();
             dup_hdr_req.append("stripe-signature", valid_wh_sig.parse().unwrap());
             dup_hdr_req.append("stripe-signature", valid_wh_sig.parse().unwrap());
             assert_eq!(
-                webhook(State(st_prod.clone()), dup_hdr_req, Bytes::from(wh_body.clone())).await,
+                webhook(
+                    State(st_prod.clone()),
+                    dup_hdr_req,
+                    Bytes::from(wh_body.clone())
+                )
+                .await,
                 StatusCode::BAD_REQUEST,
                 "duplicate Stripe-Signature headers must be rejected"
             );
@@ -5712,8 +5890,7 @@ mod server {
 
             // 4. Regression test for 2.8.3: `TimeoutLayer` `408 Request Timeout` on `/welcome` or `/api/order-status`
             //    STILL receives `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, CSP, COOP, CORP, and HSTS!
-            let slow_stripe_listener =
-                tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let slow_stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let slow_stripe_addr = slow_stripe_listener.local_addr().unwrap();
             let slow_stripe_srv = tokio::spawn(async move {
                 let app = Router::new().route(
@@ -5767,12 +5944,7 @@ mod server {
                     .and_then(|v| v.to_str().ok()),
                 Some("same-origin")
             );
-            assert!(
-                to_resp
-                    .headers()
-                    .get("strict-transport-security")
-                    .is_some()
-            );
+            assert!(to_resp.headers().get("strict-transport-security").is_some());
 
             // 5. Regression test for 2.3.4: Release builds (`is_release_build = true`) enforce strict production
             //    validation by default even when `LEPTOS_ENV=DEV` (`Cargo.toml` default), unless `S3NOMI_ALLOW_DEV=1`
@@ -5881,6 +6053,410 @@ mod server {
             prod_srv.abort();
             to_srv.abort();
             slow_stripe_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn full_router_ssr_routes_trailing_slashes_canonical_og_robots_favicon_and_link_integrity()
+         {
+            use sha2::Digest;
+            use std::collections::{HashMap, HashSet};
+            use std::path::Path;
+
+            // 1. Repository asset & scratch-file hygiene invariants (`2.4.3`)
+            let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+            assert!(
+                !manifest_dir.join("nots").exists(),
+                "dead scratch file 'nots' must not exist in repository root"
+            );
+            assert!(
+                !manifest_dir.join("public/s3nomi_snake_icon.svg").exists(),
+                "duplicate unused public/s3nomi_snake_icon.svg must not exist"
+            );
+            assert!(
+                !manifest_dir
+                    .join("public/s3nomi_snake_icon_animated.svg")
+                    .exists(),
+                "unused 53.5 KB public/s3nomi_snake_icon_animated.svg must not exist"
+            );
+
+            // Verify README.md relative file & heading anchor links
+            let readme = std::fs::read_to_string(manifest_dir.join("README.md")).unwrap();
+            let mut rest_md = readme.as_str();
+            while let Some(open) = rest_md.find("](") {
+                let after = &rest_md[open + 2..];
+                let Some(close) = after.find(')') else {
+                    break;
+                };
+                let target = after[..close].trim();
+                if !target.starts_with("http://")
+                    && !target.starts_with("https://")
+                    && !target.starts_with("mailto:")
+                    && !target.starts_with('#')
+                {
+                    let rel = target.split('#').next().unwrap_or("");
+                    if !rel.is_empty() {
+                        assert!(
+                            manifest_dir.join(rel).exists(),
+                            "broken relative link in README.md: {target}"
+                        );
+                    }
+                }
+                rest_md = &after[close + 1..];
+            }
+
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("s3nomi_site_2_4_full_ssr_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let mock_stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mock_stripe_addr = mock_stripe_listener.local_addr().unwrap();
+            let mock_stripe_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/v1/checkout/sessions/{id}",
+                    get(|| async { StatusCode::NOT_FOUND }),
+                );
+                let _ = axum::serve(mock_stripe_listener, app).await;
+            });
+
+            let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_2_4")).await;
+            st.leptos.env = Env::PROD;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.api_base = format!("http://{mock_stripe_addr}");
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_2_4_key"));
+            st.stripe.webhook_secret = Some(stripe::shared_secret("whsec_2_4_secret"));
+
+            let app = build_app_router(st);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                let _ = serve_http_with_limits(
+                    listener,
+                    app,
+                    HttpServerLimits::default(),
+                    std::future::pending(),
+                )
+                .await;
+            });
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+
+            // 2. `/robots.txt` & `/favicon.svg` serve cleanly via `GET` and `HEAD` even without `target/site/` (`2.4.3`, `2.9.2`)
+            let robots_head = client
+                .head(format!("http://{addr}/robots.txt"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(robots_head.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                robots_head
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok()),
+                Some("text/plain; charset=utf-8")
+            );
+            let robots_resp = client
+                .get(format!("http://{addr}/robots.txt"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(robots_resp.status(), reqwest::StatusCode::OK);
+            let robots_body = robots_resp.text().await.unwrap();
+            assert!(robots_body.contains("User-agent: *"));
+            assert!(robots_body.contains("Disallow: /welcome"));
+            assert!(robots_body.contains("Disallow: /api/"));
+            assert!(robots_body.contains("Disallow: /checkout"));
+            assert!(robots_body.contains("Disallow: /stripe/"));
+
+            let fav_head = client
+                .head(format!("http://{addr}/favicon.svg"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(fav_head.status(), reqwest::StatusCode::OK);
+            let fav_resp = client
+                .get(format!("http://{addr}/favicon.svg"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(fav_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                fav_resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok()),
+                Some("image/svg+xml")
+            );
+            let fav_csp = fav_resp
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            let fav_svg = fav_resp.text().await.unwrap();
+            assert!(
+                fav_svg.contains("@media (prefers-color-scheme:dark)"),
+                "favicon.svg must include dark-mode styling"
+            );
+            let (_, after_style) = fav_svg.split_once("<style>").expect("favicon <style>");
+            let (css_text, _) = after_style
+                .split_once("</style>")
+                .expect("favicon </style>");
+            let expected_hash = base64_encode_32(&sha2::Sha256::digest(css_text.as_bytes()).into());
+            assert!(
+                fav_csp.contains(&format!("style-src 'sha256-{expected_hash}'"))
+                    && fav_csp.contains("script-src 'none'"),
+                "image/svg+xml CSP must authorize exact favicon <style> SHA-256 hash instead of blocking with style-src 'none': {fav_csp}"
+            );
+
+            // 3. Every public SSR route renders `200 OK` (`GET` & `HEAD`) with single `<title>`, single `<meta name="description">`,
+            //    exact `<link rel="canonical">`, OpenGraph metadata, and aligned CSP nonces (`2.4.1`, `2.4.3`, `2.9.3`)
+            let public_routes = [
+                ("/", "https://s3nomi.net/"),
+                ("/pricing", "https://s3nomi.net/pricing"),
+                ("/docs", "https://s3nomi.net/docs"),
+                ("/mission", "https://s3nomi.net/mission"),
+                ("/faq", "https://s3nomi.net/faq"),
+                ("/terms", "https://s3nomi.net/terms"),
+                ("/privacy", "https://s3nomi.net/privacy"),
+            ];
+            let mut rendered_pages: HashMap<String, String> = HashMap::new();
+
+            for (path, expected_canonical) in public_routes {
+                let head_r = client
+                    .head(format!("http://{addr}{path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(head_r.status(), reqwest::StatusCode::OK, "HEAD {path}");
+
+                let get_r = client
+                    .get(format!("http://{addr}{path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(get_r.status(), reqwest::StatusCode::OK, "GET {path}");
+                assert_eq!(
+                    get_r
+                        .headers()
+                        .get("referrer-policy")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("strict-origin-when-cross-origin"),
+                    "path={path}"
+                );
+                let csp = get_r
+                    .headers()
+                    .get("content-security-policy")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                let nonce = extract_csp_nonce_from_header(&csp).expect("HTML CSP nonce");
+
+                let html = get_r.text().await.unwrap();
+                assert_eq!(
+                    html.matches("<title>").count(),
+                    1,
+                    "expected single <title> on {path}"
+                );
+                assert_eq!(
+                    html.matches("name=\"description\"").count(),
+                    1,
+                    "expected single <meta name=\"description\"> on {path}"
+                );
+                assert!(
+                    html.contains(&format!("href=\"{expected_canonical}\""))
+                        && html.contains("rel=\"canonical\""),
+                    "missing canonical {expected_canonical} on {path}"
+                );
+                assert!(
+                    html.contains(&format!(
+                        "property=\"og:url\" content=\"{expected_canonical}\""
+                    )),
+                    "missing og:url {expected_canonical} on {path}"
+                );
+                assert!(
+                    html.contains("property=\"og:site_name\" content=\"S3nomi\"")
+                        && html.contains("property=\"og:type\" content=\"website\"")
+                        && html.contains("property=\"og:title\"")
+                        && html.contains("property=\"og:description\""),
+                    "missing OpenGraph tags on {path}"
+                );
+                assert!(
+                    html.contains("name=\"s3nomi-site-url\" content=\"https://s3nomi.net\""),
+                    "missing s3nomi-site-url hydration meta on {path}"
+                );
+                assert!(
+                    !html.contains("noindex"),
+                    "public route {path} must be indexable"
+                );
+                for sn in extract_script_nonces_from_html(&html) {
+                    assert_eq!(sn.as_deref(), Some(nonce.as_str()), "nonce on {path}");
+                }
+                rendered_pages.insert(path.to_string(), html);
+            }
+
+            // 4. Cross-page internal link & `#fragment` integrity check across all public SSR pages!
+            let mut verified_links = 0usize;
+            for (src_path, html) in &rendered_pages {
+                let mut scan = html.as_str();
+                while let Some(idx) = scan.find("href=\"") {
+                    let after = &scan[idx + "href=\"".len()..];
+                    let Some(end) = after.find('"') else {
+                        break;
+                    };
+                    let href = &after[..end];
+                    scan = &after[end + 1..];
+
+                    if href.starts_with("http://")
+                        || href.starts_with("https://")
+                        || href.starts_with("mailto:")
+                        || href.starts_with("/pkg/")
+                        || href == "/favicon.svg"
+                    {
+                        continue;
+                    }
+                    if let Some(frag) = href.strip_prefix('#') {
+                        assert!(
+                            html.contains(&format!("id=\"{frag}\"")),
+                            "page {src_path} links to missing local anchor #{frag}"
+                        );
+                        verified_links += 1;
+                    } else if href.starts_with('/') {
+                        let (target_path, frag_opt) = match href.split_once('#') {
+                            Some((p, f)) => (if p.is_empty() { "/" } else { p }, Some(f)),
+                            None => (href, None),
+                        };
+                        let target_html = rendered_pages.get(target_path).unwrap_or_else(|| {
+                            panic!(
+                                "page {src_path} contains internal link '{href}' to unrendered/unknown public route '{target_path}'"
+                            )
+                        });
+                        if let Some(frag) = frag_opt {
+                            assert!(
+                                target_html.contains(&format!("id=\"{frag}\"")),
+                                "page {src_path} links to '{href}', but target page '{target_path}' has no id=\"{frag}\""
+                            );
+                        }
+                        verified_links += 1;
+                    }
+                }
+            }
+            assert!(
+                verified_links >= 60,
+                "expected to verify >= 60 internal nav/body/TOC links across SSR pages, got {verified_links}"
+            );
+
+            // 5. Regression test for `2.9.1`: Trailing-slash public routes (`/pricing/`, `/docs/`, `/mission/`,
+            //    `/faq/`, `/terms/`, `/privacy/`, `/healthz/`) redirect cleanly (`308 Permanent Redirect`)
+            //    instead of returning `404 Not Found` via `file_and_error_handler_with_context`!
+            let trailing_cases = [
+                ("/pricing/", "/pricing"),
+                (
+                    "/pricing/?topup_error=invalid_key",
+                    "/pricing?topup_error=invalid_key",
+                ),
+                ("/docs/", "/docs"),
+                ("/mission/", "/mission"),
+                ("/faq/", "/faq"),
+                ("/terms/", "/terms"),
+                ("/privacy/", "/privacy"),
+                ("/healthz/", "/healthz"),
+            ];
+            for (req_uri, expected_loc) in trailing_cases {
+                let r = client
+                    .get(format!("http://{addr}{req_uri}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    r.status(),
+                    reqwest::StatusCode::PERMANENT_REDIRECT,
+                    "trailing-slash {req_uri} must return 308 Permanent Redirect, not 404"
+                );
+                assert_eq!(
+                    r.headers().get("location").and_then(|v| v.to_str().ok()),
+                    Some(expected_loc),
+                    "req_uri={req_uri}"
+                );
+            }
+
+            // 6. Sensitive `/welcome` & `/api/order-status` & `404` enforce `noindex` (`X-Robots-Tag` + `<meta name="robots">`)
+            //    and NEVER echo `session_id` into `<link rel="canonical">` or `og:url` (`2.9.3`)!
+            let welcome_resp = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_secret_capability_token_12345"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(welcome_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                welcome_resp
+                    .headers()
+                    .get("x-robots-tag")
+                    .and_then(|v| v.to_str().ok()),
+                Some("noindex, nofollow, noarchive, nosnippet")
+            );
+            let welcome_html = welcome_resp.text().await.unwrap();
+            assert!(welcome_html.contains("name=\"robots\" content=\"noindex, nofollow\""));
+            assert!(!welcome_html.contains("rel=\"canonical\""));
+            assert!(!welcome_html.contains("property=\"og:url\""));
+            assert!(
+                !welcome_html.contains("cs_live_secret_capability_token_12345"),
+                "unknown/not-found session_id must not be echoed into /welcome meta or body"
+            );
+
+            // Standalone error page from `POST /welcome/claim-secret` also carries `X-Robots-Tag`,
+            // `<meta name="robots" content="noindex, nofollow">`, and the inline `s3nomi-snake-icon` SVG!
+            let standalone_err = client
+                .post(format!("http://{addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(standalone_err.status(), reqwest::StatusCode::BAD_REQUEST);
+            assert_eq!(
+                standalone_err
+                    .headers()
+                    .get("x-robots-tag")
+                    .and_then(|v| v.to_str().ok()),
+                Some("noindex, nofollow, noarchive, nosnippet")
+            );
+            let standalone_html = standalone_err.text().await.unwrap();
+            assert!(standalone_html.contains("name=\"robots\" content=\"noindex, nofollow\""));
+            assert!(standalone_html.contains("id=\"s3nomi-snake-icon\""));
+
+            // Unknown paths (both with and without trailing slash) still return `404 Not Found` with `noindex, nofollow`!
+            let mut seen_404 = HashSet::new();
+            for unknown in ["/definitely-not-a-route", "/definitely-not-a-route/"] {
+                let r = client
+                    .get(format!("http://{addr}{unknown}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::NOT_FOUND, "uri={unknown}");
+                let body = r.text().await.unwrap();
+                assert!(body.contains("Page not found"));
+                assert!(body.contains("name=\"robots\" content=\"noindex, nofollow\""));
+                assert!(!body.contains("rel=\"canonical\""));
+                seen_404.insert(unknown);
+            }
+            assert_eq!(seen_404.len(), 2);
+
+            srv.abort();
+            mock_stripe_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }

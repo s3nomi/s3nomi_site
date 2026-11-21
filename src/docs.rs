@@ -2,8 +2,8 @@
 //! the S3nomi gateway returns. Derived from the s3nomi gateway source
 //! (`gateway.rs`, `manifest.rs`).
 
+use crate::app::PageMeta;
 use leptos::prelude::*;
-use leptos_meta::Title;
 
 const SYNC_PUT: &str = r#"import boto3
 
@@ -81,7 +81,11 @@ fn Code(label: &'static str, code: &'static str) -> impl IntoView {
 #[component]
 pub fn Docs() -> impl IntoView {
     view! {
-        <Title text="Developer docs: out-of-band reads — S3nomi" />
+        <PageMeta
+            title="Developer docs: out-of-band reads — S3nomi"
+            description="Developer guide to S3nomi out-of-band Autonomi DataMap reads, synchronous PutObject headers, and the bucket manifest API."
+            canonical_path="/docs"
+        />
         <article class="wrap section narrow prose docs">
             <p class="eyebrow">"For S3 endpoint developers"</p>
             <h1>"Out-of-band reads"</h1>
@@ -301,5 +305,51 @@ pub fn Docs() -> impl IntoView {
             </p>
             <p><a class="btn btn-primary" href="/pricing">"Get an endpoint"</a></p>
         </article>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use crate::legal::LegalConfig;
+
+    #[tokio::test]
+    async fn docs_ssr_renders_canonical_opengraph_code_blocks_and_valid_toc_anchors() {
+        let (status, html) =
+            crate::app::render_ssr_for_test("/docs", LegalConfig::default(), "https://s3nomi.net")
+                .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(html.contains("<title>Developer docs: out-of-band reads — S3nomi</title>"));
+        assert!(html.contains("href=\"https://s3nomi.net/docs\""));
+        assert!(html.contains("property=\"og:url\" content=\"https://s3nomi.net/docs\""));
+        assert!(html.contains("Out-of-band reads"));
+        assert!(html.contains("x-s3nomi-sync"));
+        assert!(html.contains("/_s3nomi/manifest/"));
+        assert!(html.contains("data_download"));
+        assert!(html.contains("mailto:info@s3nomi.net"));
+        assert!(html.contains("href=\"/terms#changes\""));
+
+        // Verify all 4 code blocks are keyboard-focusable (`<pre tabindex="0" aria-label=...>`).
+        assert_eq!(html.matches("<pre tabindex=\"0\" aria-label=\"").count(), 4);
+
+        // Every table-of-contents `#anchor` in `/docs` must match a heading `id="..."` in the document.
+        let mut rest = html.as_str();
+        let mut anchors = Vec::new();
+        while let Some(pos) = rest.find("href=\"#") {
+            let after = &rest[pos + "href=\"#".len()..];
+            let end = after.find('"').expect("closing quote");
+            let anchor = &after[..end];
+            if anchor != "main" {
+                assert!(
+                    html.contains(&format!("id=\"{anchor}\"")),
+                    "/docs TOC anchor #{anchor} missing matching heading id"
+                );
+                anchors.push(anchor.to_string());
+            }
+            rest = &after[end + 1..];
+        }
+        assert_eq!(
+            anchors,
+            vec!["why", "coords", "sources", "read", "notes", "security"]
+        );
     }
 }
