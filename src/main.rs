@@ -1024,7 +1024,9 @@ mod server {
             orders::attempt_claim_provisioned_secret(&orders_path, &sid_for_claim, allow_admin)
         })
         .await
-        .unwrap_or(SecretClaimAttempt::NotFound);
+        .unwrap_or_else(|e| {
+            SecretClaimAttempt::StorageError(format!("secret claim task panicked: {e}"))
+        });
 
         match claim_attempt {
             SecretClaimAttempt::Claimed(creds) => {
@@ -1160,6 +1162,24 @@ mod server {
                 "For zero-knowledge security, unclaimed plaintext secret keys expire automatically and have been permanently wiped from our server.",
                 output_mode,
             ),
+            SecretClaimAttempt::StorageError(err) => {
+                let reference = error_ref();
+                tracing::error!(
+                    error_ref = %reference,
+                    "storage error while claiming provisioned secret for {sid} (failing closed): {err}"
+                );
+                let sid_esc = escape_html_zeroizing(sid);
+                render_claim_error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "service_unavailable",
+                    "Temporary Storage Error",
+                    &format!(
+                        "We could not durably record your secret claim right now (ref <code>{reference}</code>). Your secret key was <strong>not</strong> burned—please <a href=\"/welcome?session_id={}\">return to your Welcome page</a> and try again.",
+                        sid_esc.as_str()
+                    ),
+                    output_mode,
+                )
+            }
             SecretClaimAttempt::NotFound => render_claim_error_response(
                 StatusCode::NOT_FOUND,
                 "not_found",
@@ -1805,6 +1825,32 @@ mod server {
                 .await
                 .unwrap();
             assert_eq!(bare_csrf_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+            // Regression test for 1.14.3: Storage/lock error on `POST /welcome/claim-secret` returns
+            // HTTP `503 Service Unavailable` (NOT `404 Not Found`) without burning `secret_key`!
+            #[cfg(unix)]
+            {
+                let lock_path = format!("{orders_path}.results.lock");
+                let _ = std::fs::remove_file(&lock_path);
+                std::os::unix::fs::symlink("/dev/null", &lock_path).unwrap();
+                let storage_err_resp = client
+                    .post(format!("http://{api_addr}/welcome/claim-secret"))
+                    .header("origin", "https://s3nomi.com")
+                    .header("sec-fetch-site", "same-origin")
+                    .body("session_id=cs_prov_821&format=json")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    storage_err_resp.status(),
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE
+                );
+                assert_eq!(
+                    storage_err_resp.json::<serde_json::Value>().await.unwrap()["status"],
+                    "service_unavailable"
+                );
+                std::fs::remove_file(&lock_path).unwrap();
+            }
 
             // Legitimate same-origin `POST /welcome/claim-secret` claims `secret_key` ONCE!
             let claim_ok = client

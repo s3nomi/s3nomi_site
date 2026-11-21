@@ -58,15 +58,131 @@ pub struct OrderQueue {
 static ACTIVE_QUEUES: OnceLock<Mutex<HashMap<PathBuf, Weak<mpsc::Sender<Job>>>>> =
     OnceLock::new();
 
+static SPAWN_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+static RESULTS_IN_PROC_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+    OnceLock::new();
+
+static LAST_ORPHAN_TMP_SWEEP: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+
+const ORPHAN_TMP_SWEEP_INTERVAL_SECS: u64 = 60;
+
+#[cfg(test)]
+static TEST_DIR_FSYNC_COUNTS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+
+fn parent_dir_or_dot(path: &str) -> &Path {
+    match Path::new(path).parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
 fn canonical_queue_key(path: &str) -> PathBuf {
     let p = Path::new(path);
-    if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty())
-        && let Ok(canon_dir) = std::fs::canonicalize(parent)
+    let parent = parent_dir_or_dot(path);
+    if let Ok(canon_dir) = std::fs::canonicalize(parent)
         && let Some(name) = p.file_name()
     {
         return canon_dir.join(name);
     }
     p.to_path_buf()
+}
+
+fn spawn_lock_for_key(key: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    let mut map = SPAWN_LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(key.to_path_buf())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+fn results_in_proc_lock_for_path(orders_path: &str) -> Arc<Mutex<()>> {
+    let key = canonical_queue_key(orders_path);
+    let mut map = RESULTS_IN_PROC_LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn sync_dir_path(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir_file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(dir)?;
+        dir_file.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    #[cfg(test)]
+    {
+        let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let mut counts = TEST_DIR_FSYNC_COUNTS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *counts.entry(canon).or_insert(0) += 1;
+    }
+    Ok(())
+}
+
+/// Opens the parent directory of `path` (`O_RDONLY | O_DIRECTORY` on Unix) and `fsync`s (`sync_all`)
+/// it so newly created files, unlinks, and atomic `rename(2)` directory-entry updates survive sudden
+/// power loss without rolling back to a stale or unburned inode.
+pub(crate) fn sync_parent_dir(path: &str) -> std::io::Result<()> {
+    sync_dir_path(parent_dir_or_dot(path))
+}
+
+#[cfg(test)]
+fn test_dir_fsync_count(dir: &Path) -> usize {
+    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    TEST_DIR_FSYNC_COUNTS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&canon)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn ensure_parent_dirs_synced(path: &str) -> std::io::Result<()> {
+    let dir = parent_dir_or_dot(path);
+    if dir == Path::new(".") || dir.exists() {
+        return Ok(());
+    }
+    let mut missing: Vec<PathBuf> = Vec::new();
+    let mut cur: Option<&Path> = Some(dir);
+    let mut existing_anchor: Option<PathBuf> = None;
+    while let Some(c) = cur {
+        if c.as_os_str().is_empty() {
+            existing_anchor = Some(PathBuf::from("."));
+            break;
+        }
+        if c.exists() {
+            existing_anchor = Some(c.to_path_buf());
+            break;
+        }
+        missing.push(c.to_path_buf());
+        cur = c.parent();
+    }
+    std::fs::create_dir_all(dir)?;
+    for d in missing.iter().rev() {
+        sync_dir_path(d)?;
+    }
+    if let Some(anchor) = existing_anchor {
+        sync_dir_path(&anchor)?;
+    }
+    Ok(())
 }
 
 /// Cooldown (60 seconds) during which an `"awaiting_payment"` record in `<orders_path>.awaiting.jsonl`
@@ -105,7 +221,7 @@ pub fn zeroize_json_value(val: &mut serde_json::Value) {
     }
 }
 
-fn read_non_symlink_zeroizing(path: &str) -> std::io::Result<Zeroizing<String>> {
+fn read_non_symlink_bytes_zeroizing(path: &str) -> std::io::Result<Zeroizing<Vec<u8>>> {
     use std::io::Read;
     let meta = std::fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
@@ -121,9 +237,135 @@ fn read_non_symlink_zeroizing(path: &str) -> std::io::Result<Zeroizing<String>> 
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut out = Zeroizing::new(String::new());
-    opts.open(path)?.read_to_string(&mut out)?;
+    let cap = usize::try_from(meta.len()).unwrap_or(0).min(64 * 1024 * 1024);
+    let mut out = Zeroizing::new(Vec::with_capacity(cap));
+    opts.open(path)?.read_to_end(&mut out)?;
     Ok(out)
+}
+
+fn trim_ascii_ws_bytes(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .map(|p| p + 1)
+        .unwrap_or(start);
+    &bytes[start..end]
+}
+
+fn trim_nul_and_ascii_ws_bytes(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|b| !matches!(b, 0 | b' ' | b'\t' | b'\r' | b'\n'))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !matches!(b, 0 | b' ' | b'\t' | b'\r' | b'\n'))
+        .map(|p| p + 1)
+        .unwrap_or(start);
+    &bytes[start..end]
+}
+
+fn split_nonempty_byte_lines(raw: &[u8]) -> Vec<&[u8]> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let stripped = raw.strip_suffix(b"\n").unwrap_or(raw);
+    stripped
+        .split(|&b| b == b'\n')
+        .map(trim_ascii_ws_bytes)
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+fn best_effort_wipe_and_unlink_file(path: &Path) -> bool {
+    use std::io::Write;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    if let Ok(mut f) = opts.open(path) {
+        let to_wipe = usize::try_from(meta.len()).unwrap_or(0).min(16 * 1024 * 1024);
+        let zeros = [0u8; 4096];
+        let mut remaining = to_wipe;
+        while remaining > 0 {
+            let chunk = remaining.min(zeros.len());
+            if f.write_all(&zeros[..chunk]).is_err() {
+                break;
+            }
+            remaining -= chunk;
+        }
+        let _ = f.set_len(0);
+        let _ = f.sync_all();
+    }
+    std::fs::remove_file(path).is_ok()
+}
+
+fn wipe_and_remove_orphan_tmp_files(dir: &Path, prefixes: &[String]) -> usize {
+    if prefixes.is_empty() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let file_name_os = entry.file_name();
+        let Some(name) = file_name_os.to_str() else {
+            continue;
+        };
+        if prefixes.iter().any(|pfx| name.starts_with(pfx))
+            && best_effort_wipe_and_unlink_file(&entry.path())
+        {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        let _ = sync_dir_path(dir);
+        tracing::warn!(
+            "wiped and removed {removed} crash-orphaned temporary file(s) in {}",
+            dir.display()
+        );
+    }
+    removed
+}
+
+fn sweep_results_and_awaiting_orphan_tmps_locked(orders_path: &str, force: bool) {
+    let Some(base_name) = Path::new(orders_path).file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let now = current_unix_secs();
+    let key = canonical_queue_key(orders_path);
+    {
+        let mut map = LAST_ORPHAN_TMP_SWEEP
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !force
+            && let Some(&last) = map.get(&key)
+            && now.saturating_sub(last) < ORPHAN_TMP_SWEEP_INTERVAL_SECS
+        {
+            return;
+        }
+        map.insert(key, now);
+    }
+    let prefixes = [
+        format!("{base_name}.results.jsonl.tmp."),
+        format!("{base_name}.awaiting.jsonl.tmp."),
+    ];
+    let _ = wipe_and_remove_orphan_tmp_files(parent_dir_or_dot(orders_path), &prefixes);
 }
 
 fn write_mode_0600_atomic(path: &str, contents: &[u8]) -> std::io::Result<()> {
@@ -134,6 +376,7 @@ fn write_mode_0600_atomic(path: &str, contents: &[u8]) -> std::io::Result<()> {
             format!("refusing to write to symlink at {path}"),
         ));
     }
+    ensure_parent_dirs_synced(path)?;
     static TMP_SEQ: std::sync::atomic::AtomicU64 =
         std::sync::atomic::AtomicU64::new(0);
     let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -158,35 +401,376 @@ fn write_mode_0600_atomic(path: &str, contents: &[u8]) -> std::io::Result<()> {
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         f.write_all(contents)?;
-        f.sync_data()?;
+        f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp_path, path)
+        std::fs::rename(&tmp_path, path)?;
+        sync_parent_dir(path)
     })();
     if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        let _ = best_effort_wipe_and_unlink_file(Path::new(&tmp_path));
     }
     res
+}
+
+fn quarantine_corrupt_jsonl_fragment(
+    source_path: &str,
+    byte_offset: u64,
+    raw_fragment: &[u8],
+) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let corrupt_path = format!("{source_path}.corrupt");
+    if std::fs::symlink_metadata(&corrupt_path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to write symlinked quarantine file at {corrupt_path}"),
+        ));
+    }
+    let existed = std::fs::symlink_metadata(&corrupt_path).is_ok();
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).read(true).write(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut f = opts.open(&corrupt_path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    let len = f.metadata()?.len();
+    if len > 0 {
+        use std::io::Read;
+        let mut last = [0u8; 1];
+        if f.seek(SeekFrom::End(-1)).is_ok()
+            && f.read_exact(&mut last).is_ok()
+            && last[0] != b'\n'
+        {
+            f.write_all(b"\n")?;
+        }
+    }
+
+    let capped = &raw_fragment[..raw_fragment.len().min(4096)];
+    let mut lossy = Zeroizing::new(String::from_utf8_lossy(capped).into_owned());
+    let mut hex_str = Zeroizing::new(hex::encode(capped));
+    if lossy.to_ascii_lowercase().contains("secret") {
+        lossy.zeroize();
+        *lossy = "[REDACTED_POTENTIAL_SECRET]".to_string();
+        hex_str.zeroize();
+        *hex_str = "[REDACTED_POTENTIAL_SECRET]".to_string();
+    }
+    let mut rec = serde_json::json!({
+        "quarantined_at": current_unix_secs(),
+        "source": source_path,
+        "byte_offset": byte_offset,
+        "byte_len": raw_fragment.len(),
+        "fragment_utf8_lossy": lossy.as_str(),
+        "fragment_hex": hex_str.as_str(),
+    });
+    let line = Zeroizing::new(format!("{rec}\n"));
+    zeroize_json_value(&mut rec);
+    f.write_all(line.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    if !existed {
+        sync_parent_dir(&corrupt_path)?;
+    }
+    Ok(())
+}
+
+fn is_complete_jsonl_record(s: &str, require_order_key: bool) -> bool {
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(s.trim()) else {
+        return false;
+    };
+    let ok = if !val.is_object() {
+        false
+    } else if require_order_key {
+        val["event_id"].as_str().is_some_and(|v| !v.trim().is_empty())
+            || val["session_id"].as_str().is_some_and(|v| !v.trim().is_empty())
+            || val["invoice_id"].as_str().is_some_and(|v| !v.trim().is_empty())
+    } else {
+        true
+    };
+    zeroize_json_value(&mut val);
+    ok
+}
+
+/// Inspects an append-only JSONL file (`orders.jsonl` or `<orders_path>.awaiting.jsonl`) for:
+/// 1. Crash-truncated non-`\n`-terminated tails at EOF (completing with `\n` if already a valid JSON
+///    record, or quarantining to `<path>.corrupt` and truncating cleanly back to the last `\n`), and
+/// 2. Crash-injected NUL (`0x00`) or invalid UTF-8 bytes that would otherwise break `read_to_string`
+///    in `s3nomi-onboard` or concatenate onto subsequent appends.
+fn repair_append_jsonl_file(path: &str, require_order_key: bool) -> std::io::Result<bool> {
+    use std::io::Write;
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to repair symlinked file {path}"),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+
+    let raw = read_non_symlink_bytes_zeroizing(path)?;
+    if raw.is_empty() {
+        return Ok(false);
+    }
+
+    let ends_with_nl = raw.ends_with(b"\n");
+    let has_nul = raw.contains(&0);
+    if ends_with_nl && !has_nul && std::str::from_utf8(&raw).is_ok() {
+        return Ok(false);
+    }
+
+    let good_prefix_len = if ends_with_nl {
+        raw.len()
+    } else {
+        raw.iter()
+            .rposition(|&b| b == b'\n')
+            .map(|p| p + 1)
+            .unwrap_or(0)
+    };
+    let prefix = &raw[..good_prefix_len];
+    let tail = &raw[good_prefix_len..];
+
+    // Fast repair when all `\n`-terminated lines are clean UTF-8 without NULs and only EOF lacks `\n`.
+    if !ends_with_nl && !prefix.contains(&0) && std::str::from_utf8(prefix).is_ok() {
+        let tail_ws = trim_ascii_ws_bytes(tail);
+        if tail_ws.is_empty() {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW);
+            }
+            let f = opts.open(path)?;
+            f.set_len(good_prefix_len as u64)?;
+            f.sync_all()?;
+            return Ok(true);
+        }
+
+        if !tail_ws.contains(&0)
+            && let Ok(tail_str) = std::str::from_utf8(tail_ws)
+            && is_complete_jsonl_record(tail_str, require_order_key)
+        {
+            tracing::warn!(
+                "JSONL file {path} had complete record at EOF without trailing newline; appending '\\n' and syncing"
+            );
+            let mut opts = std::fs::OpenOptions::new();
+            opts.append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut f = opts.open(path)?;
+            f.write_all(b"\n")?;
+            f.sync_all()?;
+            return Ok(true);
+        }
+
+        if let Err(qe) = quarantine_corrupt_jsonl_fragment(path, good_prefix_len as u64, tail) {
+            tracing::error!("failed to quarantine corrupt EOF tail for {path}: {qe}");
+        }
+        tracing::warn!(
+            "quarantined and truncated {}-byte corrupt EOF tail at byte offset {} in {path}",
+            tail.len(),
+            good_prefix_len
+        );
+
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let f = opts.open(path)?;
+        match f.set_len(good_prefix_len as u64) {
+            Ok(()) => {
+                f.sync_all()?;
+                return Ok(true);
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::PermissionDenied
+                    && !tail.contains(&0)
+                    && std::str::from_utf8(tail).is_ok() =>
+            {
+                drop(f);
+                let mut aopts = std::fs::OpenOptions::new();
+                aopts.append(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    aopts.custom_flags(libc::O_NOFOLLOW);
+                }
+                let mut af = aopts.open(path)?;
+                af.write_all(b"\n")?;
+                af.sync_all()?;
+                return Ok(true);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    // Full line-by-line reconstruction when NUL bytes or non-UTF-8 crash corruption appear inside the file.
+    let mut clean_buf = Zeroizing::new(Vec::with_capacity(raw.len() + 16));
+    let mut offset = 0usize;
+    while offset < raw.len() {
+        let rel_nl = raw[offset..].iter().position(|&b| b == b'\n');
+        let (seg, had_nl, next_offset) = match rel_nl {
+            Some(pos) => (&raw[offset..offset + pos], true, offset + pos + 1),
+            None => (&raw[offset..], false, raw.len()),
+        };
+        let ws_trimmed = trim_ascii_ws_bytes(seg);
+        if ws_trimmed.is_empty() {
+            offset = next_offset;
+            continue;
+        }
+        if !seg.contains(&0)
+            && had_nl
+            && let Ok(valid_str) = std::str::from_utf8(ws_trimmed)
+        {
+            clean_buf.extend_from_slice(valid_str.as_bytes());
+            clean_buf.push(b'\n');
+            offset = next_offset;
+            continue;
+        }
+
+        let nul_stripped = trim_nul_and_ascii_ws_bytes(seg);
+        if !nul_stripped.is_empty()
+            && !nul_stripped.contains(&0)
+            && let Ok(salvaged_str) = std::str::from_utf8(nul_stripped)
+            && is_complete_jsonl_record(salvaged_str, require_order_key)
+        {
+            if seg.contains(&0) {
+                let _ = quarantine_corrupt_jsonl_fragment(path, offset as u64, seg);
+                tracing::warn!(
+                    "salvaged valid JSON record after stripping crash NUL bytes at offset {offset} in {path}"
+                );
+            } else {
+                tracing::warn!(
+                    "appended missing trailing newline to complete JSON record at offset {offset} in {path}"
+                );
+            }
+            clean_buf.extend_from_slice(salvaged_str.trim().as_bytes());
+            clean_buf.push(b'\n');
+        } else {
+            if let Err(qe) = quarantine_corrupt_jsonl_fragment(path, offset as u64, seg) {
+                tracing::error!("failed to quarantine corrupt segment in {path}: {qe}");
+            }
+            tracing::warn!(
+                "quarantined and removed {}-byte corrupt segment at offset {offset} in {path}",
+                seg.len()
+            );
+        }
+        offset = next_offset;
+    }
+
+    write_mode_0600_atomic(path, &clean_buf)?;
+    Ok(true)
+}
+
+/// Repairs `<orders_path>.results.jsonl` while caller holds `with_results_file_lock`:
+/// ensures trailing `\n` alignment and drops any crash-truncated / non-UTF-8 / non-JSON fragments
+/// (never copying raw `results.jsonl` fragments to quarantine files or logs so partial `secret_key`s
+/// are wiped from disk rather than immortalized).
+fn repair_results_jsonl_locked(results_path: &str) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(results_path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to read symlink at {results_path}"),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+
+    let raw = read_non_symlink_bytes_zeroizing(results_path)?;
+    if raw.is_empty() {
+        return Ok(false);
+    }
+
+    let mut dirty = !raw.ends_with(b"\n") || raw.contains(&0) || std::str::from_utf8(&raw).is_err();
+    let lines = split_nonempty_byte_lines(&raw);
+    if !dirty {
+        let all_valid_objs = lines.iter().all(|line| {
+            std::str::from_utf8(line)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .is_some_and(|mut v| {
+                    let is_obj = v.is_object();
+                    zeroize_json_value(&mut v);
+                    is_obj
+                })
+        });
+        if all_valid_objs {
+            return Ok(false);
+        }
+        dirty = true;
+    }
+
+    let mut out_buf = Zeroizing::new(String::with_capacity(raw.len() + 16));
+    for (idx, &line) in lines.iter().enumerate() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        let parsed_opt = if clean.contains(&0) {
+            None
+        } else {
+            std::str::from_utf8(clean)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .filter(serde_json::Value::is_object)
+        };
+        let Some(mut val) = parsed_opt else {
+            tracing::warn!(
+                "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
+                idx + 1,
+                line.len()
+            );
+            continue;
+        };
+        if let Ok(serialized) = serde_json::to_string(&val) {
+            let mut ser = Zeroizing::new(serialized);
+            out_buf.push_str(&ser);
+            out_buf.push('\n');
+            ser.zeroize();
+        }
+        zeroize_json_value(&mut val);
+    }
+
+    if dirty {
+        write_mode_0600_atomic(results_path, out_buf.as_bytes())?;
+    }
+    Ok(dirty)
 }
 
 fn with_results_file_lock<T, F>(orders_path: &str, f: F) -> std::io::Result<T>
 where
     F: FnOnce() -> std::io::Result<T>,
 {
-    static IN_PROC_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    let _proc_guard = IN_PROC_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let proc_lock = results_in_proc_lock_for_path(orders_path);
+    let _proc_guard = proc_lock.lock().unwrap_or_else(|e| e.into_inner());
 
     let lock_path = format!("{orders_path}.results.lock");
-    if std::fs::symlink_metadata(&lock_path)
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("refusing to open symlinked lock file {lock_path}"),
-        ));
-    }
+    let existed_before = match std::fs::symlink_metadata(&lock_path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to open symlinked lock file {lock_path}"),
+            ));
+        }
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    ensure_parent_dirs_synced(&lock_path)?;
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).read(true).write(true);
     #[cfg(unix)]
@@ -201,10 +785,20 @@ where
         use std::os::unix::io::AsRawFd;
         let _ =
             lock_file.set_permissions(std::fs::Permissions::from_mode(0o600));
-        let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            return Err(std::io::Error::last_os_error());
+        loop {
+            let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+            if rc == 0 {
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                return Err(err);
+            }
         }
+    }
+    if !existed_before {
+        let _ = lock_file.sync_all();
+        let _ = sync_parent_dir(&lock_path);
     }
     struct FlockGuard(std::fs::File);
     impl Drop for FlockGuard {
@@ -219,6 +813,7 @@ where
         }
     }
     let _flock = FlockGuard(lock_file);
+    sweep_results_and_awaiting_orphan_tmps_locked(orders_path, false);
     f()
 }
 
@@ -261,23 +856,27 @@ fn record_seen_markers_from_json_line(
 }
 
 impl OrderQueue {
-    /// Opens (creating with mode `0600` if needed) the orders file and starts or reuses the
-    /// process-wide single writer task for `path`.
+    /// Opens (creating with mode `0600` if needed) the orders file, repairs any crash-truncated
+    /// EOF partial lines or orphaned `.tmp.*` snapshots, `fsync`s newly created files and parent
+    /// directories, and starts or reuses the process-wide single writer task for `path`.
     pub async fn spawn(path: &str) -> Result<Self, String> {
         if std::fs::symlink_metadata(path)
             .is_ok_and(|m| m.file_type().is_symlink())
         {
             return Err(format!("refusing to open symlinked orders file {path}"));
         }
-        if let Some(dir) =
-            Path::new(path).parent().filter(|d| !d.as_os_str().is_empty())
-        {
-            tokio::fs::create_dir_all(dir)
-                .await
-                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        }
+
+        let path_owned = path.to_owned();
+        let path_for_dirs = path_owned.clone();
+        tokio::task::spawn_blocking(move || ensure_parent_dirs_synced(&path_for_dirs))
+            .await
+            .map_err(|e| format!("directory setup task panicked for {path}: {e}"))?
+            .map_err(|e| format!("cannot create parent directory for {path}: {e}"))?;
 
         let key = canonical_queue_key(path);
+        let init_lock = spawn_lock_for_key(&key);
+        let _init_guard = init_lock.lock().await;
+
         {
             let map = ACTIVE_QUEUES
                 .get_or_init(|| Mutex::new(HashMap::new()))
@@ -291,47 +890,138 @@ impl OrderQueue {
             }
         }
 
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut seen_sessions: HashSet<String> = HashSet::new();
-        let mut seen_invoices: HashSet<String> = HashSet::new();
+        let path_for_open = path_owned.clone();
+        let (std_file, initial_len, mut seen, mut seen_sessions, mut seen_invoices) =
+            tokio::task::spawn_blocking(move || -> Result<_, String> {
+                if std::fs::symlink_metadata(&path_for_open)
+                    .is_ok_and(|m| m.file_type().is_symlink())
+                {
+                    return Err(format!(
+                        "refusing to open symlinked orders file {path_for_open}"
+                    ));
+                }
 
-        for candidate in [
-            path.to_string(),
-            format!("{path}.processed"),
-            format!("{path}.results.jsonl"),
-            format!("{path}.failed"),
-        ] {
-            if let Ok(text) = read_non_symlink_zeroizing(&candidate) {
-                for line in text.lines() {
-                    record_seen_markers_from_json_line(
-                        line,
-                        &mut seen,
-                        &mut seen_sessions,
-                        &mut seen_invoices,
+                // Clean up any crash-orphaned `.tmp.*` files for `orders.jsonl` and `.corrupt`
+                if let Some(base_name) = Path::new(&path_for_open)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                {
+                    let prefixes = [
+                        format!("{base_name}.tmp."),
+                        format!("{base_name}.corrupt.tmp."),
+                    ];
+                    let _ = wipe_and_remove_orphan_tmp_files(
+                        parent_dir_or_dot(&path_for_open),
+                        &prefixes,
                     );
                 }
-            }
-        }
 
-        let std_file = {
-            let mut opts = std::fs::OpenOptions::new();
-            opts.create(true).append(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-            }
-            let f = opts
-                .open(path)
-                .map_err(|e| format!("cannot open orders file {path}: {e}"))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ =
-                    f.set_permissions(std::fs::Permissions::from_mode(0o600));
-            }
-            f
-        };
+                // Under `.results.lock`, force-sweep any crash-orphaned `.results.jsonl.tmp.*` /
+                // `.awaiting.jsonl.tmp.*` snapshots and repair any crash-truncated tails.
+                let results_candidate = format!("{path_for_open}.results.jsonl");
+                let awaiting_candidate = format!("{path_for_open}.awaiting.jsonl");
+                if let Err(e) = with_results_file_lock(&path_for_open, || {
+                    sweep_results_and_awaiting_orphan_tmps_locked(&path_for_open, true);
+                    repair_results_jsonl_locked(&results_candidate)?;
+                    repair_append_jsonl_file(&awaiting_candidate, false)?;
+                    Ok(())
+                }) {
+                    tracing::warn!(
+                        "startup auxiliary state repair warning for {path_for_open}: {e}"
+                    );
+                }
+
+                let existed_before = match std::fs::symlink_metadata(&path_for_open) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        return Err(format!(
+                            "refusing to open symlinked orders file {path_for_open}"
+                        ));
+                    }
+                    Ok(_) => true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(e) => {
+                        return Err(format!(
+                            "cannot stat orders file {path_for_open}: {e}"
+                        ));
+                    }
+                };
+
+                if existed_before {
+                    repair_append_jsonl_file(&path_for_open, true).map_err(|e| {
+                        format!("cannot repair orders file {path_for_open}: {e}")
+                    })?;
+                }
+
+                let mut seen: HashSet<String> = HashSet::new();
+                let mut seen_sessions: HashSet<String> = HashSet::new();
+                let mut seen_invoices: HashSet<String> = HashSet::new();
+
+                // Hydrate deduplication state per-line over raw bytes so a single non-UTF-8 byte
+                // in `.processed` or `.failed` never blinds historical deduplication across the file.
+                for candidate in [
+                    path_for_open.clone(),
+                    format!("{path_for_open}.processed"),
+                    results_candidate,
+                    format!("{path_for_open}.failed"),
+                ] {
+                    if let Ok(raw) = read_non_symlink_bytes_zeroizing(&candidate) {
+                        for line_bytes in split_nonempty_byte_lines(&raw) {
+                            let clean = trim_nul_and_ascii_ws_bytes(line_bytes);
+                            if !clean.contains(&0)
+                                && let Ok(line_str) = std::str::from_utf8(clean)
+                            {
+                                record_seen_markers_from_json_line(
+                                    line_str,
+                                    &mut seen,
+                                    &mut seen_sessions,
+                                    &mut seen_invoices,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                let mut opts = std::fs::OpenOptions::new();
+                opts.create(true).write(true).append(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+                }
+                let f = opts
+                    .open(&path_for_open)
+                    .map_err(|e| format!("cannot open orders file {path_for_open}: {e}"))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    f.set_permissions(std::fs::Permissions::from_mode(0o600))
+                        .map_err(|e| {
+                            format!(
+                                "cannot set 0600 permissions on {path_for_open}: {e}"
+                            )
+                        })?;
+                }
+                if !existed_before {
+                    f.sync_all().map_err(|e| {
+                        format!("cannot fsync newly created {path_for_open}: {e}")
+                    })?;
+                    sync_parent_dir(&path_for_open).map_err(|e| {
+                        format!(
+                            "cannot fsync parent directory for {path_for_open}: {e}"
+                        )
+                    })?;
+                }
+                let len = f
+                    .metadata()
+                    .map_err(|e| {
+                        format!("cannot read metadata for {path_for_open}: {e}")
+                    })?
+                    .len();
+                Ok((f, len, seen, seen_sessions, seen_invoices))
+            })
+            .await
+            .map_err(|e| format!("orders queue startup task panicked for {path}: {e}"))??;
+
         let mut file = tokio::fs::File::from_std(std_file);
 
         let mut map = ACTIVE_QUEUES
@@ -351,15 +1041,21 @@ impl OrderQueue {
         drop(map);
 
         tokio::spawn(async move {
+            let mut last_synced_len: u64 = initial_len;
+            let mut needs_tail_repair = false;
+
             while let Some(job) = rx.recv().await {
                 match job {
                     Job::Append {
                         event_id,
                         session_id,
                         invoice_id,
-                        line,
+                        mut line,
                         reply,
                     } => {
+                        if !line.ends_with('\n') {
+                            line.push('\n');
+                        }
                         let already_seen = seen.contains(&event_id)
                             || session_id
                                 .as_deref()
@@ -370,28 +1066,66 @@ impl OrderQueue {
                         let result = if already_seen {
                             Ok(())
                         } else {
-                            let write = async {
-                                file.write_all(line.as_bytes()).await?;
-                                file.sync_data().await
-                            };
-                            match write.await {
-                                Ok(()) => {
-                                    seen.insert(event_id);
-                                    if let Some(sid) = session_id {
-                                        seen_sessions.insert(sid);
+                            if needs_tail_repair {
+                                match file.set_len(last_synced_len).await {
+                                    Ok(()) => {
+                                        if let Err(e) = file.sync_all().await {
+                                            let _ = reply.send(Err(format!(
+                                                "failed to sync repaired orders tail: {e}"
+                                            )));
+                                            continue;
+                                        }
+                                        needs_tail_repair = false;
                                     }
-                                    if let Some(inv) = invoice_id {
-                                        seen_invoices.insert(inv);
+                                    Err(e) => {
+                                        let _ = reply.send(Err(format!(
+                                            "refusing to append after unrecovered partial write: {e}"
+                                        )));
+                                        continue;
                                     }
-                                    Ok(())
                                 }
-                                Err(e) => Err(e.to_string()),
+                            }
+
+                            match file.write_all(line.as_bytes()).await {
+                                Ok(()) => match file.sync_data().await {
+                                    Ok(()) => {
+                                        last_synced_len += line.len() as u64;
+                                        seen.insert(event_id);
+                                        if let Some(sid) = session_id {
+                                            seen_sessions.insert(sid);
+                                        }
+                                        if let Some(inv) = invoice_id {
+                                            seen_invoices.insert(inv);
+                                        }
+                                        Ok(())
+                                    }
+                                    Err(sync_err) => {
+                                        if let Ok(m) = file.metadata().await
+                                            && m.len() == last_synced_len + line.len() as u64
+                                        {
+                                            last_synced_len = m.len();
+                                        } else {
+                                            needs_tail_repair = true;
+                                        }
+                                        Err(sync_err.to_string())
+                                    }
+                                },
+                                Err(write_err) => {
+                                    // Roll back any mid-line partial write (e.g. `ENOSPC`) immediately
+                                    // so the next append never concatenates onto a partial fragment.
+                                    if file.set_len(last_synced_len).await.is_ok() {
+                                        let _ = file.sync_all().await;
+                                    } else {
+                                        needs_tail_repair = true;
+                                    }
+                                    Err(write_err.to_string())
+                                }
                             }
                         };
                         let _ = reply.send(result);
                     }
                     Job::Flush { reply } => {
-                        let _ = file.sync_data().await;
+                        let _ = file.sync_all().await;
                         let _ = reply.send(());
                     }
                 }
@@ -499,6 +1233,8 @@ pub enum SecretClaimAttempt {
     AlreadyClaimed(ProvisionedOrderMetadata),
     /// Disk `secret_key` expired and admin recovery is unavailable or past the recovery window.
     Expired(ProvisionedOrderMetadata),
+    /// Lock, disk read, atomic rename, or parent-directory `fsync` failed (fail-closed without burning).
+    StorageError(String),
     /// No provisioned order matching `session_id` was found.
     NotFound,
 }
@@ -664,21 +1400,30 @@ pub fn peek_provisioned_result_with_ttl(
             .map(|d| d.as_secs())
             .unwrap_or(now_secs);
 
-        let raw = read_non_symlink_zeroizing(&results_path)?;
-        if raw.trim().is_empty() {
+        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let lacked_trailing_nl = !raw.ends_with(b"\n");
+        let raw_lines = split_nonempty_byte_lines(&raw);
+        if raw_lines.is_empty() {
+            if lacked_trailing_nl {
+                write_mode_0600_atomic(&results_path, b"")?;
+            }
             return Ok(None);
         }
 
-        let raw_lines: Vec<&str> = raw.lines().collect();
         let mut target_idx: Option<usize> = None;
         let mut any_matched_claimed = false;
-        for (idx, line) in raw_lines.iter().enumerate().rev() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
+        for (idx, &line) in raw_lines.iter().enumerate().rev() {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            if clean.is_empty() || clean.contains(&0) {
                 continue;
             }
-            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                if matches_session_id(&val, sid) {
+            if let Ok(line_str) = std::str::from_utf8(clean)
+                && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str)
+            {
+                if val.is_object() && matches_session_id(&val, sid) {
                     if target_idx.is_none() {
                         target_idx = Some(idx);
                     }
@@ -694,18 +1439,30 @@ pub fn peek_provisioned_result_with_ttl(
             }
         }
 
-        let mut dirty = false;
+        let mut dirty = lacked_trailing_nl;
         let mut found_meta: Option<ProvisionedOrderMetadata> = None;
         let mut out_buf = Zeroizing::new(String::with_capacity(raw.len() + 64));
 
-        for (idx, line) in raw_lines.iter().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
+        for (idx, &line) in raw_lines.iter().enumerate() {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            if clean.len() != line.len() {
+                dirty = true;
             }
-            let Ok(mut disk_val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-                out_buf.push_str(trimmed);
-                out_buf.push('\n');
+            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+                None
+            } else {
+                std::str::from_utf8(clean)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                    .filter(serde_json::Value::is_object)
+            };
+            let Some(mut disk_val) = parsed_opt else {
+                tracing::warn!(
+                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
+                    idx + 1,
+                    line.len()
+                );
+                dirty = true;
                 continue;
             };
 
@@ -778,8 +1535,7 @@ pub fn peek_provisioned_result_with_ttl(
                 out_buf.push('\n');
                 ser.zeroize();
             } else {
-                out_buf.push_str(trimmed);
-                out_buf.push('\n');
+                dirty = true;
             }
             zeroize_json_value(&mut disk_val);
         }
@@ -831,18 +1587,37 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
         return SecretClaimAttempt::NotFound;
     }
     let results_path = format!("{orders_path}.results.jsonl");
-    if std::fs::symlink_metadata(&results_path)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(true)
-    {
-        return SecretClaimAttempt::NotFound;
+    match std::fs::symlink_metadata(&results_path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return SecretClaimAttempt::StorageError(format!(
+                "refusing to read symlink at {results_path}"
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return SecretClaimAttempt::NotFound;
+        }
+        Err(e) => {
+            return SecretClaimAttempt::StorageError(format!(
+                "cannot stat {results_path}: {e}"
+            ));
+        }
     }
 
     match with_results_file_lock(orders_path, || {
-        let meta = std::fs::symlink_metadata(&results_path)?;
-        if meta.file_type().is_symlink() {
-            return Ok(SecretClaimAttempt::NotFound);
-        }
+        let meta = match std::fs::symlink_metadata(&results_path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to read symlink at {results_path}"),
+                ));
+            }
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(SecretClaimAttempt::NotFound);
+            }
+            Err(e) => return Err(e),
+        };
         let fallback_mtime = meta
             .modified()
             .ok()
@@ -850,22 +1625,31 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
             .map(|d| d.as_secs())
             .unwrap_or(now_secs);
 
-        let raw = read_non_symlink_zeroizing(&results_path)?;
-        if raw.trim().is_empty() {
+        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
+        if raw.is_empty() {
+            return Ok(SecretClaimAttempt::NotFound);
+        }
+        let lacked_trailing_nl = !raw.ends_with(b"\n");
+        let raw_lines = split_nonempty_byte_lines(&raw);
+        if raw_lines.is_empty() {
+            if lacked_trailing_nl {
+                write_mode_0600_atomic(&results_path, b"")?;
+            }
             return Ok(SecretClaimAttempt::NotFound);
         }
 
-        let raw_lines: Vec<&str> = raw.lines().collect();
         let mut matched_indices: Vec<usize> = Vec::new();
         let mut any_claimed = false;
         let mut active_lease = false;
-        for (idx, line) in raw_lines.iter().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
+        for (idx, &line) in raw_lines.iter().enumerate() {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            if clean.is_empty() || clean.contains(&0) {
                 continue;
             }
-            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                if matches_session_id(&val, sid) {
+            if let Ok(line_str) = std::str::from_utf8(clean)
+                && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str)
+            {
+                if val.is_object() && matches_session_id(&val, sid) {
                     matched_indices.push(idx);
                     if val
                         .get("secret_key_claimed")
@@ -887,6 +1671,9 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
         }
 
         let Some(&target_idx) = matched_indices.last() else {
+            drop(raw_lines);
+            drop(raw);
+            let _ = repair_results_jsonl_locked(&results_path)?;
             return Ok(SecretClaimAttempt::NotFound);
         };
 
@@ -894,7 +1681,9 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
         let mut claimed_secret: Option<Zeroizing<String>> = None;
         if !any_claimed && !active_lease {
             for &idx in matched_indices.iter().rev() {
-                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw_lines[idx].trim())
+                let clean = trim_nul_and_ascii_ws_bytes(raw_lines[idx]);
+                if let Ok(line_str) = std::str::from_utf8(clean)
+                    && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str)
                 {
                     let prov_at = val
                         .get("provisioned_at")
@@ -916,18 +1705,30 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
             }
         }
 
-        let mut dirty = false;
+        let mut dirty = lacked_trailing_nl;
         let mut out_attempt: Option<SecretClaimAttempt> = None;
         let mut out_buf = Zeroizing::new(String::with_capacity(raw.len() + 128));
 
-        for (idx, line) in raw_lines.iter().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
+        for (idx, &line) in raw_lines.iter().enumerate() {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            if clean.len() != line.len() {
+                dirty = true;
             }
-            let Ok(mut disk_val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-                out_buf.push_str(trimmed);
-                out_buf.push('\n');
+            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+                None
+            } else {
+                std::str::from_utf8(clean)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                    .filter(serde_json::Value::is_object)
+            };
+            let Some(mut disk_val) = parsed_opt else {
+                tracing::warn!(
+                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
+                    idx + 1,
+                    line.len()
+                );
+                dirty = true;
                 continue;
             };
 
@@ -1047,8 +1848,7 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
                 out_buf.push('\n');
                 ser.zeroize();
             } else {
-                out_buf.push_str(trimmed);
-                out_buf.push('\n');
+                dirty = true;
             }
             zeroize_json_value(&mut disk_val);
         }
@@ -1061,7 +1861,7 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
         Ok(res) => res,
         Err(e) => {
             tracing::error!("failed to claim provisioned secret for {sid}: {e}");
-            SecretClaimAttempt::NotFound
+            SecretClaimAttempt::StorageError(e.to_string())
         }
     }
 }
@@ -1094,19 +1894,27 @@ pub fn finalize_admin_secret_claim(
     }
     let results_path = format!("{orders_path}.results.jsonl");
     with_results_file_lock(orders_path, || {
-        let raw = read_non_symlink_zeroizing(&results_path)?;
+        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
         let mut matched_any = false;
         let mut already_claimed = false;
         let mut out_buf = Zeroizing::new(String::with_capacity(raw.len() + 64));
 
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(mut disk_val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-                out_buf.push_str(trimmed);
-                out_buf.push('\n');
+        for (idx, line) in split_nonempty_byte_lines(&raw).into_iter().enumerate() {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+                None
+            } else {
+                std::str::from_utf8(clean)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                    .filter(serde_json::Value::is_object)
+            };
+            let Some(mut disk_val) = parsed_opt else {
+                tracing::warn!(
+                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
+                    idx + 1,
+                    line.len()
+                );
                 continue;
             };
             if matches_session_id(&disk_val, sid) {
@@ -1127,9 +1935,6 @@ pub fn finalize_admin_secret_claim(
                 out_buf.push_str(&ser);
                 out_buf.push('\n');
                 ser.zeroize();
-            } else {
-                out_buf.push_str(trimmed);
-                out_buf.push('\n');
             }
             zeroize_json_value(&mut disk_val);
         }
@@ -1155,18 +1960,30 @@ pub fn abort_admin_secret_claim(
     }
     let results_path = format!("{orders_path}.results.jsonl");
     let _ = with_results_file_lock(orders_path, || {
-        let raw = read_non_symlink_zeroizing(&results_path)?;
-        let mut dirty = false;
+        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
+        let mut dirty = !raw.is_empty() && !raw.ends_with(b"\n");
         let mut out_buf = Zeroizing::new(String::with_capacity(raw.len() + 64));
 
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
+        for (idx, line) in split_nonempty_byte_lines(&raw).into_iter().enumerate() {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            if clean.len() != line.len() {
+                dirty = true;
             }
-            let Ok(mut disk_val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-                out_buf.push_str(trimmed);
-                out_buf.push('\n');
+            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+                None
+            } else {
+                std::str::from_utf8(clean)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                    .filter(serde_json::Value::is_object)
+            };
+            let Some(mut disk_val) = parsed_opt else {
+                tracing::warn!(
+                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
+                    idx + 1,
+                    line.len()
+                );
+                dirty = true;
                 continue;
             };
             if matches_session_id(&disk_val, sid)
@@ -1189,8 +2006,7 @@ pub fn abort_admin_secret_claim(
                 out_buf.push('\n');
                 ser.zeroize();
             } else {
-                out_buf.push_str(trimmed);
-                out_buf.push('\n');
+                dirty = true;
             }
             zeroize_json_value(&mut disk_val);
         }
@@ -1252,6 +2068,7 @@ pub fn consume_provisioned_result_with_ttl(
         }
         SecretClaimAttempt::NeedsAdminRecovery { .. }
         | SecretClaimAttempt::ClaimInProgress
+        | SecretClaimAttempt::StorageError(_)
         | SecretClaimAttempt::NotFound => None,
     }
 }
@@ -1288,14 +2105,23 @@ fn record_awaiting_async_order_at(
     }
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
     with_results_file_lock(orders_path, || {
-        if std::fs::symlink_metadata(&awaiting_path).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("refusing to write symlink at {awaiting_path}"),
-            ));
+        let existed_before = match std::fs::symlink_metadata(&awaiting_path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to write symlink at {awaiting_path}"),
+                ));
+            }
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        ensure_parent_dirs_synced(&awaiting_path)?;
+        if existed_before {
+            repair_append_jsonl_file(&awaiting_path, false)?;
         }
         let mut opts = std::fs::OpenOptions::new();
-        opts.create(true).append(true);
+        opts.create(true).write(true).append(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -1305,16 +2131,28 @@ fn record_awaiting_async_order_at(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
+        let prev_len = f.metadata()?.len();
         let line = serde_json::json!({
             "session_id": sid,
             "order_type": order_type,
             "status": status,
             "updated_at": updated_at,
         });
-        writeln!(f, "{line}")?;
-        f.sync_data()
+        let encoded = format!("{line}\n");
+        if let Err(write_err) = f.write_all(encoded.as_bytes()) {
+            let _ = f.set_len(prev_len);
+            let _ = f.sync_all();
+            return Err(write_err);
+        }
+        if !existed_before {
+            f.sync_all()?;
+            drop(f);
+            sync_parent_dir(&awaiting_path)
+        } else {
+            f.sync_data()
+        }
     })
 }
 
@@ -1335,9 +2173,16 @@ fn find_awaiting_async_order_with_timestamp(
         return None;
     }
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
-    let text = read_non_symlink_zeroizing(&awaiting_path).ok()?;
-    for line in text.lines().rev() {
-        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+    let raw = read_non_symlink_bytes_zeroizing(&awaiting_path).ok()?;
+    for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if clean.is_empty() || clean.contains(&0) {
+            continue;
+        }
+        let Ok(line_str) = std::str::from_utf8(clean) else {
+            continue;
+        };
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
             continue;
         };
         let matched = val["session_id"].as_str().map(str::trim) == Some(sid);
@@ -1550,9 +2395,16 @@ pub fn find_failed_order(
         return None;
     }
     let failed_path = format!("{orders_path}.failed");
-    let text = read_non_symlink_zeroizing(&failed_path).ok()?;
-    for line in text.lines().rev() {
-        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line.trim())
+    let raw = read_non_symlink_bytes_zeroizing(&failed_path).ok()?;
+    for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if clean.is_empty() || clean.contains(&0) {
+            continue;
+        }
+        let Ok(line_str) = std::str::from_utf8(clean) else {
+            continue;
+        };
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str)
         else {
             continue;
         };
@@ -1573,9 +2425,16 @@ pub fn find_pending_order(
     if !is_valid_checkout_session_id(sid) {
         return None;
     }
-    let text = read_non_symlink_zeroizing(orders_path).ok()?;
-    for line in text.lines().rev() {
-        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line.trim())
+    let raw = read_non_symlink_bytes_zeroizing(orders_path).ok()?;
+    for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if clean.is_empty() || clean.contains(&0) {
+            continue;
+        }
+        let Ok(line_str) = std::str::from_utf8(clean) else {
+            continue;
+        };
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str)
         else {
             continue;
         };
@@ -1600,6 +2459,8 @@ mod tests {
         let _ = std::fs::remove_file(format!("{}.failed", p.display()));
         let _ = std::fs::remove_file(format!("{}.processed", p.display()));
         let _ = std::fs::remove_file(format!("{}.awaiting.jsonl", p.display()));
+        let _ = std::fs::remove_file(format!("{}.corrupt", p.display()));
+        let _ = std::fs::remove_file(format!("{}.awaiting.jsonl.corrupt", p.display()));
         p.to_string_lossy().into_owned()
     }
 
@@ -2098,5 +2959,343 @@ mod tests {
         assert!(find_pending_order(&path, "cs_live_sepa_stale_123456789012").is_some());
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn crash_truncated_orders_eof_quarantine_utf8_nul_repair_and_parent_dir_fsync() {
+        use std::io::Write;
+
+        let root_dir = std::env::temp_dir()
+            .join(format!("s3nomi_orders_1_3_crash_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        std::fs::create_dir_all(&root_dir).unwrap();
+        let nested_dir = root_dir.join("nested");
+        let orders_path = nested_dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let corrupt_path = format!("{orders_path}.corrupt");
+
+        assert_eq!(
+            canonical_queue_key("orders.jsonl"),
+            canonical_queue_key("./orders.jsonl"),
+            "bare filename and ./filename must resolve to identical canonical queue keys"
+        );
+
+        // 1. Newly created nested directory & `orders.jsonl` MUST fsync both `root_dir` and `nested_dir`!
+        let root_fsync_before = test_dir_fsync_count(&root_dir);
+        let q1 = OrderQueue::spawn(&orders_path).await.unwrap();
+        assert!(
+            test_dir_fsync_count(&root_dir) > root_fsync_before,
+            "creating nested parent directory must fsync ancestor directory"
+        );
+        assert!(
+            test_dir_fsync_count(&nested_dir) >= 2,
+            "creating orders.jsonl in nested directory must fsync parent directory"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&orders_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let rec1 = serde_json::json!({
+            "event_id": "evt_before_crash",
+            "session_id": "cs_before_crash",
+            "order_type": "subscription"
+        });
+        q1.append("evt_before_crash".into(), &rec1).await.unwrap();
+        q1.flush().await;
+        drop(q1);
+
+        // 2. Simulate OS crash / SIGKILL mid-write leaving a truncated partial JSON line at EOF (no `\n`)!
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&orders_path)
+                .unwrap();
+            f.write_all(
+                br#"{"event_id":"evt_crashed_half","session_id":"cs_crashed_half","customer":"cus_half"#,
+            )
+            .unwrap();
+        }
+        assert!(!std::fs::read(&orders_path).unwrap().ends_with(b"\n"));
+
+        // Re-opening via `OrderQueue::spawn` quarantines the partial tail to `orders.jsonl.corrupt`,
+        // truncates `orders.jsonl` back to the last `\n`, and keeps `evt_crashed_half` UNSEEN so
+        // both the next order AND Stripe's retry of `evt_crashed_half` succeed!
+        let q2 = OrderQueue::spawn(&orders_path).await.unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cmode = std::fs::metadata(&corrupt_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(cmode, 0o600, "orders.jsonl.corrupt must be mode 0600");
+        }
+        let corrupt_text = std::fs::read_to_string(&corrupt_path).unwrap();
+        let corrupt_rec: serde_json::Value =
+            serde_json::from_str(corrupt_text.lines().next().unwrap()).unwrap();
+        assert!(
+            corrupt_rec["fragment_utf8_lossy"]
+                .as_str()
+                .unwrap()
+                .contains("evt_crashed_half")
+        );
+
+        let rec_next = serde_json::json!({
+            "event_id": "evt_next_paid",
+            "session_id": "cs_next_paid",
+            "order_type": "subscription"
+        });
+        q2.append("evt_next_paid".into(), &rec_next).await.unwrap();
+
+        let rec_retried = serde_json::json!({
+            "event_id": "evt_crashed_half",
+            "session_id": "cs_crashed_half",
+            "order_type": "subscription"
+        });
+        q2.append("evt_crashed_half".into(), &rec_retried)
+            .await
+            .unwrap();
+
+        // Duplicate replay of `evt_before_crash` is still deduplicated!
+        q2.append("evt_before_crash".into(), &rec1).await.unwrap();
+        q2.flush().await;
+        drop(q2);
+
+        let after_q2 = std::fs::read_to_string(&orders_path).unwrap();
+        assert!(after_q2.ends_with('\n'));
+        let parsed_q2: Vec<serde_json::Value> = after_q2
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("every line after crash recovery must be valid JSON"))
+            .collect();
+        assert_eq!(parsed_q2.len(), 3);
+        assert_eq!(parsed_q2[0]["event_id"], "evt_before_crash");
+        assert_eq!(parsed_q2[1]["event_id"], "evt_next_paid");
+        assert_eq!(parsed_q2[2]["event_id"], "evt_crashed_half");
+
+        // 3. Complete valid JSON record at EOF missing ONLY its trailing `\n` is preserved (not dropped)!
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&orders_path)
+                .unwrap();
+            f.write_all(
+                br#"{"event_id":"evt_complete_no_nl","session_id":"cs_complete_no_nl","order_type":"topup"}"#,
+            )
+            .unwrap();
+        }
+        let q3 = OrderQueue::spawn(&orders_path).await.unwrap();
+        // Re-sending `evt_complete_no_nl` is deduplicated because startup preserved & hydrated it!
+        q3.append(
+            "evt_complete_no_nl".into(),
+            &serde_json::json!({"event_id": "evt_complete_no_nl", "session_id": "cs_complete_no_nl"}),
+        )
+        .await
+        .unwrap();
+        q3.append(
+            "evt_after_no_nl".into(),
+            &serde_json::json!({"event_id": "evt_after_no_nl", "session_id": "cs_after_no_nl"}),
+        )
+        .await
+        .unwrap();
+        q3.flush().await;
+        drop(q3);
+
+        let after_q3 = std::fs::read_to_string(&orders_path).unwrap();
+        assert_eq!(after_q3.lines().count(), 5);
+        assert!(find_pending_order(&orders_path, "cs_complete_no_nl").is_some());
+        assert!(find_pending_order(&orders_path, "cs_after_no_nl").is_some());
+
+        // 4. Regression test for 1.13:
+        //    - NUL-prefixed salvageable order, mid-file invalid UTF-8 sector, and truncated multi-byte UTF-8 EOF tail in `orders.jsonl`,
+        //    - Non-UTF-8 crash bytes on lines in `.processed` and `.failed`,
+        //    - Crash-truncated partial tail in `<orders_path>.awaiting.jsonl`!
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&orders_path)
+                .unwrap();
+            f.write_all(b"\0\0\0{\"event_id\":\"evt_nul_salvaged\",\"session_id\":\"cs_nul_salvaged\"}\n")
+                .unwrap();
+            f.write_all(b"\xff\xfe_corrupt_sector_line\n").unwrap();
+            f.write_all(b"{\"event_id\":\"evt_utf8_cut\",\"email\":\"jos\xc3")
+                .unwrap();
+        }
+        std::fs::write(
+            format!("{orders_path}.processed"),
+            b"evt_proc_preserved_1\n\xff\xfe\nevt_proc_preserved_2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{orders_path}.failed"),
+            b"\xff\xfe_bad\n{\"event_id\":\"evt_fail_utf8\",\"session_id\":\"cs_fail_utf8\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{orders_path}.awaiting.jsonl"),
+            b"{\"session_id\":\"cs_await_valid_1\",\"order_type\":\"subscription\",\"status\":\"awaiting_payment\",\"updated_at\":100}\n{\"session_id\":\"cs_await_cut\",\"stat",
+        )
+        .unwrap();
+
+        let q4 = OrderQueue::spawn(&orders_path).await.unwrap();
+        // `orders.jsonl` MUST be 100% valid UTF-8 so `s3nomi-onboard`'s `std::fs::read_to_string` succeeds!
+        let repaired_utf8 = std::fs::read_to_string(&orders_path)
+            .expect("repaired orders.jsonl must be valid UTF-8");
+        assert!(repaired_utf8.ends_with('\n'));
+        for line in repaired_utf8.lines() {
+            serde_json::from_str::<serde_json::Value>(line).unwrap();
+        }
+        assert!(find_pending_order(&orders_path, "cs_nul_salvaged").is_some());
+        assert!(find_failed_order(&orders_path, "cs_fail_utf8").is_some());
+
+        // `evt_proc_preserved_2` from `.processed` WAS hydrated despite the invalid UTF-8 line before it!
+        let count_before_dedup = repaired_utf8.lines().count();
+        q4.append(
+            "evt_proc_preserved_2".into(),
+            &serde_json::json!({"event_id": "evt_proc_preserved_2", "session_id": "cs_proc_2"}),
+        )
+        .await
+        .unwrap();
+        q4.flush().await;
+        assert_eq!(
+            std::fs::read_to_string(&orders_path).unwrap().lines().count(),
+            count_before_dedup,
+            "non-UTF-8 line in .processed must not blind deduplication of valid lines"
+        );
+
+        // Appending to `<orders_path>.awaiting.jsonl` after crash-tail repair lands cleanly!
+        record_awaiting_async_order(
+            &orders_path,
+            "cs_await_after_repair",
+            "subscription",
+            "failed",
+        )
+        .unwrap();
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, "cs_await_valid_1"),
+            Some(AsyncOrderState::AwaitingPayment)
+        );
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, "cs_await_after_repair"),
+            Some(AsyncOrderState::PaymentFailed)
+        );
+        for line in std::fs::read_to_string(format!("{orders_path}.awaiting.jsonl"))
+            .unwrap()
+            .lines()
+        {
+            serde_json::from_str::<serde_json::Value>(line).unwrap();
+        }
+
+        drop(q4);
+        let _ = std::fs::remove_dir_all(&root_dir);
+    }
+
+    #[tokio::test]
+    async fn secret_burn_fsyncs_parent_dir_wipes_orphan_tmps_and_scrubs_truncated_results() {
+        let dir = std::env::temp_dir()
+            .join(format!("s3nomi_orders_1_3_burn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+
+        // 1. Plant a crash-orphaned `.results.jsonl.tmp.*` snapshot holding an unburned secret!
+        let orphan_tmp = dir.join("orders.jsonl.results.jsonl.tmp.99999.1700000000.0");
+        std::fs::write(
+            &orphan_tmp,
+            br#"{"session_id":"cs_orphan_1","secret_key":"ORPHAN_TMP_UNBURNED_SECRET_KEY_00001"}"#,
+        )
+        .unwrap();
+
+        // 2. Plant `results.jsonl` with BOTH a valid claimable customer AND a crash-truncated EOF fragment
+        //    containing a partial `secret_key` + invalid UTF-8 byte + missing `\n`!
+        let now = current_unix_secs();
+        let valid_res = serde_json::json!({
+            "event_id": "evt_burn_1",
+            "session_id": "cs_burn_fsync_1",
+            "order_type": "subscription",
+            "tenant_id": "cus_burn_1",
+            "bucket": "s3nomi-cus-burn-1",
+            "access_key": "AKIABURN1234567890AB",
+            "secret_key": "LIVE_CLAIMABLE_SECRET_KEY_0123456789ABCD",
+            "endpoint_url": "https://s3.s3nomi.com",
+            "quota_gb": 100,
+            "provisioned_at": now
+        });
+        let mut raw_results = format!("{valid_res}\n").into_bytes();
+        raw_results.extend_from_slice(
+            b"{\"event_id\":\"evt_trunc_res\",\"session_id\":\"cs_trunc_res\",\"secret_key\":\"IMMORTAL_TRUNCATED_SECRET_999\",\"bucket\":\"\xff",
+        );
+        std::fs::write(&results_path, &raw_results).unwrap();
+
+        let q = OrderQueue::spawn(&orders_path).await.unwrap();
+
+        // Orphaned `.results.jsonl.tmp.*` MUST be wiped and unlinked on startup!
+        assert!(
+            !orphan_tmp.exists(),
+            "crash-orphaned .results.jsonl.tmp.* snapshot must be unlinked on startup"
+        );
+
+        // Truncated `results.jsonl` line MUST be dropped (wiping `IMMORTAL_TRUNCATED_SECRET_999`)
+        // and MUST NEVER be copied to any `.corrupt` file!
+        let cleaned_results = std::fs::read_to_string(&results_path)
+            .expect("repaired results.jsonl must be valid UTF-8");
+        assert!(cleaned_results.ends_with('\n'));
+        assert!(!cleaned_results.contains("IMMORTAL_TRUNCATED_SECRET_999"));
+        assert!(!Path::new(&format!("{results_path}.corrupt")).exists());
+        assert!(peek_provisioned_result(&orders_path, "cs_burn_fsync_1", false).is_some());
+
+        // 3. Explicit secret claim MUST fsync the parent directory after atomic rename!
+        let fsync_before_burn = test_dir_fsync_count(&dir);
+        match attempt_claim_provisioned_secret(&orders_path, "cs_burn_fsync_1", false) {
+            SecretClaimAttempt::Claimed(creds) => {
+                assert_eq!(
+                    creds.secret_key.as_str(),
+                    "LIVE_CLAIMABLE_SECRET_KEY_0123456789ABCD"
+                );
+            }
+            other => panic!("expected Claimed, got {other:?}"),
+        }
+        assert!(
+            test_dir_fsync_count(&dir) > fsync_before_burn,
+            "atomic secret burn in write_mode_0600_atomic must fsync parent directory"
+        );
+        assert!(
+            !std::fs::read_to_string(&results_path)
+                .unwrap()
+                .contains("LIVE_CLAIMABLE_SECRET_KEY_0123456789ABCD")
+        );
+
+        // 4. Regression test for 1.14.3: Lock / storage failure during secret claim returns
+        //    `SecretClaimAttempt::StorageError` (fail-closed, NOT `NotFound`, NOT burning secret)!
+        #[cfg(unix)]
+        {
+            let unburned_2 = serde_json::json!({
+                "event_id": "evt_burn_2",
+                "session_id": "cs_burn_fail_closed_2",
+                "order_type": "subscription",
+                "tenant_id": "cus_burn_2",
+                "bucket": "s3nomi-cus-burn-2",
+                "access_key": "AKIABURN2222222222AB",
+                "secret_key": "FAIL_CLOSED_SECRET_KEY_PRESERVED_1234567",
+                "provisioned_at": now
+            });
+            write_mode_0600_atomic(&results_path, format!("{unburned_2}\n").as_bytes()).unwrap();
+            let lock_path = format!("{orders_path}.results.lock");
+            let _ = std::fs::remove_file(&lock_path);
+            std::os::unix::fs::symlink("/dev/null", &lock_path).unwrap();
+
+            assert!(matches!(
+                attempt_claim_provisioned_secret(&orders_path, "cs_burn_fail_closed_2", false),
+                SecretClaimAttempt::StorageError(_)
+            ));
+            // Restore lock path and verify the secret was NOT lost!
+            std::fs::remove_file(&lock_path).unwrap();
+            assert!(matches!(
+                attempt_claim_provisioned_secret(&orders_path, "cs_burn_fail_closed_2", false),
+                SecretClaimAttempt::Claimed(_)
+            ));
+        }
+
+        drop(q);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
