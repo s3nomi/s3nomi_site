@@ -3129,6 +3129,30 @@ fn extract_metadata_from_disk_val(
                 resolve_default_public_s3_endpoint()
             }
         });
+    let raw_access_key = disk_val["access_key"].as_str().map(str::trim).unwrap_or("");
+    let access_key = if raw_access_key.is_empty() {
+        String::new()
+    } else {
+        let upper = stripe::normalize_access_key_id(raw_access_key);
+        if stripe::is_valid_access_key_id(&upper) {
+            upper
+        } else {
+            raw_access_key.to_string()
+        }
+    };
+    let raw_bucket = disk_val["bucket"].as_str().map(str::trim).unwrap_or("");
+    // Defense-in-depth (`5.16`): `s3nomi`'s `admin_onboard_handler` (`is_topup`) currently omits `"bucket"`,
+    // causing `s3nomi-onboard` to fall back to `sanitize_default_bucket_name(&access_key)` (`"akia..."`).
+    // Suppress that synthetic pseudo-bucket so `/api/order-status` never reports an access key as a bucket name.
+    let bucket = if order_type.eq_ignore_ascii_case("topup")
+        && !access_key.is_empty()
+        && raw_bucket.eq_ignore_ascii_case(&access_key)
+    {
+        String::new()
+    } else {
+        raw_bucket.to_string()
+    };
+
     ProvisionedOrderMetadata {
         event_id: disk_val["event_id"]
             .as_str()
@@ -3151,16 +3175,8 @@ fn extract_metadata_from_disk_val(
             .map(str::trim)
             .unwrap_or("")
             .to_string(),
-        bucket: disk_val["bucket"]
-            .as_str()
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string(),
-        access_key: disk_val["access_key"]
-            .as_str()
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string(),
+        bucket,
+        access_key,
         endpoint_url,
         quota_gb: parse_json_quota_gb(&disk_val["quota_gb"], default_q),
         monthly_quota_bytes: disk_val["monthly_quota_bytes"].as_i64().unwrap_or(0),
@@ -7232,5 +7248,40 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_metadata_suppresses_synthetic_akia_bucket_on_topup_and_uppercases_ak() {
+        let topup_with_fake_bucket = serde_json::json!({
+            "event_id": "evt_topup_5_16",
+            "session_id": "cs_test_topup_5_16_abcd1234",
+            "order_type": "topup",
+            "tenant_id": "cus_topup_5_16",
+            "bucket": "akia1234567890abcdef",
+            "access_key": "akia1234567890abcdef",
+            "quota_gb": 30,
+            "monthly_quota_bytes": 41_875_931_136_i64,
+            "yearly_quota_bytes": 139_586_437_120_i64,
+        });
+        let meta = extract_metadata_from_disk_val(&topup_with_fake_bucket, false, true, false);
+        assert_eq!(meta.access_key, "AKIA1234567890ABCDEF");
+        assert_eq!(
+            meta.bucket, "",
+            "synthetic akia... fallback bucket must be suppressed on topup"
+        );
+        assert_eq!(meta.quota_gb, 30);
+
+        let topup_with_real_bucket = serde_json::json!({
+            "event_id": "evt_topup_real_bkt",
+            "session_id": "cs_test_topup_real_abcd1234",
+            "order_type": "topup",
+            "tenant_id": "cus_topup_5_16",
+            "bucket": "s3nomi-cus-topup-5-16",
+            "access_key": "AKIA1234567890ABCDEF",
+            "quota_gb": "40",
+        });
+        let meta_real = extract_metadata_from_disk_val(&topup_with_real_bucket, false, true, false);
+        assert_eq!(meta_real.bucket, "s3nomi-cus-topup-5-16");
+        assert_eq!(meta_real.quota_gb, 40);
     }
 }

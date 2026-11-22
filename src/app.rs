@@ -15,6 +15,40 @@ pub const QUOTA_GB: u32 = 100;
 pub const MONTHLY_QUOTA_GB: &str = "8.4";
 pub const TOPUP_PRICE_USD: u32 = 10;
 pub const TOPUP_QUOTA_GB: u32 = 10;
+pub const MAX_TOPUP_QUANTITY: u32 = 10;
+
+/// Sanitizes an `ak` query parameter on `/pricing` so prefilled `AWS_ACCESS_KEY_ID` values are
+/// strictly bounded (`1..=36` ASCII alphanumeric characters) and normalized to uppercase `AKIA...`,
+/// rejecting HTML/script metacharacters, whitespace, or arbitrary strings.
+pub fn sanitize_prefill_access_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 36
+        || !trimmed.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return String::new();
+    }
+    trimmed.to_ascii_uppercase()
+}
+
+/// Normalizes interactive user input inside `#topup-access-key-id` by stripping accidental
+/// pasted whitespace and uppercasing ASCII characters so lowercase `akia...` pastes match
+/// `s3nomi`'s uppercase `AKIA[A-Z0-9]{16}` keys.
+pub fn normalize_topup_access_key_input(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_whitespace())
+        .take(36)
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
+/// Parses an optional `qty` / `quantity` value in `1..=MAX_TOPUP_QUANTITY` (`1..=10`),
+/// defaulting to `1` when absent or out of range.
+pub fn parse_prefill_topup_quantity(raw: Option<&str>) -> u32 {
+    raw.and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|q| (1..=MAX_TOPUP_QUANTITY).contains(q))
+        .unwrap_or(1)
+}
 
 const HOME_CLI_SNIPPET: &str = r#"export AWS_ENDPOINT_URL="https://YOUR-ENDPOINT"
 # encrypt first: the gateway rejects plaintext
@@ -246,14 +280,93 @@ fn SiteFooter() -> impl IntoView {
     }
 }
 
+/// Progressive-enhanced double-submit lock for native browser-redirect POST forms (`/checkout`,
+/// `/checkout/topup`, `/billing-portal`). Blocks rapid duplicate clicks/Enters synchronously via
+/// `submitting`, flips DOM `disabled` on the next macrotask (`0ms`) so native form submission
+/// succeeds in all browsers, and unlocks automatically on `pageshow` if restored from `bfcache`.
+fn use_redirect_submit_lock() -> (
+    RwSignal<bool>,
+    RwSignal<bool>,
+    impl Fn(leptos::ev::SubmitEvent) + Clone + 'static,
+) {
+    let submitting = RwSignal::new(false);
+    let dom_disabled = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    let lock_timer: StoredValue<JsTimerHandle, LocalStorage> = StoredValue::new_local(None);
+    #[cfg(feature = "hydrate")]
+    let pageshow_handle: StoredValue<JsTimerHandle, LocalStorage> = StoredValue::new_local(None);
+
+    #[cfg(feature = "hydrate")]
+    {
+        let ps_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
+            if let Some((tid, _)) = lock_timer.try_update_value(|slot| slot.take()).flatten() {
+                s3nomi_clear_timeout(tid);
+            }
+            submitting.set(false);
+            dom_disabled.set(false);
+        }) as Box<dyn FnMut()>);
+        let ps_id = s3nomi_on_pageshow(&ps_cb);
+        let _ = pageshow_handle.try_update_value(|slot| *slot = Some((ps_id, ps_cb)));
+
+        on_cleanup(move || {
+            if let Some((tid, _)) = lock_timer.try_update_value(|slot| slot.take()).flatten() {
+                s3nomi_clear_timeout(tid);
+            }
+            if let Some((pid, _)) = pageshow_handle
+                .try_update_value(|slot| slot.take())
+                .flatten()
+            {
+                s3nomi_off_pageshow(pid);
+            }
+        });
+    }
+
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            if submitting.get_untracked() {
+                ev.prevent_default();
+                return;
+            }
+            submitting.set(true);
+            let defer_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
+                if submitting.get_untracked() {
+                    dom_disabled.set(true);
+                }
+            }) as Box<dyn FnMut()>);
+            let tid = s3nomi_set_timeout(&defer_cb, 0);
+            let _ = lock_timer.try_update_value(|slot| *slot = Some((tid, defer_cb)));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&ev, &submitting, &dom_disabled);
+        }
+    };
+
+    (submitting, dom_disabled, on_submit)
+}
+
 /// Plain HTML form: works without JavaScript, handled by `POST /checkout`.
 #[component]
-fn CheckoutForm(#[prop(optional)] id_suffix: &'static str) -> impl IntoView {
-    let _ = id_suffix;
+fn CheckoutForm() -> impl IntoView {
+    let (submitting, dom_disabled, on_submit) = use_redirect_submit_lock();
+    let idle_label = format!("Get {QUOTA_GB} GB/yr ({MONTHLY_QUOTA_GB} GB/mo) — ${PRICE_USD}/year");
     view! {
-        <form class="checkout" method="post" action="/checkout">
-            <button class="btn btn-primary btn-lg" type="submit">
-                {format!("Get {QUOTA_GB} GB/yr ({MONTHLY_QUOTA_GB} GB/mo) — ${PRICE_USD}/year")}
+        <form class="checkout" method="post" action="/checkout" on:submit=on_submit>
+            <button
+                class="btn btn-primary btn-lg"
+                type="submit"
+                disabled=move || dom_disabled.get()
+                aria-disabled=move || if submitting.get() { "true" } else { "false" }
+                aria-busy=move || if submitting.get() { "true" } else { "false" }
+            >
+                {move || {
+                    if submitting.get() {
+                        "Redirecting to Stripe…".to_string()
+                    } else {
+                        idle_label.clone()
+                    }
+                }}
             </button>
             <p class="fine">
                 "Secure checkout by Stripe. Renews yearly; cancel any time. Need extra room? "
@@ -265,12 +378,20 @@ fn CheckoutForm(#[prop(optional)] id_suffix: &'static str) -> impl IntoView {
     }
 }
 
-/// Plain HTML form for a one-time $10 / 10 GB top-up associated with an existing `AWS_ACCESS_KEY_ID`,
-/// handled by `POST /checkout/topup`.
+/// Plain HTML form for a one-time $10 / 10 GB (up to 10 packs / +100 GB) top-up associated with
+/// an existing `AWS_ACCESS_KEY_ID`, handled by `POST /checkout/topup`.
 #[component]
-fn TopupCheckoutForm() -> impl IntoView {
+fn TopupCheckoutForm(
+    #[prop(optional)] initial_ak: String,
+    #[prop(default = 1)] initial_qty: u32,
+) -> impl IntoView {
+    let (submitting, dom_disabled, on_submit) = use_redirect_submit_lock();
+    let clamped_qty = initial_qty.clamp(1, MAX_TOPUP_QUANTITY);
+    let topup_ak = RwSignal::new(sanitize_prefill_access_key(&initial_ak));
+    let topup_qty = RwSignal::new(clamped_qty);
+
     view! {
-        <form class="checkout topup-form" method="post" action="/checkout/topup">
+        <form class="checkout topup-form" method="post" action="/checkout/topup" on:submit=on_submit>
             <div class="field-group">
                 <label class="field-label" for="topup-access-key-id">
                     "Your S3 Access Key ID ("<code>"AWS_ACCESS_KEY_ID"</code>")"
@@ -283,11 +404,45 @@ fn TopupCheckoutForm() -> impl IntoView {
                     required=true
                     minlength="16"
                     maxlength="36"
-                    pattern="AKIA[A-Za-z0-9]{12,32}"
+                    pattern="[Aa][Kk][Ii][Aa][A-Za-z0-9]{12,32}"
                     placeholder="AKIA..."
                     autocomplete="off"
                     spellcheck="false"
+                    value=move || topup_ak.get()
+                    prop:value=move || topup_ak.get()
+                    on:input=move |ev| {
+                        topup_ak.set(normalize_topup_access_key_input(&event_target_value(&ev)));
+                    }
                 />
+            </div>
+            <div class="field-group">
+                <label class="field-label" for="topup-quantity">
+                    {format!("Top-up size ({TOPUP_QUOTA_GB} GB packs)")}
+                </label>
+                <select
+                    id="topup-quantity"
+                    class="text-input"
+                    name="quantity"
+                    prop:value=move || topup_qty.get().to_string()
+                    on:change=move |ev| {
+                        topup_qty.set(parse_prefill_topup_quantity(Some(&event_target_value(&ev))));
+                    }
+                >
+                    {(1..=MAX_TOPUP_QUANTITY)
+                        .map(|q| {
+                            let gb = q * TOPUP_QUOTA_GB;
+                            let usd = q * TOPUP_PRICE_USD;
+                            let pack_word = if q == 1 { "pack" } else { "packs" };
+                            let label = format!("{q} {pack_word} — +{gb} GB (${usd})");
+                            let val_str = q.to_string();
+                            view! {
+                                <option value=val_str selected=move || topup_qty.get() == q>
+                                    {label}
+                                </option>
+                            }
+                        })
+                        .collect_view()}
+                </select>
             </div>
             <div class="field-group">
                 <label class="field-label" for="topup-secret-access-key">
@@ -299,20 +454,38 @@ fn TopupCheckoutForm() -> impl IntoView {
                     type="password"
                     name="secret_access_key"
                     minlength="32"
-                    maxlength="64"
+                    maxlength="128"
                     placeholder="Optional 40-character secret key"
                     autocomplete="off"
                 />
             </div>
-            <button class="btn btn-ghost btn-lg" type="submit">
-                {format!("Add {TOPUP_QUOTA_GB} GB top-up — ${TOPUP_PRICE_USD}")}
+            <button
+                class="btn btn-ghost btn-lg"
+                type="submit"
+                disabled=move || dom_disabled.get()
+                aria-disabled=move || if submitting.get() { "true" } else { "false" }
+                aria-busy=move || if submitting.get() { "true" } else { "false" }
+            >
+                {move || {
+                    if submitting.get() {
+                        "Redirecting to Stripe…".to_string()
+                    } else {
+                        let q = topup_qty.get();
+                        let gb = q * TOPUP_QUOTA_GB;
+                        let usd = q * TOPUP_PRICE_USD;
+                        format!("Add {gb} GB top-up — ${usd}")
+                    }
+                }}
             </button>
             <p class="fine">
-                {format!(
-                    "One-time Stripe checkout for existing subscribers. Applies {TOPUP_QUOTA_GB} GB directly to the account \
-                     owning your AWS_ACCESS_KEY_ID (both current month's allowance and annual total) and carries over until \
-                     exhausted or the end of your annual term. Subject to the "
-                )}
+                {move || {
+                    let gb = topup_qty.get() * TOPUP_QUOTA_GB;
+                    format!(
+                        "One-time Stripe checkout for existing subscribers. Applies {gb} GB directly to the account \
+                         owning your AWS_ACCESS_KEY_ID (both current month's allowance and annual total) and carries over until \
+                         exhausted or the end of your annual term. Subject to the "
+                    )
+                }}
                 <a href="/terms">"Terms"</a>" and "<a href="/privacy">"Privacy Policy"</a>"."
             </p>
         </form>
@@ -485,12 +658,18 @@ fn Home() -> impl IntoView {
 fn Pricing() -> impl IntoView {
     let query = use_query_map();
     let failed = move || query.read().get("error").is_some();
-    let invalid_topup_key = move || {
+    let topup_error = move || {
         query
             .read()
             .get("topup_error")
-            .is_some_and(|v| v == "invalid_key")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
     };
+    let prefill_ak = query
+        .with_untracked(|q| q.get("ak").map(|s| sanitize_prefill_access_key(&s)))
+        .unwrap_or_default();
+    let prefill_qty =
+        query.with_untracked(|q| parse_prefill_topup_quantity(q.get("qty").as_deref()));
     // Support reference from the failed checkout; only a short alphanumeric id is shown.
     let reference = move || {
         query.read().get("ref").filter(|r| {
@@ -523,11 +702,6 @@ fn Pricing() -> impl IntoView {
                     }}
                 </p>
             </Show>
-            <Show when=invalid_topup_key>
-                <p class="alert" role="alert">
-                    "Please enter a valid, active S3 Access Key ID ("<code>"AKIA..."</code>") before purchasing a top-up. Nothing was charged."
-                </p>
-            </Show>
             <div class="price-card standalone">
                 <h2>"Annual plan"</h2>
                 <p class="price">
@@ -551,19 +725,100 @@ fn Pricing() -> impl IntoView {
                 <CheckoutForm />
             </div>
 
-            <div class="price-card standalone">
+            <div class="price-card standalone" id="topup">
                 <h2>{format!("Need extra room? ${TOPUP_PRICE_USD} / {TOPUP_QUOTA_GB} GB top-ups")}</h2>
                 <p class="price">
                     <span class="currency" aria-hidden="true">"$"</span>
                     <span class="amount">{TOPUP_PRICE_USD}</span>
-                    <span class="per">{format!(" per {TOPUP_QUOTA_GB} GB top-up")}</span>
+                    <span class="per">{format!(" per {TOPUP_QUOTA_GB} GB top-up (1–{MAX_TOPUP_QUANTITY} packs)")}</span>
                 </p>
                 <ul class="ticks">
-                    <li>{format!("Applies {TOPUP_QUOTA_GB} GB directly to your current month's allowance (and annual total)")}</li>
+                    <li>{format!("Applies {TOPUP_QUOTA_GB}–{} GB directly to your current month's allowance (and annual total) in one checkout", TOPUP_QUOTA_GB * MAX_TOPUP_QUANTITY)}</li>
                     <li>"Unused top-up capacity carries over month to month until exhausted or the end of your annual term"</li>
                     <li>"No surprise overages: writes simply pause at your cap until your 30-day reset or top-up"</li>
                 </ul>
-                <TopupCheckoutForm />
+                {move || {
+                    topup_error().map(|code| {
+                        let legal = crate::legal::active_legal_config();
+                        let mailto_href = format!("mailto:{}", legal.contact_email);
+                        let email_label = legal.contact_email;
+                        let ref_opt = reference();
+                        let ak_opt = query
+                            .read()
+                            .get("ak")
+                            .map(|s| sanitize_prefill_access_key(&s))
+                            .filter(|s| !s.is_empty());
+                        match code.as_str() {
+                            "invalid_key" => view! {
+                                <p class="alert" role="alert">
+                                    "Please enter a valid, active S3 Access Key ID ("<code>"AKIA..."</code>
+                                    ") before purchasing a top-up. Check for typos below (or subscribe to the annual plan above if you don't have an account yet). Nothing was charged."
+                                </p>
+                            }
+                            .into_any(),
+                            "secret_mismatch" => view! {
+                                <p class="alert" role="alert">
+                                    "The optional "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                    " you entered did not match "
+                                    {match ak_opt {
+                                        Some(ak) => view! { <code>{ak}</code> }.into_any(),
+                                        None => view! { "your "<code>"AWS_ACCESS_KEY_ID"</code> }.into_any(),
+                                    }}
+                                    ". Re-enter your secret key carefully, or leave the optional secret field blank to top up by "
+                                    <code>"AWS_ACCESS_KEY_ID"</code>" alone. Nothing was charged."
+                                </p>
+                            }
+                            .into_any(),
+                            "expired_subscription" => view! {
+                                <p class="alert" role="alert">
+                                    "This account's annual subscription has expired—storage top-ups require an active annual term. Renew or update your payment card in "
+                                    <a href="#manage-billing">"Manage Subscription & Billing"</a>
+                                    " below first. Nothing was charged."
+                                </p>
+                            }
+                            .into_any(),
+                            "deactivated_key" => view! {
+                                <p class="alert" role="alert">
+                                    "That S3 Access Key ID ("<code>"AKIA..."</code>
+                                    ") has been revoked or rotated. Please enter your active replacement "
+                                    <code>"AWS_ACCESS_KEY_ID"</code>
+                                    " below (or email "<a href=mailto_href>{email_label}</a>
+                                    " for assistance). Nothing was charged."
+                                </p>
+                            }
+                            .into_any(),
+                            "inactive_account" => view! {
+                                <p class="alert" role="alert">
+                                    "This S3 key or subscription is currently inactive. If your annual subscription expired or is past due, renew or update your card in "
+                                    <a href="#manage-billing">"Manage Subscription & Billing"</a>
+                                    " below; if you recently rotated your S3 keys, enter your newly issued "
+                                    <code>"AKIA..."</code>" key instead. Nothing was charged."
+                                </p>
+                            }
+                            .into_any(),
+                            "invalid_quantity" => view! {
+                                <p class="alert" role="alert">
+                                    {format!(
+                                        "Please select between 1 (+{TOPUP_QUOTA_GB} GB) and {MAX_TOPUP_QUANTITY} (+{} GB) top-up packs. Nothing was charged.",
+                                        TOPUP_QUOTA_GB * MAX_TOPUP_QUANTITY
+                                    )}
+                                </p>
+                            }
+                            .into_any(),
+                            _ => view! {
+                                <p class="alert" role="alert">
+                                    "We couldn't start top-up checkout just now. Nothing was charged—your Access Key ID is kept below so you can try again in a moment."
+                                    {ref_opt.map(|r| view! {
+                                        " If it keeps happening, quote reference "<code>{r}</code>
+                                        " to "<a href=mailto_href>{email_label}</a>"."
+                                    })}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                }}
+                <TopupCheckoutForm initial_ak=prefill_ak initial_qty=prefill_qty />
             </div>
 
             <SubscriptionAndKeyManagement />
@@ -917,8 +1172,8 @@ fn Faq() -> impl IntoView {
                              charges. Whenever you need extra room, you can add a ${TOPUP_PRICE_USD} / \
                              {TOPUP_QUOTA_GB} GB top-up on the "
                         )}
-                        <a href="/pricing">"Pricing page"</a>
-                        ", which applies 10 GB directly to your current month (and annual total) and carries over any unused balance across subsequent months until exhausted or the end of your annual term."
+                        <a href="/pricing#topup">"Pricing page"</a>
+                        ", which applies 10–100 GB (1–10 packs) directly to your current month (and annual total) and carries over any unused balance across subsequent months until exhausted or the end of your annual term."
                     </p>
                 </details>
                 <details>
@@ -1453,11 +1708,34 @@ export function s3nomi_rotate_key_json(accessKeyId, secretAccessKey, confirmRota
     onDone('0\\x1fnetwork_error\\x1f0');
   });
 }
+
+const s3nomiPageshowMap = new Map();
+let s3nomiPageshowSeq = 0;
+
+export function s3nomi_on_pageshow(onShow) {
+  if (typeof window === 'undefined') return 0;
+  const id = ++s3nomiPageshowSeq;
+  const handler = () => { try { onShow(); } catch (_) {} };
+  s3nomiPageshowMap.set(id, handler);
+  window.addEventListener('pageshow', handler);
+  return id;
+}
+
+export function s3nomi_off_pageshow(id) {
+  if (typeof window === 'undefined' || !id) return;
+  const handler = s3nomiPageshowMap.get(id);
+  if (handler) {
+    s3nomiPageshowMap.delete(id);
+    window.removeEventListener('pageshow', handler);
+  }
+}
 ")]
 extern "C" {
     fn s3nomi_set_unsaved_secret_guard(active: bool);
     fn s3nomi_set_timeout(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>, delay_ms: u32) -> i32;
     fn s3nomi_clear_timeout(id: i32);
+    fn s3nomi_on_pageshow(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>) -> i32;
+    fn s3nomi_off_pageshow(id: i32);
     fn s3nomi_copy_text(text: &str, on_done: &wasm_bindgen::closure::Closure<dyn FnMut(bool)>);
     fn s3nomi_download_env_blob(filename: &str, content: &str) -> bool;
     fn s3nomi_claim_secret_json(
@@ -1884,6 +2162,8 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
         })
     };
 
+    let (billing_submitting, billing_dom_disabled, on_billing_submit) = use_redirect_submit_lock();
+    let billing_ak = RwSignal::new(String::new());
     let hydrated = RwSignal::new(false);
     let rotate_ak = RwSignal::new(String::new());
     let rotate_sk = RwSignal::new(Zeroizing::new(String::new()));
@@ -2059,7 +2339,12 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         }
                     })
                 }}
-                <form class="checkout topup-form" method="post" action="/billing-portal">
+                <form
+                    class="checkout topup-form"
+                    method="post"
+                    action="/billing-portal"
+                    on:submit=on_billing_submit
+                >
                     <input type="hidden" name="return_to" value="pricing" />
                     <div class="field-group">
                         <label class="field-label" for="billing-access-key-id">
@@ -2077,6 +2362,10 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             placeholder="AKIA..."
                             autocomplete="off"
                             spellcheck="false"
+                            prop:value=move || billing_ak.get()
+                            on:input=move |ev| {
+                                billing_ak.set(normalize_topup_access_key_input(&event_target_value(&ev)));
+                            }
                         />
                     </div>
                     <div class="field-group">
@@ -2096,8 +2385,20 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         />
                     </div>
                     <div class="cta-row">
-                        <button class="btn btn-ghost btn-lg" type="submit">
-                            "Open Stripe Billing Portal"
+                        <button
+                            class="btn btn-ghost btn-lg"
+                            type="submit"
+                            disabled=move || billing_dom_disabled.get()
+                            aria-disabled=move || if billing_submitting.get() { "true" } else { "false" }
+                            aria-busy=move || if billing_submitting.get() { "true" } else { "false" }
+                        >
+                            {move || {
+                                if billing_submitting.get() {
+                                    "Opening Billing Portal…"
+                                } else {
+                                    "Open Stripe Billing Portal"
+                                }
+                            }}
                         </button>
                         {move || {
                             crate::download::active_app_release_config()
@@ -3775,8 +4076,8 @@ fn Welcome() -> impl IntoView {
                                     " and "<code>"AWS_SECRET_ACCESS_KEY"</code>" directly on screen."
                                 </p>
                                 <p>
-                                    "Need to subscribe or add a 10 GB top-up to an existing "
-                                    <code>"AWS_ACCESS_KEY_ID"</code>"? Visit the "<a href="/pricing">"Pricing page"</a>"."
+                                    "Need to subscribe or add a 10–100 GB top-up to an existing "
+                                    <code>"AWS_ACCESS_KEY_ID"</code>"? Visit the "<a href="/pricing#topup">"Pricing page"</a>"."
                                 </p>
                                 <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
                             }.into_any()
@@ -4300,8 +4601,121 @@ mod tests {
                 .await;
         assert!(faq_html.contains("id=\"manage-billing\""));
         assert!(faq_html.contains("id=\"rotate-keys\""));
+        assert!(faq_html.contains("href=\"/pricing#topup\""));
         assert!(faq_html.contains("href=\"/pricing#manage-billing\""));
         assert!(faq_html.contains("href=\"/pricing#rotate-keys\""));
         assert!(faq_html.contains("https://billing.stripe.com/p/login/live_s3nomi_portal"));
+    }
+
+    #[test]
+    fn topup_prefill_and_input_helpers_normalize_case_clamp_quantity_and_reject_xss() {
+        assert_eq!(
+            sanitize_prefill_access_key("  akia1234567890abcdef  "),
+            "AKIA1234567890ABCDEF"
+        );
+        assert_eq!(
+            sanitize_prefill_access_key("\"><script>alert(1)</script>"),
+            ""
+        );
+        assert_eq!(sanitize_prefill_access_key("AKIA_WITH_UNDERSCORE"), "");
+        assert_eq!(
+            sanitize_prefill_access_key(&"A".repeat(37)),
+            "",
+            "overlong access key prefill must be rejected"
+        );
+        assert_eq!(
+            normalize_topup_access_key_input(" akia 1234\n567890abcdef "),
+            "AKIA1234567890ABCDEF"
+        );
+        assert_eq!(parse_prefill_topup_quantity(None), 1);
+        assert_eq!(parse_prefill_topup_quantity(Some("0")), 1);
+        assert_eq!(parse_prefill_topup_quantity(Some("11")), 1);
+        assert_eq!(parse_prefill_topup_quantity(Some("abc")), 1);
+        assert_eq!(parse_prefill_topup_quantity(Some("5")), 5);
+        assert_eq!(parse_prefill_topup_quantity(Some("10")), 10);
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn pricing_3_4_renders_topup_anchor_quantity_packs_prefill_and_distinct_error_alerts() {
+        let legal = crate::legal::LegalConfig::default();
+
+        // 1. Clean `/pricing` renders `#topup`, 1..=10 quantity selector, case-insensitive AKIA pattern,
+        //    128-char optional secret input, and progressive-enhanced aria attributes.
+        let (_, base_html) =
+            render_ssr_for_test("/pricing", legal.clone(), "https://s3nomi.net").await;
+        assert!(base_html.contains("id=\"topup\""));
+        assert!(base_html.contains("id=\"topup-quantity\""));
+        assert!(base_html.contains("name=\"quantity\""));
+        assert!(base_html.contains("1 pack — +10 GB ($10)"));
+        assert!(base_html.contains("5 packs — +50 GB ($50)"));
+        assert!(base_html.contains("10 packs — +100 GB ($100)"));
+        assert!(base_html.contains("Add 10 GB top-up — $10"));
+        assert!(base_html.contains("pattern=\"[Aa][Kk][Ii][Aa][A-Za-z0-9]{12,32}\""));
+        assert!(base_html.contains("id=\"topup-secret-access-key\""));
+        assert!(base_html.contains("maxlength=\"128\""));
+        assert!(base_html.contains("aria-busy=\"false\""));
+
+        // 2. Top-up error alerts render strictly INSIDE `#topup` (never above the $89 Annual Plan card!)
+        //    and preserve sanitized uppercase `ak` + selected `qty` while stripping XSS payloads.
+        for (uri, expected_snippet) in [
+            (
+                "/pricing?topup_error=invalid_key&ak=akia1234567890abcdef&qty=5",
+                "valid, active S3 Access Key ID",
+            ),
+            (
+                "/pricing?topup_error=secret_mismatch&ak=akia1234567890abcdef&qty=3",
+                "did not match",
+            ),
+            (
+                "/pricing?topup_error=expired_subscription&ak=AKIA1234567890ABCDEF",
+                "annual subscription has expired",
+            ),
+            (
+                "/pricing?topup_error=deactivated_key&ak=AKIA1234567890ABCDEF",
+                "revoked or rotated",
+            ),
+            (
+                "/pricing?topup_error=inactive_account&ak=AKIA1234567890ABCDEF",
+                "Manage Subscription &amp; Billing",
+            ),
+            (
+                "/pricing?topup_error=invalid_quantity&ak=AKIA1234567890ABCDEF",
+                "between 1 (+10 GB) and 10 (+100 GB)",
+            ),
+            (
+                "/pricing?topup_error=unavailable&ref=ab12cd34&ak=AKIA1234567890ABCDEF&qty=4",
+                "<code>ab12cd34</code>",
+            ),
+        ] {
+            let (_, html) = render_ssr_for_test(uri, legal.clone(), "https://s3nomi.net").await;
+            let topup_idx = html.find("id=\"topup\"").expect("id=topup present");
+            let alert_idx = html.find("role=\"alert\"").expect("role=alert present");
+            let form_idx = html
+                .find("action=\"/checkout/topup\"")
+                .expect("topup form present");
+            assert!(
+                alert_idx > topup_idx && alert_idx < form_idx,
+                "uri={uri}: top-up alert must render inside #topup card above the top-up form"
+            );
+            assert!(
+                html.contains(expected_snippet),
+                "uri={uri} missing snippet {expected_snippet:?}"
+            );
+            assert!(
+                html.contains("value=\"AKIA1234567890ABCDEF\""),
+                "uri={uri} must preserve normalized uppercase AKIA prefill"
+            );
+        }
+
+        // Verify `qty=5` updates SSR button label to `Add 50 GB top-up — $50` and XSS `ak` is dropped
+        let (_, qty5_html) = render_ssr_for_test(
+            "/pricing?topup_error=secret_mismatch&ak=%22%3E%3Cscript%3Eevil()%3C/script%3E&qty=5",
+            legal,
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(qty5_html.contains("Add 50 GB top-up — $50"));
+        assert!(!qty5_html.contains("evil()"));
     }
 }

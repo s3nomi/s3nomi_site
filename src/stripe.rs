@@ -13,7 +13,9 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::app::{MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB};
+use crate::app::{
+    MAX_TOPUP_QUANTITY, MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB,
+};
 
 const STRIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const STRIPE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1069,6 +1071,7 @@ struct EndpointRateLimiterInner {
     topup_key_buckets: HashMap<String, TokenBucket>,
     topup_ip_backoff: HashMap<String, ExponentialBackoffEntry>,
     topup_key_secret_backoff: HashMap<String, ExponentialBackoffEntry>,
+    topup_validate_global: TokenBucket,
     account_mgmt_ip_buckets: HashMap<String, TokenBucket>,
     account_mgmt_key_buckets: HashMap<String, TokenBucket>,
     account_mgmt_ip_backoff: HashMap<String, ExponentialBackoffEntry>,
@@ -1107,6 +1110,10 @@ impl EndpointRateLimiter {
                 topup_key_buckets: HashMap::new(),
                 topup_ip_backoff: HashMap::new(),
                 topup_key_secret_backoff: HashMap::new(),
+                topup_validate_global: TokenBucket::new(
+                    (limits.checkout_global_burst * 2.0).max(10.0),
+                    now,
+                ),
                 account_mgmt_ip_buckets: HashMap::new(),
                 account_mgmt_key_buckets: HashMap::new(),
                 account_mgmt_ip_backoff: HashMap::new(),
@@ -1180,12 +1187,13 @@ impl EndpointRateLimiter {
         )
     }
 
-    /// Post-form-parse gate for `POST /checkout/topup` on a syntactically valid `AKIA...`:
+    /// Post-form-parse gate for `POST /checkout/topup` BEFORE calling local `s3nomi` (`3.10.1`):
     /// 1. When `has_secret == true`, enforces per-`AKIA` exponential backoff against distributed
     ///    multi-IP `secret_access_key` brute-forcing (without locking out secretless top-ups!),
-    /// 2. Enforces per-`AKIA` top-up rate limiting (`3/min`) + global checkout creation budget so
-    ///    a botnet cannot spam `s3nomi` `lock_tenants()` or Stripe Checkout Sessions on a valid key.
-    pub fn check_topup_target_and_global(
+    /// 2. Enforces per-`AKIA` top-up rate limiting (`3/min`) + an isolated `topup_validate_global`
+    ///    loopback budget so fake/unvalidated `AKIA...` probes NEVER consume `checkout_global`
+    ///    tokens or starve legitimate `$89` `POST /checkout` subscriptions.
+    pub fn check_topup_target_rate(
         &self,
         access_key_id: &str,
         has_secret: bool,
@@ -1200,6 +1208,8 @@ impl EndpointRateLimiter {
             return Err(retry);
         }
         let lim = g.limits;
+        let validate_burst = (lim.checkout_global_burst * 2.0).max(10.0);
+        let validate_refill = (lim.checkout_global_refill_per_sec * 2.0).max(2.0);
         evict_ip_bucket_map_if_needed(&mut g.topup_key_buckets, &ak_key, now);
         let key_retry = {
             let b = g
@@ -1213,6 +1223,25 @@ impl EndpointRateLimiter {
             );
             b.retry_after_secs(lim.topup_per_key_refill_per_sec)
         };
+        g.topup_validate_global
+            .refill(validate_burst, validate_refill, now);
+        let validate_retry = g.topup_validate_global.retry_after_secs(validate_refill);
+        if key_retry > 0 || validate_retry > 0 {
+            return Err(key_retry.max(validate_retry).max(1));
+        }
+        if let Some(b) = g.topup_key_buckets.get_mut(&ak_key) {
+            b.tokens -= 1.0;
+        }
+        g.topup_validate_global.tokens -= 1.0;
+        Ok(())
+    }
+
+    /// Consumes 1 token from the shared outbound `POST /v1/checkout/sessions` budget (`checkout_global`)
+    /// ONLY AFTER `validate_key_against_s3nomi` has verified `access_key_id` is active.
+    pub fn check_topup_global_checkout(&self) -> Result<(), u64> {
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let lim = g.limits;
         g.checkout_global.refill(
             lim.checkout_global_burst,
             lim.checkout_global_refill_per_sec,
@@ -1221,14 +1250,21 @@ impl EndpointRateLimiter {
         let global_retry = g
             .checkout_global
             .retry_after_secs(lim.checkout_global_refill_per_sec);
-        if key_retry > 0 || global_retry > 0 {
-            return Err(key_retry.max(global_retry).max(1));
-        }
-        if let Some(b) = g.topup_key_buckets.get_mut(&ak_key) {
-            b.tokens -= 1.0;
+        if global_retry > 0 {
+            return Err(global_retry.max(1));
         }
         g.checkout_global.tokens -= 1.0;
         Ok(())
+    }
+
+    /// Combined target + global top-up gate retained for direct callers/unit tests.
+    pub fn check_topup_target_and_global(
+        &self,
+        access_key_id: &str,
+        has_secret: bool,
+    ) -> Result<(), u64> {
+        self.check_topup_target_rate(access_key_id, has_secret)?;
+        self.check_topup_global_checkout()
     }
 
     /// Records an `InvalidKey` outcome on `POST /checkout/topup`, escalating exponential backoff
@@ -1617,15 +1653,36 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
     customer_id: Option<&str>,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<String, String> {
-    let ak = access_key_id.trim();
-    if !is_valid_access_key_id(ak) {
+    create_topup_checkout_session_with_quantity_tracked(cfg, access_key_id, 1, customer_id, guard)
+        .await
+}
+
+/// Creates a one-time multi-pack top-up Checkout Session (`quantity` in `1..=MAX_TOPUP_QUANTITY`,
+/// `quantity * $10` for `quantity * 10 GB`) bound to normalized uppercase `access_key_id` (`AKIA...`)
+/// and optional existing `customer_id` (`cus_*`), stamping exact `unit_quota_gb`, `topup_quantity`,
+/// and `quota_gb` metadata on both the Checkout Session and `payment_intent_data[metadata]`.
+pub async fn create_topup_checkout_session_with_quantity_tracked(
+    cfg: &StripeConfig,
+    access_key_id: &str,
+    quantity: u32,
+    customer_id: Option<&str>,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<String, String> {
+    if !(1..=MAX_TOPUP_QUANTITY).contains(&quantity) {
+        return Err(format!(
+            "invalid top-up quantity {quantity}: must be between 1 and {MAX_TOPUP_QUANTITY}"
+        ));
+    }
+    let ak = normalize_access_key_id(access_key_id);
+    if !is_valid_access_key_id(&ak) {
         return Err("invalid access_key_id: must start with AKIA and contain 16..=36 alphanumeric characters".into());
     }
     let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
+    let total_quota_gb = u64::from(TOPUP_QUOTA_GB) * u64::from(quantity);
 
     let mut base_form: Vec<(String, String)> = vec![
         ("mode".into(), "payment".into()),
-        ("client_reference_id".into(), ak.to_string()),
+        ("client_reference_id".into(), ak.clone()),
         (
             "success_url".into(),
             format!(
@@ -1633,31 +1690,44 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
                 cfg.site_url
             ),
         ),
-        ("cancel_url".into(), format!("{}/pricing", cfg.site_url)),
+        (
+            "cancel_url".into(),
+            format!("{}/pricing#topup", cfg.site_url),
+        ),
         ("allow_promotion_codes".into(), "true".into()),
         (
             "custom_text[submit][message]".into(),
             format!(
-                "Applies {TOPUP_QUOTA_GB} GB directly to S3 Access Key {ak} (current month's allowance + annual cap, \
+                "Applies {total_quota_gb} GB directly to S3 Access Key {ak} (current month's allowance + annual cap, \
                  carrying over until exhausted or the end of your annual term). Subject to the Terms ({0}/terms) and Privacy Policy ({0}/privacy).",
                 cfg.site_url
             ),
         ),
-        ("line_items[0][quantity]".into(), "1".into()),
+        ("line_items[0][quantity]".into(), quantity.to_string()),
         ("metadata[order_type]".into(), "topup".into()),
-        ("metadata[access_key_id]".into(), ak.to_string()),
-        ("metadata[quota_gb]".into(), TOPUP_QUOTA_GB.to_string()),
+        ("metadata[access_key_id]".into(), ak.clone()),
+        ("metadata[unit_quota_gb]".into(), TOPUP_QUOTA_GB.to_string()),
+        ("metadata[topup_quantity]".into(), quantity.to_string()),
+        ("metadata[quota_gb]".into(), total_quota_gb.to_string()),
         (
             "payment_intent_data[metadata][order_type]".into(),
             "topup".into(),
         ),
         (
             "payment_intent_data[metadata][access_key_id]".into(),
-            ak.to_string(),
+            ak.clone(),
+        ),
+        (
+            "payment_intent_data[metadata][unit_quota_gb]".into(),
+            TOPUP_QUOTA_GB.to_string(),
+        ),
+        (
+            "payment_intent_data[metadata][topup_quantity]".into(),
+            quantity.to_string(),
         ),
         (
             "payment_intent_data[metadata][quota_gb]".into(),
-            TOPUP_QUOTA_GB.to_string(),
+            total_quota_gb.to_string(),
         ),
     ];
     match &cfg.topup_price_id {
@@ -1680,7 +1750,7 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
                 ),
                 (
                     format!("{p}[product_data][description]"),
-                    format!("{TOPUP_QUOTA_GB} GB storage quota top-up for S3 Access Key {ak}"),
+                    format!("{TOPUP_QUOTA_GB} GB storage quota top-up pack for S3 Access Key {ak}"),
                 ),
             ]);
         }
@@ -1883,7 +1953,7 @@ pub async fn fetch_checkout_session_status(
         return Err("STRIPE_SECRET_KEY contains invalid characters".into());
     }
     let url = format!(
-        "{}/v1/checkout/sessions/{sid}",
+        "{}/v1/checkout/sessions/{sid}?expand[]=line_items",
         cfg.api_base.trim_end_matches('/')
     );
     let resp = http_client()?
@@ -2124,7 +2194,7 @@ pub(crate) fn classify_s3nomi_session_ownership(
     }
 
     if order_type == "topup" {
-        let Some(ak) = s["metadata"]["access_key_id"]
+        let Some(raw_ak) = s["metadata"]["access_key_id"]
             .as_str()
             .or_else(|| s["client_reference_id"].as_str())
             .map(str::trim)
@@ -2132,7 +2202,8 @@ pub(crate) fn classify_s3nomi_session_ownership(
         else {
             return SessionOwnership::Invalid("topup checkout session missing access_key_id");
         };
-        if !is_valid_access_key_id(ak) {
+        let norm_ak = normalize_access_key_id(raw_ak);
+        if !is_valid_access_key_id(&norm_ak) {
             return SessionOwnership::Invalid("topup checkout session has invalid access_key_id");
         }
     }
@@ -2172,6 +2243,141 @@ pub fn normalize_checkout_session_record(
     normalize_checkout_session_order_record_with_cfg(&evt_id, s, Some(sid), None)
 }
 
+const MAX_SANE_TOPUP_QUOTA_GB: u64 = 100_000;
+
+fn parse_positive_u64_json(val: &serde_json::Value) -> Result<Option<u64>, &'static str> {
+    match val {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) if s.trim().is_empty() => Ok(None),
+        serde_json::Value::Number(n) => {
+            let v = n
+                .as_u64()
+                .ok_or("numeric field must be a positive integer")?;
+            if v == 0 {
+                return Err("numeric field must be greater than zero");
+            }
+            Ok(Some(v))
+        }
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("numeric string field must contain canonical ASCII digits");
+            }
+            let v = trimmed
+                .parse::<u64>()
+                .map_err(|_| "numeric string field overflowed u64")?;
+            if v == 0 {
+                return Err("numeric string field must be greater than zero");
+            }
+            Ok(Some(v))
+        }
+        _ => Err("numeric field has unsupported JSON type"),
+    }
+}
+
+/// Resolves the total `quota_gb` for a top-up Checkout Session (`3.4.4`, `3.10.2`), combining
+/// `line_items.data[0].quantity`, `metadata.unit_quota_gb`, `metadata.topup_quantity` / `metadata.quantity`,
+/// and `metadata.quota_gb` without double-multiplying pre-scaled metadata or overflowing `u64`.
+fn resolve_topup_session_quota_gb(
+    s: &serde_json::Value,
+) -> Result<serde_json::Value, &'static str> {
+    let line_qty = match s["line_items"]["data"].get(0) {
+        Some(li) if !li["quantity"].is_null() => {
+            Some(parse_positive_u64_json(&li["quantity"])?.ok_or("invalid topup line quantity")?)
+        }
+        _ => None,
+    };
+    let meta = &s["metadata"];
+    let meta_qty = match parse_positive_u64_json(&meta["topup_quantity"])? {
+        Some(q) => Some(q),
+        None => parse_positive_u64_json(&meta["quantity"])?,
+    };
+    let meta_unit_gb = parse_positive_u64_json(&meta["unit_quota_gb"])?;
+    let meta_quota_gb = parse_positive_u64_json(&meta["quota_gb"])?;
+
+    let resolved = if let Some(lq) = line_qty {
+        let unit_gb = if let Some(u) = meta_unit_gb {
+            u
+        } else if let (Some(mq), Some(q)) = (meta_quota_gb, meta_qty) {
+            if mq % q == 0 {
+                mq / q
+            } else if lq == q {
+                return if mq <= MAX_SANE_TOPUP_QUOTA_GB {
+                    Ok(serde_json::Value::String(mq.to_string()))
+                } else {
+                    Err("topup quota_gb exceeds sanity bound")
+                };
+            } else {
+                u64::from(TOPUP_QUOTA_GB)
+            }
+        } else if let Some(mq) = meta_quota_gb {
+            mq
+        } else {
+            u64::from(TOPUP_QUOTA_GB)
+        };
+        unit_gb
+            .checked_mul(lq)
+            .ok_or("topup quota_gb multiplication overflow")?
+    } else if let Some(mq) = meta_quota_gb {
+        if let (Some(u), Some(q)) = (meta_unit_gb, meta_qty) {
+            u.checked_mul(q)
+                .ok_or("topup quota_gb multiplication overflow")?
+        } else if let Some(q) = meta_qty
+            && q > 1
+            && mq == u64::from(TOPUP_QUOTA_GB)
+        {
+            mq.checked_mul(q)
+                .ok_or("topup quota_gb multiplication overflow")?
+        } else {
+            mq
+        }
+    } else if let Some(q) = meta_qty {
+        meta_unit_gb
+            .unwrap_or(u64::from(TOPUP_QUOTA_GB))
+            .checked_mul(q)
+            .ok_or("topup quota_gb multiplication overflow")?
+    } else {
+        meta_unit_gb.unwrap_or(u64::from(TOPUP_QUOTA_GB))
+    };
+
+    if resolved == 0 || resolved > MAX_SANE_TOPUP_QUOTA_GB {
+        return Err("topup quota_gb out of allowed range");
+    }
+    Ok(serde_json::Value::String(resolved.to_string()))
+}
+
+/// Resolves total `quota_gb` across `Charge` / `PaymentIntent` metadata sources on top-up disputes
+/// and full refunds so multi-pack top-ups claw back the full purchased `quota_gb`.
+fn resolve_topup_metadata_quota_gb(meta_sources: &[&serde_json::Value]) -> serde_json::Value {
+    let meta_unit_gb = non_empty_field(meta_sources, "unit_quota_gb")
+        .and_then(|v| parse_positive_u64_json(v).ok().flatten());
+    let meta_qty = non_empty_field(meta_sources, "topup_quantity")
+        .or_else(|| non_empty_field(meta_sources, "quantity"))
+        .and_then(|v| parse_positive_u64_json(v).ok().flatten());
+    let meta_quota_gb = non_empty_field(meta_sources, "quota_gb")
+        .and_then(|v| parse_positive_u64_json(v).ok().flatten());
+
+    let resolved = if let Some(mq) = meta_quota_gb {
+        if let (Some(u), Some(q)) = (meta_unit_gb, meta_qty) {
+            u.checked_mul(q).unwrap_or(mq)
+        } else if let Some(q) = meta_qty
+            && q > 1
+            && mq == u64::from(TOPUP_QUOTA_GB)
+        {
+            mq.checked_mul(q).unwrap_or(mq)
+        } else {
+            mq
+        }
+    } else if let Some(q) = meta_qty {
+        meta_unit_gb
+            .unwrap_or(u64::from(TOPUP_QUOTA_GB))
+            .saturating_mul(q)
+    } else {
+        meta_unit_gb.unwrap_or(u64::from(TOPUP_QUOTA_GB))
+    };
+    serde_json::Value::String(resolved.clamp(1, MAX_SANE_TOPUP_QUOTA_GB).to_string())
+}
+
 /// Validates and normalizes a Stripe Checkout Session JSON object into a `pending_provisioning` order queue record
 /// shared by both webhook ingestion and fallback Checkout Session resolution.
 pub fn normalize_checkout_session_order_record_with_cfg(
@@ -2192,7 +2398,7 @@ pub fn normalize_checkout_session_order_record_with_cfg(
     let access_key_id = s["metadata"]["access_key_id"]
         .as_str()
         .or_else(|| s["client_reference_id"].as_str())
-        .map(str::trim)
+        .map(normalize_access_key_id)
         .filter(|v| !v.is_empty());
     let email = s["customer_details"]["email"]
         .as_str()
@@ -2201,14 +2407,13 @@ pub fn normalize_checkout_session_order_record_with_cfg(
         .filter(|v| !v.is_empty());
     let customer = str_or_obj_id(&s["customer"]);
     let subscription = str_or_obj_id(&s["subscription"]);
-    let default_quota = if order_type == "topup" {
-        serde_json::json!(TOPUP_QUOTA_GB.to_string())
+    let quota_gb = if order_type == "topup" {
+        resolve_topup_session_quota_gb(s)?
     } else {
-        serde_json::json!(QUOTA_GB.to_string())
+        non_empty_field(&[&s["metadata"]], "quota_gb")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!(QUOTA_GB.to_string()))
     };
-    let quota_gb = non_empty_field(&[&s["metadata"]], "quota_gb")
-        .cloned()
-        .unwrap_or(default_quota);
     let monthly_quota_gb = if order_type == "topup" {
         serde_json::Value::Null
     } else {
@@ -2754,10 +2959,11 @@ pub fn extract_webhook_order_record_with_cfg(
                 return Err("renewal invoice missing both customer and customer_email");
             }
 
-            let access_key_id = non_empty_field(&all_meta_sources, "access_key_id")
+            let access_key_id_owned = non_empty_field(&all_meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
-                .map(str::trim)
+                .map(normalize_access_key_id)
                 .filter(|s| !s.is_empty());
+            let access_key_id = access_key_id_owned.as_deref();
             let (quota_gb, monthly_quota_gb) =
                 resolve_renewal_invoice_quotas(inv, primary_line, cfg);
 
@@ -2834,10 +3040,11 @@ pub fn extract_webhook_order_record_with_cfg(
                 }
             }
 
-            let access_key_id = non_empty_field(&meta_sources, "access_key_id")
+            let access_key_id_owned = non_empty_field(&meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
-                .map(str::trim)
+                .map(normalize_access_key_id)
                 .filter(|s| !s.is_empty());
+            let access_key_id = access_key_id_owned.as_deref();
             if is_topup
                 && let Some(ak) = access_key_id
                 && !is_valid_access_key_id(ak)
@@ -2882,10 +3089,10 @@ pub fn extract_webhook_order_record_with_cfg(
                 None => format!("dispute_charge:{}", charge_id.unwrap_or(event_id)),
             };
             let (out_order_type, quota_gb) = if is_topup {
-                let q = non_empty_field(&meta_sources, "quota_gb")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!(TOPUP_QUOTA_GB.to_string()));
-                ("revoke_topup", q)
+                (
+                    "revoke_topup",
+                    resolve_topup_metadata_quota_gb(&meta_sources),
+                )
             } else {
                 ("deactivate", serde_json::Value::Null)
             };
@@ -2984,10 +3191,11 @@ pub fn extract_webhook_order_record_with_cfg(
                 }
             }
 
-            let access_key_id = non_empty_field(&meta_sources, "access_key_id")
+            let access_key_id_owned = non_empty_field(&meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
-                .map(str::trim)
+                .map(normalize_access_key_id)
                 .filter(|s| !s.is_empty());
+            let access_key_id = access_key_id_owned.as_deref();
             if is_topup
                 && let Some(ak) = access_key_id
                 && !is_valid_access_key_id(ak)
@@ -3022,10 +3230,10 @@ pub fn extract_webhook_order_record_with_cfg(
             }
 
             let (out_order_type, quota_gb) = if is_topup {
-                let q = non_empty_field(&meta_sources, "quota_gb")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!(TOPUP_QUOTA_GB.to_string()));
-                ("revoke_topup", q)
+                (
+                    "revoke_topup",
+                    resolve_topup_metadata_quota_gb(&meta_sources),
+                )
             } else {
                 ("deactivate", serde_json::Value::Null)
             };
@@ -3183,10 +3391,11 @@ pub fn extract_webhook_order_record_with_cfg(
                 .or_else(|| inv["customer_details"]["email"].as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let access_key_id = non_empty_field(&all_meta_sources, "access_key_id")
+            let access_key_id_owned = non_empty_field(&all_meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
-                .map(str::trim)
+                .map(normalize_access_key_id)
                 .filter(|s| !s.is_empty());
+            let access_key_id = access_key_id_owned.as_deref();
             if customer.is_none() && access_key_id.is_none() && email.is_none() {
                 return Err("failed renewal invoice missing both customer and customer_email");
             }
@@ -4876,6 +5085,296 @@ mod tests {
                 .unwrap()
                 .contains("return_url=https%3A%2F%2Fs3nomi.net%2Ffaq%23manage-billing")
         );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn multi_pack_topup_checkout_line_items_expansion_webhook_clawback_and_global_bucket_isolation()
+     {
+        let recorded_posts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_get_queries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let rp_srv = recorded_posts.clone();
+        let rq_srv = recorded_get_queries.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock_stripe = axum::Router::new()
+            .route(
+                "/v1/checkout/sessions",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let rp = rp_srv.clone();
+                    async move {
+                        let s = String::from_utf8_lossy(&body).into_owned();
+                        rp.lock().unwrap().push(s);
+                        (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "cs_live_multipack_topup_0123456789",
+                                "url": "https://checkout.stripe.com/c/pay/cs_live_multipack_topup_0123456789"
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/v1/checkout/sessions/{sid}",
+                axum::routing::get(
+                    move |axum::extract::Path(sid): axum::extract::Path<String>,
+                          uri: axum::http::Uri| {
+                        let rq = rq_srv.clone();
+                        async move {
+                            rq.lock()
+                                .unwrap()
+                                .push(uri.query().unwrap_or("").to_string());
+                            (
+                                axum::http::StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "object": "checkout.session",
+                                    "livemode": true,
+                                    "mode": "payment",
+                                    "status": "complete",
+                                    "payment_status": "paid",
+                                    "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                                    "metadata": {
+                                        "order_type": "topup",
+                                        "access_key_id": "akia1234567890abcdef",
+                                        "unit_quota_gb": "10",
+                                        "topup_quantity": "5",
+                                        "quota_gb": "50",
+                                        "price_id": "price_topup_10gb"
+                                    },
+                                    "line_items": {
+                                        "data": [
+                                            {
+                                                "quantity": 5,
+                                                "price": { "id": "price_topup_10gb" }
+                                            }
+                                        ]
+                                    }
+                                })),
+                            )
+                        }
+                    },
+                ),
+            );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_stripe).await;
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.site_url = "https://s3nomi.net".into();
+        test_cfg.api_base = format!("http://{addr}");
+        test_cfg.topup_price_id = Some("price_topup_10gb".into());
+        let guard = StripeLookupGuard::new();
+
+        // 1. Out-of-range quantities (`0` and `11`) fail closed before contacting Stripe
+        assert!(
+            create_topup_checkout_session_with_quantity_tracked(
+                &test_cfg,
+                "AKIA1234567890ABCDEF",
+                0,
+                None,
+                None
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            create_topup_checkout_session_with_quantity_tracked(
+                &test_cfg,
+                "AKIA1234567890ABCDEF",
+                11,
+                None,
+                None
+            )
+            .await
+            .is_err()
+        );
+        assert!(recorded_posts.lock().unwrap().is_empty());
+
+        // 2. Lowercase `akia...` + `quantity = 5` normalizes to uppercase `AKIA...`, stamps `quantity=5`
+        //    and `quota_gb=50` on both session and `payment_intent_data[metadata]`, and sets `#topup` cancel_url
+        let url = create_topup_checkout_session_with_quantity_tracked(
+            &test_cfg,
+            "  akia1234567890abcdef  ",
+            5,
+            Some("cus_multi_42"),
+            Some(&guard),
+        )
+        .await
+        .unwrap();
+        assert!(url.starts_with("https://checkout.stripe.com/"));
+        {
+            let posts = recorded_posts.lock().unwrap();
+            assert_eq!(posts.len(), 1);
+            let f = &posts[0];
+            assert!(f.contains("client_reference_id=AKIA1234567890ABCDEF"));
+            assert!(f.contains("cancel_url=https%3A%2F%2Fs3nomi.net%2Fpricing%23topup"));
+            assert!(f.contains("line_items%5B0%5D%5Bquantity%5D=5"));
+            assert!(f.contains("metadata%5Baccess_key_id%5D=AKIA1234567890ABCDEF"));
+            assert!(f.contains("metadata%5Bunit_quota_gb%5D=10"));
+            assert!(f.contains("metadata%5Btopup_quantity%5D=5"));
+            assert!(f.contains("metadata%5Bquota_gb%5D=50"));
+            assert!(f.contains(
+                "payment_intent_data%5Bmetadata%5D%5Baccess_key_id%5D=AKIA1234567890ABCDEF"
+            ));
+            assert!(f.contains("payment_intent_data%5Bmetadata%5D%5Btopup_quantity%5D=5"));
+            assert!(f.contains("payment_intent_data%5Bmetadata%5D%5Bquota_gb%5D=50"));
+            assert!(f.contains("Applies+50+GB+directly+to+S3+Access+Key+AKIA1234567890ABCDEF"));
+        }
+
+        // 3. `fetch_checkout_session_status` requests `?expand[]=line_items` AND normalizing an
+        //    expanded 5-pack session yields `quota_gb == "50"` (never double-multiplied to `"250"`!)
+        let lookup = fetch_checkout_session_status(&test_cfg, "cs_live_multipack_topup_0123456789")
+            .await
+            .unwrap();
+        assert_eq!(
+            recorded_get_queries.lock().unwrap().as_slice(),
+            &["expand[]=line_items"]
+        );
+        let CheckoutSessionLookup::Paid(paid_json) = lookup else {
+            panic!("expected Paid lookup, got {lookup:?}");
+        };
+        let norm_expanded = normalize_checkout_session_order_record_with_cfg(
+            "evt_sync_multi",
+            &paid_json,
+            None,
+            Some(&test_cfg),
+        )
+        .unwrap();
+        assert_eq!(norm_expanded["access_key_id"], "AKIA1234567890ABCDEF");
+        assert_eq!(norm_expanded["quota_gb"], "50");
+
+        // 4. Unexpanded webhook (no `line_items`) and line-quantity-adjusted sessions also compute exact `quota_gb`
+        let unexpanded_ev = serde_json::json!({
+            "id": "evt_topup_unexp_5",
+            "type": "checkout.session.completed",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "cs_live_multipack_unexp_0123456789",
+                    "object": "checkout.session",
+                    "livemode": true,
+                    "mode": "payment",
+                    "payment_status": "paid",
+                    "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "akia1234567890abcdef",
+                        "unit_quota_gb": "10",
+                        "topup_quantity": "5",
+                        "quota_gb": "50",
+                        "price_id": "price_topup_10gb"
+                    }
+                }
+            }
+        });
+        let (_, rec_unexp) = extract_webhook_order_record_with_cfg(&unexpanded_ev, Some(&test_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec_unexp["access_key_id"], "AKIA1234567890ABCDEF");
+        assert_eq!(rec_unexp["quota_gb"], "50");
+
+        let adjusted_line_ev = serde_json::json!({
+            "id": "evt_topup_adj_7",
+            "type": "checkout.session.completed",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "cs_live_multipack_adj7_0123456789",
+                    "object": "checkout.session",
+                    "livemode": true,
+                    "mode": "payment",
+                    "payment_status": "paid",
+                    "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIA1234567890ABCDEF",
+                        "quota_gb": "10",
+                        "price_id": "price_topup_10gb"
+                    },
+                    "line_items": { "data": [{ "quantity": 7 }] }
+                }
+            }
+        });
+        let (_, rec_adj7) =
+            extract_webhook_order_record_with_cfg(&adjusted_line_ev, Some(&test_cfg))
+                .unwrap()
+                .unwrap();
+        assert_eq!(rec_adj7["quota_gb"], "70");
+
+        // Zero or non-numeric `quota_gb` on a top-up session is rejected cleanly
+        let zero_quota_ev = serde_json::json!({
+            "id": "evt_topup_zero",
+            "type": "checkout.session.completed",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "cs_live_multipack_zero_0123456789",
+                    "object": "checkout.session",
+                    "livemode": true,
+                    "mode": "payment",
+                    "payment_status": "paid",
+                    "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIA1234567890ABCDEF",
+                        "quota_gb": "0",
+                        "price_id": "price_topup_10gb"
+                    }
+                }
+            }
+        });
+        assert!(extract_webhook_order_record_with_cfg(&zero_quota_ev, Some(&test_cfg)).is_err());
+
+        // 5. Multi-pack top-up dispute and full refund emit `"revoke_topup"` with full `quota_gb == "40"` and uppercase `AKIA...`
+        let refund_4pack = serde_json::json!({
+            "id": "evt_ref_4pack",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_4pack_refund_1",
+                    "refunded": true,
+                    "amount": 4000,
+                    "amount_refunded": 4000,
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "akia1234567890abcdef",
+                        "unit_quota_gb": "10",
+                        "topup_quantity": "4",
+                        "quota_gb": "40",
+                        "price_id": "price_topup_10gb"
+                    }
+                }
+            }
+        });
+        let (_, ref_rec) = extract_webhook_order_record_with_cfg(&refund_4pack, Some(&test_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(ref_rec["order_type"], "revoke_topup");
+        assert_eq!(ref_rec["access_key_id"], "AKIA1234567890ABCDEF");
+        assert_eq!(ref_rec["quota_gb"], "40");
+
+        // 6. `check_topup_target_rate` never drains `checkout_global`: fake-key probes cannot DoS `POST /checkout`!
+        let limiter = EndpointRateLimiter::with_limits(EndpointRateLimits {
+            checkout_global_burst: 2.0,
+            checkout_global_refill_per_sec: 0.01,
+            checkout_per_ip_burst: 5.0,
+            checkout_per_ip_refill_per_sec: 1.0,
+            ..EndpointRateLimits::default()
+        });
+        for i in 0..8 {
+            let fake_ak = format!("AKIAFAKEKEY0000000{i:02}");
+            let _ = limiter.check_topup_target_rate(&fake_ak, false);
+        }
+        assert!(
+            limiter.check_checkout("203.0.113.77").is_ok(),
+            "unvalidated top-up probes must never consume checkout_global tokens"
+        );
+        assert!(limiter.check_checkout("203.0.113.78").is_ok());
+        assert!(limiter.check_checkout("203.0.113.79").is_err());
 
         srv.abort();
     }

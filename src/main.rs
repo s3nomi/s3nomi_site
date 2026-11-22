@@ -611,6 +611,10 @@ mod server {
     pub(crate) enum KeyValidationOutcome {
         Valid { tenant_id: Option<String> },
         InvalidKey,
+        SecretMismatch,
+        SubscriptionExpired,
+        KeyDeactivated,
+        AccountInactive,
         ServiceUnavailable(String),
     }
 
@@ -722,15 +726,96 @@ mod server {
         None
     }
 
-    /// Validates `access_key_id` (and optional `secret_access_key`) against the local `s3nomi` daemon
-    /// on a strict **fail-closed** basis: returns `Valid` *only* when `s3nomi` responds `200 OK` with
-    /// `status == "ok"`, `InvalidKey` on `400`/`422`, and `ServiceUnavailable` on missing token,
-    /// `401`/`403`, `5xx`, connection error, or timeout.
+    /// Parses a form/query parameter while rejecting duplicate occurrences (`?quantity=1&quantity=10`)
+    /// so HTTP Parameter Pollution can never smuggle conflicting credentials or top-up quantities.
+    fn parse_unique_form_field_zeroizing(
+        encoded: &str,
+        key: &str,
+    ) -> Result<Option<Zeroizing<String>>, &'static str> {
+        let mut found: Option<Zeroizing<String>> = None;
+        for pair in encoded.split('&') {
+            if let Some((k, v)) = pair.split_once('=')
+                && url_decode_zeroizing(k.trim()).as_str() == key
+            {
+                if found.is_some() {
+                    return Err("duplicate form field");
+                }
+                found = Some(url_decode_zeroizing(v.trim()));
+            }
+        }
+        Ok(found)
+    }
+
+    fn classify_topup_validation_error(
+        status: reqwest::StatusCode,
+        err_code: &str,
+        err_msg: &str,
+        has_secret: bool,
+    ) -> KeyValidationOutcome {
+        let code_lc = err_code.trim().to_ascii_lowercase();
+        let msg_lc = err_msg.trim().to_ascii_lowercase();
+
+        match code_lc.as_str() {
+            "key_revoked" | "deactivated_key" | "key_deactivated" => {
+                return KeyValidationOutcome::KeyDeactivated;
+            }
+            "expired_subscription" | "subscription_expired" => {
+                return KeyValidationOutcome::SubscriptionExpired;
+            }
+            "account_inactive" | "tenant_deactivated" => {
+                return KeyValidationOutcome::AccountInactive;
+            }
+            "secret_mismatch" | "invalid_secret" => {
+                return KeyValidationOutcome::SecretMismatch;
+            }
+            "invalid_key" | "not_found" => {
+                return KeyValidationOutcome::InvalidKey;
+            }
+            _ => {}
+        }
+
+        if msg_lc.contains("revoked") || msg_lc.contains("deleted api key") {
+            return KeyValidationOutcome::KeyDeactivated;
+        }
+        if msg_lc.contains("subscription has expired") && !msg_lc.contains("deactivated") {
+            return KeyValidationOutcome::SubscriptionExpired;
+        }
+        if status == reqwest::StatusCode::GONE || is_inactive_account_error_msg(&msg_lc) {
+            return KeyValidationOutcome::AccountInactive;
+        }
+        if has_secret
+            && (msg_lc.contains("secret_key does not match")
+                || msg_lc.contains("invalid credentials")
+                || msg_lc.contains("invalid secret"))
+        {
+            return KeyValidationOutcome::SecretMismatch;
+        }
+        KeyValidationOutcome::InvalidKey
+    }
+
+    /// Validates `access_key_id` (normalized to uppercase `AKIA...`) and optional `secret_access_key`
+    /// against the local `s3nomi` daemon on a strict **fail-closed** basis (`3.4`, `3.10`):
+    /// - Returns `Valid` *only* when `s3nomi` responds `200 OK` with `status == "ok"`,
+    /// - Rejects syntactically invalid `access_key_id` (`InvalidKey`) and malformed non-empty
+    ///   `secret_access_key` (`SecretMismatch`) locally before making any loopback HTTP call,
+    /// - Distinguishes `SecretMismatch`, `SubscriptionExpired`, `KeyDeactivated`, `AccountInactive`,
+    ///   and `InvalidKey` on `400`/`404`/`410`/`422`, and
+    /// - Returns `ServiceUnavailable` on missing token, `401`/`403`, `5xx`, connection error, or timeout.
     pub(crate) async fn validate_key_against_s3nomi(
         admin: &AdminAuthConfig,
         access_key_id: &str,
         secret_access_key: Option<&str>,
     ) -> KeyValidationOutcome {
+        let ak = stripe::normalize_access_key_id(access_key_id);
+        if !stripe::is_valid_access_key_id(&ak) {
+            return KeyValidationOutcome::InvalidKey;
+        }
+        let sk_trimmed = secret_access_key.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(sk) = sk_trimmed
+            && !stripe::is_valid_secret_access_key(sk)
+        {
+            return KeyValidationOutcome::SecretMismatch;
+        }
         let token = match admin.validated_bearer_token() {
             Ok(t) => t,
             Err(reason) => return KeyValidationOutcome::ServiceUnavailable(reason),
@@ -741,9 +826,9 @@ mod server {
         };
         let mut payload = serde_json::json!({
             "order_type": "validate_key",
-            "access_key": access_key_id.trim(),
+            "access_key": ak,
         });
-        if let Some(sk) = secret_access_key.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(sk) = sk_trimmed {
             payload["secret_key"] = serde_json::json!(sk);
         }
         let body_str = match serde_json::to_string(&payload) {
@@ -798,10 +883,18 @@ mod server {
                     "malformed JSON from /_s3nomi/admin/onboard: {e}"
                 )),
             }
-        } else if status == reqwest::StatusCode::BAD_REQUEST
-            || status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
-        {
-            KeyValidationOutcome::InvalidKey
+        } else if matches!(
+            status,
+            reqwest::StatusCode::BAD_REQUEST
+                | reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::GONE
+                | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            let mut json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            let err_code = json["error_code"].as_str().unwrap_or("").to_owned();
+            let err_msg = json["error"].as_str().unwrap_or("").to_owned();
+            orders::zeroize_json_value(&mut json);
+            classify_topup_validation_error(status, &err_code, &err_msg, sk_trimmed.is_some())
         } else {
             KeyValidationOutcome::ServiceUnavailable(format!(
                 "admin endpoint returned HTTP {status}"
@@ -1130,6 +1223,29 @@ mod server {
         prefers_json: bool,
         legal: &LegalConfig,
     ) -> Response {
+        render_checkout_guard_error_with_return(
+            status_code,
+            json_status,
+            retry_after_secs,
+            heading,
+            message_html,
+            prefers_json,
+            legal,
+            "/pricing",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_checkout_guard_error_with_return(
+        status_code: StatusCode,
+        json_status: &'static str,
+        retry_after_secs: Option<u64>,
+        heading: &str,
+        message_html: &str,
+        prefers_json: bool,
+        legal: &LegalConfig,
+        return_href: &'static str,
+    ) -> Response {
         let mut resp = if prefers_json {
             let payload = match retry_after_secs {
                 Some(secs) => serde_json::json!({
@@ -1144,7 +1260,7 @@ mod server {
             let inner = format!(
                 "<h1>{}</h1>\
                  <p class=\"alert\" role=\"alert\">{message_html}</p>\
-                 <p><a class=\"btn btn-primary\" href=\"/pricing\">Return to Pricing</a></p>",
+                 <p><a class=\"btn btn-primary\" href=\"{return_href}\">Return to Pricing</a></p>",
                 h_esc.as_str()
             );
             let page = build_standalone_welcome_page_zeroizing(
@@ -1164,6 +1280,45 @@ mod server {
         }
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
+    }
+
+    fn build_topup_error_redirect(
+        error_code: &str,
+        raw_ak: &str,
+        quantity: Option<u32>,
+        error_ref_opt: Option<&str>,
+    ) -> Response {
+        let safe_ak = s3nomi_site::app::sanitize_prefill_access_key(raw_ak);
+        let mut query_parts = vec![format!("topup_error={error_code}")];
+        if let Some(r) = error_ref_opt.filter(|s| !s.is_empty()) {
+            query_parts.push(format!("ref={r}"));
+        }
+        if !safe_ak.is_empty() {
+            query_parts.push(format!("ak={safe_ak}"));
+        }
+        if let Some(q) =
+            quantity.filter(|&q| (2..=s3nomi_site::app::MAX_TOPUP_QUANTITY).contains(&q))
+        {
+            query_parts.push(format!("qty={q}"));
+        }
+        let target = format!("/pricing?{}#topup", query_parts.join("&"));
+        let mut resp = Redirect::to(&target).into_response();
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    fn parse_topup_quantity_field(raw_opt: Option<&str>) -> Result<u32, &'static str> {
+        let Some(raw) = raw_opt.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(1);
+        };
+        if !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("topup quantity must be digits");
+        }
+        let qty: u32 = raw.parse().map_err(|_| "topup quantity overflow")?;
+        if !(1..=s3nomi_site::app::MAX_TOPUP_QUANTITY).contains(&qty) {
+            return Err("topup quantity out of 1..=10 range");
+        }
+        Ok(qty)
     }
 
     async fn checkout(State(st): State<AppState>, req: Request) -> Response {
@@ -1236,7 +1391,7 @@ mod server {
         }
         let prefers_json = prefers_json_response(req.headers());
         if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
-            return render_checkout_guard_error(
+            return render_checkout_guard_error_with_return(
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 None,
@@ -1244,11 +1399,12 @@ mod server {
                 "For security, storage top-up checkouts must be submitted directly from the S3nomi Pricing page.",
                 prefers_json,
                 &st.legal,
+                "/pricing#topup",
             );
         }
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_topup_pre_body(&client_key) {
-            return render_checkout_guard_error(
+            return render_checkout_guard_error_with_return(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
@@ -1258,6 +1414,7 @@ mod server {
                 ),
                 prefers_json,
                 &st.legal,
+                "/pricing#topup",
             );
         }
 
@@ -1278,33 +1435,64 @@ mod server {
         };
 
         let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
-        let ak = parse_query_or_form_field_zeroizing(&form_str, "access_key_id")
-            .map(|z| z.as_str().trim().to_string())
-            .unwrap_or_default();
-        let mut sk = parse_query_or_form_field_zeroizing(&form_str, "secret_access_key")
-            .filter(|s| !s.trim().is_empty());
+        let parsed_ak = parse_unique_form_field_zeroizing(&form_str, "access_key_id");
+        let mut parsed_sk = parse_unique_form_field_zeroizing(&form_str, "secret_access_key");
+        let parsed_qty = parse_unique_form_field_zeroizing(&form_str, "quantity");
         form_str.zeroize();
 
-        let ak_trimmed = ak.trim();
-        if !stripe::is_valid_access_key_id(ak_trimmed) {
+        let (Ok(ak_field), Ok(sk_field), Ok(qty_field)) = (&parsed_ak, &mut parsed_sk, &parsed_qty)
+        else {
+            if let Ok(Some(s)) = &mut parsed_sk {
+                s.zeroize();
+            }
+            let _ = st.rate_limiter.record_topup_invalid_key(&client_key, None);
+            return build_topup_error_redirect("invalid_key", "", None, None);
+        };
+
+        let ak_raw = ak_field
+            .as_ref()
+            .map(|z| z.as_str().trim().to_string())
+            .unwrap_or_default();
+        let ak_norm = stripe::normalize_access_key_id(&ak_raw);
+        let mut sk = sk_field.take().filter(|s| !s.trim().is_empty());
+
+        let quantity = match parse_topup_quantity_field(qty_field.as_ref().map(|z| z.as_str())) {
+            Ok(q) => q,
+            Err(_) => {
+                if let Some(ref mut s) = sk {
+                    s.zeroize();
+                }
+                return build_topup_error_redirect("invalid_quantity", &ak_norm, None, None);
+            }
+        };
+
+        if !stripe::is_valid_access_key_id(&ak_norm) {
             if let Some(ref mut s) = sk {
                 s.zeroize();
             }
             let _ = st.rate_limiter.record_topup_invalid_key(&client_key, None);
-            let mut resp = Redirect::to("/pricing?topup_error=invalid_key").into_response();
-            insert_no_store_no_referrer_headers(resp.headers_mut());
-            return resp;
+            return build_topup_error_redirect("invalid_key", &ak_norm, Some(quantity), None);
+        }
+
+        if let Some(ref mut bad_sk) = sk
+            && !stripe::is_valid_secret_access_key(bad_sk.as_str())
+        {
+            bad_sk.zeroize();
+            let _ = st
+                .rate_limiter
+                .record_topup_invalid_key(&client_key, Some(&ak_norm));
+            return build_topup_error_redirect("secret_mismatch", &ak_norm, Some(quantity), None);
         }
 
         let has_secret = sk.is_some();
         if let Err(retry_secs) = st
             .rate_limiter
-            .check_topup_target_and_global(ak_trimmed, has_secret)
+            .check_topup_target_rate(&ak_norm, has_secret)
         {
             if let Some(ref mut s) = sk {
                 s.zeroize();
             }
-            return render_checkout_guard_error(
+            return render_checkout_guard_error_with_return(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
@@ -1314,11 +1502,12 @@ mod server {
                 ),
                 prefers_json,
                 &st.legal,
+                "/pricing#topup",
             );
         }
 
         let validation =
-            validate_key_against_s3nomi(&st.admin, ak_trimmed, sk.as_deref().map(String::as_str))
+            validate_key_against_s3nomi(&st.admin, &ak_norm, sk.as_deref().map(String::as_str))
                 .await;
         if let Some(ref mut s) = sk {
             s.zeroize();
@@ -1326,16 +1515,58 @@ mod server {
         let validated_tenant_id = match validation {
             KeyValidationOutcome::Valid { tenant_id } => {
                 st.rate_limiter
-                    .record_topup_valid_key(&client_key, has_secret.then_some(ak_trimmed));
+                    .record_topup_valid_key(&client_key, has_secret.then_some(&ak_norm));
                 tenant_id
             }
             KeyValidationOutcome::InvalidKey => {
                 let _ = st
                     .rate_limiter
-                    .record_topup_invalid_key(&client_key, has_secret.then_some(ak_trimmed));
-                let mut resp = Redirect::to("/pricing?topup_error=invalid_key").into_response();
-                insert_no_store_no_referrer_headers(resp.headers_mut());
-                return resp;
+                    .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
+                return build_topup_error_redirect("invalid_key", &ak_norm, Some(quantity), None);
+            }
+            KeyValidationOutcome::SecretMismatch => {
+                let _ = st
+                    .rate_limiter
+                    .record_topup_invalid_key(&client_key, Some(&ak_norm));
+                return build_topup_error_redirect(
+                    "secret_mismatch",
+                    &ak_norm,
+                    Some(quantity),
+                    None,
+                );
+            }
+            KeyValidationOutcome::SubscriptionExpired => {
+                let _ = st
+                    .rate_limiter
+                    .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
+                return build_topup_error_redirect(
+                    "expired_subscription",
+                    &ak_norm,
+                    Some(quantity),
+                    None,
+                );
+            }
+            KeyValidationOutcome::KeyDeactivated => {
+                let _ = st
+                    .rate_limiter
+                    .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
+                return build_topup_error_redirect(
+                    "deactivated_key",
+                    &ak_norm,
+                    Some(quantity),
+                    None,
+                );
+            }
+            KeyValidationOutcome::AccountInactive => {
+                let _ = st
+                    .rate_limiter
+                    .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
+                return build_topup_error_redirect(
+                    "inactive_account",
+                    &ak_norm,
+                    Some(quantity),
+                    None,
+                );
             }
             KeyValidationOutcome::ServiceUnavailable(reason) => {
                 let reference = error_ref();
@@ -1343,19 +1574,37 @@ mod server {
                     error_ref = %reference,
                     "top-up key validation unavailable (failing closed): {reason}"
                 );
-                let mut resp =
-                    Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response();
-                insert_no_store_no_referrer_headers(resp.headers_mut());
-                return resp;
+                return build_topup_error_redirect(
+                    "unavailable",
+                    &ak_norm,
+                    Some(quantity),
+                    Some(&reference),
+                );
             }
         };
+
+        if let Err(retry_secs) = st.rate_limiter.check_topup_global_checkout() {
+            return render_checkout_guard_error_with_return(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Checkout Attempts",
+                &format!(
+                    "Checkout session creation is temporarily busy. Please wait {retry_secs} seconds and try again."
+                ),
+                prefers_json,
+                &st.legal,
+                "/pricing#topup",
+            );
+        }
 
         let stripe_customer_id = validated_tenant_id
             .as_deref()
             .filter(|id| stripe::is_valid_stripe_customer_id(id));
-        let mut resp = match stripe::create_topup_checkout_session_for_customer_tracked(
+        let mut resp = match stripe::create_topup_checkout_session_with_quantity_tracked(
             &st.stripe,
-            ak_trimmed,
+            &ak_norm,
+            quantity,
             stripe_customer_id,
             Some(&st.stripe_lookup_guard),
         )
@@ -1365,7 +1614,12 @@ mod server {
             Err(e) => {
                 let reference = error_ref();
                 tracing::error!(error_ref = %reference, "top-up checkout failed: {e}");
-                Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response()
+                return build_topup_error_redirect(
+                    "unavailable",
+                    &ak_norm,
+                    Some(quantity),
+                    Some(&reference),
+                );
             }
         };
         insert_no_store_no_referrer_headers(resp.headers_mut());
@@ -1961,12 +2215,21 @@ mod server {
     /// - `Strict-Transport-Security` when `st.is_production()` is `true`,
     /// - `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Permissions-Policy`, and
     /// - `Cache-Control: no-store`, `Pragma: no-cache`, and `Referrer-Policy: no-referrer` on all sensitive paths.
+    fn is_query_bearing_feedback_page(path: &str, has_query: bool) -> bool {
+        if !has_query {
+            return false;
+        }
+        let trimmed = path.trim_end_matches('/');
+        trimmed == "/pricing" || trimmed == "/faq"
+    }
+
     async fn apply_outer_security_headers(
         State(st): State<AppState>,
         mut req: Request,
         next: Next,
     ) -> Response {
         let path = req.uri().path().to_owned();
+        let has_non_empty_query = req.uri().query().is_some_and(|q| !q.trim().is_empty());
         let csp_nonce = leptos::nonce::Nonce::new();
         req.extensions_mut().insert(csp_nonce.clone());
 
@@ -2017,6 +2280,27 @@ mod server {
         }
         if is_sensitive_no_store_path(&path) {
             insert_no_store_no_referrer_headers(headers);
+        } else if is_query_bearing_feedback_page(&path, has_non_empty_query) {
+            // Query-bearing feedback/prefill pages (`/pricing?topup_error=...&ak=AKIA...`,
+            // `/pricing?billing_error=...`, `/faq?...`) must never be cached by proxies/browsers,
+            // indexed by search engines, or leaked via cross-origin `Referer`, while keeping
+            // `Referrer-Policy: same-origin` so same-origin form retries validate cleanly (`3.10.3`).
+            headers.insert(
+                axum::http::header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+            );
+            headers.insert(
+                axum::http::header::PRAGMA,
+                HeaderValue::from_static("no-cache"),
+            );
+            headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow, noarchive, nosnippet"),
+            );
+            headers.insert(
+                axum::http::header::REFERRER_POLICY,
+                HeaderValue::from_static("same-origin"),
+            );
         } else {
             headers
                 .entry(axum::http::header::REFERRER_POLICY)
@@ -4356,7 +4640,11 @@ mod server {
                 .to_str()
                 .unwrap()
                 .to_string();
-            assert!(loc_503.starts_with("/pricing?error=1&ref="));
+            assert!(
+                loc_503.starts_with("/pricing?topup_error=unavailable&ref=")
+                    && loc_503.ends_with("&ak=AKIA1234567890ABCDEF#topup"),
+                "unexpected 503 redirect location: {loc_503}"
+            );
 
             next_status.store(400, std::sync::atomic::Ordering::SeqCst);
             let req_400 = Request::builder()
@@ -4374,7 +4662,10 @@ mod server {
                 .to_str()
                 .unwrap()
                 .to_string();
-            assert_eq!(loc_400, "/pricing?topup_error=invalid_key");
+            assert_eq!(
+                loc_400,
+                "/pricing?topup_error=invalid_key&ak=AKIA1234567890ABCDEF#topup"
+            );
 
             srv_handle.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -6184,7 +6475,7 @@ mod server {
             assert_eq!(bad_topup_1.status(), reqwest::StatusCode::SEE_OTHER);
             assert_eq!(
                 bad_topup_1.headers().get("location").unwrap(),
-                "/pricing?topup_error=invalid_key"
+                "/pricing?topup_error=invalid_key&ak=AKIABADKEY0000000000#topup"
             );
             assert_eq!(admin_calls.load(Ordering::SeqCst), 1);
 
@@ -6228,7 +6519,7 @@ mod server {
             assert_eq!(wrong_sk_a.status(), reqwest::StatusCode::SEE_OTHER);
             assert_eq!(
                 wrong_sk_a.headers().get("location").unwrap(),
-                "/pricing?topup_error=invalid_key"
+                "/pricing?topup_error=invalid_key&ak=AKIAVALIDKEY12345678#topup"
             );
             assert_eq!(admin_calls.load(Ordering::SeqCst), 2);
 
@@ -8608,6 +8899,336 @@ mod server {
             assert_eq!(
                 rot_json["secret_key"],
                 "SECOND_ROTATED_SECRET_VALUE_0123456789AB"
+            );
+
+            site_srv.abort();
+            stripe_srv.abort();
+            admin_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn topup_3_4_and_3_10_case_normalization_distinct_errors_multi_pack_hpp_cache_headers_and_dos_isolation()
+         {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let admin_calls = Arc::new(AtomicUsize::new(0));
+            let ac_srv = admin_calls.clone();
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                        let ac = ac_srv.clone();
+                        async move {
+                            ac.fetch_add(1, Ordering::SeqCst);
+                            let ak = req["access_key"].as_str().unwrap_or("");
+                            let sk = req["secret_key"].as_str();
+                            match ak {
+                                "AKIAACTIVE1234567890" => {
+                                    if let Some(s) = sk
+                                        && s != "VALID_TOPUP_SECRET_KEY_0123456789ABCDEF0"
+                                    {
+                                        return (
+                                            StatusCode::BAD_REQUEST,
+                                            axum::Json(serde_json::json!({
+                                                "error": "Storage error: Invalid credentials: secret_key does not match access_key"
+                                            })),
+                                        );
+                                    }
+                                    (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "validate_key",
+                                            "tenant_id": "cus_topup_3_4"
+                                        })),
+                                    )
+                                }
+                                "AKIAEXPIRED123456789" => (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error": "Annual subscription has expired"
+                                    })),
+                                ),
+                                "AKIAREVOKED123456789" => (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error": "API key has been revoked"
+                                    })),
+                                ),
+                                "AKIAINACTIVE12345678" => (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error": "Tenant account is deactivated or subscription has expired"
+                                    })),
+                                ),
+                                _ => (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error": "Tenant not found"
+                                    })),
+                                ),
+                            }
+                        }
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let stripe_forms: Arc<std::sync::Mutex<Vec<String>>> =
+                Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sf_srv = stripe_forms.clone();
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/v1/checkout/sessions",
+                    post(move |body: Bytes| {
+                        let sf = sf_srv.clone();
+                        async move {
+                            let s = String::from_utf8_lossy(&body).into_owned();
+                            let idx = {
+                                let mut g = sf.lock().unwrap();
+                                g.push(s);
+                                g.len()
+                            };
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": format!("cs_test_3_4_pack_{idx:012}"),
+                                    "url": format!("https://checkout.stripe.com/c/pay/cs_test_3_4_pack_{idx:012}")
+                                })),
+                            )
+                        }
+                    }),
+                );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_3_4_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_3_4"),
+            )
+            .await;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_test_3_4_key_valid_012345"));
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            st.rate_limiter =
+                stripe::EndpointRateLimiter::with_limits(stripe::EndpointRateLimits {
+                    checkout_global_burst: 3.0,
+                    checkout_global_refill_per_sec: 0.01,
+                    checkout_per_ip_burst: 5.0,
+                    checkout_per_ip_refill_per_sec: 1.0,
+                    topup_per_ip_burst: 5.0,
+                    topup_per_ip_refill_per_sec: 1.0,
+                    topup_per_key_burst: 5.0,
+                    topup_per_key_refill_per_sec: 1.0,
+                    invalid_key_base_backoff: Duration::from_secs(2),
+                    invalid_key_max_backoff: Duration::from_secs(60),
+                    ..stripe::EndpointRateLimits::default()
+                });
+
+            let router = build_app_router(st.clone());
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(
+                    site_listener,
+                    router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await;
+            });
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // 1. Flooding `POST /checkout/topup` with 6 fake `AKIA...` keys across distinct IPs:
+            //    - Redirects to `/pricing?topup_error=invalid_key&ak=...#topup`,
+            //    - NEVER consumes `checkout_global` (`burst == 3`), so legitimate `POST /checkout` STILL succeeds!
+            for i in 0..6 {
+                let fake_resp = client
+                    .post(format!("http://{site_addr}/checkout/topup"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", format!("198.51.100.{}", 10 + i))
+                    .body(format!("access_key_id=akiafake0000000000{i:02}&quantity=3"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(fake_resp.status(), reqwest::StatusCode::SEE_OTHER);
+                assert_eq!(
+                    fake_resp.headers().get("location").unwrap(),
+                    &format!(
+                        "/pricing?topup_error=invalid_key&ak=AKIAFAKE0000000000{i:02}&qty=3#topup"
+                    )
+                );
+            }
+            assert_eq!(admin_calls.load(Ordering::SeqCst), 6);
+
+            // Legitimate `$89` annual subscription checkout still succeeds (`checkout_global` untouched by fake probes!)
+            let sub_ok = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.90")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sub_ok.status(), reqwest::StatusCode::SEE_OTHER);
+
+            // 2. Syntactically invalid optional `secret_access_key` (`"short_typo"`) is rejected locally
+            //    as `secret_mismatch` WITHOUT calling `s3nomi`, and triggers per-IP + per-AKIA secret backoff!
+            let calls_before_short = admin_calls.load(Ordering::SeqCst);
+            let short_sk = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.41")
+                .body("access_key_id=akiaactive1234567890&secret_access_key=short_typo&quantity=4")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(short_sk.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                short_sk.headers().get("location").unwrap(),
+                "/pricing?topup_error=secret_mismatch&ak=AKIAACTIVE1234567890&qty=4#topup"
+            );
+            assert_eq!(
+                admin_calls.load(Ordering::SeqCst),
+                calls_before_short,
+                "malformed optional secret must be rejected before loopback HTTP"
+            );
+
+            // 3. Lowercase `akiaactive1234567890` + `quantity=4` (secretless, clearing secret backoff not needed)
+            //    normalizes to uppercase `AKIAACTIVE1234567890`, forwards `quantity=4` (`quota_gb=40`) to Stripe!
+            let ok_pack4 = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.42")
+                .body("access_key_id=akiaactive1234567890&quantity=4")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ok_pack4.status(), reqwest::StatusCode::SEE_OTHER);
+            assert!(
+                ok_pack4
+                    .headers()
+                    .get("location")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("https://checkout.stripe.com/")
+            );
+            {
+                let forms = stripe_forms.lock().unwrap();
+                let last = forms.last().unwrap();
+                assert!(last.contains("line_items%5B0%5D%5Bquantity%5D=4"));
+                assert!(last.contains("metadata%5Baccess_key_id%5D=AKIAACTIVE1234567890"));
+                assert!(last.contains("metadata%5Bquota_gb%5D=40"));
+                assert!(last.contains("customer=cus_topup_3_4"));
+            }
+
+            // 4. Distinct failure codes (`expired_subscription`, `deactivated_key`, `inactive_account`,
+            //    `invalid_quantity` on `0` / `11`, and HPP duplicate `quantity=1&quantity=5` rejection)
+            for (ip, body_str, expected_loc) in [
+                (
+                    "198.51.100.51",
+                    "access_key_id=akiaexpired123456789&quantity=2",
+                    "/pricing?topup_error=expired_subscription&ak=AKIAEXPIRED123456789&qty=2#topup",
+                ),
+                (
+                    "198.51.100.52",
+                    "access_key_id=akiarevoked123456789",
+                    "/pricing?topup_error=deactivated_key&ak=AKIAREVOKED123456789#topup",
+                ),
+                (
+                    "198.51.100.53",
+                    "access_key_id=akiainactive12345678&quantity=5",
+                    "/pricing?topup_error=inactive_account&ak=AKIAINACTIVE12345678&qty=5#topup",
+                ),
+                (
+                    "198.51.100.54",
+                    "access_key_id=akiaactive1234567890&quantity=0",
+                    "/pricing?topup_error=invalid_quantity&ak=AKIAACTIVE1234567890#topup",
+                ),
+                (
+                    "198.51.100.55",
+                    "access_key_id=akiaactive1234567890&quantity=11",
+                    "/pricing?topup_error=invalid_quantity&ak=AKIAACTIVE1234567890#topup",
+                ),
+                (
+                    "198.51.100.56",
+                    "access_key_id=akiaactive1234567890&quantity=1&quantity=5",
+                    "/pricing?topup_error=invalid_key#topup",
+                ),
+            ] {
+                let r = client
+                    .post(format!("http://{site_addr}/checkout/topup"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", ip)
+                    .body(body_str)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    r.status(),
+                    reqwest::StatusCode::SEE_OTHER,
+                    "body={body_str}"
+                );
+                assert_eq!(
+                    r.headers().get("location").unwrap(),
+                    expected_loc,
+                    "body={body_str}"
+                );
+            }
+
+            // 5. Query-bearing `/pricing?topup_error=...&ak=...` sets `Cache-Control: no-store`,
+            //    `X-Robots-Tag: noindex`, and `Referrer-Policy: same-origin` while clean `/pricing` stays indexable!
+            let pr_query_resp = client
+                .get(format!(
+                    "http://{site_addr}/pricing?topup_error=secret_mismatch&ak=AKIAACTIVE1234567890&qty=4"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(pr_query_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                pr_query_resp.headers().get("cache-control").unwrap(),
+                "no-store, no-cache, must-revalidate"
+            );
+            assert_eq!(
+                pr_query_resp.headers().get("x-robots-tag").unwrap(),
+                "noindex, nofollow, noarchive, nosnippet"
+            );
+            assert_eq!(
+                pr_query_resp.headers().get("referrer-policy").unwrap(),
+                "same-origin"
+            );
+
+            let pr_clean_resp = client
+                .get(format!("http://{site_addr}/pricing"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(pr_clean_resp.status(), reqwest::StatusCode::OK);
+            assert!(pr_clean_resp.headers().get("x-robots-tag").is_none());
+            assert_eq!(
+                pr_clean_resp.headers().get("referrer-policy").unwrap(),
+                "strict-origin-when-cross-origin"
             );
 
             site_srv.abort();
