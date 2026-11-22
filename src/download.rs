@@ -5,7 +5,7 @@
 
 use leptos::prelude::*;
 
-use crate::app::PageMeta;
+use crate::app::{CopyButton, PageMeta};
 use crate::legal::{
     contains_placeholder_or_template_marker, is_reserved_or_disallowed_production_domain,
 };
@@ -564,7 +564,7 @@ pub fn active_app_release_config() -> AppReleaseConfig {
     }
 }
 
-/// Reusable `s3nomi_app` onboarding card for `/welcome` (both pre-claim and post-claim views).
+/// Reusable `s3nomi_app` onboarding card for `/welcome` (pre-claim, live revealed secret, and post-claim views).
 /// Uses `target="_blank" rel="noopener noreferrer"` on external/download links so subscribers
 /// never accidentally navigate away from their active checkout/claim session tab.
 #[component]
@@ -574,10 +574,17 @@ pub fn WelcomeAppQuickstart(
     bucket: String,
     access_key: String,
     secret_claimable: bool,
+    #[prop(optional)] revealed_secret: Option<zeroize::Zeroizing<String>>,
+    #[prop(optional)] hydrated: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let rel = active_app_release_config();
     let web_url = rel.web_app_url;
     let tid_warn = tenant_id.clone();
+    let hydrated_sig = hydrated.unwrap_or_else(|| RwSignal::new(false));
+    let ep_copy = zeroize::Zeroizing::new(endpoint_url.clone());
+    let tid_copy = zeroize::Zeroizing::new(tenant_id.clone());
+    let bkt_copy = zeroize::Zeroizing::new(bucket.clone());
+    let ak_copy = zeroize::Zeroizing::new(access_key.clone());
 
     view! {
         <div class="creds-card" id="app-quickstart">
@@ -598,26 +605,79 @@ pub fn WelcomeAppQuickstart(
             <dl class="creds-grid">
                 {(!endpoint_url.is_empty()).then(|| view! {
                     <dt>"S3nomi Gateway Endpoint URL"</dt>
-                    <dd><code>{endpoint_url}</code></dd>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code>{endpoint_url}</code>
+                            <CopyButton
+                                value=ep_copy
+                                aria_label="Copy S3nomi Gateway Endpoint URL"
+                                hydrated=hydrated_sig
+                            />
+                        </span>
+                    </dd>
                 })}
                 {(!tenant_id.is_empty()).then(|| view! {
                     <dt>"Tenant ID (v3 Vault Salt)"</dt>
-                    <dd><code>{tenant_id}</code>" — save alongside your Master Passphrase"</dd>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code>{tenant_id}</code>
+                            <CopyButton
+                                value=tid_copy
+                                aria_label="Copy Tenant ID"
+                                hydrated=hydrated_sig
+                            />
+                        </span>
+                        " — save alongside your Master Passphrase"
+                    </dd>
                 })}
                 {(!bucket.is_empty()).then(|| view! {
                     <dt>"Default Bucket"</dt>
-                    <dd><code>{bucket}</code></dd>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code>{bucket}</code>
+                            <CopyButton
+                                value=bkt_copy
+                                aria_label="Copy Default Bucket"
+                                hydrated=hydrated_sig
+                            />
+                        </span>
+                    </dd>
                 })}
                 {(!access_key.is_empty()).then(|| view! {
                     <dt>"AWS Access Key ID"</dt>
-                    <dd><code>{access_key}</code></dd>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code>{access_key}</code>
+                            <CopyButton
+                                value=ak_copy
+                                aria_label="Copy AWS Access Key ID"
+                                hydrated=hydrated_sig
+                            />
+                        </span>
+                    </dd>
                 })}
                 <dt>"AWS Secret Access Key"</dt>
                 <dd>
-                    {if secret_claimable {
-                        "Click \"Reveal One-Time Secret Key\" above when you are ready to copy and paste it."
-                    } else {
-                        "Paste the 40-character AWS_SECRET_ACCESS_KEY you saved during your one-time claim."
+                    {match revealed_secret {
+                        Some(sk) => {
+                            let sk_display = sk.as_str().to_owned();
+                            view! {
+                                <span class="cred-dd-row">
+                                    <code>{sk_display}</code>
+                                    <CopyButton
+                                        value=sk
+                                        aria_label="Copy AWS Secret Access Key"
+                                        hydrated=hydrated_sig
+                                    />
+                                </span>
+                            }.into_any()
+                        }
+                        None if secret_claimable => {
+                            "Click \"Reveal One-Time Secret Key\" above when you are ready to copy and paste it.".into_any()
+                        }
+                        None => {
+                            "Paste the 40-character AWS_SECRET_ACCESS_KEY you saved during your one-time claim.".into_any()
+                        }
                     }}
                 </dd>
                 <dt>"Client-Side Master Passphrase"</dt>
@@ -655,6 +715,7 @@ pub fn WelcomeAppQuickstart(
             </div>
         </div>
     }
+    .into_any()
 }
 
 #[component]

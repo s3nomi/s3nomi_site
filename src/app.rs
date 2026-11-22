@@ -8,6 +8,9 @@ use leptos_router::{
     components::{A, Route, Router, Routes},
     hooks::use_query_map,
 };
+#[cfg(feature = "hydrate")]
+use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 pub const PRICE_USD: u32 = 89;
 pub const QUOTA_GB: u32 = 100;
@@ -959,6 +962,588 @@ fn Faq() -> impl IntoView {
     }
 }
 
+/// Internal SSR coordination header stripped by `apply_sensitive_route_headers` to inject
+/// `<noscript><meta http-equiv="refresh" ... /></noscript>` inside `<head>` before `<!--HEAD-->`
+/// without shifting `leptos_meta`'s hydration cursor or causing JS-enabled reload loops.
+pub const INTERNAL_NOSCRIPT_REFRESH_HEADER: &str = "x-s3nomi-internal-noscript-refresh";
+
+/// Bounded client-side `order_res.refetch()` exponential backoff schedule (`60s` total across 7 checks).
+pub const PENDING_POLL_BACKOFF_SECS: &[u64] = &[2, 3, 5, 8, 12, 15, 15];
+
+/// Bounded `<noscript>` `<meta http-equiv="refresh">` backoff schedule (`63s` total across 7 checks,
+/// starting at `3s`) so No-JS browsers also back off and stop looping if provisioning stalls.
+pub const NOJS_POLL_BACKOFF_SECS: &[u64] = &[3, 4, 6, 8, 12, 15, 15];
+
+/// Maximum cumulative automatic polling duration (`60s`) before pausing auto-refresh and showing
+/// fallback support instructions while keeping manual refresh active.
+pub const MAX_AUTO_POLL_ELAPSED_SECS: u64 = 60;
+
+const WIRE_CLAIM_SEP: char = '\x1f';
+
+/// Quotes `val` as a strict POSIX single-quoted literal (`'...'`), escaping embedded single quotes
+/// as `'\''` and stripping `\r`, `\n`, and `\0` so bash/POSIX shells never expand `$`, `` ` ``,
+/// `\`, `"`, or `!` and `.env` lines can never suffer newline injection.
+pub fn posix_shell_quote_zeroizing(val: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(val.len() + 2));
+    out.push('\'');
+    for ch in val.chars() {
+        match ch {
+            '\r' | '\n' | '\0' => {}
+            '\'' => out.push_str("'\\''"),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Builds the downloadable `s3nomi-credentials.env` file contents with POSIX single-quoted exports
+/// and the mandatory `s3nomi_app` v3 `S3NOMI_TENANT_ID` (`s3nomi-v3-argon2id-tenant-salt`) notice.
+pub fn build_credentials_env_file_zeroizing(
+    access_key: &str,
+    secret_key: &str,
+    endpoint_url: &str,
+    bucket: &str,
+    tenant_id: &str,
+) -> Zeroizing<String> {
+    let q_ak = posix_shell_quote_zeroizing(access_key);
+    let q_sk = posix_shell_quote_zeroizing(secret_key);
+    let q_ep = posix_shell_quote_zeroizing(endpoint_url);
+    let q_bkt = posix_shell_quote_zeroizing(bucket);
+    let q_tid = posix_shell_quote_zeroizing(tenant_id);
+    Zeroizing::new(format!(
+        "# S3nomi One-Time Credentials (keep mode 0600; never commit to git)\n\
+         # IMPORTANT (s3nomi_app v3 Vault): Back up S3NOMI_TENANT_ID alongside your Master Passphrase!\n\
+         # s3nomi_app derives its Argon2id master key salt from S3NOMI_TENANT_ID (s3nomi-v3-argon2id-tenant-salt);\n\
+         # losing either S3NOMI_TENANT_ID or your Master Passphrase makes vault objects undecryptable.\n\
+         export AWS_ACCESS_KEY_ID={}\n\
+         export AWS_SECRET_ACCESS_KEY={}\n\
+         export AWS_ENDPOINT_URL={}\n\
+         export AWS_DEFAULT_REGION='us-east-1'\n\
+         export S3NOMI_BUCKET={}\n\
+         export S3NOMI_TENANT_ID={}\n",
+        q_ak.as_str(),
+        q_sk.as_str(),
+        q_ep.as_str(),
+        q_bkt.as_str(),
+        q_tid.as_str(),
+    ))
+}
+
+/// Builds the AWS CLI + `age` quickstart snippet with every interpolated credential, endpoint URL,
+/// and `s3://<bucket>/backup.tar.enc` argument strictly POSIX-single-quoted.
+pub fn build_aws_cli_quickstart_zeroizing(
+    access_key: &str,
+    secret_key: &str,
+    endpoint_url: &str,
+    bucket: &str,
+) -> Zeroizing<String> {
+    let q_ak = posix_shell_quote_zeroizing(access_key);
+    let q_sk = posix_shell_quote_zeroizing(secret_key);
+    let q_ep = posix_shell_quote_zeroizing(endpoint_url);
+    let s3_dest = posix_shell_quote_zeroizing(&format!("s3://{bucket}/backup.tar.enc"));
+    Zeroizing::new(format!(
+        "export AWS_ACCESS_KEY_ID={}\n\
+         export AWS_SECRET_ACCESS_KEY={}\n\
+         export AWS_ENDPOINT_URL={}\n\
+         export AWS_DEFAULT_REGION='us-east-1'\n\n\
+         # Encrypt client-side first (plaintext uploads are rejected with HTTP 403)\n\
+         age -p -o backup.tar.enc backup.tar\n\
+         aws --endpoint-url {} s3 cp backup.tar.enc {}",
+        q_ak.as_str(),
+        q_sk.as_str(),
+        q_ep.as_str(),
+        q_ep.as_str(),
+        s3_dest.as_str(),
+    ))
+}
+
+/// Validates that `sid` is a safe `cs_*` Stripe Checkout Session ID suitable for URL query construction.
+pub fn is_safe_session_id_for_url(sid: &str) -> bool {
+    sid.starts_with("cs_")
+        && (4..=128).contains(&sid.len())
+        && sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Parses a `poll` query counter (`0..=64`), clamping oversized values and defaulting malformed values to `0`.
+pub fn parse_poll_attempt_param(raw: Option<&str>) -> usize {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<usize>().ok())
+        .map_or(0, |n| n.min(64))
+}
+
+/// Computes the next automatic polling delay in seconds for `pending`, `rate_limited`, or
+/// `temporarily_unavailable` states, returning `None` once the bounded retry budget is exhausted
+/// or when `status` is terminal/non-polling.
+pub fn compute_poll_delay_secs(
+    status: &str,
+    attempt: usize,
+    retry_after_secs: u64,
+    is_nojs: bool,
+) -> Option<u64> {
+    let schedule = if is_nojs {
+        NOJS_POLL_BACKOFF_SECS
+    } else {
+        PENDING_POLL_BACKOFF_SECS
+    };
+    let base = *schedule.get(attempt)?;
+    match status {
+        "pending" => Some(base),
+        "temporarily_unavailable" => Some(base.max(5)),
+        "rate_limited" => Some(retry_after_secs.max(base).clamp(2, 60)),
+        _ => None,
+    }
+}
+
+/// Builds the validated `<meta http-equiv="refresh" content="...">` attribute value for No-JS
+/// `<noscript>` fallback polling, returning `None` if `sid` is invalid, `status` is non-polling,
+/// or `poll_attempt` has reached `NOJS_POLL_BACKOFF_SECS.len()`.
+pub fn build_noscript_refresh_content(
+    sid: &str,
+    status: &str,
+    poll_attempt: usize,
+    retry_after_secs: u64,
+) -> Option<String> {
+    if !is_safe_session_id_for_url(sid) {
+        return None;
+    }
+    let delay = compute_poll_delay_secs(status, poll_attempt, retry_after_secs, true)?;
+    let next_poll = poll_attempt.saturating_add(1);
+    Some(format!(
+        "{delay};url=/welcome?session_id={sid}&poll={next_poll}"
+    ))
+}
+
+/// Extracts `"retry_after_secs": <N>` from a serialized JSON/server-fn error message when present.
+pub fn extract_retry_after_from_error_str(msg: &str) -> Option<u64> {
+    let (_, after) = msg.split_once("\"retry_after_secs\"")?;
+    let after_colon = after.trim_start().strip_prefix(':')?.trim_start();
+    let digits_len = after_colon
+        .bytes()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if digits_len == 0 || digits_len > 6 {
+        return None;
+    }
+    after_colon[..digits_len]
+        .parse::<u64>()
+        .ok()
+        .map(|n| n.clamp(1, 3600))
+}
+
+/// Injects `<noscript><meta http-equiv="refresh" content="..." /></noscript>` inside `<head>`
+/// immediately prior to `<!--HEAD-->` (or `</head>`) so `leptos_meta`'s hydration cursor is
+/// untouched and JS-enabled browsers never execute declarative full-page reloads.
+#[cfg(feature = "ssr")]
+pub fn inject_noscript_refresh_into_head_html(html: &str, refresh_content: &str) -> String {
+    let trimmed = refresh_content.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 256
+        || !trimmed.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b';' | b'=' | b'/' | b'?' | b'&' | b'_' | b'-')
+        })
+    {
+        return html.to_string();
+    }
+    let Some(head_end) = html.find("</head>") else {
+        return html.to_string();
+    };
+    let insert_at = html[..head_end].find("<!--HEAD-->").unwrap_or(head_end);
+    let escaped = trimmed.replace('&', "&amp;");
+    let tag = format!("<noscript><meta http-equiv=\"refresh\" content=\"{escaped}\" /></noscript>");
+    let mut out = String::with_capacity(html.len() + tag.len());
+    out.push_str(&html[..insert_at]);
+    out.push_str(&tag);
+    out.push_str(&html[insert_at..]);
+    out
+}
+
+#[cfg(feature = "hydrate")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
+let s3nomiGuardActive = false;
+let s3nomiGuardInstalled = false;
+
+function s3nomiOnBeforeUnload(ev) {
+  if (!s3nomiGuardActive) return;
+  ev.preventDefault();
+  ev.returnValue = '';
+  return '';
+}
+
+function s3nomiOnDocClickCapture(ev) {
+  if (!s3nomiGuardActive || ev.defaultPrevented) return;
+  if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  let el = ev.target;
+  while (el && (!el.tagName || el.tagName.toUpperCase() !== 'A')) {
+    el = el.parentElement;
+  }
+  if (!el) return;
+  if (el.hasAttribute('download')) return;
+  const target = (el.getAttribute('target') || '').toLowerCase();
+  if (target === '_blank') return;
+  const href = el.getAttribute('href') || '';
+  if (!href || href.startsWith('#') || href.toLowerCase().startsWith('mailto:')) return;
+  const ok = window.confirm(
+    'Your one-time AWS_SECRET_ACCESS_KEY has been permanently wiped from our server. Have you saved your AWS_SECRET_ACCESS_KEY and Tenant ID before leaving this page?'
+  );
+  if (!ok) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  } else {
+    s3nomiGuardActive = false;
+  }
+}
+
+export function s3nomi_set_unsaved_secret_guard(active) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  s3nomiGuardActive = !!active;
+  if (s3nomiGuardActive && !s3nomiGuardInstalled) {
+    window.addEventListener('beforeunload', s3nomiOnBeforeUnload);
+    document.addEventListener('click', s3nomiOnDocClickCapture, true);
+    s3nomiGuardInstalled = true;
+  } else if (!s3nomiGuardActive && s3nomiGuardInstalled) {
+    window.removeEventListener('beforeunload', s3nomiOnBeforeUnload);
+    document.removeEventListener('click', s3nomiOnDocClickCapture, true);
+    s3nomiGuardInstalled = false;
+  }
+}
+
+export function s3nomi_set_timeout(cb, delayMs) {
+  if (typeof window === 'undefined') return 0;
+  return window.setTimeout(cb, delayMs);
+}
+
+export function s3nomi_clear_timeout(id) {
+  if (typeof window !== 'undefined' && id) {
+    window.clearTimeout(id);
+  }
+}
+
+export function s3nomi_copy_text(text, onDone) {
+  const finish = (ok) => { try { onDone(!!ok); } catch (_) {} };
+  const fallbackCopy = () => {
+    try {
+      if (typeof document === 'undefined' || !document.body) return finish(false);
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.value = '';
+      document.body.removeChild(ta);
+      finish(ok);
+    } catch (_) {
+      finish(false);
+    }
+  };
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(text).then(() => finish(true)).catch(() => fallbackCopy());
+  } else {
+    fallbackCopy();
+  }
+}
+
+export function s3nomi_download_env_blob(filename, content) {
+  try {
+    if (typeof window === 'undefined' || typeof document === 'undefined' || typeof Blob === 'undefined' || !window.URL || !window.URL.createObjectURL) {
+      return false;
+    }
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => { try { window.URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function s3nomi_claim_secret_json(sessionId, onDone) {
+  const SEP = '\\x1f';
+  const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
+  fetch('/welcome/claim-secret', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-S3nomi-Claim': '1'
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    body: JSON.stringify({ session_id: sessionId, format: 'json' })
+  }).then(async (resp) => {
+    const hdrRetry = resp.headers.get('retry-after') || '';
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    const retryVal = hdrRetry || (data && data.retry_after_secs != null ? String(data.retry_after_secs) : '0');
+    const out = [
+      String(resp.status),
+      clean(data && data.status),
+      clean(retryVal),
+      clean(data && data.order_type),
+      clean(data && data.tenant_id),
+      clean(data && data.bucket),
+      clean(data && data.access_key),
+      clean(data && data.secret_key),
+      clean(data && data.endpoint_url),
+      clean(data && data.quota_gb),
+      clean(data && data.monthly_quota_bytes),
+      clean(data && data.yearly_quota_bytes)
+    ].join(SEP);
+    if (data && typeof data === 'object') {
+      data.secret_key = '';
+    }
+    onDone(out);
+  }).catch(() => {
+    onDone('0\\x1fnetwork_error\\x1f0');
+  });
+}
+")]
+extern "C" {
+    fn s3nomi_set_unsaved_secret_guard(active: bool);
+    fn s3nomi_set_timeout(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>, delay_ms: u32) -> i32;
+    fn s3nomi_clear_timeout(id: i32);
+    fn s3nomi_copy_text(text: &str, on_done: &wasm_bindgen::closure::Closure<dyn FnMut(bool)>);
+    fn s3nomi_download_env_blob(filename: &str, content: &str) -> bool;
+    fn s3nomi_claim_secret_json(
+        session_id: &str,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+}
+
+/// One-time claimed credentials held strictly in component memory on hydrated `/welcome` with
+/// `Zeroizing<String>` protection so `secret_key` is scrubbed when `Welcome` unmounts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HydratedClaimedCredentials {
+    pub session_id: String,
+    pub order_type: String,
+    pub tenant_id: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: Zeroizing<String>,
+    pub endpoint_url: String,
+    pub quota_gb: u64,
+    pub monthly_quota_bytes: i64,
+    pub yearly_quota_bytes: i64,
+}
+
+/// Parsed outcome of an in-place hydrated `POST /welcome/claim-secret` (`format=json`) call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WireClaimOutcome {
+    Claimed(Box<HydratedClaimedCredentials>),
+    AlreadyClaimedOrExpired,
+    RetryableError(String),
+}
+
+/// Parses the `\x1f`-delimited response from `s3nomi_claim_secret_json` without requiring
+/// `serde_json` in the WASM bundle, wrapping `secret_key` directly in `Zeroizing<String>`.
+pub fn parse_wire_claim_response_zeroizing(session_id: &str, raw: &str) -> WireClaimOutcome {
+    let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
+    let http_status: u16 = parts
+        .first()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let json_status = parts.get(1).copied().unwrap_or("").trim();
+    let retry_after: u64 = parts
+        .get(2)
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+
+    if http_status == 200 && json_status == "claimed" {
+        let secret_raw = parts.get(7).copied().unwrap_or("").trim();
+        if !secret_raw.is_empty() {
+            return WireClaimOutcome::Claimed(Box::new(HydratedClaimedCredentials {
+                session_id: session_id.trim().to_string(),
+                order_type: parts
+                    .get(3)
+                    .copied()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("subscription")
+                    .trim()
+                    .to_string(),
+                tenant_id: parts.get(4).copied().unwrap_or("").trim().to_string(),
+                bucket: parts.get(5).copied().unwrap_or("").trim().to_string(),
+                access_key: parts.get(6).copied().unwrap_or("").trim().to_string(),
+                secret_key: Zeroizing::new(secret_raw.to_string()),
+                endpoint_url: parts
+                    .get(8)
+                    .copied()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("https://s3.s3nomi.net")
+                    .trim()
+                    .to_string(),
+                quota_gb: parts
+                    .get(9)
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(100),
+                monthly_quota_bytes: parts
+                    .get(10)
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0),
+                yearly_quota_bytes: parts
+                    .get(11)
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0),
+            }));
+        }
+    }
+
+    if http_status == 410 || matches!(json_status, "already_claimed" | "expired") {
+        return WireClaimOutcome::AlreadyClaimedOrExpired;
+    }
+
+    let msg = match (http_status, json_status) {
+        (409, _) | (_, "claim_in_progress") => {
+            "Another request is currently claiming this secret key. Please wait a moment and try again."
+                .to_string()
+        }
+        (429, _) | (_, "rate_limited") => {
+            let secs = retry_after.max(1);
+            format!(
+                "Too many claim attempts from this address. Please wait {secs} seconds and try again—your secret key was not burned."
+            )
+        }
+        (403, _) | (_, "csrf_rejected") => {
+            "Same-origin security check failed. Please reload this Welcome page directly on S3nomi and try again."
+                .to_string()
+        }
+        (404, _) | (_, "not_found") => {
+            "No claimable secret key was found for this session ID yet. Please refresh your order status and try again."
+                .to_string()
+        }
+        (0, _) | (_, "network_error") => {
+            "Network connection interrupted while contacting S3nomi. Check your connection and try again."
+                .to_string()
+        }
+        _ => {
+            "Temporary error retrieving your secret key—your secret key was NOT burned. Please try again in a moment."
+                .to_string()
+        }
+    };
+    WireClaimOutcome::RetryableError(msg)
+}
+
+#[cfg(feature = "hydrate")]
+type JsTimerHandle = Option<(i32, wasm_bindgen::closure::Closure<dyn FnMut()>)>;
+#[cfg(feature = "hydrate")]
+type JsBoolCallback = Option<wasm_bindgen::closure::Closure<dyn FnMut(bool)>>;
+#[cfg(feature = "hydrate")]
+type JsStringCallback = Option<wasm_bindgen::closure::Closure<dyn FnMut(String)>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+enum CopyFeedbackState {
+    Idle,
+    Copied,
+    Failed,
+}
+
+/// Progressive-enhanced clipboard Copy button: renders nothing during SSR and initial WASM
+/// hydration (avoiding hydration mismatches and dead No-JS buttons), then mounts interactively
+/// once `hydrated` flips to `true` with `aria-live="polite"` status feedback.
+#[component]
+pub fn CopyButton(
+    value: Zeroizing<String>,
+    aria_label: &'static str,
+    hydrated: RwSignal<bool>,
+    #[prop(optional)] button_text: Option<&'static str>,
+    #[prop(optional)] btn_class: Option<&'static str>,
+) -> impl IntoView {
+    let default_text = button_text.unwrap_or("Copy");
+    let class_name = btn_class.unwrap_or("copy-btn");
+    let feedback = RwSignal::new(CopyFeedbackState::Idle);
+    let stored_val = StoredValue::new(value);
+
+    #[cfg(feature = "hydrate")]
+    let pending_cb: StoredValue<JsBoolCallback, LocalStorage> = StoredValue::new_local(None);
+    #[cfg(feature = "hydrate")]
+    let reset_timer: StoredValue<JsTimerHandle, LocalStorage> = StoredValue::new_local(None);
+
+    #[cfg(feature = "hydrate")]
+    on_cleanup(move || {
+        if let Some((tid, _cb)) = reset_timer.try_update_value(|slot| slot.take()).flatten() {
+            s3nomi_clear_timeout(tid);
+        }
+        let _ = pending_cb.try_update_value(|slot| slot.take());
+    });
+
+    let on_click = move |_| {
+        #[cfg(feature = "hydrate")]
+        {
+            let text_to_copy = stored_val.with_value(|z| Zeroizing::new(z.as_str().to_owned()));
+            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ok: bool| {
+                if let Some((old_tid, _)) =
+                    reset_timer.try_update_value(|slot| slot.take()).flatten()
+                {
+                    s3nomi_clear_timeout(old_tid);
+                }
+                if ok {
+                    feedback.set(CopyFeedbackState::Copied);
+                    let timer_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
+                        feedback.set(CopyFeedbackState::Idle);
+                    })
+                        as Box<dyn FnMut()>);
+                    let tid = s3nomi_set_timeout(&timer_cb, 2000);
+                    let _ = reset_timer.try_update_value(|slot| *slot = Some((tid, timer_cb)));
+                } else {
+                    feedback.set(CopyFeedbackState::Failed);
+                }
+            }) as Box<dyn FnMut(bool)>);
+            s3nomi_copy_text(text_to_copy.as_str(), &cb);
+            let _ = pending_cb.try_update_value(|slot| *slot = Some(cb));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&stored_val, &feedback);
+        }
+    };
+
+    view! {
+        <Show when=move || hydrated.get()>
+            <button
+                type="button"
+                class=class_name
+                aria-label=aria_label
+                on:click=on_click
+            >
+                {move || match feedback.get() {
+                    CopyFeedbackState::Idle => default_text,
+                    CopyFeedbackState::Copied => "Copied ✓",
+                    CopyFeedbackState::Failed => "Select manually",
+                }}
+            </button>
+            <span class="visually-hidden" role="status" aria-live="polite">
+                {move || match feedback.get() {
+                    CopyFeedbackState::Idle => String::new(),
+                    CopyFeedbackState::Copied => format!("{aria_label}: copied to clipboard."),
+                    CopyFeedbackState::Failed => {
+                        format!("{aria_label}: clipboard unavailable; please select and copy manually.")
+                    }
+                }}
+            </span>
+        </Show>
+    }
+    .into_any()
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WelcomeOrderView {
     pub status: String,
@@ -972,6 +1557,7 @@ pub struct WelcomeOrderView {
     pub quota_gb: u64,
     pub monthly_quota_bytes: i64,
     pub yearly_quota_bytes: i64,
+    pub retry_after_secs: u64,
 }
 
 impl WelcomeOrderView {
@@ -989,6 +1575,7 @@ impl WelcomeOrderView {
             self.quota_gb.to_string(),
             self.monthly_quota_bytes.to_string(),
             self.yearly_quota_bytes.to_string(),
+            self.retry_after_secs.to_string(),
         ]
     }
 
@@ -1005,8 +1592,21 @@ impl WelcomeOrderView {
             quota_gb: v.get(8).and_then(|s| s.parse().ok()).unwrap_or(100),
             monthly_quota_bytes: v.get(9).and_then(|s| s.parse().ok()).unwrap_or(0),
             yearly_quota_bytes: v.get(10).and_then(|s| s.parse().ok()).unwrap_or(0),
+            retry_after_secs: v.get(11).and_then(|s| s.parse().ok()).unwrap_or(0),
         }
     }
+}
+
+#[cfg(feature = "ssr")]
+fn extract_query_param_simple<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k.trim() == key
+        {
+            return Some(v.trim());
+        }
+    }
+    None
 }
 
 #[server]
@@ -1038,7 +1638,22 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
     let allow_admin_recovery = use_context::<crate::orders::WelcomeAdminRecoveryCap>()
         .map(|c| c.0)
         .unwrap_or(false);
-    let client_rate_key = use_context::<axum::http::request::Parts>().map(|parts| {
+    let req_parts = use_context::<axum::http::request::Parts>();
+    // Set HTTP 429/503 status codes only on SSR `GET`/`HEAD` page loads (`GET /welcome`), keeping
+    // `200 OK` on `POST /api/get_welcome_order_view` (`order_res.refetch()`) so `server_fn`
+    // decodes `WelcomeOrderView` instead of failing with `Err(ServerFnError)`.
+    let is_ssr_get_or_head = req_parts
+        .as_ref()
+        .is_none_or(|p| matches!(p.method, axum::http::Method::GET | axum::http::Method::HEAD));
+    let is_ssr_welcome_get = req_parts
+        .as_ref()
+        .is_some_and(|p| p.method == axum::http::Method::GET && p.uri.path() == "/welcome");
+    let poll_attempt = req_parts
+        .as_ref()
+        .and_then(|p| p.uri.query())
+        .map(|q| parse_poll_attempt_param(extract_query_param_simple(q, "poll")))
+        .unwrap_or(0);
+    let client_rate_key = req_parts.as_ref().map(|parts| {
         parts
             .extensions
             .get::<crate::stripe::ClientRateKey>()
@@ -1083,6 +1698,7 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
             quota_gb: meta.quota_gb,
             monthly_quota_bytes: meta.monthly_quota_bytes,
             yearly_quota_bytes: meta.yearly_quota_bytes,
+            retry_after_secs: 0,
         },
         crate::orders::OrderStatusResolution::Failed => WelcomeOrderView {
             status: "failed".into(),
@@ -1097,20 +1713,22 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
             ..Default::default()
         },
         crate::orders::OrderStatusResolution::RateLimited { retry_after_secs } => {
-            if let Some(ref resp) = resp_opts {
+            let clamped_retry = retry_after_secs.max(1);
+            if is_ssr_get_or_head && let Some(ref resp) = resp_opts {
                 resp.set_status(axum::http::StatusCode::TOO_MANY_REQUESTS);
-                if let Ok(hv) = axum::http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+                if let Ok(hv) = axum::http::HeaderValue::from_str(&clamped_retry.to_string()) {
                     resp.insert_header(axum::http::header::RETRY_AFTER, hv);
                 }
             }
             WelcomeOrderView {
                 status: "rate_limited".into(),
-                quota_gb: retry_after_secs.max(1),
+                quota_gb: clamped_retry,
+                retry_after_secs: clamped_retry,
                 ..Default::default()
             }
         }
         crate::orders::OrderStatusResolution::TemporaryError => {
-            if let Some(ref resp) = resp_opts {
+            if is_ssr_get_or_head && let Some(ref resp) = resp_opts {
                 resp.set_status(axum::http::StatusCode::SERVICE_UNAVAILABLE);
                 resp.insert_header(
                     axum::http::header::RETRY_AFTER,
@@ -1119,16 +1737,262 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
             }
             WelcomeOrderView {
                 status: "temporarily_unavailable".into(),
+                retry_after_secs: 5,
                 ..Default::default()
             }
         }
     };
+
+    if is_ssr_welcome_get
+        && let Some(ref resp) = resp_opts
+        && let Some(refresh_val) = build_noscript_refresh_content(
+            session_id.trim(),
+            &view.status,
+            poll_attempt,
+            view.retry_after_secs,
+        )
+        && let Ok(hv) = axum::http::HeaderValue::from_str(&refresh_val)
+    {
+        resp.insert_header(
+            axum::http::header::HeaderName::from_static(INTERNAL_NOSCRIPT_REFRESH_HEADER),
+            hv,
+        );
+    }
+
     Ok(view.into_vec())
 }
 
 pub fn format_gib(bytes: i64) -> String {
     let gib = (bytes.max(0) as f64) / (1024.0 * 1024.0 * 1024.0);
     format!("{gib:.1} GB ({bytes} bytes)")
+}
+
+#[component]
+fn WelcomeRevealedCredentials(
+    creds: HydratedClaimedCredentials,
+    saved_confirmed: RwSignal<bool>,
+    hydrated: RwSignal<bool>,
+) -> impl IntoView {
+    let env_file = build_credentials_env_file_zeroizing(
+        &creds.access_key,
+        creds.secret_key.as_str(),
+        &creds.endpoint_url,
+        &creds.bucket,
+        &creds.tenant_id,
+    );
+    let cli_snippet = build_aws_cli_quickstart_zeroizing(
+        &creds.access_key,
+        creds.secret_key.as_str(),
+        &creds.endpoint_url,
+        &creds.bucket,
+    );
+    let env_for_download = StoredValue::new(env_file.clone());
+    let dl_status = RwSignal::new(Option::<&'static str>::None);
+
+    let ak_display = creds.access_key.clone();
+    let sk_display = creds.secret_key.as_str().to_owned();
+    let bkt_display = creds.bucket.clone();
+    let ep_display = creds.endpoint_url.clone();
+    let tid_display = creds.tenant_id.clone();
+    let cli_display = cli_snippet.as_str().to_owned();
+
+    let ak_copy = Zeroizing::new(creds.access_key.clone());
+    let sk_copy = creds.secret_key.clone();
+    let bkt_copy = Zeroizing::new(creds.bucket.clone());
+    let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
+    let tid_copy = Zeroizing::new(creds.tenant_id.clone());
+
+    let app_ep = creds.endpoint_url;
+    let app_tid = creds.tenant_id;
+    let app_bkt = creds.bucket;
+    let app_ak = creds.access_key;
+    let app_sk = creds.secret_key;
+
+    let on_download_env = move |_| {
+        #[cfg(feature = "hydrate")]
+        {
+            let ok = env_for_download
+                .with_value(|buf| s3nomi_download_env_blob("s3nomi-credentials.env", buf.as_str()));
+            dl_status.set(Some(if ok {
+                "Downloaded s3nomi-credentials.env (keep permissions 0600)."
+            } else {
+                "Browser blocked automatic download—use \"Copy .env exports\" instead."
+            }));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&env_for_download, &dl_status);
+        }
+    };
+
+    view! {
+        <h1>"Your S3nomi Credentials"</h1>
+        <p class="alert" role="alert">
+            "Save your "<code>"AWS_ACCESS_KEY_ID"</code>", "<code>"AWS_SECRET_ACCESS_KEY"</code>
+            ", and "<code>"Tenant ID"</code>
+            " now before closing or navigating away from this tab—this secret key is shown only once and has now been permanently erased from our server. S3nomi is zero-knowledge and never emails your secret key. Keep your "
+            <code>"AWS_ACCESS_KEY_ID"</code>
+            " handy—you will also use it whenever you purchase a 10 GB quota top-up."
+        </p>
+        <div class="creds-card">
+            <h2>"S3 Account & Access Keys"</h2>
+            <dl class="creds-grid">
+                <dt>"AWS_ACCESS_KEY_ID"</dt>
+                <dd>
+                    <span class="cred-dd-row">
+                        <code>{ak_display}</code>
+                        <CopyButton
+                            value=ak_copy
+                            aria_label="Copy AWS_ACCESS_KEY_ID"
+                            hydrated=hydrated
+                        />
+                    </span>
+                </dd>
+                <dt>"AWS_SECRET_ACCESS_KEY"</dt>
+                <dd>
+                    <span class="cred-dd-row">
+                        <code>{sk_display}</code>
+                        <CopyButton
+                            value=sk_copy
+                            aria_label="Copy AWS_SECRET_ACCESS_KEY"
+                            hydrated=hydrated
+                        />
+                    </span>
+                </dd>
+                <dt>"Default Bucket"</dt>
+                <dd>
+                    <span class="cred-dd-row">
+                        <code>{bkt_display}</code>
+                        <CopyButton
+                            value=bkt_copy
+                            aria_label="Copy Default Bucket"
+                            hydrated=hydrated
+                        />
+                    </span>
+                </dd>
+                <dt>"S3 Endpoint URL"</dt>
+                <dd>
+                    <span class="cred-dd-row">
+                        <code>{ep_display}</code>
+                        <CopyButton
+                            value=ep_copy
+                            aria_label="Copy S3 Endpoint URL"
+                            hydrated=hydrated
+                        />
+                    </span>
+                </dd>
+                <dt>"S3 Region"</dt>
+                <dd><code>"us-east-1"</code></dd>
+                <dt>"Tenant ID"</dt>
+                <dd>
+                    <span class="cred-dd-row">
+                        <code>{tid_display}</code>
+                        <CopyButton
+                            value=tid_copy
+                            aria_label="Copy Tenant ID"
+                            hydrated=hydrated
+                        />
+                    </span>
+                </dd>
+                {(creds.monthly_quota_bytes > 0).then(|| view! {
+                    <dt>"Monthly Quota Cap"</dt>
+                    <dd>{format_gib(creds.monthly_quota_bytes)}</dd>
+                })}
+                {(creds.yearly_quota_bytes > 0).then(|| view! {
+                    <dt>"Annual Quota Cap"</dt>
+                    <dd>{format_gib(creds.yearly_quota_bytes)}</dd>
+                })}
+            </dl>
+            <div class="cta-row">
+                <button
+                    type="button"
+                    class="btn btn-primary"
+                    on:click=on_download_env
+                >
+                    "Download s3nomi-credentials.env"
+                </button>
+                <CopyButton
+                    value=env_file
+                    aria_label="Copy s3nomi-credentials.env exports"
+                    button_text="Copy .env exports"
+                    btn_class="btn btn-ghost"
+                    hydrated=hydrated
+                />
+            </div>
+            {move || {
+                dl_status.get().map(|msg| view! {
+                    <p class="fine" role="status" aria-live="polite">{msg}</p>
+                })
+            }}
+            <h3>"Quickstart with AWS CLI"</h3>
+            <pre tabindex="0" aria-label="AWS CLI environment variables and upload command">
+                <code>{cli_display}</code>
+            </pre>
+            <div class="code-actions">
+                <CopyButton
+                    value=cli_snippet
+                    aria_label="Copy AWS CLI quickstart commands"
+                    button_text="Copy CLI commands"
+                    btn_class="btn btn-ghost btn-sm"
+                    hydrated=hydrated
+                />
+            </div>
+        </div>
+        <WelcomeAppQuickstart
+            endpoint_url=app_ep
+            tenant_id=app_tid
+            bucket=app_bkt
+            access_key=app_ak
+            secret_claimable=false
+            revealed_secret=app_sk
+            hydrated=hydrated
+        />
+        <div class="creds-confirm-box">
+            <label class="checkbox-row" for="confirm-secret-saved">
+                <input
+                    id="confirm-secret-saved"
+                    type="checkbox"
+                    prop:checked=move || saved_confirmed.get()
+                    on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
+                />
+                <span>
+                    "I have saved my one-time "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                    " and "<code>"Tenant ID"</code>" in a safe place."
+                </span>
+            </label>
+            <p id="confirm-secret-hint" class="fine">
+                {move || {
+                    if saved_confirmed.get() {
+                        "Confirmation recorded. You can safely navigate away from this page."
+                    } else {
+                        "Accidental tab-close and link navigation warnings stay active until you check this box."
+                    }
+                }}
+            </p>
+        </div>
+        {move || {
+            if saved_confirmed.get() {
+                view! {
+                    <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <p>
+                        <button
+                            type="button"
+                            class="btn btn-ghost"
+                            disabled=true
+                            aria-describedby="confirm-secret-hint"
+                        >
+                            "Back to home (confirm saved above)"
+                        </button>
+                    </p>
+                }
+                .into_any()
+            }
+        }}
+    }
 }
 
 #[component]
@@ -1142,9 +2006,194 @@ fn Welcome() -> impl IntoView {
             .trim()
             .to_string()
     };
-    let order_res = Resource::new(session_id, |sid| async move {
-        get_welcome_order_view(sid).await
+    let poll_from_query = move || {
+        let q = query.read();
+        parse_poll_attempt_param(q.get("poll").as_deref())
+    };
+    let hydrated = RwSignal::new(false);
+    let auto_poll_attempts = RwSignal::new(0usize);
+    let auto_poll_elapsed_secs = RwSignal::new(0u64);
+    let poll_cycle_gen = RwSignal::new(0u32);
+    let poll_completion_seq = RwSignal::new(0u64);
+    let refetch_in_flight = RwSignal::new(false);
+    let manual_refresh_pending = RwSignal::new(false);
+
+    let order_res = Resource::new(session_id, move |sid| async move {
+        let out = get_welcome_order_view(sid).await;
+        #[cfg(feature = "hydrate")]
+        {
+            refetch_in_flight.set(false);
+            manual_refresh_pending.set(false);
+            poll_completion_seq.update(|n| *n = n.wrapping_add(1));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&poll_completion_seq, &refetch_in_flight);
+        }
+        out
     });
+
+    let claim_in_flight = RwSignal::new(false);
+    let want_auto_download_env = RwSignal::new(false);
+    let claim_error = RwSignal::new(Option::<String>::None);
+    let claimed_creds = RwSignal::new(Option::<HydratedClaimedCredentials>::None);
+    let saved_confirmed = RwSignal::new(false);
+
+    #[cfg(feature = "hydrate")]
+    let poll_timer: StoredValue<JsTimerHandle, LocalStorage> = StoredValue::new_local(None);
+    #[cfg(feature = "hydrate")]
+    let claim_cb_slot: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
+    #[cfg(feature = "hydrate")]
+    let last_tracked_sid = StoredValue::new(String::new());
+
+    #[cfg(feature = "hydrate")]
+    {
+        on_cleanup(move || {
+            s3nomi_set_unsaved_secret_guard(false);
+            if let Some((tid, _)) = poll_timer.try_update_value(|slot| slot.take()).flatten() {
+                s3nomi_clear_timeout(tid);
+            }
+            let _ = claim_cb_slot.try_update_value(|slot| slot.take());
+            claimed_creds.update(|opt| {
+                if let Some(mut c) = opt.take() {
+                    c.secret_key.zeroize();
+                }
+            });
+        });
+
+        Effect::new(move |_| {
+            hydrated.set(true);
+        });
+
+        // Reset session-scoped client state if `session_id` changes across SPA navigation.
+        Effect::new(move |_| {
+            let sid = session_id();
+            let changed = last_tracked_sid.with_value(|prev| prev != &sid);
+            if changed {
+                let had_prev = last_tracked_sid.with_value(|prev| !prev.is_empty());
+                last_tracked_sid.set_value(sid);
+                if had_prev {
+                    if let Some((tid, _)) =
+                        poll_timer.try_update_value(|slot| slot.take()).flatten()
+                    {
+                        s3nomi_clear_timeout(tid);
+                    }
+                    auto_poll_attempts.set(0);
+                    auto_poll_elapsed_secs.set(0);
+                    refetch_in_flight.set(false);
+                    manual_refresh_pending.set(false);
+                    claim_in_flight.set(false);
+                    claim_error.set(None);
+                    saved_confirmed.set(false);
+                    claimed_creds.update(|opt| {
+                        if let Some(mut c) = opt.take() {
+                            c.secret_key.zeroize();
+                        }
+                    });
+                }
+            }
+        });
+
+        // Arm `beforeunload` + capture-phase link confirmation whenever a one-time secret key is
+        // displayed in memory and the user has not yet checked the confirmation gate.
+        Effect::new(move |_| {
+            let sid = session_id();
+            let has_active_secret =
+                claimed_creds.with(|opt| opt.as_ref().is_some_and(|c| c.session_id == sid));
+            let confirmed = saved_confirmed.get();
+            s3nomi_set_unsaved_secret_guard(has_active_secret && !confirmed);
+        });
+
+        // Bounded exponential-backoff client polling (`order_res.refetch()`) up to `60s`.
+        Effect::new(move |_| {
+            let _cycle = poll_cycle_gen.get();
+            let _completed = poll_completion_seq.get();
+            let sid = session_id();
+            let has_claimed =
+                claimed_creds.with(|opt| opt.as_ref().is_some_and(|c| c.session_id == sid));
+            if refetch_in_flight.get() {
+                return;
+            }
+
+            if let Some((old_tid, _)) = poll_timer.try_update_value(|slot| slot.take()).flatten() {
+                s3nomi_clear_timeout(old_tid);
+            }
+            if sid.is_empty() || has_claimed {
+                return;
+            }
+            let Some(res) = order_res.get() else {
+                return;
+            };
+            let (eff_status, retry_after) = match res {
+                Ok(v) => {
+                    let parsed = WelcomeOrderView::from_vec(&v);
+                    (parsed.status, parsed.retry_after_secs)
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    if let Some(ra) = extract_retry_after_from_error_str(&msg) {
+                        ("rate_limited".to_string(), ra)
+                    } else {
+                        ("temporarily_unavailable".to_string(), 5)
+                    }
+                }
+            };
+
+            let attempts = auto_poll_attempts.get_untracked().max(poll_from_query());
+            let elapsed = auto_poll_elapsed_secs.get_untracked();
+            if elapsed >= MAX_AUTO_POLL_ELAPSED_SECS {
+                return;
+            }
+            let Some(delay_secs) =
+                compute_poll_delay_secs(&eff_status, attempts, retry_after, false)
+            else {
+                return;
+            };
+
+            let delay_ms = (delay_secs.min(60) as u32).saturating_mul(1000);
+            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
+                let q_poll = poll_from_query();
+                auto_poll_attempts.update(|n| *n = (*n).max(q_poll).saturating_add(1));
+                auto_poll_elapsed_secs.update(|e| *e = (*e).saturating_add(delay_secs));
+                refetch_in_flight.set(true);
+                order_res.refetch();
+            }) as Box<dyn FnMut()>);
+            let tid = s3nomi_set_timeout(&cb, delay_ms);
+            let _ = poll_timer.try_update_value(|slot| *slot = Some((tid, cb)));
+        });
+    }
+
+    let trigger_manual_refresh = move || {
+        #[cfg(feature = "hydrate")]
+        {
+            if let Some((tid, _)) = poll_timer.try_update_value(|slot| slot.take()).flatten() {
+                s3nomi_clear_timeout(tid);
+            }
+            if auto_poll_attempts.get_untracked() >= PENDING_POLL_BACKOFF_SECS.len()
+                || auto_poll_elapsed_secs.get_untracked() >= MAX_AUTO_POLL_ELAPSED_SECS
+            {
+                auto_poll_attempts.set(0);
+                auto_poll_elapsed_secs.set(0);
+            }
+            poll_cycle_gen.update(|g| *g = g.wrapping_add(1));
+            manual_refresh_pending.set(true);
+            refetch_in_flight.set(true);
+            order_res.refetch();
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (
+                &poll_cycle_gen,
+                &auto_poll_attempts,
+                &auto_poll_elapsed_secs,
+                &manual_refresh_pending,
+                &refetch_in_flight,
+            );
+        }
+    };
+
+    let is_refreshing =
+        move || manual_refresh_pending.get() || (hydrated.get() && refetch_in_flight.get());
 
     view! {
         <NoIndexPageMeta
@@ -1158,8 +2207,45 @@ fn Welcome() -> impl IntoView {
             }>
                 {move || {
                     let sid = session_id();
-                    match order_res.get().map(|r| r.map(|v| WelcomeOrderView::from_vec(&v))) {
-                        Some(Ok(order)) if order.status == "provisioned" && order.order_type.eq_ignore_ascii_case("topup") => {
+                    if let Some(creds) = claimed_creds.get().filter(|c| c.session_id == sid) {
+                        return view! {
+                            <WelcomeRevealedCredentials
+                                creds=creds
+                                saved_confirmed=saved_confirmed
+                                hydrated=hydrated
+                            />
+                        }
+                        .into_any();
+                    }
+
+                    let resolved_order = order_res.get().map(|r| match r {
+                        Ok(v) => WelcomeOrderView::from_vec(&v),
+                        Err(err) if !sid.is_empty() => {
+                            let msg = err.to_string();
+                            if let Some(ra) = extract_retry_after_from_error_str(&msg) {
+                                WelcomeOrderView {
+                                    status: "rate_limited".into(),
+                                    retry_after_secs: ra,
+                                    ..Default::default()
+                                }
+                            } else {
+                                WelcomeOrderView {
+                                    status: "temporarily_unavailable".into(),
+                                    retry_after_secs: 5,
+                                    ..Default::default()
+                                }
+                            }
+                        }
+                        Err(_) => WelcomeOrderView {
+                            status: "missing".into(),
+                            ..Default::default()
+                        },
+                    });
+
+                    match resolved_order {
+                        Some(order) if order.status == "provisioned" && order.order_type.eq_ignore_ascii_case("topup") => {
+                            let ak_copy = Zeroizing::new(order.access_key.clone());
+                            let tid_copy = Zeroizing::new(order.tenant_id.clone());
                             view! {
                                 <h1>"Storage Quota Top-Up Confirmed"</h1>
                                 <p class="lead">
@@ -1170,10 +2256,28 @@ fn Welcome() -> impl IntoView {
                                     <dl class="creds-grid">
                                         {(!order.access_key.is_empty()).then(|| view! {
                                             <dt>"AWS_ACCESS_KEY_ID"</dt>
-                                            <dd><code>{order.access_key.clone()}</code></dd>
+                                            <dd>
+                                                <span class="cred-dd-row">
+                                                    <code>{order.access_key.clone()}</code>
+                                                    <CopyButton
+                                                        value=ak_copy
+                                                        aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                        hydrated=hydrated
+                                                    />
+                                                </span>
+                                            </dd>
                                         })}
                                         <dt>"Tenant ID"</dt>
-                                        <dd><code>{order.tenant_id.clone()}</code></dd>
+                                        <dd>
+                                            <span class="cred-dd-row">
+                                                <code>{order.tenant_id.clone()}</code>
+                                                <CopyButton
+                                                    value=tid_copy
+                                                    aria_label="Copy Tenant ID"
+                                                    hydrated=hydrated
+                                                />
+                                            </span>
+                                        </dd>
                                         <dt>"Added Top-Up"</dt>
                                         <dd>{format!("+{} GB", order.quota_gb)}</dd>
                                         <dt>"Monthly Quota Cap"</dt>
@@ -1192,7 +2296,10 @@ fn Welcome() -> impl IntoView {
                                 </p>
                             }.into_any()
                         }
-                        Some(Ok(order)) if order.status == "provisioned" && (order.order_type.eq_ignore_ascii_case("renewal") || order.order_type.eq_ignore_ascii_case("renew")) => {
+                        Some(order) if order.status == "provisioned" && (order.order_type.eq_ignore_ascii_case("renewal") || order.order_type.eq_ignore_ascii_case("renew")) => {
+                            let ak_copy = Zeroizing::new(order.access_key.clone());
+                            let bkt_copy = Zeroizing::new(order.bucket.clone());
+                            let tid_copy = Zeroizing::new(order.tenant_id.clone());
                             view! {
                                 <h1>"Annual Subscription Renewal Confirmed"</h1>
                                 <p class="lead">
@@ -1203,14 +2310,41 @@ fn Welcome() -> impl IntoView {
                                     <dl class="creds-grid">
                                         {(!order.access_key.is_empty()).then(|| view! {
                                             <dt>"AWS_ACCESS_KEY_ID"</dt>
-                                            <dd><code>{order.access_key.clone()}</code></dd>
+                                            <dd>
+                                                <span class="cred-dd-row">
+                                                    <code>{order.access_key.clone()}</code>
+                                                    <CopyButton
+                                                        value=ak_copy
+                                                        aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                        hydrated=hydrated
+                                                    />
+                                                </span>
+                                            </dd>
                                         })}
                                         {(!order.bucket.is_empty()).then(|| view! {
                                             <dt>"Default Bucket"</dt>
-                                            <dd><code>{order.bucket.clone()}</code></dd>
+                                            <dd>
+                                                <span class="cred-dd-row">
+                                                    <code>{order.bucket.clone()}</code>
+                                                    <CopyButton
+                                                        value=bkt_copy
+                                                        aria_label="Copy Default Bucket"
+                                                        hydrated=hydrated
+                                                    />
+                                                </span>
+                                            </dd>
                                         })}
                                         <dt>"Tenant ID"</dt>
-                                        <dd><code>{order.tenant_id.clone()}</code></dd>
+                                        <dd>
+                                            <span class="cred-dd-row">
+                                                <code>{order.tenant_id.clone()}</code>
+                                                <CopyButton
+                                                    value=tid_copy
+                                                    aria_label="Copy Tenant ID"
+                                                    hydrated=hydrated
+                                                />
+                                            </span>
+                                        </dd>
                                         <dt>"Monthly Quota Cap"</dt>
                                         <dd>{format_gib(order.monthly_quota_bytes)}</dd>
                                         <dt>"Annual Quota Cap"</dt>
@@ -1227,11 +2361,81 @@ fn Welcome() -> impl IntoView {
                                 </p>
                             }.into_any()
                         }
-                        Some(Ok(order)) if order.status == "provisioned" && order.secret_claimable => {
+                        Some(order) if order.status == "provisioned" && order.secret_claimable => {
                             let app_ep = order.endpoint_url.clone();
                             let app_tid = order.tenant_id.clone();
                             let app_bkt = order.bucket.clone();
                             let app_ak = order.access_key.clone();
+                            let ak_copy = Zeroizing::new(order.access_key.clone());
+                            let bkt_copy = Zeroizing::new(order.bucket.clone());
+                            let ep_copy = Zeroizing::new(order.endpoint_url.clone());
+                            let tid_copy = Zeroizing::new(order.tenant_id.clone());
+                            let sid_for_submit = sid.clone();
+
+                            let on_claim_submit = move |ev: leptos::ev::SubmitEvent| {
+                                #[cfg(feature = "hydrate")]
+                                {
+                                    ev.prevent_default();
+                                    if claim_in_flight.get_untracked() {
+                                        return;
+                                    }
+                                    let auto_dl = want_auto_download_env.get_untracked();
+                                    claim_in_flight.set(true);
+                                    claim_error.set(None);
+                                    let req_sid = sid_for_submit.clone();
+                                    let cb_sid = req_sid.clone();
+                                    let cb = wasm_bindgen::closure::Closure::wrap(Box::new(
+                                        move |raw: String| {
+                                            let zeroized_raw = Zeroizing::new(raw);
+                                            claim_in_flight.set(false);
+                                            match parse_wire_claim_response_zeroizing(
+                                                &cb_sid,
+                                                zeroized_raw.as_str(),
+                                            ) {
+                                                WireClaimOutcome::Claimed(creds_box) => {
+                                                    let creds = *creds_box;
+                                                    if auto_dl {
+                                                        let env_buf =
+                                                            build_credentials_env_file_zeroizing(
+                                                                &creds.access_key,
+                                                                creds.secret_key.as_str(),
+                                                                &creds.endpoint_url,
+                                                                &creds.bucket,
+                                                                &creds.tenant_id,
+                                                            );
+                                                        let _ = s3nomi_download_env_blob(
+                                                            "s3nomi-credentials.env",
+                                                            env_buf.as_str(),
+                                                        );
+                                                    }
+                                                    saved_confirmed.set(false);
+                                                    claimed_creds.set(Some(creds));
+                                                }
+                                                WireClaimOutcome::AlreadyClaimedOrExpired => {
+                                                    order_res.refetch();
+                                                }
+                                                WireClaimOutcome::RetryableError(msg) => {
+                                                    claim_error.set(Some(msg));
+                                                }
+                                            }
+                                        },
+                                    )
+                                        as Box<dyn FnMut(String)>);
+                                    s3nomi_claim_secret_json(&req_sid, &cb);
+                                    let _ = claim_cb_slot.try_update_value(|slot| *slot = Some(cb));
+                                }
+                                #[cfg(not(feature = "hydrate"))]
+                                {
+                                    let _ = (
+                                        &ev,
+                                        &sid_for_submit,
+                                        &claim_in_flight,
+                                        &want_auto_download_env,
+                                        &claim_error,
+                                    );
+                                }
+                            };
+
                             view! {
                                 <h1>"Your S3nomi Account Is Ready"</h1>
                                 <p class="lead">
@@ -1243,29 +2447,99 @@ fn Welcome() -> impl IntoView {
                                     <h2>"S3 Account Metadata"</h2>
                                     <dl class="creds-grid">
                                         <dt>"AWS_ACCESS_KEY_ID"</dt>
-                                        <dd><code>{order.access_key.clone()}</code></dd>
+                                        <dd>
+                                            <span class="cred-dd-row">
+                                                <code>{order.access_key.clone()}</code>
+                                                <CopyButton
+                                                    value=ak_copy
+                                                    aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                    hydrated=hydrated
+                                                />
+                                            </span>
+                                        </dd>
                                         <dt>"Default Bucket"</dt>
-                                        <dd><code>{order.bucket.clone()}</code></dd>
+                                        <dd>
+                                            <span class="cred-dd-row">
+                                                <code>{order.bucket.clone()}</code>
+                                                <CopyButton
+                                                    value=bkt_copy
+                                                    aria_label="Copy Default Bucket"
+                                                    hydrated=hydrated
+                                                />
+                                            </span>
+                                        </dd>
                                         <dt>"S3 Endpoint URL"</dt>
-                                        <dd><code>{order.endpoint_url.clone()}</code></dd>
+                                        <dd>
+                                            <span class="cred-dd-row">
+                                                <code>{order.endpoint_url.clone()}</code>
+                                                <CopyButton
+                                                    value=ep_copy
+                                                    aria_label="Copy S3 Endpoint URL"
+                                                    hydrated=hydrated
+                                                />
+                                            </span>
+                                        </dd>
                                         <dt>"S3 Region"</dt>
                                         <dd><code>"us-east-1"</code></dd>
                                         <dt>"Tenant ID"</dt>
-                                        <dd><code>{order.tenant_id.clone()}</code></dd>
+                                        <dd>
+                                            <span class="cred-dd-row">
+                                                <code>{order.tenant_id.clone()}</code>
+                                                <CopyButton
+                                                    value=tid_copy
+                                                    aria_label="Copy Tenant ID"
+                                                    hydrated=hydrated
+                                                />
+                                            </span>
+                                        </dd>
                                         <dt>"Monthly Quota Cap"</dt>
                                         <dd>{format_gib(order.monthly_quota_bytes)}</dd>
                                         <dt>"Annual Quota Cap"</dt>
                                         <dd>{format_gib(order.yearly_quota_bytes)}</dd>
                                     </dl>
                                     <h3>"One-Time Secret Key Claim"</h3>
-                                    <form class="checkout" method="post" action="/welcome/claim-secret">
+                                    {move || {
+                                        claim_error.get().map(|err_msg| view! {
+                                            <p class="alert" role="alert">{err_msg}</p>
+                                        })
+                                    }}
+                                    <form
+                                        class="checkout"
+                                        method="post"
+                                        action="/welcome/claim-secret"
+                                        on:submit=on_claim_submit
+                                    >
                                         <input type="hidden" name="session_id" value=sid.clone() />
-                                        <input type="hidden" name="format" value="html" />
-                                        <button class="btn btn-primary btn-lg" type="submit">
-                                            "Reveal One-Time Secret Key"
-                                        </button>
+                                        <div class="cta-row">
+                                            <button
+                                                class="btn btn-primary btn-lg"
+                                                type="submit"
+                                                name="format"
+                                                value="html"
+                                                disabled=move || claim_in_flight.get()
+                                                on:click=move |_| want_auto_download_env.set(false)
+                                            >
+                                                {move || {
+                                                    if claim_in_flight.get() {
+                                                        "Revealing secret key…"
+                                                    } else {
+                                                        "Reveal One-Time Secret Key"
+                                                    }
+                                                }}
+                                            </button>
+                                            <button
+                                                class="btn btn-ghost btn-lg"
+                                                type="submit"
+                                                name="format"
+                                                value="env"
+                                                disabled=move || claim_in_flight.get()
+                                                on:click=move |_| want_auto_download_env.set(true)
+                                            >
+                                                "Download s3nomi-credentials.env"
+                                            </button>
+                                        </div>
                                         <p class="fine">
-                                            "Clicking this button displays your "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                            "Clicking either button claims your "<code>"AWS_SECRET_ACCESS_KEY"</code>
                                             " once and permanently erases it from our server. Have your password manager or "
                                             <code>".env"</code>" file ready before clicking—and save your "
                                             <code>"Tenant ID"</code>" alongside your Master Passphrase if using the S3nomi app."
@@ -1278,11 +2552,12 @@ fn Welcome() -> impl IntoView {
                                     bucket=app_bkt
                                     access_key=app_ak
                                     secret_claimable=true
+                                    hydrated=hydrated
                                 />
                                 <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
                             }.into_any()
                         }
-                        Some(Ok(order)) if order.status == "provisioned" => {
+                        Some(order) if order.status == "provisioned" => {
                             let wipe_reason = if order.secret_key_claimed {
                                 "has already been claimed and permanently wiped from our server."
                             } else {
@@ -1295,6 +2570,10 @@ fn Welcome() -> impl IntoView {
                             let app_tid = order.tenant_id.clone();
                             let app_bkt = order.bucket.clone();
                             let app_ak = order.access_key.clone();
+                            let ak_copy = Zeroizing::new(order.access_key.clone());
+                            let bkt_copy = Zeroizing::new(order.bucket.clone());
+                            let ep_copy = Zeroizing::new(order.endpoint_url.clone());
+                            let tid_copy = Zeroizing::new(order.tenant_id.clone());
                             view! {
                                 <h1>"Your S3nomi Account Is Active"</h1>
                                 <p class="alert" role="alert">
@@ -1308,21 +2587,57 @@ fn Welcome() -> impl IntoView {
                                             <dl class="creds-grid">
                                                 {(!order.access_key.is_empty()).then(|| view! {
                                                     <dt>"AWS_ACCESS_KEY_ID"</dt>
-                                                    <dd><code>{order.access_key.clone()}</code></dd>
+                                                    <dd>
+                                                        <span class="cred-dd-row">
+                                                            <code>{order.access_key.clone()}</code>
+                                                            <CopyButton
+                                                                value=ak_copy
+                                                                aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                                hydrated=hydrated
+                                                            />
+                                                        </span>
+                                                    </dd>
                                                 })}
                                                 {(!order.bucket.is_empty()).then(|| view! {
                                                     <dt>"Default Bucket"</dt>
-                                                    <dd><code>{order.bucket.clone()}</code></dd>
+                                                    <dd>
+                                                        <span class="cred-dd-row">
+                                                            <code>{order.bucket.clone()}</code>
+                                                            <CopyButton
+                                                                value=bkt_copy
+                                                                aria_label="Copy Default Bucket"
+                                                                hydrated=hydrated
+                                                            />
+                                                        </span>
+                                                    </dd>
                                                 })}
                                                 {(!order.endpoint_url.is_empty()).then(|| view! {
                                                     <dt>"S3 Endpoint URL"</dt>
-                                                    <dd><code>{order.endpoint_url.clone()}</code></dd>
+                                                    <dd>
+                                                        <span class="cred-dd-row">
+                                                            <code>{order.endpoint_url.clone()}</code>
+                                                            <CopyButton
+                                                                value=ep_copy
+                                                                aria_label="Copy S3 Endpoint URL"
+                                                                hydrated=hydrated
+                                                            />
+                                                        </span>
+                                                    </dd>
                                                 })}
                                                 <dt>"S3 Region"</dt>
                                                 <dd><code>"us-east-1"</code></dd>
                                                 {(!order.tenant_id.is_empty()).then(|| view! {
                                                     <dt>"Tenant ID"</dt>
-                                                    <dd><code>{order.tenant_id.clone()}</code></dd>
+                                                    <dd>
+                                                        <span class="cred-dd-row">
+                                                            <code>{order.tenant_id.clone()}</code>
+                                                            <CopyButton
+                                                                value=tid_copy
+                                                                aria_label="Copy Tenant ID"
+                                                                hydrated=hydrated
+                                                            />
+                                                        </span>
+                                                    </dd>
                                                 })}
                                                 {(order.monthly_quota_bytes > 0).then(|| view! {
                                                     <dt>"Monthly Quota Cap"</dt>
@@ -1349,6 +2664,7 @@ fn Welcome() -> impl IntoView {
                                         bucket=app_bkt
                                         access_key=app_ak
                                         secret_claimable=false
+                                        hydrated=hydrated
                                     />
                                 })}
                                 <p>
@@ -1360,8 +2676,7 @@ fn Welcome() -> impl IntoView {
                                 </p>
                             }.into_any()
                         }
-                        Some(Ok(order)) if order.status == "awaiting_payment" => {
-                            let refresh_href = format!("/welcome?session_id={sid}");
+                        Some(order) if order.status == "awaiting_payment" => {
                             view! {
                                 <h1>"Bank Payment Processing — Bookmark This Page"</h1>
                                 <p class="alert" role="alert">
@@ -1370,14 +2685,37 @@ fn Welcome() -> impl IntoView {
                                     <code>"AWS_SECRET_ACCESS_KEY"</code>
                                     ", please bookmark this exact page URL now and return once your payment settles to reveal your one-time secret key."
                                 </p>
-                                <p>
-                                    <a class="btn btn-primary" href=refresh_href rel="external">"Check payment status"</a>
-                                    " "
+                                <div class="cta-row">
+                                    <form
+                                        class="inline-action-form"
+                                        method="get"
+                                        action="/welcome"
+                                        on:submit=move |ev| {
+                                            ev.prevent_default();
+                                            trigger_manual_refresh();
+                                        }
+                                    >
+                                        <input type="hidden" name="session_id" value=sid />
+                                        <button
+                                            class="btn btn-primary"
+                                            type="submit"
+                                            disabled=is_refreshing
+                                            aria-busy=move || if is_refreshing() { "true" } else { "false" }
+                                        >
+                                            {move || {
+                                                if is_refreshing() {
+                                                    "Checking payment status…"
+                                                } else {
+                                                    "Check payment status"
+                                                }
+                                            }}
+                                        </button>
+                                    </form>
                                     <a class="btn btn-ghost" href="/">"Back to home"</a>
-                                </p>
+                                </div>
                             }.into_any()
                         }
-                        Some(Ok(order)) if order.status == "failed" => {
+                        Some(order) if order.status == "failed" => {
                             let legal = crate::legal::active_legal_config();
                             let mailto_alert = format!("mailto:{}", legal.contact_email);
                             let mailto_btn = mailto_alert.clone();
@@ -1398,30 +2736,150 @@ fn Welcome() -> impl IntoView {
                                 </p>
                             }.into_any()
                         }
-                        Some(Ok(order)) if order.status == "pending" => {
-                            let refresh_href = format!("/welcome?session_id={sid}");
+                        Some(order) if order.status == "pending" => {
+                            let legal = crate::legal::active_legal_config();
+                            let support_mailto = format!("mailto:{}", legal.contact_email);
+                            let support_email = legal.contact_email;
+                            let sid_alert = sid.clone();
+                            let sid_form = sid;
+                            let timed_out = move || {
+                                poll_from_query() >= NOJS_POLL_BACKOFF_SECS.len()
+                                    || auto_poll_attempts.get() >= PENDING_POLL_BACKOFF_SECS.len()
+                                    || auto_poll_elapsed_secs.get() >= MAX_AUTO_POLL_ELAPSED_SECS
+                            };
                             view! {
-                                <Meta http_equiv="refresh" content="2" />
                                 <h1>"Provisioning your S3nomi account…"</h1>
                                 <p class="lead">
-                                    "Stripe has approved your purchase. We are generating your S3 credentials and bucket now—this page refreshes automatically every 2 seconds."
+                                    "Stripe has approved your purchase. We are generating your S3 credentials and bucket now—this page checks automatically with backoff for up to a minute."
                                 </p>
-                                <p>
-                                    <a class="btn btn-primary" href=refresh_href rel="external">"Refresh credentials now"</a>
-                                </p>
+                                {move || {
+                                    if timed_out() {
+                                        let m_href = support_mailto.clone();
+                                        let m_lbl = support_email.clone();
+                                        let s_code = sid_alert.clone();
+                                        view! {
+                                            <p class="alert" role="alert">
+                                                "Provisioning is taking longer than expected (over 60 seconds elapsed), so automatic background polling has paused. Your Stripe checkout ("
+                                                <code>{s_code.clone()}</code>
+                                                ") is safely recorded—please bookmark this page URL and click "
+                                                <strong>"Refresh credentials now"</strong>
+                                                " below in a moment, or email "
+                                                <a href=m_href>{m_lbl}</a>
+                                                " quoting session ID "<code>{s_code}</code>
+                                                " if this persists."
+                                            </p>
+                                        }.into_any()
+                                    } else {
+                                        let elapsed = auto_poll_elapsed_secs.get();
+                                        let checks = auto_poll_attempts.get().max(poll_from_query());
+                                        (checks > 0).then(|| view! {
+                                            <p class="fine" role="status" aria-live="polite">
+                                                {if elapsed > 0 {
+                                                    format!("Still provisioning ({elapsed}s elapsed; automatic check {checks} of {})…", PENDING_POLL_BACKOFF_SECS.len())
+                                                } else {
+                                                    format!("Still provisioning (automatic check {checks} of {})…", NOJS_POLL_BACKOFF_SECS.len())
+                                                }}
+                                            </p>
+                                        }).into_any()
+                                    }
+                                }}
+                                <div class="cta-row">
+                                    <form
+                                        class="inline-action-form"
+                                        method="get"
+                                        action="/welcome"
+                                        on:submit=move |ev| {
+                                            ev.prevent_default();
+                                            trigger_manual_refresh();
+                                        }
+                                    >
+                                        <input type="hidden" name="session_id" value=sid_form />
+                                        <button
+                                            class="btn btn-primary"
+                                            type="submit"
+                                            disabled=is_refreshing
+                                            aria-busy=move || if is_refreshing() { "true" } else { "false" }
+                                        >
+                                            {move || {
+                                                if is_refreshing() {
+                                                    "Refreshing credentials…"
+                                                } else {
+                                                    "Refresh credentials now"
+                                                }
+                                            }}
+                                        </button>
+                                    </form>
+                                </div>
                             }.into_any()
                         }
-                        Some(Ok(order)) if order.status == "rate_limited" || order.status == "temporarily_unavailable" => {
-                            let refresh_href = format!("/welcome?session_id={sid}");
+                        Some(order) if order.status == "rate_limited" || order.status == "temporarily_unavailable" => {
+                            let legal = crate::legal::active_legal_config();
+                            let support_mailto = format!("mailto:{}", legal.contact_email);
+                            let support_email = legal.contact_email;
+                            let sid_alert = sid.clone();
+                            let sid_form = sid;
+                            let retry_hint = order.retry_after_secs.max(5);
+                            let is_rl = order.status == "rate_limited";
+                            let timed_out = move || {
+                                poll_from_query() >= NOJS_POLL_BACKOFF_SECS.len()
+                                    || auto_poll_attempts.get() >= PENDING_POLL_BACKOFF_SECS.len()
+                                    || auto_poll_elapsed_secs.get() >= MAX_AUTO_POLL_ELAPSED_SECS
+                            };
                             view! {
-                                <Meta http_equiv="refresh" content="5" />
                                 <h1>"Verifying your S3nomi checkout…"</h1>
                                 <p class="lead">
-                                    "We are temporarily waiting on checkout verification and will retry automatically in a few seconds. Please keep this page open."
+                                    {if is_rl {
+                                        format!(
+                                            "Checkout status checks are temporarily rate-limited; we will retry automatically in about {retry_hint} seconds. Please keep this page open."
+                                        )
+                                    } else {
+                                        "We are temporarily waiting on checkout verification and will retry automatically with backoff. Please keep this page open.".to_string()
+                                    }}
                                 </p>
-                                <p>
-                                    <a class="btn btn-primary" href=refresh_href rel="external">"Retry verification now"</a>
-                                </p>
+                                {move || {
+                                    timed_out().then(|| {
+                                        let m_href = support_mailto.clone();
+                                        let m_lbl = support_email.clone();
+                                        let s_code = sid_alert.clone();
+                                        view! {
+                                            <p class="alert" role="alert">
+                                                "Verification is still waiting on a temporary upstream response (over 60 seconds elapsed), so automatic retries have paused. Please click "
+                                                <strong>"Retry verification now"</strong>
+                                                " below in a moment, or email "
+                                                <a href=m_href>{m_lbl}</a>
+                                                " quoting session ID "<code>{s_code}</code>
+                                                " if this continues."
+                                            </p>
+                                        }
+                                    })
+                                }}
+                                <div class="cta-row">
+                                    <form
+                                        class="inline-action-form"
+                                        method="get"
+                                        action="/welcome"
+                                        on:submit=move |ev| {
+                                            ev.prevent_default();
+                                            trigger_manual_refresh();
+                                        }
+                                    >
+                                        <input type="hidden" name="session_id" value=sid_form />
+                                        <button
+                                            class="btn btn-primary"
+                                            type="submit"
+                                            disabled=is_refreshing
+                                            aria-busy=move || if is_refreshing() { "true" } else { "false" }
+                                        >
+                                            {move || {
+                                                if is_refreshing() {
+                                                    "Retrying verification…"
+                                                } else {
+                                                    "Retry verification now"
+                                                }
+                                            }}
+                                        </button>
+                                    </form>
+                                </div>
                             }.into_any()
                         }
                         _ => {
@@ -1512,8 +2970,17 @@ pub(crate) async fn render_ssr_for_test_with_release(
         .unwrap();
     let resp = handler(req).await;
     let status = resp.status();
+    let noscript_refresh = resp
+        .headers()
+        .get(INTERNAL_NOSCRIPT_REFRESH_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
+    let mut html = String::from_utf8(bytes.to_vec()).unwrap();
+    if let Some(refresh_val) = noscript_refresh {
+        html = inject_noscript_refresh_into_head_html(&html, &refresh_val);
+    }
+    (status, html)
 }
 
 #[cfg(test)]
@@ -1534,6 +3001,7 @@ mod tests {
         assert_eq!(empty.quota_gb, 100);
         assert_eq!(empty.monthly_quota_bytes, 0);
         assert_eq!(empty.yearly_quota_bytes, 0);
+        assert_eq!(empty.retry_after_secs, 0);
 
         #[cfg(feature = "ssr")]
         {
@@ -1549,10 +3017,171 @@ mod tests {
                 quota_gb: 100,
                 monthly_quota_bytes: 9_019_431_321,
                 yearly_quota_bytes: 107_374_182_400,
+                retry_after_secs: 23,
             };
             let encoded = orig.clone().into_vec();
-            assert_eq!(encoded.len(), 11);
+            assert_eq!(encoded.len(), 12);
             assert_eq!(WelcomeOrderView::from_vec(&encoded), orig);
+        }
+    }
+
+    #[test]
+    fn welcome_backoff_shell_quoting_wire_claim_and_noscript_helpers_enforce_bounds_and_safety() {
+        // 1. Client exponential backoff sums to exactly 60s across 7 steps and stops afterwards
+        let client_total: u64 = (0..PENDING_POLL_BACKOFF_SECS.len())
+            .map(|i| compute_poll_delay_secs("pending", i, 0, false).unwrap())
+            .sum();
+        assert_eq!(client_total, MAX_AUTO_POLL_ELAPSED_SECS);
+        assert_eq!(
+            compute_poll_delay_secs("pending", PENDING_POLL_BACKOFF_SECS.len(), 0, false),
+            None
+        );
+        assert_eq!(compute_poll_delay_secs("provisioned", 0, 0, false), None);
+
+        // 2. No-JS `<noscript>` backoff starts at 3s, respects `retry_after_secs`, and terminates at cap
+        assert_eq!(compute_poll_delay_secs("pending", 0, 0, true), Some(3));
+        assert_eq!(
+            compute_poll_delay_secs("temporarily_unavailable", 0, 0, true),
+            Some(5)
+        );
+        assert_eq!(
+            compute_poll_delay_secs("rate_limited", 0, 27, false),
+            Some(27)
+        );
+        assert_eq!(
+            compute_poll_delay_secs("rate_limited", 0, 999, true),
+            Some(60)
+        );
+        assert_eq!(
+            build_noscript_refresh_content("cs_live_valid_1234567890", "pending", 0, 0).as_deref(),
+            Some("3;url=/welcome?session_id=cs_live_valid_1234567890&poll=1")
+        );
+        assert_eq!(
+            build_noscript_refresh_content(
+                "cs_live_valid_1234567890",
+                "pending",
+                NOJS_POLL_BACKOFF_SECS.len(),
+                0
+            ),
+            None
+        );
+        // Reject non-`cs_*` or injection strings in `build_noscript_refresh_content`
+        assert_eq!(
+            build_noscript_refresh_content("evt_not_a_session", "pending", 0, 0),
+            None
+        );
+        assert_eq!(
+            build_noscript_refresh_content("cs_bad\"onload=1", "pending", 0, 0),
+            None
+        );
+        assert_eq!(parse_poll_attempt_param(None), 0);
+        assert_eq!(parse_poll_attempt_param(Some("4")), 4);
+        assert_eq!(parse_poll_attempt_param(Some("999")), 64);
+        assert_eq!(parse_poll_attempt_param(Some("-1")), 0);
+
+        // 3. `extract_retry_after_from_error_str` parses router-level 429 JSON error payloads
+        assert_eq!(
+            extract_retry_after_from_error_str(
+                "error: {\"status\":\"rate_limited\",\"retry_after_secs\":19}"
+            ),
+            Some(19)
+        );
+        assert_eq!(
+            extract_retry_after_from_error_str("503 Service Unavailable"),
+            None
+        );
+
+        // 4. Shared POSIX single-quoting & `.env` / CLI builders quote all arguments including endpoint & bucket (`3.2.4`, `3.6`)
+        let cli = build_aws_cli_quickstart_zeroizing(
+            "AKIATEST1234567890AB",
+            "SEC$KEY`id`!'\"\\\n0123",
+            "https://s3.s3nomi.net",
+            "bkt$1'test",
+        );
+        assert!(cli.contains("export AWS_SECRET_ACCESS_KEY='SEC$KEY`id`!'\\''\"\\0123'\n"));
+        assert!(cli.contains(
+            "aws --endpoint-url 'https://s3.s3nomi.net' s3 cp backup.tar.enc 's3://bkt$1'\\''test/backup.tar.enc'"
+        ));
+        let env_file = build_credentials_env_file_zeroizing(
+            "AKIATEST1234567890AB",
+            "SEC$KEY'1",
+            "https://s3.s3nomi.net",
+            "s3nomi-bkt",
+            "cus_TenantSalt42",
+        );
+        assert!(env_file.contains("s3nomi-v3-argon2id-tenant-salt"));
+        assert!(env_file.contains("export AWS_SECRET_ACCESS_KEY='SEC$KEY'\\''1'\n"));
+        assert!(env_file.contains("export S3NOMI_BUCKET='s3nomi-bkt'\n"));
+        assert!(env_file.contains("export S3NOMI_TENANT_ID='cus_TenantSalt42'\n"));
+
+        // 5. Wire claim parser covers 200 claimed, 410 gone, 409 conflict, 429 retry-after, and network failure
+        let ok_wire = [
+            "200",
+            "claimed",
+            "0",
+            "subscription",
+            "cus_Wire9",
+            "s3nomi-wire9",
+            "AKIAWIRE901234567890",
+            "WIRE_SECRET_KEY_VALUE_0123456789ABCDEF01",
+            "https://s3.s3nomi.net",
+            "100",
+            "9019431321",
+            "107374182400",
+        ]
+        .join("\x1f");
+        match parse_wire_claim_response_zeroizing("cs_wire_9", &ok_wire) {
+            WireClaimOutcome::Claimed(c) => {
+                assert_eq!(c.session_id, "cs_wire_9");
+                assert_eq!(c.tenant_id, "cus_Wire9");
+                assert_eq!(
+                    c.secret_key.as_str(),
+                    "WIRE_SECRET_KEY_VALUE_0123456789ABCDEF01"
+                );
+                assert_eq!(c.monthly_quota_bytes, 9_019_431_321);
+            }
+            other => panic!("expected Claimed, got {other:?}"),
+        }
+        assert_eq!(
+            parse_wire_claim_response_zeroizing("cs_wire_9", "410\x1falready_claimed\x1f0"),
+            WireClaimOutcome::AlreadyClaimedOrExpired
+        );
+        assert!(matches!(
+            parse_wire_claim_response_zeroizing("cs_wire_9", "429\x1frate_limited\x1f14"),
+            WireClaimOutcome::RetryableError(ref m) if m.contains("14 seconds") && m.contains("not burned")
+        ));
+        assert!(matches!(
+            parse_wire_claim_response_zeroizing("cs_wire_9", "503\x1fservice_unavailable\x1f0"),
+            WireClaimOutcome::RetryableError(ref m) if m.contains("NOT burned")
+        ));
+        assert!(matches!(
+            parse_wire_claim_response_zeroizing("cs_wire_9", "0\x1fnetwork_error\x1f0"),
+            WireClaimOutcome::RetryableError(_)
+        ));
+
+        #[cfg(feature = "ssr")]
+        {
+            let sample_head = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"/><!--HEAD--><title>T</title></head><body>ok</body></html>";
+            let injected = inject_noscript_refresh_into_head_html(
+                sample_head,
+                "3;url=/welcome?session_id=cs_test_1234&poll=1",
+            );
+            let ns_pos = injected
+                .find("<noscript><meta http-equiv=\"refresh\"")
+                .unwrap();
+            let marker_pos = injected.find("<!--HEAD-->").unwrap();
+            assert!(
+                ns_pos < marker_pos,
+                "<noscript> refresh must be placed before <!--HEAD--> so leptos_meta cursor alignment is preserved"
+            );
+            assert!(
+                injected.contains("content=\"3;url=/welcome?session_id=cs_test_1234&amp;poll=1\"")
+            );
+            // Malicious characters are rejected without mutating `<head>`
+            assert_eq!(
+                inject_noscript_refresh_into_head_html(sample_head, "3;url=\"<script>"),
+                sample_head
+            );
         }
     }
 

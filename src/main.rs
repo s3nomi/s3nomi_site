@@ -825,11 +825,13 @@ mod server {
         let content_type = headers
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let accept = headers
             .get(axum::http::header::ACCEPT)
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+            .unwrap_or("")
+            .to_ascii_lowercase();
         content_type.contains("application/json")
             || (accept.contains("application/json") && !accept.contains("text/html"))
     }
@@ -1465,11 +1467,12 @@ mod server {
         req.extensions_mut()
             .insert(stripe::ClientRateKey(rate_key.clone()));
 
+        let req_method = req.method().clone();
         let path = req.uri().path().to_owned();
         let sensitive = is_sensitive_no_store_path(&path);
         let is_api_mutation = (path.trim_end_matches('/') == "/api" || path.starts_with("/api/"))
             && !matches!(
-                *req.method(),
+                req_method,
                 axum::http::Method::GET | axum::http::Method::HEAD
             );
 
@@ -1523,6 +1526,31 @@ mod server {
         }
 
         let mut resp = next.run(req).await;
+        let noscript_refresh = resp
+            .headers_mut()
+            .remove(s3nomi_site::app::INTERNAL_NOSCRIPT_REFRESH_HEADER)
+            .and_then(|hv| hv.to_str().ok().map(str::to_owned));
+        if let Some(refresh_val) = noscript_refresh
+            && req_method == axum::http::Method::GET
+            && path == "/welcome"
+        {
+            let (mut parts, body) = resp.into_parts();
+            if let Ok(collected) = body.collect().await {
+                let raw_bytes = collected.to_bytes();
+                if let Ok(html_str) = std::str::from_utf8(&raw_bytes) {
+                    let updated = s3nomi_site::app::inject_noscript_refresh_into_head_html(
+                        html_str,
+                        &refresh_val,
+                    );
+                    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+                    resp = Response::from_parts(parts, Body::from(updated));
+                } else {
+                    resp = Response::from_parts(parts, Body::from(raw_bytes));
+                }
+            } else {
+                resp = Response::from_parts(parts, Body::empty());
+            }
+        }
         if sensitive {
             insert_no_store_no_referrer_headers(resp.headers_mut());
         }
@@ -1775,20 +1803,6 @@ mod server {
         positive_proof
     }
 
-    pub(crate) fn posix_shell_quote_zeroizing(val: &str) -> Zeroizing<String> {
-        let mut out = Zeroizing::new(String::with_capacity(val.len() + 2));
-        out.push('\'');
-        for ch in val.chars() {
-            match ch {
-                '\r' | '\n' | '\0' => {}
-                '\'' => out.push_str("'\\''"),
-                c => out.push(c),
-            }
-        }
-        out.push('\'');
-        out
-    }
-
     fn escape_html_zeroizing(val: &str) -> Zeroizing<String> {
         let mut out = Zeroizing::new(String::with_capacity(val.len()));
         for ch in val.chars() {
@@ -1885,11 +1899,25 @@ mod server {
         main_inner_html: &str,
         legal: &LegalConfig,
     ) -> Zeroizing<String> {
+        build_standalone_welcome_page_with_nav_mode_zeroizing(title, main_inner_html, legal, false)
+    }
+
+    fn build_standalone_welcome_page_with_nav_mode_zeroizing(
+        title: &str,
+        main_inner_html: &str,
+        legal: &LegalConfig,
+        protect_one_time_tab: bool,
+    ) -> Zeroizing<String> {
         let title_esc = escape_html_zeroizing(title);
         let safe_legal = legal.sanitized_for_render();
         let company_esc = escape_html_zeroizing(&safe_legal.company_name);
         let address_esc = escape_html_zeroizing(&safe_legal.company_address);
         let email_esc = escape_html_zeroizing(&safe_legal.contact_email);
+        let nav_target = if protect_one_time_tab {
+            " target=\"_blank\" rel=\"noopener noreferrer\""
+        } else {
+            ""
+        };
         Zeroizing::new(format!(
             "<!DOCTYPE html>\
             <html lang=\"en\">\
@@ -1907,7 +1935,7 @@ mod server {
                 <a class=\"skip-link\" href=\"#main\">Skip to main content</a>\
                 <header class=\"site-header\">\
                     <div class=\"wrap header-row\">\
-                        <a class=\"brand\" href=\"/\" aria-label=\"S3nomi home\">\
+                        <a class=\"brand\" href=\"/\"{nav_target} aria-label=\"S3nomi home\">\
                             <svg id=\"s3nomi-snake-icon\" class=\"brand-mark s3nomi-snake-icon\" viewBox=\"0 0 32 32\" aria-hidden=\"true\" focusable=\"false\">\
                                 <rect width=\"32\" height=\"32\" rx=\"9\" fill=\"currentColor\" />\
                                 <path class=\"snake-tongue\" d=\"M20.8 10.5L22.8 12.3L24.8 12.0M22.8 12.3L23.1 14.3\" fill=\"none\" stroke=\"var(--snake-tongue, #ff6b9d)\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" />\
@@ -1917,11 +1945,11 @@ mod server {
                         </a>\
                         <nav aria-label=\"Main\">\
                             <ul class=\"nav-list\">\
-                                <li><a href=\"/pricing\">Pricing</a></li>\
-                                <li><a href=\"/download\">Download</a></li>\
-                                <li><a href=\"/docs\">Developers</a></li>\
-                                <li><a href=\"/mission\">Mission</a></li>\
-                                <li><a href=\"/faq\">FAQ</a></li>\
+                                <li><a href=\"/pricing\"{nav_target}>Pricing</a></li>\
+                                <li><a href=\"/download\"{nav_target}>Download</a></li>\
+                                <li><a href=\"/docs\"{nav_target}>Developers</a></li>\
+                                <li><a href=\"/mission\"{nav_target}>Mission</a></li>\
+                                <li><a href=\"/faq\"{nav_target}>FAQ</a></li>\
                             </ul>\
                         </nav>\
                     </div>\
@@ -1934,13 +1962,13 @@ mod server {
                         <p>© 2026 {}. {} · <a href=\"mailto:{}\">{}</a>. Storage lives on the Autonomi network; we never hold your encryption keys.</p>\
                         <nav aria-label=\"Footer\">\
                             <ul class=\"nav-list\">\
-                                <li><a href=\"/pricing\">Pricing</a></li>\
-                                <li><a href=\"/download\">Download</a></li>\
-                                <li><a href=\"/docs\">Developers</a></li>\
-                                <li><a href=\"/mission\">Mission</a></li>\
-                                <li><a href=\"/faq\">FAQ</a></li>\
-                                <li><a href=\"/terms\">Terms</a></li>\
-                                <li><a href=\"/privacy\">Privacy</a></li>\
+                                <li><a href=\"/pricing\"{nav_target}>Pricing</a></li>\
+                                <li><a href=\"/download\"{nav_target}>Download</a></li>\
+                                <li><a href=\"/docs\"{nav_target}>Developers</a></li>\
+                                <li><a href=\"/mission\"{nav_target}>Mission</a></li>\
+                                <li><a href=\"/faq\"{nav_target}>FAQ</a></li>\
+                                <li><a href=\"/terms\"{nav_target}>Terms</a></li>\
+                                <li><a href=\"/privacy\"{nav_target}>Privacy</a></li>\
                             </ul>\
                         </nav>\
                     </div>\
@@ -1984,28 +2012,13 @@ mod server {
                     .unwrap()
             }
             "env" => {
-                let q_ak = posix_shell_quote_zeroizing(&creds.metadata.access_key);
-                let q_sk = posix_shell_quote_zeroizing(&creds.secret_key);
-                let q_ep = posix_shell_quote_zeroizing(&creds.metadata.endpoint_url);
-                let q_bkt = posix_shell_quote_zeroizing(&creds.metadata.bucket);
-                let q_tid = posix_shell_quote_zeroizing(&creds.metadata.tenant_id);
-                let env_file = Zeroizing::new(format!(
-                    "# S3nomi One-Time Credentials (keep mode 0600; never commit to git)\n\
-                     # IMPORTANT (s3nomi_app v3 Vault): Back up S3NOMI_TENANT_ID alongside your Master Passphrase!\n\
-                     # s3nomi_app derives its Argon2id master key salt from S3NOMI_TENANT_ID (s3nomi-v3-argon2id-tenant-salt);\n\
-                     # losing either S3NOMI_TENANT_ID or your Master Passphrase makes vault objects undecryptable.\n\
-                     export AWS_ACCESS_KEY_ID={}\n\
-                     export AWS_SECRET_ACCESS_KEY={}\n\
-                     export AWS_ENDPOINT_URL={}\n\
-                     export AWS_DEFAULT_REGION='us-east-1'\n\
-                     export S3NOMI_BUCKET={}\n\
-                     export S3NOMI_TENANT_ID={}\n",
-                    q_ak.as_str(),
-                    q_sk.as_str(),
-                    q_ep.as_str(),
-                    q_bkt.as_str(),
-                    q_tid.as_str(),
-                ));
+                let env_file = s3nomi_site::app::build_credentials_env_file_zeroizing(
+                    &creds.metadata.access_key,
+                    &creds.secret_key,
+                    &creds.metadata.endpoint_url,
+                    &creds.metadata.bucket,
+                    &creds.metadata.tenant_id,
+                );
                 Response::builder()
                     .status(StatusCode::OK)
                     .header(
@@ -2032,27 +2045,12 @@ mod server {
                 let yearly_html =
                     escape_html_zeroizing(&format_gib(creds.metadata.yearly_quota_bytes));
 
-                let q_ak = posix_shell_quote_zeroizing(&creds.metadata.access_key);
-                let q_sk = posix_shell_quote_zeroizing(&creds.secret_key);
-                let q_ep = posix_shell_quote_zeroizing(&creds.metadata.endpoint_url);
-                let s3_dest = posix_shell_quote_zeroizing(&format!(
-                    "s3://{}/backup.tar.enc",
-                    creds.metadata.bucket
-                ));
-                let raw_cli = Zeroizing::new(format!(
-                    "export AWS_ACCESS_KEY_ID={}\n\
-                     export AWS_SECRET_ACCESS_KEY={}\n\
-                     export AWS_ENDPOINT_URL={}\n\
-                     export AWS_DEFAULT_REGION='us-east-1'\n\n\
-                     # Encrypt client-side first (plaintext uploads are rejected with HTTP 403)\n\
-                     age -p -o backup.tar.enc backup.tar\n\
-                     aws --endpoint-url {} s3 cp backup.tar.enc {}",
-                    q_ak.as_str(),
-                    q_sk.as_str(),
-                    q_ep.as_str(),
-                    q_ep.as_str(),
-                    s3_dest.as_str()
-                ));
+                let raw_cli = s3nomi_site::app::build_aws_cli_quickstart_zeroizing(
+                    &creds.metadata.access_key,
+                    &creds.secret_key,
+                    &creds.metadata.endpoint_url,
+                    &creds.metadata.bucket,
+                );
                 let cli_html = escape_html_zeroizing(&raw_cli);
 
                 let inner = Zeroizing::new(format!(
@@ -2111,7 +2109,13 @@ mod server {
                              <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Launch Web Vault (new tab)</a>\
                          </div>\
                      </div>\
-                     <p><a class=\"btn btn-ghost\" href=\"/\">Back to home</a></p>",
+                     <details class=\"confirm-leave-gate\">\
+                         <summary class=\"btn btn-ghost\">I have saved my AWS_SECRET_ACCESS_KEY &amp; Tenant ID…</summary>\
+                         <div class=\"confirm-leave-body\">\
+                             <p class=\"fine\">Leaving this page permanently closes your one-time secret view.</p>\
+                             <p><a class=\"btn btn-ghost\" href=\"/\">Back to home</a></p>\
+                         </div>\
+                     </details>",
                     ak_html.as_str(),
                     sk_html.as_str(),
                     bkt_html.as_str(),
@@ -2128,10 +2132,11 @@ mod server {
                     sk_html.as_str(),
                     web_app_html.as_str(),
                 ));
-                let full_page = build_standalone_welcome_page_zeroizing(
+                let full_page = build_standalone_welcome_page_with_nav_mode_zeroizing(
                     "Your S3nomi Credentials — S3nomi",
                     &inner,
                     legal,
+                    true,
                 );
                 let mut r = Response::builder()
                     .status(StatusCode::OK)
@@ -2146,26 +2151,42 @@ mod server {
         resp
     }
 
-    fn render_claim_error_response(
+    #[allow(clippy::too_many_arguments)]
+    fn render_claim_error_response_ext(
         status_code: StatusCode,
         json_status: &'static str,
+        retry_after_secs: Option<u64>,
+        return_sid: Option<&str>,
         heading: &str,
         message_html: &str,
         output_mode: &str,
         legal: &LegalConfig,
     ) -> Response {
         let mut resp = if output_mode == "json" {
-            (
-                status_code,
-                axum::Json(serde_json::json!({ "status": json_status })),
-            )
-                .into_response()
+            let payload = match retry_after_secs {
+                Some(secs) => serde_json::json!({
+                    "status": json_status,
+                    "retry_after_secs": secs,
+                }),
+                None => serde_json::json!({ "status": json_status }),
+            };
+            (status_code, axum::Json(payload)).into_response()
         } else {
             let h_esc = escape_html_zeroizing(heading);
+            let return_btn = return_sid
+                .filter(|s| orders::is_valid_checkout_session_id(s))
+                .map(|s| {
+                    let s_esc = escape_html_zeroizing(s);
+                    format!(
+                        "<a class=\"btn btn-primary\" href=\"/welcome?session_id={}\">Return to Welcome summary</a> ",
+                        s_esc.as_str()
+                    )
+                })
+                .unwrap_or_default();
             let inner = format!(
                 "<h1>{}</h1>\
                  <p class=\"alert\" role=\"alert\">{message_html}</p>\
-                 <p><a class=\"btn btn-ghost\" href=\"/\">Back to home</a></p>",
+                 <p>{return_btn}<a class=\"btn btn-ghost\" href=\"/\">Back to home</a></p>",
                 h_esc.as_str()
             );
             let page = build_standalone_welcome_page_zeroizing(
@@ -2177,8 +2198,34 @@ mod server {
             r.extensions_mut().insert(StandaloneZeroJsHtml);
             r
         };
+        if let Some(secs) = retry_after_secs
+            && let Ok(hv) = HeaderValue::from_str(&secs.max(1).to_string())
+        {
+            resp.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, hv);
+        }
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
+    }
+
+    fn render_claim_error_response(
+        status_code: StatusCode,
+        json_status: &'static str,
+        heading: &str,
+        message_html: &str,
+        output_mode: &str,
+        legal: &LegalConfig,
+    ) -> Response {
+        render_claim_error_response_ext(
+            status_code,
+            json_status,
+            None,
+            None,
+            heading,
+            message_html,
+            output_mode,
+            legal,
+        )
     }
 
     pub(crate) async fn claim_welcome_secret(State(st): State<AppState>, req: Request) -> Response {
@@ -2192,6 +2239,7 @@ mod server {
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
+            .to_ascii_lowercase()
             .contains("application/json");
         let prefers_json = prefers_json_response(req.headers());
         let pre_output_mode = if prefers_json { "json" } else { "html" };
@@ -2214,9 +2262,11 @@ mod server {
 
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_claim_secret(&client_key) {
-            let mut resp = render_claim_error_response(
+            return render_claim_error_response_ext(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
+                Some(retry_secs),
+                None,
                 "Too Many Credential Claim Attempts",
                 &format!(
                     "Too many requests from this address. Please wait {retry_secs} seconds and try again."
@@ -2224,11 +2274,6 @@ mod server {
                 pre_output_mode,
                 &st.legal,
             );
-            if let Ok(hv) = HeaderValue::from_str(&retry_secs.max(1).to_string()) {
-                resp.headers_mut()
-                    .insert(axum::http::header::RETRY_AFTER, hv);
-            }
-            return resp;
         }
 
         let (_parts, raw_body) = req.into_parts();
@@ -2355,9 +2400,11 @@ mod server {
                             ),
                             Ok(false) => {
                                 secret_key.zeroize();
-                                render_claim_error_response(
+                                render_claim_error_response_ext(
                                     StatusCode::GONE,
                                     "already_claimed",
+                                    None,
+                                    Some(sid),
                                     "Secret Key Already Claimed",
                                     "Your <code>AWS_SECRET_ACCESS_KEY</code> has already been claimed and permanently wiped from our server.",
                                     output_mode,
@@ -2371,12 +2418,16 @@ mod server {
                                     error_ref = %reference,
                                     "failed to persist finalized secret claim for {sid} (failing closed): {e}"
                                 );
-                                render_claim_error_response(
+                                let sid_esc = escape_html_zeroizing(sid);
+                                render_claim_error_response_ext(
                                     StatusCode::INTERNAL_SERVER_ERROR,
                                     "internal_error",
+                                    None,
+                                    Some(sid),
                                     "Temporary Storage Error",
                                     &format!(
-                                        "We could not record your secret claim right now (ref <code>{reference}</code>). Your secret key was not burned—please return to your Welcome link and try again."
+                                        "We could not record your secret claim right now (ref <code>{reference}</code>). Your secret key was <strong>not</strong> burned—please <a href=\"/welcome?session_id={}\">return to your Welcome page</a> and try again.",
+                                        sid_esc.as_str()
                                     ),
                                     output_mode,
                                     &st.legal,
@@ -2396,9 +2447,11 @@ mod server {
                             Ok(())
                         })
                         .await;
-                        render_claim_error_response(
+                        render_claim_error_response_ext(
                             StatusCode::GONE,
                             "expired",
+                            None,
+                            Some(sid),
                             "Secret Key No Longer Available",
                             "Your one-time <code>AWS_SECRET_ACCESS_KEY</code> is no longer available for retrieval.",
                             output_mode,
@@ -2420,9 +2473,11 @@ mod server {
                         })
                         .await;
                         let sid_esc = escape_html_zeroizing(sid);
-                        render_claim_error_response(
+                        render_claim_error_response_ext(
                             StatusCode::SERVICE_UNAVAILABLE,
                             "service_unavailable",
+                            None,
+                            Some(sid),
                             "Temporary Error Retrieving Secret Key",
                             &format!(
                                 "Our storage daemon is temporarily busy (ref <code>{reference}</code>). Your secret key was <strong>not</strong> burned—please <a href=\"/welcome?session_id={}\">return to your Welcome page</a> and try again in a moment.",
@@ -2434,25 +2489,31 @@ mod server {
                     }
                 }
             }
-            SecretClaimAttempt::ClaimInProgress => render_claim_error_response(
+            SecretClaimAttempt::ClaimInProgress => render_claim_error_response_ext(
                 StatusCode::CONFLICT,
                 "claim_in_progress",
+                None,
+                Some(sid),
                 "Secret Claim In Progress",
                 "Another request is currently claiming this secret key. Please wait a moment.",
                 output_mode,
                 &st.legal,
             ),
-            SecretClaimAttempt::AlreadyClaimed(_) => render_claim_error_response(
+            SecretClaimAttempt::AlreadyClaimed(_) => render_claim_error_response_ext(
                 StatusCode::GONE,
                 "already_claimed",
+                None,
+                Some(sid),
                 "Secret Key Already Claimed",
                 "For zero-knowledge security, your <code>AWS_SECRET_ACCESS_KEY</code> is revealed only once and has already been permanently wiped from our server.",
                 output_mode,
                 &st.legal,
             ),
-            SecretClaimAttempt::Expired(_) => render_claim_error_response(
+            SecretClaimAttempt::Expired(_) => render_claim_error_response_ext(
                 StatusCode::GONE,
                 "expired",
+                None,
+                Some(sid),
                 "Secret Key Retrieval Window Expired",
                 "For zero-knowledge security, unclaimed plaintext secret keys expire automatically and have been permanently wiped from our server.",
                 output_mode,
@@ -2465,9 +2526,11 @@ mod server {
                     "storage error while claiming provisioned secret for {sid} (failing closed): {err}"
                 );
                 let sid_esc = escape_html_zeroizing(sid);
-                render_claim_error_response(
+                render_claim_error_response_ext(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "service_unavailable",
+                    None,
+                    Some(sid),
                     "Temporary Storage Error",
                     &format!(
                         "We could not durably record your secret claim right now (ref <code>{reference}</code>). Your secret key was <strong>not</strong> burned—please <a href=\"/welcome?session_id={}\">return to your Welcome page</a> and try again.",
@@ -2477,9 +2540,11 @@ mod server {
                     &st.legal,
                 )
             }
-            SecretClaimAttempt::NotFound => render_claim_error_response(
+            SecretClaimAttempt::NotFound => render_claim_error_response_ext(
                 StatusCode::NOT_FOUND,
                 "not_found",
+                None,
+                Some(sid),
                 "Order Not Found or Still Provisioning",
                 "No claimable credentials were found for this session ID.",
                 output_mode,
@@ -6669,6 +6734,318 @@ mod server {
 
             srv.abort();
             mock_stripe_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn welcome_3_2_and_3_8_noscript_backoff_timeout_support_api_refetch_and_tab_safe_claim()
+         {
+            // Mock Stripe server returning 503 on `cs_live_3_2_stripe_503_check_12345` to test
+            // `GET /welcome` (`503`) vs hydrated `POST /api/get_welcome_order_view` (`200 OK` structured retry)
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/v1/checkout/sessions/{id}",
+                    get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+                );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_3_2_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_3_2")).await;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_3_2_test_key"));
+            st.stripe.api_base = format!("http://{stripe_addr}");
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn({
+                let r = build_app_router(st.clone());
+                async move {
+                    let _ = axum::serve(listener, r).await;
+                }
+            });
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // 1. Queue a pending subscription order (`cs_live_3_2_pending_session_0001`):
+            //    - `poll=0` emits `<noscript><meta http-equiv="refresh" content="3;url=..." /></noscript>`
+            //      inside `<head>` BEFORE `<!--HEAD-->`, strips internal header, emits zero bare `<meta>`
+            //      refresh outside `<noscript>`, and renders `<form method="get" action="/welcome">` button!
+            st.orders
+                .append(
+                    "evt_3_2_pending".into(),
+                    &serde_json::json!({
+                        "event_id": "evt_3_2_pending",
+                        "session_id": "cs_live_3_2_pending_session_0001",
+                        "order_type": "subscription"
+                    }),
+                )
+                .await
+                .unwrap();
+
+            let head_pending = client
+                .head(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_2_pending_session_0001"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(head_pending.status(), reqwest::StatusCode::OK);
+            assert!(
+                head_pending
+                    .headers()
+                    .get(s3nomi_site::app::INTERNAL_NOSCRIPT_REFRESH_HEADER)
+                    .is_none(),
+                "internal noscript coordination header must never leak on HEAD"
+            );
+
+            let poll0_resp = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_2_pending_session_0001"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(poll0_resp.status(), reqwest::StatusCode::OK);
+            assert!(
+                poll0_resp
+                    .headers()
+                    .get(s3nomi_site::app::INTERNAL_NOSCRIPT_REFRESH_HEADER)
+                    .is_none(),
+                "internal noscript coordination header must never leak on GET"
+            );
+            let poll0_html = poll0_resp.text().await.unwrap();
+            let head_end = poll0_html.find("</head>").unwrap();
+            let head_slice = &poll0_html[..head_end];
+            assert!(
+                head_slice.contains(
+                    "<noscript><meta http-equiv=\"refresh\" content=\"3;url=/welcome?session_id=cs_live_3_2_pending_session_0001&amp;poll=1\" /></noscript>"
+                ),
+                "expected <noscript> 3s backoff refresh in <head>, got:\n{head_slice}"
+            );
+            assert_eq!(
+                head_slice.matches("http-equiv=\"refresh\"").count(),
+                1,
+                "must not emit any bare non-<noscript> meta refresh tag"
+            );
+            assert!(
+                head_slice.find("<noscript>").unwrap() < head_slice.find("<!--HEAD-->").unwrap(),
+                "<noscript> refresh must precede <!--HEAD--> to preserve leptos_meta hydration cursor"
+            );
+            assert!(poll0_html.contains("action=\"/welcome\""));
+            assert!(poll0_html.contains(">Refresh credentials now</button>"));
+            assert!(!poll0_html.contains("taking longer than expected"));
+
+            // `poll=3` escalates backoff delay to `8s` (`poll=4`) and renders check progress
+            let poll3_html = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_2_pending_session_0001&poll=3"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(poll3_html.contains(
+                "content=\"8;url=/welcome?session_id=cs_live_3_2_pending_session_0001&amp;poll=4\""
+            ));
+            assert!(poll3_html.contains("automatic check 3 of 7"));
+
+            // `poll=7` (>= 60s elapsed!) halts `<noscript>` auto-refresh and shows support instructions!
+            let poll7_html = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_2_pending_session_0001&poll=7"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(
+                !poll7_html.contains("http-equiv=\"refresh\""),
+                "after bounded ~60s backoff, /welcome must stop auto-reloading"
+            );
+            assert!(poll7_html.contains("taking longer than expected"));
+            assert!(poll7_html.contains("mailto:info@s3nomi.net"));
+            assert!(poll7_html.contains("cs_live_3_2_pending_session_0001"));
+            assert!(poll7_html.contains(">Refresh credentials now</button>"));
+
+            // 2. Regression test for `3.8.1`: On upstream `503`, `GET /welcome` returns HTTP `503`
+            //    for No-JS/crawlers, while hydrated `POST /api/get_welcome_order_view` returns
+            //    HTTP `200 OK` with `["temporarily_unavailable", ..., "5"]` so `server_fn` never
+            //    drops into `Err(ServerFnError)` and wipes the customer's provisioning screen!
+            st.stripe_lookup_guard
+                .record_minted_session("cs_live_3_2_stripe_503_check_12345");
+            let get_503 = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_2_stripe_503_check_12345"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(get_503.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+
+            let server_fn_path =
+                <s3nomi_site::app::GetWelcomeOrderView as leptos::server_fn::ServerFn>::PATH;
+            let refetch_200 = client
+                .post(format!("http://{addr}{server_fn_path}"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("session_id=cs_live_3_2_stripe_503_check_12345")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                refetch_200.status(),
+                reqwest::StatusCode::OK,
+                "POST /api/get_welcome_order_view must return 200 OK on TemporaryError so server_fn decodes WelcomeOrderView"
+            );
+            let refetch_vec: Vec<String> = refetch_200.json().await.unwrap();
+            assert_eq!(refetch_vec[0], "temporarily_unavailable");
+            assert_eq!(refetch_vec[11], "5");
+
+            // 3. Provisioned claimable order (`3.2.3`, `3.8.2`, `3.8.3`):
+            //    - Pre-claim `GET /welcome` exposes BOTH `value="html"` and `value="env"` submit buttons
+            //      without a hidden `format=html` override, and emits zero dead `.copy-btn` elements in SSR!
+            //    - `POST /welcome/claim-secret` (`format=html`) keeps `script-src 'none'`, opens header/footer
+            //      nav links in `target="_blank" rel="noopener noreferrer"`, and gates `"Back to home"`
+            //      inside `<details class="confirm-leave-gate">`!
+            //    - Subsequent `410 Gone` HTML error includes `"Return to Welcome summary"` link!
+            //    - Hydrated JSON claim (`Content-Type: Application/JSON`, `X-S3nomi-Claim: 1`) succeeds cleanly!
+            let now_ts = orders::current_unix_secs();
+            let rec_html = serde_json::json!({
+                "event_id": "evt_3_2_html",
+                "session_id": "cs_live_3_2_claim_html_00000001",
+                "order_type": "subscription",
+                "tenant_id": "cus_3_2_Html",
+                "bucket": "s3nomi-cus-3-2-html",
+                "access_key": "AKIA32HTML0123456789",
+                "secret_key": "SECRET_3_2_HTML_VALUE_0123456789ABCDEF01",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "provisioned_at": now_ts
+            });
+            let rec_json = serde_json::json!({
+                "event_id": "evt_3_2_json",
+                "session_id": "cs_live_3_2_claim_json_00000002",
+                "order_type": "subscription",
+                "tenant_id": "cus_3_2_Json",
+                "bucket": "s3nomi-cus-3-2-json",
+                "access_key": "AKIA32JSON0123456789",
+                "secret_key": "SECRET_3_2_JSON_VALUE_0123456789ABCDEF02",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "provisioned_at": now_ts
+            });
+            std::fs::write(
+                format!("{orders_path}.results.jsonl"),
+                format!("{rec_html}\n{rec_json}\n"),
+            )
+            .unwrap();
+
+            let pre_claim = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_2_claim_html_00000001"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(pre_claim.contains("name=\"format\" value=\"html\""));
+            assert!(pre_claim.contains("name=\"format\" value=\"env\""));
+            assert!(pre_claim.contains("Download s3nomi-credentials.env"));
+            assert!(!pre_claim.contains("type=\"hidden\" name=\"format\""));
+            assert!(
+                !pre_claim.contains("class=\"copy-btn\""),
+                "SSR No-JS HTML must not render dead JS-only Copy buttons prior to hydration"
+            );
+
+            let claim_html_resp = client
+                .post(format!("http://{addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("session_id=cs_live_3_2_claim_html_00000001&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(claim_html_resp.status(), reqwest::StatusCode::OK);
+            let claim_csp = claim_html_resp
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(claim_csp.contains("script-src 'none'"));
+            let claim_html = claim_html_resp.text().await.unwrap();
+            assert!(claim_html.contains("SECRET_3_2_HTML_VALUE_0123456789ABCDEF01"));
+            assert!(claim_html.contains("<details class=\"confirm-leave-gate\">"));
+            assert!(claim_html.contains("I have saved my AWS_SECRET_ACCESS_KEY"));
+            assert!(
+                claim_html.contains(
+                    "<a href=\"/pricing\" target=\"_blank\" rel=\"noopener noreferrer\">Pricing</a>"
+                ),
+                "standalone one-time secret page must open nav links in new tab"
+            );
+
+            let replay_html_resp = client
+                .post(format!("http://{addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("session_id=cs_live_3_2_claim_html_00000001&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(replay_html_resp.status(), reqwest::StatusCode::GONE);
+            let replay_html = replay_html_resp.text().await.unwrap();
+            assert!(replay_html.contains(
+                "href=\"/welcome?session_id=cs_live_3_2_claim_html_00000001\">Return to Welcome summary</a>"
+            ));
+
+            let claim_json_resp = client
+                .post(format!("http://{addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "Application/JSON; charset=utf-8")
+                .header("accept", "Application/JSON")
+                .body(
+                    serde_json::json!({
+                        "session_id": "cs_live_3_2_claim_json_00000002",
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(claim_json_resp.status(), reqwest::StatusCode::OK);
+            let claim_json: serde_json::Value = claim_json_resp.json().await.unwrap();
+            assert_eq!(claim_json["status"], "claimed");
+            assert_eq!(
+                claim_json["secret_key"],
+                "SECRET_3_2_JSON_VALUE_0123456789ABCDEF02"
+            );
+            assert_eq!(claim_json["tenant_id"], "cus_3_2_Json");
+
+            srv.abort();
+            stripe_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
