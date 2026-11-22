@@ -50,13 +50,18 @@ pub fn parse_prefill_topup_quantity(raw: Option<&str>) -> u32 {
         .unwrap_or(1)
 }
 
-const HOME_CLI_SNIPPET: &str = r#"export AWS_ENDPOINT_URL="https://YOUR-ENDPOINT"
-# encrypt first: the gateway rejects plaintext
+const HOME_CLI_SNIPPET: &str = r#"export AWS_ACCESS_KEY_ID='AKIA...'
+export AWS_SECRET_ACCESS_KEY='YOUR_ONE_TIME_SECRET_KEY'
+export AWS_ENDPOINT_URL='https://s3.s3nomi.net'
+export AWS_DEFAULT_REGION='us-east-1'
+export S3NOMI_BUCKET='s3nomi-cus-...'
+
+# encrypt first: the gateway rejects plaintext with HTTP 403
 age -p -o backup.tar.enc backup.tar
-aws s3 cp backup.tar.enc s3://my-bucket/
-aws s3api put-bucket-versioning --bucket my-bucket \
+aws --endpoint-url "$AWS_ENDPOINT_URL" s3 cp backup.tar.enc "s3://$S3NOMI_BUCKET/"
+aws --endpoint-url "$AWS_ENDPOINT_URL" s3api put-bucket-versioning --bucket "$S3NOMI_BUCKET" \
   --versioning-configuration Status=Enabled
-aws s3 ls s3://my-bucket/"#;
+aws --endpoint-url "$AWS_ENDPOINT_URL" s3 ls "s3://$S3NOMI_BUCKET/""#;
 
 /// Per-route SEO, canonical URL, and OpenGraph `<head>` metadata for public indexable pages.
 #[component]
@@ -628,10 +633,15 @@ fn Home() -> impl IntoView {
             <div class="two-col">
                 <article class="panel">
                     <h3>"1. Standard S3 endpoint"</h3>
-                    <p>"After checkout you receive an endpoint, an access key and a secret."</p>
+                    <p>
+                        "After checkout you receive an S3 endpoint ("<code>"https://s3.s3nomi.net"</code>
+                        ", region "<code>"us-east-1"</code>", path-style addressing), a provisioned bucket, \
+                         an access key, and a one-time secret."
+                    </p>
                     <pre tabindex="0" aria-label="Example AWS CLI commands"><code>{HOME_CLI_SNIPPET}</code></pre>
                     <p class="fine">
-                        "Building on S3nomi? Read about "<A href="/docs">"out-of-band reads and the manifest API"</A>"."
+                        "Using an S3 SDK? Enable path-style URLs ("<code>"force_path_style"</code>
+                        ") and read about "<A href="/docs">"out-of-band reads and the manifest API"</A>"."
                     </p>
                 </article>
                 <article class="panel">
@@ -1194,8 +1204,10 @@ fn Faq() -> impl IntoView {
                          immediately, send "<code>"x-s3nomi-sync: true"</code>" (or "
                         <code>"?sync=true"</code>") on "<code>"PutObject"</code>", "
                         <code>"CopyObject"</code>", or "<code>"CompleteMultipartUpload"</code>" \
-                         (note that standalone synchronous uploads bypass container batching and \
-                         carry a 12 MiB minimum quota floor)."
+                         (up to 240s default wait; standalone synchronous uploads bypass container \
+                         batching and carry a 12 MiB minimum quota floor, while synchronous "
+                        <code>"CopyObject"</code>" of an already-committed object still clones its \
+                         DataMap at only the 32 KiB metadata floor)."
                     </p>
                 </details>
                 <details>
@@ -1427,18 +1439,21 @@ pub fn build_aws_cli_quickstart_zeroizing(
     let q_ak = posix_shell_quote_zeroizing(access_key);
     let q_sk = posix_shell_quote_zeroizing(secret_key);
     let q_ep = posix_shell_quote_zeroizing(endpoint_url);
+    let q_bkt = posix_shell_quote_zeroizing(bucket);
     let s3_dest = posix_shell_quote_zeroizing(&format!("s3://{bucket}/backup.tar.enc"));
     Zeroizing::new(format!(
         "export AWS_ACCESS_KEY_ID={}\n\
          export AWS_SECRET_ACCESS_KEY={}\n\
          export AWS_ENDPOINT_URL={}\n\
-         export AWS_DEFAULT_REGION='us-east-1'\n\n\
+         export AWS_DEFAULT_REGION='us-east-1'\n\
+         export S3NOMI_BUCKET={}\n\n\
          # Encrypt client-side first (plaintext uploads are rejected with HTTP 403)\n\
          age -p -o backup.tar.enc backup.tar\n\
          aws --endpoint-url {} s3 cp backup.tar.enc {}",
         q_ak.as_str(),
         q_sk.as_str(),
         q_ep.as_str(),
+        q_bkt.as_str(),
         q_ep.as_str(),
         s3_dest.as_str(),
     ))
@@ -4366,6 +4381,7 @@ mod tests {
             "bkt$1'test",
         );
         assert!(cli.contains("export AWS_SECRET_ACCESS_KEY='SEC$KEY`id`!'\\''\"\\0123'\n"));
+        assert!(cli.contains("export S3NOMI_BUCKET='bkt$1'\\''test'\n"));
         assert!(cli.contains(
             "aws --endpoint-url 'https://s3.s3nomi.net' s3 cp backup.tar.enc 's3://bkt$1'\\''test/backup.tar.enc'"
         ));
@@ -4469,7 +4485,26 @@ mod tests {
         assert!(home_html.contains("href=\"https://s3nomi.net/\""));
         assert!(home_html.contains("property=\"og:url\" content=\"https://s3nomi.net/\""));
         assert!(home_html.contains("action=\"/checkout\""));
+        assert!(home_html.contains("export AWS_ACCESS_KEY_ID="));
+        assert!(home_html.contains("export AWS_SECRET_ACCESS_KEY="));
+        assert!(
+            home_html.contains("export AWS_ENDPOINT_URL=&#39;https://s3.s3nomi.net&#39;")
+                || home_html.contains("export AWS_ENDPOINT_URL='https://s3.s3nomi.net'")
+        );
+        assert!(
+            home_html.contains("export AWS_DEFAULT_REGION=&#39;us-east-1&#39;")
+                || home_html.contains("export AWS_DEFAULT_REGION='us-east-1'")
+        );
+        assert!(home_html.contains("export S3NOMI_BUCKET="));
+        assert_eq!(
+            home_html.matches("aws --endpoint-url ").count(),
+            3,
+            "all 3 AWS CLI invocations in HOME_CLI_SNIPPET must pass explicit --endpoint-url for AWS CLI < 2.13 compatibility"
+        );
         assert!(home_html.contains("  --versioning-configuration Status=Enabled"));
+        assert!(!home_html.contains("YOUR-ENDPOINT"));
+        assert!(!home_html.contains("my-bucket"));
+        assert!(home_html.contains("force_path_style"));
         assert!(home_html.contains("href=\"/download\""));
         assert!(home_html.contains("https://app.s3nomi.net"));
         assert!(home_html.contains("s3nomi-v3-argon2id-tenant-salt"));
@@ -4531,6 +4566,8 @@ mod tests {
         assert!(faq_html.contains("<title>FAQ — S3nomi</title>"));
         assert!(faq_html.contains("href=\"https://s3nomi.net/faq\""));
         assert!(faq_html.contains("Frequently asked questions"));
+        assert!(faq_html.contains("up to 240s default wait"));
+        assert!(faq_html.contains("clones its DataMap at only the 32 KiB metadata floor"));
 
         // 4. Fallback `NotFound` (`404`) sets HTTP 404 + `noindex, nofollow` and omits canonical/og:url
         let (nf_status, nf_html) =
