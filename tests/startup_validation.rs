@@ -207,6 +207,37 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
         assert!(out_rel_dev.contains("S3NOMI_ALLOW_DEV=1"), "{out_rel_dev}");
     }
 
+    // 7. Regression test for 3.1 & 3.7: PROD rejects non-HTTPS / placeholder / `s3nomi.io` app/release URLs,
+    //    malformed `S3NOMI_APP_VERSION`, and synthetic/non-hex `S3NOMI_SHA256_*` digests!
+    let (code_app_bad, out_app_bad) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.net"),
+        ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_real_webhook_secret_12345"),
+        ("S3NOMI_ADMIN_TOKEN", "live_admin_tok_12345"),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("S3NOMI_WEB_APP_URL", "http://app.s3nomi.net"),
+        (
+            "S3NOMI_RELEASES_BASE_URL",
+            "https://releases.s3nomi.io/v1.0.0",
+        ),
+        ("S3NOMI_APP_VERSION", "[VERSION]"),
+        (
+            "S3NOMI_SHA256_LINUX",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_app_bad, Some(1), "output:\n{out_app_bad}");
+    assert!(out_app_bad.contains("S3NOMI_WEB_APP_URL"), "{out_app_bad}");
+    assert!(
+        out_app_bad.contains("S3NOMI_RELEASES_BASE_URL"),
+        "{out_app_bad}"
+    );
+    assert!(out_app_bad.contains("S3NOMI_APP_VERSION"), "{out_app_bad}");
+    assert!(out_app_bad.contains("S3NOMI_SHA256_LINUX"), "{out_app_bad}");
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 

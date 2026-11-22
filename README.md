@@ -9,7 +9,7 @@ Built in Rust (Edition 2024) using **[Leptos 0.8](https://leptos.dev)** and **[A
 ## Features & Architecture
 
 - **Full-Stack Rust (Leptos 0.8 + Axum 0.8):**
-  - Routes: Home (`/`), Pricing (`/pricing`), Developer Docs (`/docs`), Mission (`/mission`), FAQ (`/faq`), Post-Checkout Welcome (`/welcome`), Terms of Service (`/terms`), Privacy Policy (`/privacy`), and Health Check (`/healthz`).
+  - Routes: Home (`/`), Pricing (`/pricing`), App Download & Web Vault (`/download`, with `/app` redirect), Developer Docs (`/docs`), Mission (`/mission`), FAQ (`/faq`), Post-Checkout Welcome (`/welcome`), Terms of Service (`/terms`), Privacy Policy (`/privacy`), and Health Check (`/healthz`).
   - Hardened HTTP response headers (per-request CSPRNG nonce `Content-Security-Policy` with `script-src 'none'` on one-time credential reveal pages, `cross-origin-opener-policy: same-origin`, `cross-origin-resource-policy: same-origin`, `strict-transport-security` in production, `x-content-type-options: nosniff`, `referrer-policy: strict-origin-when-cross-origin` / `no-referrer`, `x-frame-options: DENY`, `permissions-policy: camera=(), microphone=(), geolocation=()`), same-origin CSRF / `Sec-Fetch-Site` enforcement on all mutation routes, and bounded Hyper HTTP/1 + HTTP/2 server timeouts, Slowloris preface/body deadlines, concurrency shedding, and `5s` graceful-shutdown draining.
 - **Minimal-Surface Stripe Integration (`src/stripe.rs`):**
   - Creates hosted Stripe Subscription Checkout Sessions (`POST /checkout`, `$89/year` for `8.4 GB/month` and `100 GB/year`) and fail-closed key-validated Top-Up Checkout Sessions (`POST /checkout/topup`, `$10` per `10 GB` top-up) via Stripe's REST API (`reqwest` with `rustls-tls` and bounded connect/request timeouts), guarded by per-IP token buckets (`5 req/min`), `InvalidKey` & failed-secret exponential backoff (`2s`–`300s`), per-key top-up caps, and global session creation limits.
@@ -118,6 +118,14 @@ cargo test --release --test startup_validation --features ssr
 | `S3NOMI_ADMIN_TOKEN` | None | Yes | Shared bearer token (`/_s3nomi/admin/onboard`) for fail-closed top-up key validation and 30-day unclaimed async secret recovery (falls back to `S3NOMI_METRICS_TOKEN` when unset) |
 | `S3NOMI_METRICS_TOKEN` | None | Fallback | Optional fallback bearer token used when `S3NOMI_ADMIN_TOKEN` is unset |
 | `S3NOMI_PUBLIC_ENDPOINT` | `https://s3.s3nomi.net` | Optional (`https://...`) | Default public S3 gateway endpoint URL shown on `/welcome` and `s3nomi-credentials.env` when `results.jsonl` omits `endpoint_url` |
+| `S3NOMI_WEB_APP_URL` | `https://app.s3nomi.net` | Yes (`https://...`) | Public URL of the `s3nomi_app` WebAssembly Zero-Knowledge Vault linked from `/`, `/download`, `/welcome`, and `POST /welcome/claim-secret` |
+| `S3NOMI_RELEASES_BASE_URL` | `https://releases.s3nomi.net/v1.0.0` | Yes (`https://...`) | Base URL for `s3nomi_app` platform binaries, `SHA256SUMS`, and `SHA256SUMS.asc` rendered on `/download` |
+| `S3NOMI_APP_VERSION` | `1.0.0` | Yes (`MAJOR.MINOR.PATCH`) | Semantic version string for `s3nomi_app` release artifacts (`s3nomi-app-{ver}-...`) rendered on `/download` |
+| `S3NOMI_IOS_APP_URL` | None | Optional (`https://...`) | Optional Apple App Store / TestFlight URL for the native iOS & iPadOS app on `/download` (falls back to mobile Safari Web Vault when unset) |
+| `S3NOMI_SHA256_LINUX` | None | Optional (64-char hex) | Optional pinned SHA-256 digest displayed inline on `/download` for the Linux x86_64 `.tar.gz` archive |
+| `S3NOMI_SHA256_MACOS` | None | Optional (64-char hex) | Optional pinned SHA-256 digest displayed inline on `/download` for the macOS Universal `.dmg` image |
+| `S3NOMI_SHA256_WINDOWS` | None | Optional (64-char hex) | Optional pinned SHA-256 digest displayed inline on `/download` for the Windows x86_64 `.zip` archive |
+| `S3NOMI_SHA256_ANDROID` | None | Optional (64-char hex) | Optional pinned SHA-256 digest displayed inline on `/download` for the signed Android `.apk` package |
 | `LEGAL_COMPANY_NAME` | `s3nomi LLC` | Yes (non-empty, no placeholders) | Legal entity name rendered across `/terms`, `/privacy`, and page footers |
 | `LEGAL_COMPANY_ADDRESS` | `Bremerton, WA` | Yes (non-empty, no placeholders) | Physical/mailing address rendered on `/terms`, `/privacy`, and page footers |
 | `LEGAL_GOVERNING_STATE` | `the State of Washington` | Yes (non-empty, no placeholders) | Governing law jurisdiction rendered in `/terms` §10.1 |

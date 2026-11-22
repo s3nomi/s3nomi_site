@@ -24,6 +24,7 @@ mod server {
     use leptos_axum::{LeptosRoutes, file_and_error_handler_with_context, generate_route_list};
     use s3nomi_site::{
         app::{App, format_gib, shell},
+        download::AppReleaseConfig,
         legal::LegalConfig,
         orders::{
             self, ClaimedCredentials, OrderQueue, OrderStatusResolution, ProvisionedOrderMetadata,
@@ -457,11 +458,13 @@ mod server {
         raw_s3nomi_devnet: Option<&str>,
         ttl_resolution: orders::SecretKeyTtlResolution,
     ) -> StartupValidationReport {
+        let default_app_rel = AppReleaseConfig::default();
         evaluate_startup_config_for_build(
             leptos_env,
             stripe_cfg,
             admin_cfg,
             legal_cfg,
+            &default_app_rel,
             raw_s3nomi_devnet,
             None,
             false,
@@ -475,6 +478,7 @@ mod server {
         stripe_cfg: &StripeConfig,
         admin_cfg: &AdminAuthConfig,
         legal_cfg: &LegalConfig,
+        app_release_cfg: &AppReleaseConfig,
         raw_s3nomi_devnet: Option<&str>,
         raw_allow_dev: Option<&str>,
         is_release_build: bool,
@@ -496,6 +500,7 @@ mod server {
             let mut p = stripe_cfg.validate_production();
             p.extend(admin_cfg.validate_production());
             p.extend(legal_cfg.validate_production(Some(&stripe_cfg.site_url)));
+            p.extend(app_release_cfg.validate_production());
             p.extend(orders::validate_public_s3_endpoint_env(true));
             if let Err(err) = allow_dev_res {
                 p.push(err);
@@ -523,6 +528,7 @@ mod server {
             let mut p = stripe_cfg.validate();
             p.extend(admin_cfg.validate());
             p.extend(legal_cfg.validate());
+            p.extend(app_release_cfg.validate());
             p.extend(orders::validate_public_s3_endpoint_env(false));
             if let Err(err) = allow_dev_res {
                 p.push(err);
@@ -588,6 +594,7 @@ mod server {
         pub(crate) orders: OrderQueue,
         pub(crate) admin: AdminAuthConfig,
         pub(crate) legal: LegalConfig,
+        pub(crate) app_release: AppReleaseConfig,
     }
 
     impl AppState {
@@ -1911,6 +1918,7 @@ mod server {
                         <nav aria-label=\"Main\">\
                             <ul class=\"nav-list\">\
                                 <li><a href=\"/pricing\">Pricing</a></li>\
+                                <li><a href=\"/download\">Download</a></li>\
                                 <li><a href=\"/docs\">Developers</a></li>\
                                 <li><a href=\"/mission\">Mission</a></li>\
                                 <li><a href=\"/faq\">FAQ</a></li>\
@@ -1927,6 +1935,7 @@ mod server {
                         <nav aria-label=\"Footer\">\
                             <ul class=\"nav-list\">\
                                 <li><a href=\"/pricing\">Pricing</a></li>\
+                                <li><a href=\"/download\">Download</a></li>\
                                 <li><a href=\"/docs\">Developers</a></li>\
                                 <li><a href=\"/mission\">Mission</a></li>\
                                 <li><a href=\"/faq\">FAQ</a></li>\
@@ -1950,6 +1959,7 @@ mod server {
         creds: ClaimedCredentials,
         output_mode: &str,
         legal: &LegalConfig,
+        app_release: &AppReleaseConfig,
     ) -> Response {
         let mut resp = match output_mode {
             "json" => {
@@ -1981,6 +1991,9 @@ mod server {
                 let q_tid = posix_shell_quote_zeroizing(&creds.metadata.tenant_id);
                 let env_file = Zeroizing::new(format!(
                     "# S3nomi One-Time Credentials (keep mode 0600; never commit to git)\n\
+                     # IMPORTANT (s3nomi_app v3 Vault): Back up S3NOMI_TENANT_ID alongside your Master Passphrase!\n\
+                     # s3nomi_app derives its Argon2id master key salt from S3NOMI_TENANT_ID (s3nomi-v3-argon2id-tenant-salt);\n\
+                     # losing either S3NOMI_TENANT_ID or your Master Passphrase makes vault objects undecryptable.\n\
                      export AWS_ACCESS_KEY_ID={}\n\
                      export AWS_SECRET_ACCESS_KEY={}\n\
                      export AWS_ENDPOINT_URL={}\n\
@@ -2007,6 +2020,8 @@ mod server {
                     .unwrap()
             }
             _ => {
+                let safe_app_rel = app_release.sanitized_for_render();
+                let web_app_html = escape_html_zeroizing(&safe_app_rel.web_app_url);
                 let ak_html = escape_html_zeroizing(&creds.metadata.access_key);
                 let sk_html = escape_html_zeroizing(&creds.secret_key);
                 let bkt_html = escape_html_zeroizing(&creds.metadata.bucket);
@@ -2043,7 +2058,8 @@ mod server {
                 let inner = Zeroizing::new(format!(
                     "<h1>Your S3nomi Credentials</h1>\
                      <p class=\"alert\" role=\"alert\">\
-                         Save your <code>AWS_ACCESS_KEY_ID</code> and <code>AWS_SECRET_ACCESS_KEY</code> now—this secret key \
+                         Save your <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code>, and \
+                         <code>Tenant ID</code> now before closing or navigating away from this tab—this secret key \
                          is shown only once and has now been permanently erased from our server. S3nomi is zero-knowledge and \
                          never emails your secret key. Keep your <code>AWS_ACCESS_KEY_ID</code> handy—you will also use it \
                          whenever you purchase a 10 GB quota top-up.\
@@ -2063,6 +2079,38 @@ mod server {
                          <h3>Quickstart with AWS CLI</h3>\
                          <pre tabindex=\"0\" aria-label=\"AWS CLI environment variables and upload command\"><code>{}</code></pre>\
                      </div>\
+                     <div class=\"creds-card\" id=\"app-quickstart\">\
+                         <h2>Quickstart with the S3nomi App (Desktop, Mobile &amp; Web)</h2>\
+                         <p class=\"alert\" role=\"note\">\
+                             Back up your <code>Tenant ID</code> (<code>{}</code>) and Master Passphrase together! \
+                             The S3nomi app (v3 vault) derives its 256-bit Argon2id master key \
+                             (<code>m = 64 MiB, t = 3, p = 1</code>) using a 16-byte salt bound to your exact \
+                             case-sensitive <code>Tenant ID</code> (<code>s3nomi-v3-argon2id-tenant-salt</code>). \
+                             Losing or changing either your <code>Tenant ID</code> or your Master Passphrase makes \
+                             your encrypted vault objects permanently undecryptable.\
+                         </p>\
+                         <p>\
+                             Open <code>s3nomi_app</code> (or the Web Vault), select <strong>Connection &amp; Vault</strong> \
+                             (<code>S3nomi Zero-Knowledge Vault</code>), and enter:\
+                         </p>\
+                         <dl class=\"creds-grid\">\
+                             <dt>S3nomi Gateway Endpoint URL</dt><dd><code>{}</code></dd>\
+                             <dt>Tenant ID (v3 Vault Salt)</dt><dd><code>{}</code> — save alongside your Master Passphrase</dd>\
+                             <dt>Default Bucket</dt><dd><code>{}</code></dd>\
+                             <dt>AWS Access Key ID</dt><dd><code>{}</code></dd>\
+                             <dt>AWS Secret Access Key</dt><dd><code>{}</code></dd>\
+                             <dt>Client-Side Master Passphrase</dt><dd>Choose a strong passphrase (confirmed twice via <code>Confirm Passphrase</code> on first connect to initialize <code>.s3nomi-vault-canary.v3</code>), then click <strong>Connect to Gateway</strong>.</dd>\
+                         </dl>\
+                         <p class=\"fine\">\
+                             Click <strong>Connect to Gateway</strong>—do not click &quot;Start Local S3nomi Server&quot; \
+                             (local developer utility), and do not pre-encrypt files with <code>age</code> when uploading \
+                             through <code>s3nomi_app</code> (it encrypts in-place with 8 MiB STREAM ChaCha20-Poly1305, <code>S3N\\x03</code>).\
+                         </p>\
+                         <div class=\"cta-row\">\
+                             <a class=\"btn btn-primary\" href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\">Download S3nomi App (new tab)</a>\
+                             <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Launch Web Vault (new tab)</a>\
+                         </div>\
+                     </div>\
                      <p><a class=\"btn btn-ghost\" href=\"/\">Back to home</a></p>",
                     ak_html.as_str(),
                     sk_html.as_str(),
@@ -2071,7 +2119,14 @@ mod server {
                     tid_html.as_str(),
                     monthly_html.as_str(),
                     yearly_html.as_str(),
-                    cli_html.as_str()
+                    cli_html.as_str(),
+                    tid_html.as_str(),
+                    ep_html.as_str(),
+                    tid_html.as_str(),
+                    bkt_html.as_str(),
+                    ak_html.as_str(),
+                    sk_html.as_str(),
+                    web_app_html.as_str(),
                 ));
                 let full_page = build_standalone_welcome_page_zeroizing(
                     "Your S3nomi Credentials — S3nomi",
@@ -2267,7 +2322,7 @@ mod server {
 
         match claim_attempt {
             SecretClaimAttempt::Claimed(creds) => {
-                render_claimed_credentials_response(creds, output_mode, &st.legal)
+                render_claimed_credentials_response(creds, output_mode, &st.legal, &st.app_release)
             }
             SecretClaimAttempt::NeedsAdminRecovery {
                 metadata,
@@ -2296,6 +2351,7 @@ mod server {
                                 },
                                 output_mode,
                                 &st.legal,
+                                &st.app_release,
                             ),
                             Ok(false) => {
                                 secret_key.zeroize();
@@ -2580,6 +2636,7 @@ mod server {
         let lookup_guard_ctx = state.stripe_lookup_guard.clone();
         let admin_cap = WelcomeAdminRecoveryCap(state.admin.can_talk_to_local_admin());
         let legal_ctx = state.legal.clone();
+        let app_release_ctx = state.app_release.clone();
         let site_origin_ctx = s3nomi_site::legal::SiteOrigin(
             s3nomi_site::legal::sanitize_public_site_origin(&stripe_ctx.site_url),
         );
@@ -2594,6 +2651,7 @@ mod server {
             provide_context(lookup_guard_ctx.clone());
             provide_context(admin_cap);
             provide_context(legal_ctx.clone());
+            provide_context(app_release_ctx.clone());
             provide_context(site_origin_ctx.clone());
         };
 
@@ -2614,6 +2672,24 @@ mod server {
                 "/pricing/",
                 get(|uri: axum::http::Uri| async move {
                     redirect_canonical_trailing_slash("/pricing", false, uri)
+                }),
+            )
+            .route(
+                "/download/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/download", false, uri)
+                }),
+            )
+            .route(
+                "/app",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/download", false, uri)
+                }),
+            )
+            .route(
+                "/app/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/download", false, uri)
                 }),
             )
             .route(
@@ -2973,6 +3049,7 @@ mod server {
         let stripe_cfg = StripeConfig::from_env();
         let admin_cfg = AdminAuthConfig::from_env();
         let legal_cfg = LegalConfig::from_env();
+        let app_release_cfg = AppReleaseConfig::from_env();
         let s3nomi_devnet_env = orders::read_utf8_env_zeroizing("S3NOMI_DEVNET")
             .ok()
             .flatten();
@@ -2986,6 +3063,7 @@ mod server {
             &stripe_cfg,
             &admin_cfg,
             &legal_cfg,
+            &app_release_cfg,
             s3nomi_devnet_env.as_deref().map(String::as_str),
             s3nomi_allow_dev_env.as_deref(),
             cfg!(not(debug_assertions)),
@@ -3031,6 +3109,7 @@ mod server {
             orders,
             admin: admin_cfg,
             legal: legal_cfg,
+            app_release: app_release_cfg,
         };
         let app = build_app_router(state);
 
@@ -3086,6 +3165,7 @@ mod server {
                     admin_token_error: None,
                 },
                 legal: LegalConfig::default(),
+                app_release: AppReleaseConfig::default(),
             }
         }
 
@@ -5952,12 +6032,14 @@ mod server {
             let dev_stripe = StripeConfig::from_env_with(|_| Ok(None));
             let dev_admin = AdminAuthConfig::from_env_with(|_| Ok(None));
             let dev_legal = LegalConfig::default();
+            let dev_app_rel = AppReleaseConfig::default();
 
             let rel_default = evaluate_startup_config_for_build(
                 &Env::DEV,
                 &dev_stripe,
                 &dev_admin,
                 &dev_legal,
+                &dev_app_rel,
                 None,
                 None,
                 true,
@@ -5981,6 +6063,7 @@ mod server {
                 &dev_stripe,
                 &dev_admin,
                 &dev_legal,
+                &dev_app_rel,
                 Some("true"),
                 Some("1"),
                 true,
@@ -6016,6 +6099,7 @@ mod server {
                     &valid_prod_stripe,
                     &valid_prod_admin,
                     &dev_legal,
+                    &dev_app_rel,
                     devnet_flag,
                     Some("1"),
                     true,
@@ -6036,6 +6120,7 @@ mod server {
                 &dev_stripe,
                 &dev_admin,
                 &dev_legal,
+                &dev_app_rel,
                 None,
                 Some("maybe"),
                 true,
@@ -6223,6 +6308,7 @@ mod server {
             let public_routes = [
                 ("/", "https://s3nomi.net/"),
                 ("/pricing", "https://s3nomi.net/pricing"),
+                ("/download", "https://s3nomi.net/download"),
                 ("/docs", "https://s3nomi.net/docs"),
                 ("/mission", "https://s3nomi.net/mission"),
                 ("/faq", "https://s3nomi.net/faq"),
@@ -6365,6 +6451,9 @@ mod server {
                     "/pricing/?topup_error=invalid_key",
                     "/pricing?topup_error=invalid_key",
                 ),
+                ("/download/", "/download"),
+                ("/app", "/download"),
+                ("/app/", "/download"),
                 ("/docs/", "/docs"),
                 ("/mission/", "/mission"),
                 ("/faq/", "/faq"),
@@ -6437,6 +6526,129 @@ mod server {
             let standalone_html = standalone_err.text().await.unwrap();
             assert!(standalone_html.contains("name=\"robots\" content=\"noindex, nofollow\""));
             assert!(standalone_html.contains("id=\"s3nomi-snake-icon\""));
+            assert!(standalone_html.contains("href=\"/download\">Download</a>"));
+
+            // 7. Regression test for `3.1` & `3.7`: `/download` exposes all 6 platforms + SHA256SUMS + hydration metas,
+            //    and `GET /welcome` + `POST /welcome/claim-secret` (`html` & `env`) render `s3nomi_app` Connection & Vault
+            //    onboarding with the `Tenant ID` (`s3nomi-v3-argon2id-tenant-salt`) backup warning and tab-safe links!
+            let dl_html = rendered_pages.get("/download").expect("/download rendered");
+            assert!(
+                dl_html.contains("name=\"s3nomi-web-app-url\" content=\"https://app.s3nomi.net\"")
+            );
+            assert!(dl_html.contains(
+                "name=\"s3nomi-releases-url\" content=\"https://releases.s3nomi.net/v1.0.0\""
+            ));
+            assert!(dl_html.contains("name=\"s3nomi-app-version\" content=\"1.0.0\""));
+            assert!(dl_html.contains("s3nomi-app-1.0.0-linux-x86_64.tar.gz"));
+            assert!(dl_html.contains("s3nomi-app-1.0.0-macos-universal.dmg"));
+            assert!(dl_html.contains("s3nomi-app-1.0.0-windows-x86_64.zip"));
+            assert!(dl_html.contains("s3nomi-app-1.0.0-android-universal.apk"));
+            assert!(dl_html.contains("SHA256SUMS.asc"));
+            assert!(dl_html.contains("s3nomi-v3-argon2id-tenant-salt"));
+
+            let results_path = format!("{orders_path}.results.jsonl");
+            let now_ts = orders::current_unix_secs();
+            let sub_html_rec = serde_json::json!({
+                "event_id": "evt_3_1_html",
+                "session_id": "cs_live_3_1_onboarding_html_12345",
+                "order_type": "subscription",
+                "tenant_id": "cus_CaseSensitiveSalt99",
+                "bucket": "s3nomi-cus-salt99",
+                "access_key": "AKIASALT990123456789",
+                "secret_key": "SECRET_3_1_HTML_CLAIM_KEY_0123456789ABCD",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "monthly_quota_bytes": 9_019_431_321_i64,
+                "yearly_quota_bytes": 107_374_182_400_i64,
+                "provisioned_at": now_ts
+            });
+            let sub_env_rec = serde_json::json!({
+                "event_id": "evt_3_1_env",
+                "session_id": "cs_live_3_1_onboarding_env_123456",
+                "order_type": "subscription",
+                "tenant_id": "cus_EnvSalt77",
+                "bucket": "s3nomi-cus-env77",
+                "access_key": "AKIAENV7701234567890",
+                "secret_key": "SECRET_3_1_ENV_CLAIM_KEY_0123456789ABCDE",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "provisioned_at": now_ts
+            });
+            std::fs::write(&results_path, format!("{sub_html_rec}\n{sub_env_rec}\n")).unwrap();
+
+            let pre_claim_welcome = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_1_onboarding_html_12345"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(pre_claim_welcome.contains("id=\"app-quickstart\""));
+            assert!(pre_claim_welcome.contains("Quickstart with the S3nomi App"));
+            assert!(pre_claim_welcome.contains("cus_CaseSensitiveSalt99"));
+            assert!(pre_claim_welcome.contains("s3nomi-v3-argon2id-tenant-salt"));
+            assert!(pre_claim_welcome.contains("Connect to Gateway"));
+            assert!(pre_claim_welcome.contains(
+                "href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
+            ));
+            assert!(pre_claim_welcome.contains(
+                "href=\"https://app.s3nomi.net\" target=\"_blank\" rel=\"noopener noreferrer\""
+            ));
+
+            let claimed_html = client
+                .post(format!("http://{addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_live_3_1_onboarding_html_12345&format=html")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(claimed_html.contains("SECRET_3_1_HTML_CLAIM_KEY_0123456789ABCD"));
+            assert!(claimed_html.contains("Quickstart with AWS CLI"));
+            assert!(claimed_html.contains("Quickstart with the S3nomi App"));
+            assert!(claimed_html.contains("cus_CaseSensitiveSalt99"));
+            assert!(claimed_html.contains("s3nomi-v3-argon2id-tenant-salt"));
+            assert!(claimed_html.contains("Start Local S3nomi Server"));
+            assert!(claimed_html.contains(
+                "href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
+            ));
+            assert!(claimed_html.contains(
+                "href=\"https://app.s3nomi.net\" target=\"_blank\" rel=\"noopener noreferrer\""
+            ));
+
+            let post_claim_welcome = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_1_onboarding_html_12345"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(post_claim_welcome.contains("Your S3nomi Account Is Active"));
+            assert!(post_claim_welcome.contains("id=\"app-quickstart\""));
+            assert!(post_claim_welcome.contains("s3nomi-v3-argon2id-tenant-salt"));
+
+            let claimed_env = client
+                .post(format!("http://{addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_live_3_1_onboarding_env_123456&format=env")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(claimed_env.contains("s3nomi-v3-argon2id-tenant-salt"));
+            assert!(claimed_env.contains("export S3NOMI_TENANT_ID='cus_EnvSalt77'"));
 
             // Unknown paths (both with and without trailing slash) still return `404 Not Found` with `noindex, nofollow`!
             let mut seen_404 = HashSet::new();

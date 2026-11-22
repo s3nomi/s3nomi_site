@@ -1,4 +1,5 @@
 use crate::docs::Docs;
+use crate::download::{Download, WelcomeAppQuickstart};
 use crate::legal::{Privacy, Terms};
 use leptos::prelude::*;
 use leptos_meta::{Link, Meta, MetaTags, Stylesheet, Title, provide_meta_context};
@@ -64,10 +65,48 @@ fn NoIndexPageMeta(title: &'static str, description: &'static str) -> impl IntoV
     }
 }
 
-/// Full HTML document used by the server renderer.
-pub fn shell(options: LeptosOptions) -> impl IntoView {
+/// Emits SSR-to-WASM configuration `<meta>` tags as a single grouped view node so `<head>` stays
+/// strictly below `tachys`'s 16-child tuple limit (preventing `view!` from auto-boxing `<MetaTags />`
+/// into `AnyView`, which breaks `SsrMode::Async` `<Suspense>` stream flushing on `/welcome`).
+#[component]
+fn HydrationConfigMetas() -> impl IntoView {
     let legal = crate::legal::active_legal_config();
     let site_origin = crate::legal::active_site_origin();
+    let app_rel = crate::download::active_app_release_config();
+    view! {
+        <meta name=crate::legal::META_LEGAL_COMPANY content=legal.company_name />
+        <meta name=crate::legal::META_LEGAL_ADDRESS content=legal.company_address />
+        <meta name=crate::legal::META_LEGAL_STATE content=legal.governing_state />
+        <meta name=crate::legal::META_LEGAL_EMAIL content=legal.contact_email />
+        <meta name=crate::legal::META_SITE_URL content=site_origin />
+        <meta name=crate::download::META_WEB_APP_URL content=app_rel.web_app_url />
+        <meta name=crate::download::META_RELEASES_URL content=app_rel.releases_base_url />
+        <meta name=crate::download::META_APP_VERSION content=app_rel.app_version />
+        <meta
+            name=crate::download::META_IOS_URL
+            content=app_rel.ios_app_url.unwrap_or_default()
+        />
+        <meta
+            name=crate::download::META_SHA256_LINUX
+            content=app_rel.sha256_linux.unwrap_or_default()
+        />
+        <meta
+            name=crate::download::META_SHA256_MACOS
+            content=app_rel.sha256_macos.unwrap_or_default()
+        />
+        <meta
+            name=crate::download::META_SHA256_WINDOWS
+            content=app_rel.sha256_windows.unwrap_or_default()
+        />
+        <meta
+            name=crate::download::META_SHA256_ANDROID
+            content=app_rel.sha256_android.unwrap_or_default()
+        />
+    }
+}
+
+/// Full HTML document used by the server renderer.
+pub fn shell(options: LeptosOptions) -> impl IntoView {
     view! {
         <!DOCTYPE html>
         <html lang="en">
@@ -75,11 +114,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
                 <meta name="color-scheme" content="light dark" />
-                <meta name=crate::legal::META_LEGAL_COMPANY content=legal.company_name />
-                <meta name=crate::legal::META_LEGAL_ADDRESS content=legal.company_address />
-                <meta name=crate::legal::META_LEGAL_STATE content=legal.governing_state />
-                <meta name=crate::legal::META_LEGAL_EMAIL content=legal.contact_email />
-                <meta name=crate::legal::META_SITE_URL content=site_origin />
+                <HydrationConfigMetas />
                 <AutoReload options=options.clone() />
                 <HydrationScripts options=options.clone() />
                 <MetaTags />
@@ -106,6 +141,7 @@ pub fn App() -> impl IntoView {
                 <Routes fallback=NotFound>
                     <Route path=StaticSegment("") view=Home />
                     <Route path=StaticSegment("pricing") view=Pricing />
+                    <Route path=StaticSegment("download") view=Download />
                     <Route path=StaticSegment("mission") view=Mission />
                     <Route path=StaticSegment("faq") view=Faq />
                     <Route path=StaticSegment("docs") view=Docs />
@@ -165,6 +201,7 @@ fn SiteHeader() -> impl IntoView {
                 <nav aria-label="Main">
                     <ul class="nav-list">
                         <li><A href="/pricing">"Pricing"</A></li>
+                        <li><A href="/download">"Download"</A></li>
                         <li><A href="/docs">"Developers"</A></li>
                         <li><A href="/mission">"Mission"</A></li>
                         <li><A href="/faq">"FAQ"</A></li>
@@ -191,6 +228,7 @@ fn SiteFooter() -> impl IntoView {
                 <nav aria-label="Footer">
                     <ul class="nav-list">
                         <li><A href="/pricing">"Pricing"</A></li>
+                        <li><A href="/download">"Download"</A></li>
                         <li><A href="/docs">"Developers"</A></li>
                         <li><A href="/mission">"Mission"</A></li>
                         <li><A href="/faq">"FAQ"</A></li>
@@ -392,14 +430,32 @@ fn Home() -> impl IntoView {
                     <h3>"2. The S3nomi app"</h3>
                     <p>
                         "A cross-platform Flutter + Rust client for Linux, macOS, Windows, Web, Android, \
-                         and iOS. It derives 256-bit keys from your passphrase via Argon2id v0x13 and \
-                         per-payload keyed BLAKE3 subkeys, encrypts in-place with ChaCha20-Poly1305, \
-                         and runs recursive folder transfers on background isolates."
+                         and iOS. It derives 256-bit keys from your passphrase and "<code>"Tenant ID"</code>
+                        " via 64 MiB Argon2id v0x13 ("<code>"s3nomi-v3-argon2id-tenant-salt"</code>
+                        ") and per-object keyed BLAKE3 subkeys, encrypts in-place with 8 MiB STREAM \
+                         ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
+                        "), and runs recursive folder transfers on background isolates."
                     </p>
                     <p class="fine">
                         "Switch between fast spooled uploads and synchronous Autonomi commits, and \
                          inspect the gateway's source code inside the built-in pixel-streaming DRM Code Vault."
                     </p>
+                    {
+                        let web_url = crate::download::active_app_release_config().web_app_url;
+                        view! {
+                            <div class="cta-row">
+                                <a class="btn btn-primary" href="/download">"Download the app"</a>
+                                <a
+                                    class="btn btn-ghost"
+                                    href=web_url
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    "Launch Web Vault"
+                                </a>
+                            </div>
+                        }
+                    }
                 </article>
             </div>
         </section>
@@ -481,7 +537,10 @@ fn Pricing() -> impl IntoView {
                     <li>"Zero-cost server-side CopyObject & convergent chunk deduplication credits"</li>
                     <li>"Uncommitted local spool deletes and rapid overwrites refund quota in full"</li>
                     <li>"SigV4, presigned URL, API key, or Bearer token authentication"</li>
-                    <li>"S3nomi app for Linux, macOS, Windows, Web, Android & iOS (with Code Vault)"</li>
+                    <li>
+                        <a href="/download">"S3nomi app"</a>
+                        " for Linux, macOS, Windows, Web, Android & iOS (with Code Vault)"
+                    </li>
                     <li>"Per-account isolation, token-bucket rate limiting & decentralized DR chain"</li>
                 </ul>
                 <CheckoutForm />
@@ -553,11 +612,13 @@ fn Mission() -> impl IntoView {
                     <strong>"Zero-copy cross-platform client ("<code>"s3nomi_app"</code>")."</strong>
                     " A pure-Rust domain core paired with native Material 3, Cupertino, and Fluent UI \
                      Flutter shells across Linux, macOS, Windows, Web, Android, and iOS. Files are \
-                     encrypted in-place with ChaCha20-Poly1305 using Argon2id v0x13 master keys and \
-                     per-payload keyed BLAKE3 subkeys, then streamed straight from disk to S3 without \
-                     copying file bytes through the Dart VM heap. It ships with 6 WCAG 2.1 AAA contrast \
-                     presets (≥ 7.0:1 up to 21.0:1), verified 2.0× dynamic text scaling, background-isolate \
-                     recursive folder transfers, and a pixel-streaming DRM Code Vault."
+                     encrypted in-place with 8 MiB STREAM ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
+                    ") using 64 MiB tenant-salted Argon2id v0x13 master keys and per-object keyed BLAKE3 \
+                     subkeys, then streamed straight from disk to S3 without copying file bytes through \
+                     the Dart VM heap. It ships with 6 WCAG 2.1 AAA contrast presets (≥ 7.0:1 up to \
+                     21.0:1), verified 2.0× dynamic text scaling, background-isolate recursive folder \
+                     transfers, and a pixel-streaming DRM Code Vault ("
+                    <a href="/download">"download or launch Web Vault"</a>")."
                 </li>
             </ul>
 
@@ -774,12 +835,12 @@ fn Faq() -> impl IntoView {
                 <details>
                     <summary>"Which tools work with it?"</summary>
                     <p>
-                        "Anything that speaks S3: the AWS CLI, rclone, SDKs for most languages, and \
-                         our cross-platform client ("<code>"s3nomi_app"</code>") for Linux, macOS, \
-                         Windows, Web, Android, and iOS. Supports standard bucket and object CRUD, \
-                         Bucket Versioning, server-side "<code>"CopyObject"</code>", and Multipart \
-                         Uploads. The app handles encryption for you; with other S3 tools, you \
-                         encrypt files on your side before uploading."
+                        "Anything that speaks S3: the AWS CLI, rclone, SDKs for most languages, and "
+                        <a href="/download">"our cross-platform client ("<code>"s3nomi_app"</code>")"</a>
+                        " for Linux, macOS, Windows, Web, Android, and iOS. Supports standard bucket and \
+                         object CRUD, Bucket Versioning, server-side "<code>"CopyObject"</code>
+                        ", and Multipart Uploads. The app handles encryption for you; with other S3 tools, \
+                         you encrypt files on your side before uploading."
                     </p>
                 </details>
                 <details>
@@ -801,8 +862,13 @@ fn Faq() -> impl IntoView {
                     <summary>"Can you recover my files if I lose my passphrase or key?"</summary>
                     <p>
                         "No, and that's the point. We never see your keys or vault passphrase, so \
-                         nobody can recover or decrypt the data for you. Keep a secure backup of \
-                         your passphrase or key."
+                         nobody can recover or decrypt the data for you. If you use "
+                        <code>"s3nomi_app"</code>
+                        ", remember that its v3 vault derives your Argon2id master key salt from your \
+                         exact case-sensitive "<code>"Tenant ID"</code>" ("<code>"cus_..."</code>
+                        "), so back up both your "<code>"Tenant ID"</code>
+                        " and your Master Passphrase together (see "
+                        <a href="/download#setup">"Connection & Vault setup"</a>")."
                     </p>
                 </details>
                 <details>
@@ -1119,7 +1185,11 @@ fn Welcome() -> impl IntoView {
                                         "Your existing S3 Access Key ID and Secret Access Key remain active. Unused top-up capacity carries over month to month until exhausted or the end of your annual term."
                                     </p>
                                 </div>
-                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                                <p>
+                                    <a class="btn btn-primary" href="/download">"Open S3nomi App / Web Vault"</a>
+                                    " "
+                                    <a class="btn btn-ghost" href="/">"Back to home"</a>
+                                </p>
                             }.into_any()
                         }
                         Some(Ok(order)) if order.status == "provisioned" && (order.order_type.eq_ignore_ascii_case("renewal") || order.order_type.eq_ignore_ascii_case("renew")) => {
@@ -1150,10 +1220,18 @@ fn Welcome() -> impl IntoView {
                                         "Your existing S3 Access Key ID and Secret Access Key remain active."
                                     </p>
                                 </div>
-                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                                <p>
+                                    <a class="btn btn-primary" href="/download">"Open S3nomi App / Web Vault"</a>
+                                    " "
+                                    <a class="btn btn-ghost" href="/">"Back to home"</a>
+                                </p>
                             }.into_any()
                         }
                         Some(Ok(order)) if order.status == "provisioned" && order.secret_claimable => {
+                            let app_ep = order.endpoint_url.clone();
+                            let app_tid = order.tenant_id.clone();
+                            let app_bkt = order.bucket.clone();
+                            let app_ak = order.access_key.clone();
                             view! {
                                 <h1>"Your S3nomi Account Is Ready"</h1>
                                 <p class="lead">
@@ -1189,10 +1267,18 @@ fn Welcome() -> impl IntoView {
                                         <p class="fine">
                                             "Clicking this button displays your "<code>"AWS_SECRET_ACCESS_KEY"</code>
                                             " once and permanently erases it from our server. Have your password manager or "
-                                            <code>".env"</code>" file ready before clicking."
+                                            <code>".env"</code>" file ready before clicking—and save your "
+                                            <code>"Tenant ID"</code>" alongside your Master Passphrase if using the S3nomi app."
                                         </p>
                                     </form>
                                 </div>
+                                <WelcomeAppQuickstart
+                                    endpoint_url=app_ep
+                                    tenant_id=app_tid
+                                    bucket=app_bkt
+                                    access_key=app_ak
+                                    secret_claimable=true
+                                />
                                 <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
                             }.into_any()
                         }
@@ -1205,6 +1291,10 @@ fn Welcome() -> impl IntoView {
                             let has_full_meta = !order.access_key.is_empty()
                                 || !order.bucket.is_empty()
                                 || !order.tenant_id.is_empty();
+                            let app_ep = order.endpoint_url.clone();
+                            let app_tid = order.tenant_id.clone();
+                            let app_bkt = order.bucket.clone();
+                            let app_ak = order.access_key.clone();
                             view! {
                                 <h1>"Your S3nomi Account Is Active"</h1>
                                 <p class="alert" role="alert">
@@ -1252,7 +1342,22 @@ fn Welcome() -> impl IntoView {
                                         }.into_any()
                                     }}
                                 </div>
-                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                                {has_full_meta.then(|| view! {
+                                    <WelcomeAppQuickstart
+                                        endpoint_url=app_ep
+                                        tenant_id=app_tid
+                                        bucket=app_bkt
+                                        access_key=app_ak
+                                        secret_claimable=false
+                                    />
+                                })}
+                                <p>
+                                    {(!has_full_meta).then(|| view! {
+                                        <a class="btn btn-primary" href="/download">"Download S3nomi App / Web Vault"</a>
+                                        " "
+                                    })}
+                                    <a class="btn btn-ghost" href="/">"Back to home"</a>
+                                </p>
                             }.into_any()
                         }
                         Some(Ok(order)) if order.status == "awaiting_payment" => {
@@ -1367,6 +1472,22 @@ pub(crate) async fn render_ssr_for_test(
     legal_cfg: crate::legal::LegalConfig,
     site_url: &str,
 ) -> (axum::http::StatusCode, String) {
+    render_ssr_for_test_with_release(
+        uri,
+        legal_cfg,
+        crate::download::AppReleaseConfig::default(),
+        site_url,
+    )
+    .await
+}
+
+#[cfg(all(test, feature = "ssr"))]
+pub(crate) async fn render_ssr_for_test_with_release(
+    uri: &str,
+    legal_cfg: crate::legal::LegalConfig,
+    app_release_cfg: crate::download::AppReleaseConfig,
+    site_url: &str,
+) -> (axum::http::StatusCode, String) {
     use http_body_util::BodyExt;
 
     let _ = leptos_axum::generate_route_list(App);
@@ -1378,6 +1499,7 @@ pub(crate) async fn render_ssr_for_test(
     let handler = leptos_axum::render_app_to_stream_in_order_with_context(
         move || {
             provide_context(legal_cfg.clone());
+            provide_context(app_release_cfg.clone());
             provide_context(origin.clone());
         },
         move || shell(options.clone()),
@@ -1452,6 +1574,9 @@ mod tests {
         assert!(home_html.contains("property=\"og:url\" content=\"https://s3nomi.net/\""));
         assert!(home_html.contains("action=\"/checkout\""));
         assert!(home_html.contains("  --versioning-configuration Status=Enabled"));
+        assert!(home_html.contains("href=\"/download\""));
+        assert!(home_html.contains("https://app.s3nomi.net"));
+        assert!(home_html.contains("s3nomi-v3-argon2id-tenant-salt"));
         assert!(home_html.contains("id=\"main\""));
         assert!(home_html.contains("id=\"how\""));
 

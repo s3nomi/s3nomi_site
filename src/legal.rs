@@ -494,6 +494,11 @@ extern "C" {
 }
 
 #[cfg(feature = "hydrate")]
+pub(crate) fn read_dom_meta_content(name: &str) -> Option<String> {
+    s3nomi_read_meta_content(name)
+}
+
+#[cfg(feature = "hydrate")]
 static HYDRATED_LEGAL_CONFIG: std::sync::OnceLock<LegalConfig> = std::sync::OnceLock::new();
 
 #[cfg(feature = "hydrate")]

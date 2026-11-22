@@ -96,7 +96,8 @@ pub fn Docs() -> impl IntoView {
             </p>
             <p class="fine">
                 "These interfaces are part of the early-access service and may change. Pin your \
-                 integration to what you test."
+                 integration to what you test. Looking for our ready-to-use desktop, mobile, or \
+                 browser client instead? "<a href="/download">"Download the S3nomi app or launch the Web Vault"</a>"."
             </p>
 
             <nav aria-label="On this page" class="toc">

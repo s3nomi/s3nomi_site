@@ -1,0 +1,1158 @@
+//! Cross-platform `s3nomi_app` download portal (`/download`), release/Web-Vault runtime
+//! configuration (`AppReleaseConfig`), SHA-256 verification snippets, and reusable
+//! Connection & Vault onboarding (`WelcomeAppQuickstart`) highlighting the v3 Argon2id
+//! `Tenant ID` (`s3nomi-v3-argon2id-tenant-salt`) + Master Passphrase backup requirement.
+
+use leptos::prelude::*;
+
+use crate::app::PageMeta;
+use crate::legal::{
+    contains_placeholder_or_template_marker, is_reserved_or_disallowed_production_domain,
+};
+
+pub const DEFAULT_WEB_APP_URL: &str = "https://app.s3nomi.net";
+pub const DEFAULT_RELEASES_BASE_URL: &str = "https://releases.s3nomi.net/v1.0.0";
+pub const DEFAULT_APP_VERSION: &str = "1.0.0";
+
+pub const META_WEB_APP_URL: &str = "s3nomi-web-app-url";
+pub const META_RELEASES_URL: &str = "s3nomi-releases-url";
+pub const META_APP_VERSION: &str = "s3nomi-app-version";
+pub const META_IOS_URL: &str = "s3nomi-ios-url";
+pub const META_SHA256_LINUX: &str = "s3nomi-sha256-linux";
+pub const META_SHA256_MACOS: &str = "s3nomi-sha256-macos";
+pub const META_SHA256_WINDOWS: &str = "s3nomi-sha256-windows";
+pub const META_SHA256_ANDROID: &str = "s3nomi-sha256-android";
+
+const INVALID_UTF8_SENTINEL: &str = "\0<invalid-non-utf8>";
+
+/// Runtime configuration for `s3nomi_app` Web Vault URL, binary release origin, version tag,
+/// optional iOS App Store / TestFlight link, and optional pinned per-platform SHA-256 digests.
+///
+/// Validated at server startup (`validate` / `validate_production`) and hydrated deterministically
+/// from `<head>` `<meta name="s3nomi-*">` tags on WASM so SSR and client-side navigation stay
+/// byte-for-byte identical without `<Suspense>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppReleaseConfig {
+    pub web_app_url: String,
+    pub releases_base_url: String,
+    pub app_version: String,
+    pub ios_app_url: Option<String>,
+    pub sha256_linux: Option<String>,
+    pub sha256_macos: Option<String>,
+    pub sha256_windows: Option<String>,
+    pub sha256_android: Option<String>,
+}
+
+impl Default for AppReleaseConfig {
+    fn default() -> Self {
+        Self {
+            web_app_url: DEFAULT_WEB_APP_URL.to_string(),
+            releases_base_url: DEFAULT_RELEASES_BASE_URL.to_string(),
+            app_version: DEFAULT_APP_VERSION.to_string(),
+            ios_app_url: None,
+            sha256_linux: None,
+            sha256_macos: None,
+            sha256_windows: None,
+            sha256_android: None,
+        }
+    }
+}
+
+/// Validates a public Web App, release-asset base, or App Store URL, normalizing scheme/host case
+/// and stripping trailing slashes so `{releases_base_url}/{artifact}` never emits `//`.
+pub fn validate_app_external_url(
+    raw_url: &str,
+    var_name: &str,
+    production: bool,
+) -> Result<String, String> {
+    if raw_url == INVALID_UTF8_SENTINEL {
+        return Err(format!("{var_name} contains invalid non-UTF-8 bytes"));
+    }
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{var_name} must not be empty"));
+    }
+    if trimmed.len() > 512 {
+        return Err(format!("{var_name} exceeds 512 characters"));
+    }
+    if !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b))
+        || trimmed.contains(['<', '>', '"', '\'', '\\', '`'])
+    {
+        return Err(format!(
+            "{var_name} must contain only safe visible ASCII URL characters without whitespace, quotes, or backslashes"
+        ));
+    }
+    if contains_placeholder_or_template_marker(trimmed) {
+        return Err(format!(
+            "{var_name} contains an unfilled placeholder or template marker"
+        ));
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(format!("{var_name} must start with https://"));
+    };
+    let scheme_lc = scheme.to_ascii_lowercase();
+    if production {
+        if scheme_lc != "https" {
+            return Err(format!(
+                "{var_name} must use https:// in production (got {scheme_lc}://)"
+            ));
+        }
+    } else if scheme_lc != "https" && scheme_lc != "http" {
+        return Err(format!(
+            "{var_name} must use https:// (or http:// in local dev)"
+        ));
+    }
+    if rest.contains(['?', '#']) {
+        return Err(format!(
+            "{var_name} must not contain query parameters or fragments"
+        ));
+    }
+
+    let (authority, path_raw) = match rest.split_once('/') {
+        Some((a, p)) => (a, p),
+        None => (rest, ""),
+    };
+    if authority.is_empty() {
+        return Err(format!("{var_name} is missing a hostname"));
+    }
+    if authority.contains('@') {
+        return Err(format!("{var_name} must not contain userinfo (@)"));
+    }
+
+    let authority_lc = authority.to_ascii_lowercase();
+    let (host_norm, port_opt) = if let Some(after_bracket) = authority_lc.strip_prefix('[') {
+        if production {
+            return Err(format!(
+                "{var_name} must use a public DNS hostname in production, not an IPv6 literal"
+            ));
+        }
+        let Some((v6_str, rem)) = after_bracket.split_once(']') else {
+            return Err(format!("{var_name} has an unclosed IPv6 bracket"));
+        };
+        let v6: std::net::Ipv6Addr = v6_str
+            .parse()
+            .map_err(|_| format!("{var_name} contains an invalid IPv6 literal"))?;
+        if v6.is_unspecified() {
+            return Err(format!("{var_name} must not use wildcard address [::]"));
+        }
+        let port = if rem.is_empty() {
+            None
+        } else {
+            let Some(p_str) = rem.strip_prefix(':') else {
+                return Err(format!("{var_name} has an invalid IPv6 port suffix"));
+            };
+            let p: u16 = p_str
+                .parse()
+                .map_err(|_| format!("{var_name} has an invalid port '{p_str}'"))?;
+            if p == 0 {
+                return Err(format!("{var_name} port must be non-zero"));
+            }
+            Some(p)
+        };
+        (format!("[{v6}]"), port)
+    } else {
+        let colons = authority_lc.bytes().filter(|&b| b == b':').count();
+        let (host_part, port) = if colons == 0 {
+            (authority_lc.as_str(), None)
+        } else if colons == 1 {
+            let (h, p_str) = authority_lc.split_once(':').unwrap();
+            if h.is_empty() {
+                return Err(format!("{var_name} is missing a hostname"));
+            }
+            let p: u16 = p_str
+                .parse()
+                .map_err(|_| format!("{var_name} has an invalid port '{p_str}'"))?;
+            if p == 0 {
+                return Err(format!("{var_name} port must be non-zero"));
+            }
+            (h, Some(p))
+        } else {
+            return Err(format!(
+                "{var_name} contains an unbracketed IPv6 literal; wrap IPv6 in [...]"
+            ));
+        };
+
+        if let Ok(v4) = host_part.parse::<std::net::Ipv4Addr>() {
+            if production {
+                return Err(format!(
+                    "{var_name} must use a public DNS hostname in production, not raw IPv4 '{v4}'"
+                ));
+            }
+            if v4.is_unspecified() {
+                return Err(format!("{var_name} must not use wildcard address 0.0.0.0"));
+            }
+            (v4.to_string(), port)
+        } else {
+            let valid_dns = !host_part.is_empty()
+                && host_part.len() <= 253
+                && !host_part.starts_with('.')
+                && !host_part.ends_with('.')
+                && host_part.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                });
+            if !valid_dns {
+                return Err(format!("{var_name} has an invalid hostname '{host_part}'"));
+            }
+            let is_always_disallowed_dummy_or_legacy = host_part == "s3nomi.io"
+                || host_part.ends_with(".s3nomi.io")
+                || host_part == "example.com"
+                || host_part.ends_with(".example.com")
+                || host_part == "example.org"
+                || host_part.ends_with(".example.org")
+                || host_part == "example.net"
+                || host_part.ends_with(".example.net")
+                || host_part.ends_with(".example")
+                || host_part.ends_with(".invalid")
+                || host_part.ends_with(".test");
+            if is_always_disallowed_dummy_or_legacy {
+                return Err(format!(
+                    "{var_name} uses a reserved RFC 2606 or legacy domain '{host_part}'"
+                ));
+            }
+            if production {
+                let tld = host_part.rsplit('.').next().unwrap_or("");
+                if !host_part.contains('.')
+                    || tld.len() < 2
+                    || !tld.bytes().all(|b| b.is_ascii_lowercase())
+                    || is_reserved_or_disallowed_production_domain(host_part)
+                {
+                    return Err(format!(
+                        "{var_name} uses a reserved, local, or disallowed domain '{host_part}' in production"
+                    ));
+                }
+            }
+            (host_part.to_string(), port)
+        }
+    };
+
+    let clean_path = path_raw.trim_end_matches('/');
+    if !clean_path.is_empty() {
+        for seg in clean_path.split('/') {
+            if seg.is_empty()
+                || seg == "."
+                || seg == ".."
+                || !seg.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'+')
+                })
+            {
+                return Err(format!(
+                    "{var_name} contains an unsafe or non-canonical URL path segment '{seg}'"
+                ));
+            }
+        }
+    }
+
+    let default_port = if scheme_lc == "http" { 80 } else { 443 };
+    let origin = match port_opt.filter(|&p| p != default_port) {
+        Some(p) => format!("{scheme_lc}://{host_norm}:{p}"),
+        None => format!("{scheme_lc}://{host_norm}"),
+    };
+    if clean_path.is_empty() {
+        Ok(origin)
+    } else {
+        Ok(format!("{origin}/{clean_path}"))
+    }
+}
+
+/// Validates a semantic version string (`1.0.0`, `v1.0.0`, `1.2.0-rc.1`), stripping an optional
+/// leading `'v'`/`'V'` and enforcing safe `[0-9A-Za-z.-]` characters so interpolated artifact
+/// filenames and shell/PowerShell verification commands can never contain metacharacters.
+pub fn validate_app_version(raw_ver: &str) -> Result<String, String> {
+    if raw_ver == INVALID_UTF8_SENTINEL {
+        return Err("S3NOMI_APP_VERSION contains invalid non-UTF-8 bytes".into());
+    }
+    let trimmed = raw_ver.trim();
+    if trimmed.is_empty() {
+        return Err("S3NOMI_APP_VERSION must not be empty".into());
+    }
+    if contains_placeholder_or_template_marker(trimmed) {
+        return Err("S3NOMI_APP_VERSION contains a placeholder marker".into());
+    }
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    if stripped.len() < 5 || stripped.len() > 48 {
+        return Err(format!(
+            "S3NOMI_APP_VERSION must be a semantic version such as '1.0.0' (got '{trimmed}')"
+        ));
+    }
+    if !stripped.as_bytes()[0].is_ascii_digit()
+        || stripped.ends_with(['.', '-'])
+        || stripped.contains("..")
+        || stripped.contains("--")
+        || !stripped
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return Err(format!(
+            "S3NOMI_APP_VERSION contains invalid version characters (got '{trimmed}')"
+        ));
+    }
+    let core = stripped.split('-').next().unwrap_or("");
+    let nums: Vec<&str> = core.split('.').collect();
+    if nums.len() != 3
+        || nums
+            .iter()
+            .any(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(format!(
+            "S3NOMI_APP_VERSION must start with MAJOR.MINOR.PATCH digits (got '{trimmed}')"
+        ));
+    }
+    Ok(stripped.to_string())
+}
+
+/// Validates an optional 64-character hexadecimal SHA-256 digest, rejecting placeholders and
+/// synthetic dummy digests (`0000...`, `ffff...`, `0123456789abcdef...`, `deadbeef...`).
+pub fn validate_sha256_digest(raw_hex: &str, var_name: &str) -> Result<String, String> {
+    if raw_hex == INVALID_UTF8_SENTINEL {
+        return Err(format!("{var_name} contains invalid non-UTF-8 bytes"));
+    }
+    let trimmed = raw_hex.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "{var_name} must be an exact 64-character hexadecimal SHA-256 digest"
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let first = lower.as_bytes()[0];
+    if lower.bytes().all(|b| b == first)
+        || lower == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        || lower == "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+    {
+        return Err(format!(
+            "{var_name} uses a synthetic/placeholder digest rather than a real artifact SHA-256"
+        ));
+    }
+    Ok(lower)
+}
+
+impl AppReleaseConfig {
+    #[cfg(feature = "ssr")]
+    pub fn from_env() -> Self {
+        Self::from_env_with(crate::orders::read_utf8_env_zeroizing)
+    }
+
+    #[cfg(feature = "ssr")]
+    pub fn from_env_with<F>(mut lookup: F) -> Self
+    where
+        F: FnMut(&str) -> Result<Option<zeroize::Zeroizing<String>>, String>,
+    {
+        let (web_app_url, releases_base_url, app_version) = {
+            let mut read_or_default = |var: &str, default: &str| -> String {
+                match lookup(var) {
+                    Err(_) => INVALID_UTF8_SENTINEL.to_string(),
+                    Ok(None) => default.to_string(),
+                    // Preserve explicit empty `VAR=""` overrides on required URLs/version so `validate()`
+                    // flags misconfigurations instead of silently reverting to defaults.
+                    Ok(Some(v)) => v.trim().to_string(),
+                }
+            };
+            (
+                read_or_default("S3NOMI_WEB_APP_URL", DEFAULT_WEB_APP_URL),
+                read_or_default("S3NOMI_RELEASES_BASE_URL", DEFAULT_RELEASES_BASE_URL),
+                read_or_default("S3NOMI_APP_VERSION", DEFAULT_APP_VERSION),
+            )
+        };
+
+        let mut read_optional = |var: &str| -> Option<String> {
+            match lookup(var) {
+                Err(_) => Some(INVALID_UTF8_SENTINEL.to_string()),
+                Ok(None) => None,
+                Ok(Some(v)) => {
+                    let t = v.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t.to_string())
+                    }
+                }
+            }
+        };
+
+        Self {
+            web_app_url,
+            releases_base_url,
+            app_version,
+            ios_app_url: read_optional("S3NOMI_IOS_APP_URL"),
+            sha256_linux: read_optional("S3NOMI_SHA256_LINUX"),
+            sha256_macos: read_optional("S3NOMI_SHA256_MACOS"),
+            sha256_windows: read_optional("S3NOMI_SHA256_WINDOWS"),
+            sha256_android: read_optional("S3NOMI_SHA256_ANDROID"),
+        }
+    }
+
+    pub fn validate(&self) -> Vec<String> {
+        self.validate_inner(false)
+    }
+
+    pub fn validate_production(&self) -> Vec<String> {
+        self.validate_inner(true)
+    }
+
+    fn validate_inner(&self, production: bool) -> Vec<String> {
+        let mut problems = Vec::new();
+        if let Err(e) =
+            validate_app_external_url(&self.web_app_url, "S3NOMI_WEB_APP_URL", production)
+        {
+            problems.push(e);
+        }
+        if let Err(e) = validate_app_external_url(
+            &self.releases_base_url,
+            "S3NOMI_RELEASES_BASE_URL",
+            production,
+        ) {
+            problems.push(e);
+        }
+        if let Err(e) = validate_app_version(&self.app_version) {
+            problems.push(e);
+        }
+        if let Some(ref ios) = self.ios_app_url
+            && let Err(e) = validate_app_external_url(ios, "S3NOMI_IOS_APP_URL", production)
+        {
+            problems.push(e);
+        }
+        for (opt_hash, var) in [
+            (&self.sha256_linux, "S3NOMI_SHA256_LINUX"),
+            (&self.sha256_macos, "S3NOMI_SHA256_MACOS"),
+            (&self.sha256_windows, "S3NOMI_SHA256_WINDOWS"),
+            (&self.sha256_android, "S3NOMI_SHA256_ANDROID"),
+        ] {
+            if let Some(h) = opt_hash
+                && let Err(e) = validate_sha256_digest(h, var)
+            {
+                problems.push(e);
+            }
+        }
+        problems
+    }
+
+    /// Defense-in-depth sanitizer ensuring rendered links, artifact filenames, and verification
+    /// shell snippets never emit unsafe schemes, control bytes, shell metacharacters, or dummy
+    /// hashes even when running in non-strict `DEV` mode with malformed environment variables.
+    pub fn sanitized_for_render(&self) -> Self {
+        let web_app_url = validate_app_external_url(&self.web_app_url, "S3NOMI_WEB_APP_URL", false)
+            .unwrap_or_else(|_| DEFAULT_WEB_APP_URL.to_string());
+        let releases_base_url =
+            validate_app_external_url(&self.releases_base_url, "S3NOMI_RELEASES_BASE_URL", false)
+                .unwrap_or_else(|_| DEFAULT_RELEASES_BASE_URL.to_string());
+        let app_version = validate_app_version(&self.app_version)
+            .unwrap_or_else(|_| DEFAULT_APP_VERSION.to_string());
+        let ios_app_url = self
+            .ios_app_url
+            .as_deref()
+            .and_then(|u| validate_app_external_url(u, "S3NOMI_IOS_APP_URL", false).ok());
+        let sha256_linux = self
+            .sha256_linux
+            .as_deref()
+            .and_then(|h| validate_sha256_digest(h, "S3NOMI_SHA256_LINUX").ok());
+        let sha256_macos = self
+            .sha256_macos
+            .as_deref()
+            .and_then(|h| validate_sha256_digest(h, "S3NOMI_SHA256_MACOS").ok());
+        let sha256_windows = self
+            .sha256_windows
+            .as_deref()
+            .and_then(|h| validate_sha256_digest(h, "S3NOMI_SHA256_WINDOWS").ok());
+        let sha256_android = self
+            .sha256_android
+            .as_deref()
+            .and_then(|h| validate_sha256_digest(h, "S3NOMI_SHA256_ANDROID").ok());
+
+        Self {
+            web_app_url,
+            releases_base_url,
+            app_version,
+            ios_app_url,
+            sha256_linux,
+            sha256_macos,
+            sha256_windows,
+            sha256_android,
+        }
+    }
+
+    pub fn linux_filename(&self) -> String {
+        format!("s3nomi-app-{}-linux-x86_64.tar.gz", self.app_version)
+    }
+
+    pub fn macos_filename(&self) -> String {
+        format!("s3nomi-app-{}-macos-universal.dmg", self.app_version)
+    }
+
+    pub fn windows_filename(&self) -> String {
+        format!("s3nomi-app-{}-windows-x86_64.zip", self.app_version)
+    }
+
+    pub fn android_filename(&self) -> String {
+        format!("s3nomi-app-{}-android-universal.apk", self.app_version)
+    }
+
+    pub fn sha256sums_url(&self) -> String {
+        format!("{}/SHA256SUMS", self.releases_base_url)
+    }
+
+    pub fn sha256sums_asc_url(&self) -> String {
+        format!("{}/SHA256SUMS.asc", self.releases_base_url)
+    }
+}
+
+#[cfg(feature = "hydrate")]
+static HYDRATED_APP_RELEASE_CONFIG: std::sync::OnceLock<AppReleaseConfig> =
+    std::sync::OnceLock::new();
+
+#[cfg(feature = "hydrate")]
+fn read_app_release_config_from_dom_meta() -> AppReleaseConfig {
+    use crate::legal::read_dom_meta_content;
+    let web_app_url = read_dom_meta_content(META_WEB_APP_URL)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_WEB_APP_URL.to_string());
+    let releases_base_url = read_dom_meta_content(META_RELEASES_URL)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_RELEASES_BASE_URL.to_string());
+    let app_version = read_dom_meta_content(META_APP_VERSION)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_APP_VERSION.to_string());
+    let ios_app_url = read_dom_meta_content(META_IOS_URL).filter(|s| !s.trim().is_empty());
+    let sha256_linux = read_dom_meta_content(META_SHA256_LINUX).filter(|s| !s.trim().is_empty());
+    let sha256_macos = read_dom_meta_content(META_SHA256_MACOS).filter(|s| !s.trim().is_empty());
+    let sha256_windows =
+        read_dom_meta_content(META_SHA256_WINDOWS).filter(|s| !s.trim().is_empty());
+    let sha256_android =
+        read_dom_meta_content(META_SHA256_ANDROID).filter(|s| !s.trim().is_empty());
+
+    AppReleaseConfig {
+        web_app_url,
+        releases_base_url,
+        app_version,
+        ios_app_url,
+        sha256_linux,
+        sha256_macos,
+        sha256_windows,
+        sha256_android,
+    }
+    .sanitized_for_render()
+}
+
+/// Synchronously caches SSR-emitted `<meta name="s3nomi-*">` app/release tags in WASM prior to
+/// `hydrate_body(App)` so hydration and SPA transitions (`<A href="/download">`) match SSR.
+#[cfg(feature = "hydrate")]
+pub fn init_hydrated_app_release_config_from_dom() {
+    let _ = HYDRATED_APP_RELEASE_CONFIG.get_or_init(read_app_release_config_from_dom_meta);
+}
+
+/// Resolves the active sanitized `AppReleaseConfig` across both SSR and WASM hydration.
+pub fn active_app_release_config() -> AppReleaseConfig {
+    if let Some(cfg) = use_context::<AppReleaseConfig>() {
+        return cfg.sanitized_for_render();
+    }
+    #[cfg(feature = "hydrate")]
+    {
+        HYDRATED_APP_RELEASE_CONFIG
+            .get_or_init(read_app_release_config_from_dom_meta)
+            .clone()
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        AppReleaseConfig::default()
+    }
+}
+
+/// Reusable `s3nomi_app` onboarding card for `/welcome` (both pre-claim and post-claim views).
+/// Uses `target="_blank" rel="noopener noreferrer"` on external/download links so subscribers
+/// never accidentally navigate away from their active checkout/claim session tab.
+#[component]
+pub fn WelcomeAppQuickstart(
+    endpoint_url: String,
+    tenant_id: String,
+    bucket: String,
+    access_key: String,
+    secret_claimable: bool,
+) -> impl IntoView {
+    let rel = active_app_release_config();
+    let web_url = rel.web_app_url;
+    let tid_warn = tenant_id.clone();
+
+    view! {
+        <div class="creds-card" id="app-quickstart">
+            <h2>"Quickstart with the S3nomi App (Desktop, Mobile & Web)"</h2>
+            <p class="alert" role="note">
+                "Back up your "<code>"Tenant ID"</code>" ("<code>{tid_warn}</code>
+                ") and Master Passphrase together! The S3nomi app (v3 vault) derives its 256-bit Argon2id master key ("
+                <code>"m = 64 MiB, t = 3, p = 1"</code>
+                ") using a 16-byte salt bound to your exact case-sensitive "<code>"Tenant ID"</code>" ("
+                <code>"s3nomi-v3-argon2id-tenant-salt"</code>
+                "). Losing or changing either your "<code>"Tenant ID"</code>
+                " or your Master Passphrase makes your encrypted vault objects permanently undecryptable."
+            </p>
+            <p>
+                "Open the S3nomi app (or Web Vault), navigate to "<strong>"Connection & Vault"</strong>
+                " ("<code>"S3nomi Zero-Knowledge Vault"</code>"), and enter:"
+            </p>
+            <dl class="creds-grid">
+                {(!endpoint_url.is_empty()).then(|| view! {
+                    <dt>"S3nomi Gateway Endpoint URL"</dt>
+                    <dd><code>{endpoint_url}</code></dd>
+                })}
+                {(!tenant_id.is_empty()).then(|| view! {
+                    <dt>"Tenant ID (v3 Vault Salt)"</dt>
+                    <dd><code>{tenant_id}</code>" — save alongside your Master Passphrase"</dd>
+                })}
+                {(!bucket.is_empty()).then(|| view! {
+                    <dt>"Default Bucket"</dt>
+                    <dd><code>{bucket}</code></dd>
+                })}
+                {(!access_key.is_empty()).then(|| view! {
+                    <dt>"AWS Access Key ID"</dt>
+                    <dd><code>{access_key}</code></dd>
+                })}
+                <dt>"AWS Secret Access Key"</dt>
+                <dd>
+                    {if secret_claimable {
+                        "Click \"Reveal One-Time Secret Key\" above when you are ready to copy and paste it."
+                    } else {
+                        "Paste the 40-character AWS_SECRET_ACCESS_KEY you saved during your one-time claim."
+                    }}
+                </dd>
+                <dt>"Client-Side Master Passphrase"</dt>
+                <dd>
+                    "Choose a strong zero-knowledge passphrase (confirmed twice via "
+                    <code>"Confirm Passphrase"</code>
+                    " when initializing a new bucket's "<code>".s3nomi-vault-canary.v3"</code>
+                    " sentinel), then click "<strong>"Connect to Gateway"</strong>"."
+                </dd>
+            </dl>
+            <p class="fine">
+                "Tip: Click "<strong>"Connect to Gateway"</strong>
+                "—do not click \"Start Local S3nomi Server\" (which is only for local offline gateway development). \
+                 Files uploaded through "<code>"s3nomi_app"</code>
+                " are encrypted automatically in-place with 8 MiB STREAM ChaCha20-Poly1305 ("
+                <code>"S3N\\x03"</code>"), so do not pre-encrypt them with "<code>"age"</code>"."
+            </p>
+            <div class="cta-row">
+                <a
+                    class="btn btn-primary"
+                    href="/download#platforms"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    "Download S3nomi App (new tab)"
+                </a>
+                <a
+                    class="btn btn-ghost"
+                    href=web_url
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    "Launch Web Vault (new tab)"
+                </a>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn Download() -> impl IntoView {
+    let cfg = active_app_release_config();
+    let ver = cfg.app_version.clone();
+    let web_hero_url = cfg.web_app_url.clone();
+    let web_card_url = cfg.web_app_url.clone();
+    let web_ios_url = cfg.web_app_url.clone();
+
+    let linux_file = cfg.linux_filename();
+    let macos_file = cfg.macos_filename();
+    let windows_file = cfg.windows_filename();
+    let android_file = cfg.android_filename();
+
+    let linux_url = format!("{}/{linux_file}", cfg.releases_base_url);
+    let macos_url = format!("{}/{macos_file}", cfg.releases_base_url);
+    let windows_url = format!("{}/{windows_file}", cfg.releases_base_url);
+    let android_url = format!("{}/{android_file}", cfg.releases_base_url);
+    let sums_url = cfg.sha256sums_url();
+    let sums_asc_url = cfg.sha256sums_asc_url();
+    let sums_card_linux = sums_url.clone();
+    let sums_card_macos = sums_url.clone();
+    let sums_card_win = sums_url.clone();
+    let sums_card_android = sums_url.clone();
+
+    let verify_posix_snippet = format!(
+        "# 1. Download SHA256SUMS (and optional detached PGP signature)\n\
+         curl -fsSLO {sums_url}\n\
+         curl -fsSLO {sums_asc_url}\n\n\
+         # 2. Verify your downloaded archive (Linux sha256sum or macOS shasum)\n\
+         sha256sum --ignore-missing -c SHA256SUMS\n\
+         shasum -a 256 --ignore-missing -c SHA256SUMS"
+    );
+    let verify_windows_snippet = format!(
+        "# PowerShell: compute SHA-256 and compare against SHA256SUMS\n\
+         Get-FileHash .\\{windows_file} -Algorithm SHA256\n\
+         Invoke-RestMethod {sums_url}"
+    );
+
+    view! {
+        <PageMeta
+            title="Download S3nomi App and Web Vault — S3nomi"
+            description="Download the zero-knowledge S3nomi client (s3nomi_app) for Linux, macOS, Windows, Android, and iOS, verify SHA-256 release checksums, or launch the WebAssembly Vault."
+            canonical_path="/download"
+        />
+        <section class="hero">
+            <div class="wrap">
+                <p class="eyebrow">
+                    {format!("s3nomi_app v{ver} · Pure-Rust Zero-Knowledge Core · Zero Telemetry")}
+                </p>
+                <h1>"Download the S3nomi app—or launch the "<em>"Web Vault"</em>"."</h1>
+                <p class="lead">
+                    "Encrypt files on your device before a single byte touches the network. Available natively \
+                     for Linux, macOS, Windows, Android, and iOS, or instantly in your browser via WebAssembly \
+                     with 6 WCAG 2.1 AAA contrast presets and the built-in DRM Code Vault."
+                </p>
+                <div class="cta-row">
+                    <a
+                        class="btn btn-primary btn-lg"
+                        href=web_hero_url
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        "Launch Web Vault"
+                    </a>
+                    <a class="btn btn-ghost btn-lg" href="#platforms">"Platform binaries"</a>
+                    <a class="btn btn-ghost" href="#verify">"Verify SHA-256"</a>
+                    <a class="btn btn-ghost" href="#setup">"Connection & Vault setup"</a>
+                </div>
+            </div>
+        </section>
+
+        <section class="wrap section" id="platforms" aria-labelledby="platforms-title">
+            <h2 id="platforms-title">{format!("Platform downloads (v{ver})")}</h2>
+            <p class="lead">
+                "Every build shares the same pure-Rust cryptographic engine: 64 MiB tenant-salted Argon2id v0x13 \
+                 key derivation, per-object CSPRNG salts with keyed BLAKE3 subkeys, and 8 MiB STREAM \
+                 ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>") authenticated encryption."
+            </p>
+            <ul class="cards platform-cards">
+                <li class="card">
+                    <p class="platform-badge">"Linux · x86_64 (GTK / Material 3)"</p>
+                    <h3>"Linux Desktop"</h3>
+                    <p>
+                        "Standalone tarball with native zero-copy file streaming and background-isolate \
+                         recursive folder transfers."
+                    </p>
+                    <p class="fine">
+                        "Artifact: "<code>{linux_file}</code>
+                        {cfg.sha256_linux.map(|h| view! {
+                            <br />"SHA-256: "<code>{h}</code>
+                        })}
+                    </p>
+                    <div class="cta-row">
+                        <a class="btn btn-primary" href=linux_url rel="noopener noreferrer">
+                            "Download .tar.gz"
+                        </a>
+                        <a class="btn btn-ghost" href=sums_card_linux rel="noopener noreferrer">
+                            "SHA256SUMS"
+                        </a>
+                    </div>
+                </li>
+
+                <li class="card">
+                    <p class="platform-badge">"macOS 12+ · Universal (Apple Silicon & Intel)"</p>
+                    <h3>"macOS Universal"</h3>
+                    <p>
+                        "Native Cupertino shell for M-series and Intel Macs with zero-copy disk-to-S3 \
+                         ciphertext streaming."
+                    </p>
+                    <p class="fine">
+                        "Artifact: "<code>{macos_file}</code>
+                        {cfg.sha256_macos.map(|h| view! {
+                            <br />"SHA-256: "<code>{h}</code>
+                        })}
+                    </p>
+                    <div class="cta-row">
+                        <a class="btn btn-primary" href=macos_url rel="noopener noreferrer">
+                            "Download .dmg"
+                        </a>
+                        <a class="btn btn-ghost" href=sums_card_macos rel="noopener noreferrer">
+                            "SHA256SUMS"
+                        </a>
+                    </div>
+                </li>
+
+                <li class="card">
+                    <p class="platform-badge">"Windows 10/11 · x86_64 (Fluent UI)"</p>
+                    <h3>"Windows Desktop"</h3>
+                    <p>
+                        "Portable x86_64 archive with native Fluent UI shell, high-contrast forced-colors \
+                         support, and multipart transfers up to ~80 GiB."
+                    </p>
+                    <p class="fine">
+                        "Artifact: "<code>{windows_file}</code>
+                        {cfg.sha256_windows.map(|h| view! {
+                            <br />"SHA-256: "<code>{h}</code>
+                        })}
+                    </p>
+                    <div class="cta-row">
+                        <a class="btn btn-primary" href=windows_url rel="noopener noreferrer">
+                            "Download .zip"
+                        </a>
+                        <a class="btn btn-ghost" href=sums_card_win rel="noopener noreferrer">
+                            "SHA256SUMS"
+                        </a>
+                    </div>
+                </li>
+
+                <li class="card">
+                    <p class="platform-badge">"Web Browser · Rust WASM + Web Workers"</p>
+                    <h3>"Web Vault"</h3>
+                    <p>
+                        "Zero-install browser client running the Rust Argon2id + ChaCha20-Poly1305 engine \
+                         in isolated WebAssembly ("<code>"COOP/COEP"</code>")—keys never leave your browser."
+                    </p>
+                    <p class="fine">
+                        "Origin: "<code>{web_card_url.clone()}</code>
+                    </p>
+                    <div class="cta-row">
+                        <a
+                            class="btn btn-primary"
+                            href=web_card_url
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            "Launch Web App"
+                        </a>
+                    </div>
+                </li>
+
+                <li class="card">
+                    <p class="platform-badge">"Android 8.0+ · Universal APK"</p>
+                    <h3>"Android"</h3>
+                    <p>
+                        "Signed universal APK ("<code>"com.autonomi.s3nomi"</code>") with Material 3 adaptive \
+                         navigation, TalkBack live regions, and hardware keystore storage."
+                    </p>
+                    <p class="fine">
+                        "Artifact: "<code>{android_file}</code>
+                        {cfg.sha256_android.map(|h| view! {
+                            <br />"SHA-256: "<code>{h}</code>
+                        })}
+                    </p>
+                    <div class="cta-row">
+                        <a class="btn btn-primary" href=android_url rel="noopener noreferrer">
+                            "Download .apk"
+                        </a>
+                        <a class="btn btn-ghost" href=sums_card_android rel="noopener noreferrer">
+                            "SHA256SUMS"
+                        </a>
+                    </div>
+                </li>
+
+                <li class="card">
+                    <p class="platform-badge">"iOS & iPadOS 15+ · Cupertino"</p>
+                    <h3>"iOS & iPadOS"</h3>
+                    <p>
+                        "Native Cupertino vault ("<code>"com.autonomi.s3nomi"</code>") with VoiceOver \
+                         rotors and Dynamic Type up to 2.0×. Instant access is also available in mobile Safari \
+                         via the Web Vault."
+                    </p>
+                    <div class="cta-row">
+                        {match cfg.ios_app_url {
+                            Some(ios_href) => view! {
+                                <a
+                                    class="btn btn-primary"
+                                    href=ios_href
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    "Open on App Store / TestFlight"
+                                </a>
+                            }.into_any(),
+                            None => view! {
+                                <a
+                                    class="btn btn-primary"
+                                    href=web_ios_url
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    "Open Web Vault on iOS"
+                                </a>
+                            }.into_any(),
+                        }}
+                    </div>
+                </li>
+            </ul>
+        </section>
+
+        <section class="band" id="verify" aria-labelledby="verify-title">
+            <div class="wrap narrow prose">
+                <h2 id="verify-title">"Verify release signatures & SHA-256 checksums"</h2>
+                <p>
+                    "Always verify your downloaded binary against "
+                    <a href=sums_url.clone() rel="noopener noreferrer"><code>"SHA256SUMS"</code></a>
+                    " and its detached PGP signature "
+                    <a href=sums_asc_url.clone() rel="noopener noreferrer"><code>"SHA256SUMS.asc"</code></a>
+                    " before entering your S3 credentials or Master Passphrase."
+                </p>
+                <h3>"Linux & macOS"</h3>
+                <pre tabindex="0" aria-label="Linux and macOS SHA-256 verification commands">
+                    <code>{verify_posix_snippet}</code>
+                </pre>
+                <h3>"Windows PowerShell"</h3>
+                <pre tabindex="0" aria-label="Windows PowerShell SHA-256 verification commands">
+                    <code>{verify_windows_snippet}</code>
+                </pre>
+            </div>
+        </section>
+
+        <section class="wrap section narrow prose" id="setup" aria-labelledby="setup-title">
+            <h2 id="setup-title">"Connecting "<code>"s3nomi_app"</code>" to your S3nomi account"</h2>
+            <p>
+                "After subscribing on the "<a href="/pricing">"Pricing page"</a>
+                ", your post-checkout Welcome screen displays your S3 credentials and "
+                <code>"Tenant ID"</code>". Open "<code>"s3nomi_app"</code>", select the "
+                <strong>"Connection & Vault"</strong>" tab ("<code>"S3nomi Zero-Knowledge Vault"</code>
+                "), and populate the six fields:"
+            </p>
+
+            <p class="alert" role="note">
+                "Critical zero-knowledge backup rule: Save both your exact case-sensitive "
+                <code>"Tenant ID"</code>" ("<code>"cus_..."</code>
+                ") and your Master Passphrase together in your password manager! "
+                <code>"s3nomi_app"</code>" v3 derives its 256-bit Argon2id master key ("
+                <code>"m = 64 MiB, t = 3, p = 1"</code>") with a 16-byte salt derived from "
+                <code>"blake3::derive_key(\"s3nomi-v3-argon2id-tenant-salt\", tenant_id.trim())"</code>
+                ". If either your "<code>"Tenant ID"</code>
+                " or your Master Passphrase is lost or altered, a different key is derived and existing vault objects cannot be decrypted."
+            </p>
+
+            <ol>
+                <li>
+                    <strong>"S3nomi Gateway Endpoint URL:"</strong>
+                    " Enter the "<code>"S3 Endpoint URL"</code>" from your Welcome screen (default "
+                    <code>"https://s3.s3nomi.net"</code>")."
+                </li>
+                <li>
+                    <strong>"Tenant ID:"</strong>
+                    " Enter your exact case-sensitive "<code>"Tenant ID"</code>" ("<code>"cus_..."</code>
+                    "). Keep this backed up alongside your Master Passphrase."
+                </li>
+                <li>
+                    <strong>"Default Bucket:"</strong>
+                    " Enter your provisioned bucket name (e.g. "<code>"s3nomi-cus-..."</code>")."
+                </li>
+                <li>
+                    <strong>"AWS Access Key ID:"</strong>
+                    " Enter your "<code>"AKIA..."</code>" access key."
+                </li>
+                <li>
+                    <strong>"AWS Secret Access Key:"</strong>
+                    " Paste the 40-character secret key revealed once on your Welcome screen."
+                </li>
+                <li>
+                    <strong>"Client-Side Master Passphrase (Zero-Knowledge):"</strong>
+                    " Enter a high-entropy passphrase. When connecting to a new empty bucket, "
+                    <code>"s3nomi_app"</code>" asks you to confirm it twice ("<code>"Confirm Passphrase"</code>
+                    ") and writes an encrypted "<code>".s3nomi-vault-canary.v3"</code>
+                    " sentinel so future sessions immediately detect passphrase or "<code>"Tenant ID"</code>
+                    " typos before uploading."
+                </li>
+            </ol>
+            <p>
+                "Click "<strong>"Connect to Gateway"</strong>
+                " to unlock your vault. Do not click \"Start Local S3nomi Server\" (that developer utility launches a local loopback daemon rather than connecting to your cloud S3nomi account), and do not pre-encrypt files with "
+                <code>"age"</code>" when uploading through the app."
+            </p>
+            <p>
+                "Building custom S3 or direct-Autonomi integrations instead? Read the "
+                <a href="/docs">"Developer documentation"</a>"."
+            </p>
+        </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_release_config_validates_urls_versions_sha256_and_sanitizes_invalid_dev_inputs() {
+        let def = AppReleaseConfig::default();
+        assert!(def.validate().is_empty());
+        assert!(def.validate_production().is_empty());
+        assert_eq!(def.linux_filename(), "s3nomi-app-1.0.0-linux-x86_64.tar.gz");
+        assert_eq!(def.macos_filename(), "s3nomi-app-1.0.0-macos-universal.dmg");
+        assert_eq!(
+            def.windows_filename(),
+            "s3nomi-app-1.0.0-windows-x86_64.zip"
+        );
+        assert_eq!(
+            def.android_filename(),
+            "s3nomi-app-1.0.0-android-universal.apk"
+        );
+        assert_eq!(
+            def.sha256sums_url(),
+            "https://releases.s3nomi.net/v1.0.0/SHA256SUMS"
+        );
+
+        // Leading 'v' on version and trailing '/' on URLs normalize cleanly
+        let valid_custom = AppReleaseConfig {
+            web_app_url: "https://app.s3nomi.net/".into(),
+            releases_base_url: "https://github.com/s3nomi/s3nomi_app/releases/download/v1.2.3/"
+                .into(),
+            app_version: "v1.2.3-rc.1".into(),
+            ios_app_url: Some("https://apps.apple.com/us/app/s3nomi/id1234567890".into()),
+            sha256_linux: Some(
+                "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855".into(),
+            ),
+            sha256_macos: None,
+            sha256_windows: None,
+            sha256_android: None,
+        };
+        assert!(
+            valid_custom.validate_production().is_empty(),
+            "got: {:?}",
+            valid_custom.validate_production()
+        );
+        let norm = valid_custom.sanitized_for_render();
+        assert_eq!(norm.web_app_url, "https://app.s3nomi.net");
+        assert_eq!(
+            norm.releases_base_url,
+            "https://github.com/s3nomi/s3nomi_app/releases/download/v1.2.3"
+        );
+        assert_eq!(norm.app_version, "1.2.3-rc.1");
+        assert_eq!(
+            norm.sha256_linux.as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
+
+        // `http://` loopback is allowed in DEV (`validate()`), rejected in PROD (`validate_production()`)
+        let dev_http = AppReleaseConfig {
+            web_app_url: "http://127.0.0.1:8090".into(),
+            releases_base_url: "http://localhost:8091/v1.0.0".into(),
+            ..Default::default()
+        };
+        assert!(dev_http.validate().is_empty(), "{:?}", dev_http.validate());
+        let prod_errs = dev_http.validate_production();
+        assert_eq!(prod_errs.len(), 2, "{prod_errs:?}");
+
+        // Placeholders, `s3nomi.io`, `example.com`, bad semver, shell-injection chars, and dummy hashes fail!
+        let bad = AppReleaseConfig {
+            web_app_url: "https://app.s3nomi.io".into(),
+            releases_base_url: "https://releases.example.com/[VERSION]".into(),
+            app_version: "1.0.0; rm -rf /".into(),
+            ios_app_url: Some("javascript:alert(1)".into()),
+            sha256_linux: Some("0".repeat(64)),
+            sha256_macos: Some("deadbeef".repeat(8)),
+            sha256_windows: Some("not-a-64-char-hex-digest".into()),
+            sha256_android: Some(INVALID_UTF8_SENTINEL.into()),
+        };
+        let bad_errs = bad.validate_production();
+        assert_eq!(
+            bad_errs.len(),
+            8,
+            "expected all 8 fields flagged: {bad_errs:?}"
+        );
+
+        // Defense-in-depth `sanitized_for_render()` strips every unsafe field back to safe defaults
+        let safe = bad.sanitized_for_render();
+        assert_eq!(safe.web_app_url, DEFAULT_WEB_APP_URL);
+        assert_eq!(safe.releases_base_url, DEFAULT_RELEASES_BASE_URL);
+        assert_eq!(safe.app_version, DEFAULT_APP_VERSION);
+        assert!(safe.ios_app_url.is_none());
+        assert!(safe.sha256_linux.is_none());
+        assert!(safe.sha256_macos.is_none());
+        assert!(safe.sha256_windows.is_none());
+        assert!(safe.sha256_android.is_none());
+
+        #[cfg(feature = "ssr")]
+        {
+            // Explicit empty `S3NOMI_WEB_APP_URL=""` is preserved so `validate()` flags it, while
+            // empty optional `S3NOMI_IOS_APP_URL="   "` cleanly resolves to `None` and non-UTF-8 fails closed.
+            let env_cfg = AppReleaseConfig::from_env_with(|k| match k {
+                "S3NOMI_WEB_APP_URL" => Ok(Some(zeroize::Zeroizing::new("   ".into()))),
+                "S3NOMI_IOS_APP_URL" => Ok(Some(zeroize::Zeroizing::new("   ".into()))),
+                "S3NOMI_SHA256_MACOS" => Err("invalid utf8".into()),
+                _ => Ok(None),
+            });
+            assert!(env_cfg.ios_app_url.is_none());
+            let env_errs = env_cfg.validate_production();
+            assert_eq!(env_errs.len(), 2, "{env_errs:?}");
+            assert!(
+                env_errs
+                    .iter()
+                    .any(|e| e.contains("S3NOMI_WEB_APP_URL must not be empty"))
+            );
+            assert!(
+                env_errs
+                    .iter()
+                    .any(|e| e.contains("S3NOMI_SHA256_MACOS contains invalid non-UTF-8"))
+            );
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn download_ssr_renders_all_platforms_checksums_tenant_salt_warning_and_custom_overrides()
+    {
+        let custom_rel = AppReleaseConfig {
+            web_app_url: "https://vault.s3nomi.net".into(),
+            releases_base_url: "https://releases.s3nomi.net/v1.4.2".into(),
+            app_version: "1.4.2".into(),
+            ios_app_url: Some("https://apps.apple.com/us/app/s3nomi/id987654321".into()),
+            sha256_linux: Some(
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            ),
+            ..Default::default()
+        };
+        let (status, html) = crate::app::render_ssr_for_test_with_release(
+            "/download",
+            crate::legal::LegalConfig::default(),
+            custom_rel,
+            "https://s3nomi.net",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(html.contains("<title>Download S3nomi App and Web Vault — S3nomi</title>"));
+        assert!(html.contains("rel=\"canonical\""));
+        assert!(html.contains("href=\"https://s3nomi.net/download\""));
+        assert!(html.contains("property=\"og:url\" content=\"https://s3nomi.net/download\""));
+        assert!(html.contains("name=\"s3nomi-web-app-url\" content=\"https://vault.s3nomi.net\""));
+        assert!(html.contains(
+            "name=\"s3nomi-releases-url\" content=\"https://releases.s3nomi.net/v1.4.2\""
+        ));
+        assert!(html.contains("name=\"s3nomi-app-version\" content=\"1.4.2\""));
+        assert!(html.contains(
+            "name=\"s3nomi-sha256-linux\" content=\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\""
+        ));
+        assert!(
+            html.contains(
+                "https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-linux-x86_64.tar.gz"
+            )
+        );
+        assert!(
+            html.contains(
+                "https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-macos-universal.dmg"
+            )
+        );
+        assert!(
+            html.contains("https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-windows-x86_64.zip")
+        );
+        assert!(
+            html.contains(
+                "https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-android-universal.apk"
+            )
+        );
+        assert!(html.contains("https://releases.s3nomi.net/v1.4.2/SHA256SUMS"));
+        assert!(html.contains("https://releases.s3nomi.net/v1.4.2/SHA256SUMS.asc"));
+        assert!(html.contains("https://apps.apple.com/us/app/s3nomi/id987654321"));
+        assert!(html.contains("s3nomi-v3-argon2id-tenant-salt"));
+        assert!(html.contains(".s3nomi-vault-canary.v3"));
+        assert!(html.contains("Start Local S3nomi Server"));
+        assert!(html.contains("id=\"platforms\""));
+        assert!(html.contains("id=\"verify\""));
+        assert!(html.contains("id=\"setup\""));
+    }
+}

@@ -139,6 +139,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
   border-radius: var(--radius); box-shadow: var(--shadow);
   padding: 1.5rem; margin: 1.5rem 0;
 }
+.creds-card h3 { margin-top: 1.5rem; }
 .creds-grid {
   display: grid; grid-template-columns: max-content 1fr;
   gap: 0.6rem 1.25rem; margin: 1rem 0 1.25rem; align-items: baseline;
@@ -181,6 +182,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .mission-band { text-align: center; }
 .mission-band p { margin-inline: auto; }
 .cards { list-style: none; padding: 0; margin: 2rem 0 0; display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
+.platform-cards { grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); }
+.platform-badge { display: inline-block; font-size: 0.82rem; font-weight: 700; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 0.2rem 0.65rem; margin-bottom: 0.75rem; }
 .card, .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; }
 .card p, .panel p:last-child { margin-bottom: 0; }
 .two-col { display: grid; gap: 1.5rem; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); margin-top: 1.5rem; }
