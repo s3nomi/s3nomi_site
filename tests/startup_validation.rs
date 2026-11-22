@@ -264,6 +264,24 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
         "{out_portal_bad}"
     );
 
+    // 9. Regression test for 2.10.1: Malformed `LEPTOS_ENV`, `LEPTOS_SITE_ADDR`, or path-traversal
+    //    `LEPTOS_OUTPUT_NAME` exits cleanly with code 1 (`configuration error:`) instead of panicking!
+    for (bad_k, bad_v) in [
+        ("LEPTOS_ENV", "staging"),
+        ("LEPTOS_SITE_ADDR", "not_a_socket_addr"),
+        ("LEPTOS_OUTPUT_NAME", "../evil_bundle"),
+    ] {
+        let (code_leptos_bad, out_leptos_bad) =
+            run_expecting_startup_exit(&[(bad_k, bad_v), ("ORDERS_FILE", &orders_path)]).await;
+        assert_eq!(code_leptos_bad, Some(1), "{bad_k}: {out_leptos_bad}");
+        assert!(
+            out_leptos_bad.contains("configuration error:")
+                && out_leptos_bad.contains(bad_k)
+                && !out_leptos_bad.contains("panicked at"),
+            "{bad_k}: {out_leptos_bad}"
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
@@ -426,12 +444,14 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
     let site_addr = format!("127.0.0.1:{port}");
     let local_url = format!("http://127.0.0.1:{port}");
 
+    // Boot from `&tmp_dir` (no `Cargo.toml`!) and WITHOUT `LEPTOS_OUTPUT_NAME` set in env (`2.10.1`)
+    // to prove `load_leptos_options()` defaults `output_name` to `"s3nomi_site"` without broken `/pkg/.js` tags!
     let child = Command::new(bin_path())
+        .current_dir(&tmp_dir)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("NO_COLOR", "1")
         .env("LEPTOS_ENV", "PROD")
-        .env("LEPTOS_OUTPUT_NAME", "s3nomi_site")
         .env("LEPTOS_SITE_ADDR", &site_addr)
         .env("LEPTOS_SITE_ROOT", "target/site")
         .env("LEPTOS_SITE_PKG_DIR", "pkg")
@@ -500,6 +520,14 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
     assert!(terms_html.contains("mailto:info@s3nomi.net"));
     assert!(!terms_html.contains("[Company Legal Name]"));
     assert!(!terms_html.contains("s3nomi.io"));
+    // Verify `<HydrationScripts>` uses `/pkg/s3nomi_site.js` & `/pkg/s3nomi_site_bg.wasm` (never `/pkg/.js`!) even without `LEPTOS_OUTPUT_NAME` (`2.10.1`)
+    assert!(
+        terms_html.contains("/pkg/s3nomi_site.js")
+            && terms_html.contains("/pkg/s3nomi_site_bg.wasm")
+            && !terms_html.contains("/pkg/.js")
+            && !terms_html.contains("/pkg/_bg.wasm"),
+        "missing or empty output_name in HydrationScripts:\n{terms_html}"
+    );
 
     let privacy_html = client
         .get(format!("{local_url}/privacy"))
@@ -525,6 +553,11 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
     .expect("graceful SIGTERM exit")
     .expect("join")
     .unwrap();
+    let prod_stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !prod_stderr.contains("LEPTOS_OUTPUT_NAME"),
+        "unexpected leptos_config stderr warning:\n{prod_stderr}"
+    );
     #[cfg(unix)]
     assert!(out.status.success());
 

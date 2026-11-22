@@ -43,6 +43,7 @@ mod server {
     pub(crate) const FAVICON_SVG: &str = include_str!("../public/favicon.svg");
     pub(crate) const ROBOTS_TXT: &str = include_str!("../public/robots.txt");
     pub(crate) const MAIN_CSS: &str = include_str!("../style/main.css");
+    pub(crate) const DEFAULT_LEPTOS_OUTPUT_NAME: &str = "s3nomi_site";
 
     /// Publicly-known Void VM demo bearer token seeded by `../s3nomi/deploy.sh`;
     /// MUST NEVER be accepted in production (`LEPTOS_ENV=PROD` or live Stripe key).
@@ -4407,6 +4408,141 @@ mod server {
         Ok(())
     }
 
+    /// Loads [`LeptosOptions`] from `LEPTOS_*` environment variables with deterministic, panic-free
+    /// defaults (`output_name = "s3nomi_site"`, `site_root = "target/site"`, `site_pkg_dir = "pkg"`,
+    /// `site_addr = 127.0.0.1:3000`, `reload_port = 3001`, `env = DEV`).
+    ///
+    /// Unlike `leptos::config::get_configuration(None)`, this helper:
+    /// 1. Defaults an unset/blank `LEPTOS_OUTPUT_NAME` to `"s3nomi_site"` (or compile-time
+    ///    `option_env!("LEPTOS_OUTPUT_NAME")`) instead of silently setting `output_name = ""`
+    ///    and emitting broken `/pkg/.js` & `/pkg/_bg.wasm` hydration links (`2.10.1`),
+    /// 2. Rejects path-traversal or HTML-unsafe characters in `LEPTOS_OUTPUT_NAME`, and
+    /// 3. Returns structured `Err(String)` diagnostics instead of panicking on malformed `LEPTOS_*` values.
+    pub(crate) fn load_leptos_options_with<F>(mut lookup: F) -> Result<LeptosOptions, String>
+    where
+        F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+    {
+        let read_opt = |lookup: &mut F, key: &str| -> Result<Option<String>, String> {
+            match lookup(key) {
+                Err(_) => Err(format!("{key} contains invalid non-UTF-8 bytes")),
+                Ok(None) => Ok(None),
+                Ok(Some(z)) => {
+                    let t = z.trim();
+                    if t.is_empty() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(t.to_string()))
+                    }
+                }
+            }
+        };
+
+        let compile_time_output = std::option_env!("LEPTOS_OUTPUT_NAME")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_LEPTOS_OUTPUT_NAME);
+        let output_name = read_opt(&mut lookup, "LEPTOS_OUTPUT_NAME")?
+            .unwrap_or_else(|| compile_time_output.into());
+        if output_name.len() > 64
+            || !output_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(format!(
+                "LEPTOS_OUTPUT_NAME '{output_name}' must contain 1..=64 ASCII alphanumeric, '_', or '-' characters"
+            ));
+        }
+
+        let site_root =
+            read_opt(&mut lookup, "LEPTOS_SITE_ROOT")?.unwrap_or_else(|| "target/site".into());
+        let site_pkg_dir =
+            read_opt(&mut lookup, "LEPTOS_SITE_PKG_DIR")?.unwrap_or_else(|| "pkg".into());
+
+        let env = match read_opt(&mut lookup, "LEPTOS_ENV")? {
+            None => Env::DEV,
+            Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                "dev" | "development" => Env::DEV,
+                "prod" | "production" => Env::PROD,
+                _ => {
+                    return Err(format!(
+                        "LEPTOS_ENV '{raw}' is not supported; expected DEV or PROD"
+                    ));
+                }
+            },
+        };
+
+        let site_addr: std::net::SocketAddr = match read_opt(&mut lookup, "LEPTOS_SITE_ADDR")? {
+            None => std::net::SocketAddr::from(([127, 0, 0, 1], 3000)),
+            Some(raw) => raw.parse().map_err(|e| {
+                format!("LEPTOS_SITE_ADDR '{raw}' is not a valid socket address: {e}")
+            })?,
+        };
+
+        let reload_port: u32 = match read_opt(&mut lookup, "LEPTOS_RELOAD_PORT")? {
+            None => 3001,
+            Some(raw) => raw
+                .parse()
+                .map_err(|e| format!("LEPTOS_RELOAD_PORT '{raw}' is not a valid port: {e}"))?,
+        };
+
+        let reload_external_port: Option<u32> =
+            match read_opt(&mut lookup, "LEPTOS_RELOAD_EXTERNAL_PORT")? {
+                None => None,
+                Some(raw) => Some(raw.parse().map_err(|e| {
+                    format!("LEPTOS_RELOAD_EXTERNAL_PORT '{raw}' is not a valid port: {e}")
+                })?),
+            };
+
+        let reload_ws_protocol = match read_opt(&mut lookup, "LEPTOS_RELOAD_WS_PROTOCOL")? {
+            None => leptos::config::ReloadWSProtocol::WS,
+            Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                "ws" => leptos::config::ReloadWSProtocol::WS,
+                "wss" => leptos::config::ReloadWSProtocol::WSS,
+                _ => {
+                    return Err(format!(
+                        "LEPTOS_RELOAD_WS_PROTOCOL '{raw}' is not supported; expected ws or wss"
+                    ));
+                }
+            },
+        };
+
+        let not_found_path =
+            read_opt(&mut lookup, "LEPTOS_NOT_FOUND_PATH")?.unwrap_or_else(|| "/404".into());
+        let hash_file =
+            read_opt(&mut lookup, "LEPTOS_HASH_FILE_NAME")?.unwrap_or_else(|| "hash.txt".into());
+        let hash_files: bool = match read_opt(&mut lookup, "LEPTOS_HASH_FILES")? {
+            None => false,
+            Some(raw) => raw
+                .parse()
+                .map_err(|e| format!("LEPTOS_HASH_FILES '{raw}' must be true or false: {e}"))?,
+        };
+        let server_fn_prefix = read_opt(&mut lookup, "SERVER_FN_PREFIX")?;
+        let disable_server_fn_hash = read_opt(&mut lookup, "DISABLE_SERVER_FN_HASH")?.is_some();
+        let server_fn_mod_path = read_opt(&mut lookup, "SERVER_FN_MOD_PATH")?.is_some();
+
+        let mut opts = LeptosOptions::builder()
+            .output_name(output_name)
+            .site_root(site_root)
+            .site_pkg_dir(site_pkg_dir)
+            .env(env)
+            .site_addr(site_addr)
+            .reload_port(reload_port)
+            .reload_ws_protocol(reload_ws_protocol)
+            .not_found_path(not_found_path.into())
+            .hash_file(hash_file.into())
+            .hash_files(hash_files)
+            .disable_server_fn_hash(disable_server_fn_hash)
+            .server_fn_mod_path(server_fn_mod_path)
+            .build();
+        opts.reload_external_port = reload_external_port;
+        opts.server_fn_prefix = server_fn_prefix;
+        Ok(opts)
+    }
+
+    pub(crate) fn load_leptos_options() -> Result<LeptosOptions, String> {
+        load_leptos_options_with(orders::read_utf8_env_zeroizing)
+    }
+
     pub async fn run() {
         tracing_subscriber::fmt()
             .with_env_filter(
@@ -4415,9 +4551,16 @@ mod server {
             )
             .init();
 
-        let conf = get_configuration(None).expect("leptos configuration");
-        let addr = conf.leptos_options.site_addr;
-        let leptos_options = conf.leptos_options;
+        let leptos_options = match load_leptos_options() {
+            Ok(opts) => opts,
+            Err(err) => {
+                tracing::error!("configuration error: {err}");
+                eprintln!("configuration error: {err}");
+                eprintln!("refusing to start: fix the LEPTOS_* configuration error above");
+                std::process::exit(1);
+            }
+        };
+        let addr = leptos_options.site_addr;
         let stripe_cfg = StripeConfig::from_env();
         let admin_cfg = AdminAuthConfig::from_env();
         let legal_cfg = LegalConfig::from_env();
@@ -9298,6 +9441,184 @@ mod server {
             stripe_srv.abort();
             admin_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[test]
+        fn load_leptos_options_defaults_output_name_and_rejects_malformed_or_unsafe_env_2_10() {
+            // 1. Completely empty environment defaults `output_name` to `"s3nomi_site"` (never `""`)
+            let def = load_leptos_options_with(|_| Ok(None)).expect("default leptos options");
+            assert_eq!(&*def.output_name, "s3nomi_site");
+            assert_eq!(&*def.site_root, "target/site");
+            assert_eq!(&*def.site_pkg_dir, "pkg");
+            assert_eq!(def.env, Env::DEV);
+            assert_eq!(
+                def.site_addr,
+                std::net::SocketAddr::from(([127, 0, 0, 1], 3000))
+            );
+            assert_eq!(def.reload_port, 3001);
+
+            // 2. Blank `LEPTOS_OUTPUT_NAME="   "` still normalizes cleanly to `"s3nomi_site"`,
+            //    and `LEPTOS_ENV=production` / `LEPTOS_RELOAD_WS_PROTOCOL=wss` parse case-insensitively
+            let prod_opts = load_leptos_options_with(|k| match k {
+                "LEPTOS_OUTPUT_NAME" => Ok(Some(Zeroizing::new("   ".into()))),
+                "LEPTOS_ENV" => Ok(Some(Zeroizing::new("PROD".into()))),
+                "LEPTOS_SITE_ADDR" => Ok(Some(Zeroizing::new("0.0.0.0:3080".into()))),
+                "LEPTOS_SITE_ROOT" => Ok(Some(Zeroizing::new(
+                    "/var/www/s3nomi_site/target/site".into(),
+                ))),
+                "LEPTOS_RELOAD_WS_PROTOCOL" => Ok(Some(Zeroizing::new("wss".into()))),
+                "LEPTOS_RELOAD_EXTERNAL_PORT" => Ok(Some(Zeroizing::new("443".into()))),
+                _ => Ok(None),
+            })
+            .expect("prod leptos options");
+            assert_eq!(&*prod_opts.output_name, "s3nomi_site");
+            assert_eq!(prod_opts.env, Env::PROD);
+            assert_eq!(prod_opts.site_addr.port(), 3080);
+            assert_eq!(prod_opts.reload_external_port, Some(443));
+            assert_eq!(
+                prod_opts.reload_ws_protocol,
+                leptos::config::ReloadWSProtocol::WSS
+            );
+
+            // 3. Path traversal / XSS `LEPTOS_OUTPUT_NAME`, bad `LEPTOS_ENV`, bad `LEPTOS_SITE_ADDR`, and non-UTF-8 fail cleanly without panicking
+            for (bad_key, bad_val) in [
+                ("LEPTOS_OUTPUT_NAME", "../evil"),
+                ("LEPTOS_OUTPUT_NAME", "bad\"script"),
+                ("LEPTOS_ENV", "staging"),
+                ("LEPTOS_SITE_ADDR", "not_a_socket"),
+                ("LEPTOS_RELOAD_PORT", "abc"),
+                ("LEPTOS_RELOAD_WS_PROTOCOL", "http"),
+                ("LEPTOS_HASH_FILES", "yes"),
+            ] {
+                let err = load_leptos_options_with(|k| {
+                    if k == bad_key {
+                        Ok(Some(Zeroizing::new(bad_val.into())))
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .unwrap_err();
+                assert!(
+                    err.contains(bad_key),
+                    "expected error mentioning {bad_key} for value {bad_val:?}, got {err}"
+                );
+            }
+            let utf8_err = load_leptos_options_with(|k| {
+                if k == "LEPTOS_ENV" {
+                    Err("non-utf8".into())
+                } else {
+                    Ok(None)
+                }
+            })
+            .unwrap_err();
+            assert!(utf8_err.contains("LEPTOS_ENV contains invalid non-UTF-8"));
+        }
+
+        #[test]
+        fn readme_documents_watch_orders_daemon_safe_manual_onboard_flags_and_all_env_vars_5_1_and_2_10()
+         {
+            let readme = include_str!("../README.md");
+
+            // 1. Primary automated `s3nomi-onboard --watch-orders` daemon workflow (`5.1.3`)
+            assert!(
+                readme.contains("s3nomi-onboard \\\n  --watch-orders /var/lib/s3nomi_site/orders.jsonl \\\n  --admin-url http://127.0.0.1:8080 \\\n  --endpoint-url https://s3.s3nomi.net \\\n  --devnet=false"),
+                "README.md §4 must document the production s3nomi-onboard --watch-orders daemon command"
+            );
+            for sidecar in [
+                ".results.jsonl",
+                ".results.lock",
+                ".processed",
+                ".failed",
+                ".awaiting.jsonl",
+                ".archive.jsonl",
+                ".corrupt",
+            ] {
+                assert!(
+                    readme.contains(sidecar),
+                    "README.md §4 must document queue sidecar file {sidecar}"
+                );
+            }
+
+            // 2. Manual `cargo run --release --bin onboard` example MUST include `--devnet=false` and `--admin-url` (`5.1.1`, `5.1.2`)
+            //    and MUST NOT pass bare `--db /var/lib/s3nomi/s3nomi.db` without `--admin-url`!
+            let (_, after_manual) = readme
+                .split_once("cargo run --release --bin onboard --")
+                .expect("manual onboard CLI example in README.md");
+            let manual_block = after_manual.split("```").next().unwrap_or("");
+            assert!(
+                manual_block.contains("--devnet=false"),
+                "manual onboard CLI snippet must explicitly pass --devnet=false:\n{manual_block}"
+            );
+            assert!(
+                manual_block.contains("--admin-url http://127.0.0.1:8080"),
+                "manual onboard CLI snippet must pass --admin-url http://127.0.0.1:8080:\n{manual_block}"
+            );
+            assert!(
+                manual_block.contains("--endpoint-url https://s3.s3nomi.net"),
+                "manual onboard CLI snippet must pass --endpoint-url https://s3.s3nomi.net:\n{manual_block}"
+            );
+            assert!(
+                !manual_block.contains("--db /var/lib/s3nomi/s3nomi.db"),
+                "manual production onboard CLI snippet must not open locked /var/lib/s3nomi/s3nomi.db directly:\n{manual_block}"
+            );
+
+            // 3. Zero stale `s3nomi.com` or `s3nomi.io` domains anywhere in `README.md` (`2.2`, `2.7`)
+            assert!(
+                !readme.contains("s3nomi.com") && !readme.contains("s3nomi.io"),
+                "README.md must use s3nomi.net exclusively (never s3nomi.com or s3nomi.io)"
+            );
+
+            // 4. Every runtime environment variable read across `s3nomi_site` is documented in `README.md` §3 (`2.10.2`, `5.2`)
+            let (_, env_table_section) = readme
+                .split_once("## 3. Environment Variables Reference")
+                .expect("§3 Environment Variables Reference");
+            let env_table = env_table_section
+                .split("## 4.")
+                .next()
+                .expect("§3 table body");
+            for var in [
+                "LEPTOS_ENV",
+                "S3NOMI_ALLOW_DEV",
+                "S3NOMI_DEVNET",
+                "LEPTOS_OUTPUT_NAME",
+                "LEPTOS_SITE_ADDR",
+                "LEPTOS_SITE_ROOT",
+                "LEPTOS_SITE_PKG_DIR",
+                "SITE_URL",
+                "STRIPE_SECRET_KEY",
+                "STRIPE_WEBHOOK_SECRET",
+                "STRIPE_API_BASE",
+                "STRIPE_PRICE_ID",
+                "STRIPE_TOPUP_PRICE_ID",
+                "STRIPE_PORTAL_CONFIG_ID",
+                "STRIPE_PORTAL_LOGIN_URL",
+                "S3NOMI_ADMIN_URL",
+                "S3NOMI_BIND",
+                "S3NOMI_ADMIN_TOKEN",
+                "S3NOMI_METRICS_TOKEN",
+                "S3NOMI_PUBLIC_ENDPOINT",
+                "S3NOMI_WEB_APP_URL",
+                "S3NOMI_RELEASES_BASE_URL",
+                "S3NOMI_APP_VERSION",
+                "S3NOMI_IOS_APP_URL",
+                "S3NOMI_SHA256_LINUX",
+                "S3NOMI_SHA256_MACOS",
+                "S3NOMI_SHA256_WINDOWS",
+                "S3NOMI_SHA256_ANDROID",
+                "LEGAL_COMPANY_NAME",
+                "LEGAL_COMPANY_ADDRESS",
+                "LEGAL_GOVERNING_STATE",
+                "LEGAL_CONTACT_EMAIL",
+                "LEGAL_ALLOW_EXTERNAL_EMAIL_DOMAIN",
+                "ORDERS_FILE",
+                "S3NOMI_SECRET_TTL_SECS",
+                "RUST_LOG",
+            ] {
+                assert!(
+                    env_table.contains(&format!("| `{var}`")),
+                    "README.md §3 Environment Variables Reference is missing `{var}`"
+                );
+            }
         }
     }
 }

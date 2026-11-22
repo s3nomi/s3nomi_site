@@ -309,6 +309,15 @@ Severity levels:
     2. Computed the exact `'sha256-...'` `style-src` CSP digest directly from `public/favicon.svg`'s `<style>` block for `image/svg+xml` responses (`script-src 'none'`), served `/favicon.svg` and `/robots.txt` directly from embedded `public/` assets in `build_app_router`, and extracted `HOME_CLI_SNIPPET` as a raw `const` string preserving indentation under `rustfmt`.
     3. Added `x-robots-tag: noindex, nofollow, noarchive, nosnippet` to `insert_no_store_no_referrer_headers`, emitted `<meta name="robots" content="noindex, nofollow">` (without `canonical` or `og:url`) on `Welcome`, `NotFound` (`404`), and `build_standalone_welcome_page_zeroizing` (restoring the inline `S3nomiSnakeIcon` brand mark), moved `<Meta name="description">` into per-route `<PageMeta>` / `<NoIndexPageMeta>`, and configured `debug = "line-tables-only"` (`debug = false` on dependencies) in `[profile.dev]` / `[profile.test]` (`Cargo.toml`) so nested `leptos`/`tachys`/`web-sys` DWARF `.debug_info` sections never exceed the 4 GiB `R_X86_64_32` linker relocation limit under `rust-lld`.
 
+- [x] **2.10 [P1 HIGH] Empty `LeptosOptions::output_name` Emits Broken `/pkg/.js` & `/pkg/_bg.wasm` Hydration Tags When `LEPTOS_OUTPUT_NAME` Is Unset, `get_configuration(None).expect(...)` Panics on Invalid `LEPTOS_*` Env Vars, & `README.md` Omits `LEPTOS_OUTPUT_NAME` / `S3NOMI_DEVNET` / `S3NOMI_BIND` / `STRIPE_API_BASE`**
+  - **Location**: `src/main.rs:4418`, `README.md:17-23, 63, 75-88, 105-139`
+  - **Bug**:
+    1. **Silent WASM hydration breakage (`href="/pkg/.js"` / `href="/pkg/_bg.wasm"`) & unformatted panics when `LEPTOS_OUTPUT_NAME` is unset (`src/main.rs:4418`)**: `leptos_config::get_configuration(None)` never reads `Cargo.toml`; whenever `s3nomi_site` is built via `cargo build --release --features ssr` or `cargo run --features ssr` (`README.md:63`) and started without `LEPTOS_OUTPUT_NAME` in the runtime environment (omitted in both `README.md:75-88` and `../s3nomi/deploy.sh`), `leptos_options.output_name` silently defaults to `""`, printing a 7-line warning to `stderr` and emitting broken `/pkg/.js` and `/pkg/_bg.wasm` `<HydrationScripts>` URLs across 100% of pages! In addition, `.expect("leptos configuration")` panicked with a raw backtrace on invalid `LEPTOS_ENV` / `LEPTOS_SITE_ADDR` values and did not validate `LEPTOS_OUTPUT_NAME` against path separators or HTML metacharacters.
+    2. **Undocumented environment variables & stale webhook/queue summary in `README.md` (`README.md:17-23, 75-88, 105-139`)**: `README.md` §2 omitted `S3NOMI_ALLOW_DEV=1` for local `--release` dev runs and `LEPTOS_OUTPUT_NAME` / `S3NOMI_DEVNET` / `S3NOMI_PUBLIC_ENDPOINT` in the Production Execution snippet, §3 omitted `LEPTOS_OUTPUT_NAME`, `S3NOMI_DEVNET`, `S3NOMI_BIND`, and `STRIPE_API_BASE`, and §"Features & Architecture" omitted async-payment tracking (`.awaiting.jsonl`) and revocation webhooks (`"deactivate"` / `"revoke_topup"`).
+  - **Fix**:
+    1. Added `load_leptos_options()` / `load_leptos_options_with()` in `src/main.rs` defaulting `output_name` to `"s3nomi_site"` (`DEFAULT_LEPTOS_OUTPUT_NAME`, validated to `1..=64` ASCII `[A-Za-z0-9_-]`) without `leptos_config` `stderr` spam when `LEPTOS_OUTPUT_NAME` is unset, and exiting cleanly with status `1` + `configuration error:` diagnostics on malformed `LEPTOS_*` environment variables.
+    2. Updated `README.md` §"Features & Architecture" and §2–3 with `LEPTOS_OUTPUT_NAME`, `S3NOMI_DEVNET`, `S3NOMI_BIND`, `STRIPE_API_BASE`, `S3NOMI_ALLOW_DEV=1`, async-payment tracking, revocation webhooks, crash-tail repair, and queue compaction.
+
 ---
 
 ## 3. Usability, UX & Accessibility Issues (`s3nomi_site` & `s3nomi_app` Onboarding)
@@ -469,7 +478,7 @@ Severity levels:
 
 ## 5. Documentation & Specification Errors With Respect to `s3nomi` & `s3nomi_app`
 
-- [ ] **5.1 [P1 HIGH] `README.md` Sibling Provisioning Workflow (`onboard` CLI) Is Broken for Production & Omits `s3nomi-onboard --watch-orders`**
+- [x] **5.1 [P1 HIGH] `README.md` Sibling Provisioning Workflow (`onboard` CLI) Is Broken for Production & Omits `s3nomi-onboard --watch-orders`**
   - **Location**: `README.md:118-138` vs `../s3nomi/src/bin/onboard.rs:53-90, 1637-2088`, `../s3nomi/deploy.sh:958-963`
   - **Error**:
     1. **Defaults to `--devnet=true` (`../s3nomi/src/bin/onboard.rs:55-61`)**: `README.md:132-137` instructs operators to run:
@@ -478,7 +487,7 @@ Severity levels:
     2. **Fails when `s3nomi` is running & strands `/welcome` forever**: Opening `--db /var/lib/s3nomi/s3nomi.db` directly conflicts with a running `s3nomi` daemon's Fjall lock unless `--admin-url` + `--admin-token` are passed, **and** manual one-shot CLI onboarding never writes `<orders_path>.results.jsonl`, leaving the customer stuck on `/welcome?session_id=cs_...` (`"Provisioning your S3nomi account…"`) forever and ignoring `"topup"` and `"renewal"` orders in `orders.jsonl`!
     3. **Omits the actual `s3nomi_provisioner` daemon**: Production (`deploy.sh:958-962`) runs `s3nomi-onboard --watch-orders /var/lib/s3nomi_site/orders.jsonl --admin-url http://127.0.0.1:8080 --endpoint-url https://s3.s3nomi.com --devnet=false`, which automatically handles `subscription`, `topup`, and `renewal` records and writes mode-`0600` `orders.jsonl.results.jsonl` and `orders.jsonl.failed`.
   - **Fix**:
-    1. Rewrite `README.md` §4 (`Sibling Repository Workflow`) to document the automated `s3nomi-onboard --watch-orders` daemon workflow (`results.jsonl`, `.failed`, `.processed`, `.results.lock`) as primary, and include `--devnet=false --admin-url http://127.0.0.1:8080` on any manual `onboard` CLI example.
+    1. Rewrote `README.md` §4 (`Sibling Repository Workflow`) to document the automated `s3nomi-onboard --watch-orders /var/lib/s3nomi_site/orders.jsonl --admin-url http://127.0.0.1:8080 --endpoint-url https://s3.s3nomi.net --devnet=false` daemon (with `S3NOMI_ADMIN_TOKEN` privilege separation and all sidecar files: `.results.jsonl`, `.results.lock`, `.processed`, `.failed`, `.awaiting.jsonl`, `.archive.jsonl`, `.corrupt`) as the primary production workflow, documented `subscription` / `topup` / `renewal` / `deactivate` / `revoke_topup` queue schemas, and added explicit `--devnet=false --admin-url http://127.0.0.1:8080 --endpoint-url https://s3.s3nomi.net` flags and out-of-band warnings to the manual `onboard` CLI section (plus `../s3nomi_app` v3 `Tenant ID` salt and `../bigger_picture` integration notes).
 
 - [x] **5.2 [P1 HIGH] `README.md` Environment Variable & Build Errors (`S3NOMI_ADMIN_URL` Port `9000` vs `8080`, Missing `LEPTOS_SITE_*` / `S3NOMI_METRICS_TOKEN`, Missing Prod Vars)**
   - **Location**: `README.md:29, 75-82, 100-115` vs `src/main.rs:35-50`, `../s3nomi/deploy.sh:312-326`
@@ -607,3 +616,11 @@ Severity levels:
   - **Fix**:
     1. Resolve and include `"bucket"` in `admin_onboard_handler`'s `is_topup` `200 OK` JSON response in `../s3nomi/src/main.rs` (matching `is_renewal`), and avoid deriving fallback `bucket` from `AKIA...` in `../s3nomi/src/bin/onboard.rs`.
     2. Normalize `AKIA`-prefixed keys via `.to_ascii_uppercase()` in `../s3nomi/src/quota.rs` (`validate_topup_key_sync` / `topup_subscriber_in_batch_locked`) and emit structured `"error_code"` values (`"invalid_key"`, `"secret_mismatch"`, `"expired_subscription"`, `"key_revoked"`, `"account_inactive"`) from `/_s3nomi/admin/onboard`.
+
+- [ ] **5.17 [P2 MEDIUM] `../s3nomi/README.md` Companion Section Repeats Broken Manual `onboard` CLI Workflow (`--devnet=true` Default, Missing `--watch-orders` & `--admin-url`) & `../s3nomi/deploy.sh` Omits `LEPTOS_OUTPUT_NAME=s3nomi_site`**
+  - **Location**: `../s3nomi/README.md:210-213`, `../s3nomi/deploy.sh:295-315, 715-729`
+  - **Error**:
+    1. **Mirrors `s3nomi_site` `5.1` in `../s3nomi/README.md:211-212`**: The `Companion & Sibling Repositories` section of `../s3nomi/README.md` still instructs operators to provision `s3nomi_site` orders from `data/orders.jsonl` via `cargo run --release --bin onboard -- --tenant <customer> --bucket <bucket> --quota-gb <quota_gb>`, which defaults `--devnet` to `true`, conflicts with a running `s3nomi` daemon's Fjall lock without `--admin-url http://127.0.0.1:8080` + `S3NOMI_ADMIN_TOKEN`, never writes `<orders_path>.results.jsonl` for `/welcome`, and omits `s3nomi-onboard --watch-orders`.
+    2. **Missing `LEPTOS_OUTPUT_NAME=s3nomi_site` in `../s3nomi/deploy.sh` (`s3nomi_site.env`)**: `deploy.sh` compiles `s3nomi_site` with `cargo build --release --features ssr` without setting `LEPTOS_OUTPUT_NAME=s3nomi_site` in `/etc/s3nomi/s3nomi_site.env` (`s3nomi_site` `2.10` now defaults unset/empty `output_name` to `"s3nomi_site"` in-process, so adding `LEPTOS_OUTPUT_NAME=s3nomi_site` to `deploy.sh` keeps explicit env configuration aligned).
+  - **Fix**:
+    1. Update `../s3nomi/README.md:210-213` to document `s3nomi-onboard --watch-orders /var/lib/s3nomi_site/orders.jsonl --admin-url http://127.0.0.1:8080 --endpoint-url https://s3.s3nomi.net --devnet=false` (with `--devnet=false --admin-url` on manual CLI examples), and seed `LEPTOS_OUTPUT_NAME=s3nomi_site` in `../s3nomi/deploy.sh`'s `s3nomi_site.env` templates.
