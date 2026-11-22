@@ -2358,7 +2358,8 @@ fn compact_all_queue_files_blocking(
 
         if let Ok(raw) = read_non_symlink_bytes_zeroizing(orders_path) {
             let lines = split_nonempty_byte_lines(&raw);
-            if force_check || lines.len() > policy.max_completed_orders_in_queue {
+            let _ = force_check;
+            if !lines.is_empty() {
                 struct OrderEntry {
                     clean_bytes: Vec<u8>,
                     evt: Option<String>,
@@ -2838,10 +2839,12 @@ impl OrderQueue {
                         if should_check_compact && !needs_tail_repair {
                             let _ = file.sync_all().await;
                             let p = writer_orders_path.clone();
-                            if let Ok(Ok(outcome)) = tokio::task::spawn_blocking(move || {
-                                compact_all_queue_files_blocking(&p, &policy, true)
-                            })
-                            .await
+                            if let Ok(outcome) =
+                                run_queue_blocking_io(&writer_orders_path, move || {
+                                    compact_all_queue_files_blocking(&p, &policy, true)
+                                        .map_err(std::io::Error::other)
+                                })
+                                .await
                             {
                                 pending_pins = outcome.pending_pins;
                                 if let Some((new_f, new_len)) = outcome.reopened_file {
@@ -2865,12 +2868,13 @@ impl OrderQueue {
                             continue;
                         }
                         let p = writer_orders_path.clone();
-                        let res = match tokio::task::spawn_blocking(move || {
+                        let res = match run_queue_blocking_io(&writer_orders_path, move || {
                             compact_all_queue_files_blocking(&p, &policy, true)
+                                .map_err(std::io::Error::other)
                         })
                         .await
                         {
-                            Ok(Ok(outcome)) => {
+                            Ok(outcome) => {
                                 pending_pins = outcome.pending_pins;
                                 if let Some((new_f, new_len)) = outcome.reopened_file {
                                     file = tokio::fs::File::from_std(new_f);
@@ -2878,8 +2882,7 @@ impl OrderQueue {
                                 }
                                 Ok(())
                             }
-                            Ok(Err(e)) => Err(e),
-                            Err(e) => Err(format!("compaction task panicked: {e}")),
+                            Err(e) => Err(e.to_string()),
                         };
                         let _ = reply.send(res);
                     }
@@ -7528,6 +7531,197 @@ mod tests {
 
         srv.abort();
         drop(q2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn startup_spawn_below_compaction_threshold_preserves_active_tombstones_and_pins_pending_orders()
+     {
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_orders_1_22_startup_pins_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+        let processed_path = format!("{orders_path}.processed");
+        let archive_path = format!("{orders_path}.archive.jsonl");
+
+        // `max_completed_orders_in_queue = 50` while `orders.jsonl` has only 4 lines (`<= 50`),
+        // exercising the `force_check == false` startup path in `OrderQueue::spawn_with_policy`!
+        let policy = QueueRetentionPolicy {
+            max_seen_ids: 3,
+            max_completed_orders_in_queue: 50,
+            keep_completed_orders_in_queue: 25,
+            max_orders_archive_bytes: 64 * 1024,
+            results_full_metadata_retention_secs: 60,
+            max_full_results_records: 2,
+            max_results_tombstones: 2,
+            max_processed_lines: 3,
+            keep_processed_lines: 1,
+            max_failed_lines: 10,
+            keep_failed_lines: 5,
+            max_awaiting_entries: 10,
+            awaiting_retention_secs: 3600,
+            max_corrupt_bytes: 16 * 1024,
+        };
+
+        let active_done_evt = "evt_done_still_in_orders";
+        let active_done_sid = "cs_live_done_still_in_orders_01";
+        let orders_seed = format!(
+            "{}\n{}\n{}\n{}\n",
+            serde_json::json!({
+                "event_id": active_done_evt,
+                "session_id": active_done_sid,
+                "order_type": "subscription"
+            }),
+            serde_json::json!({
+                "event_id": "evt_pending_pin_1",
+                "session_id": "cs_live_pending_pin_00000001",
+                "order_type": "subscription"
+            }),
+            serde_json::json!({
+                "event_id": "evt_pending_pin_2",
+                "session_id": "cs_live_pending_pin_00000002",
+                "order_type": "subscription"
+            }),
+            serde_json::json!({
+                "event_id": "evt_pending_pin_3",
+                "invoice_id": "in_pending_pin_00000003",
+                "order_type": "renewal"
+            }),
+        );
+        write_mode_0600_atomic(&orders_path, orders_seed.as_bytes()).unwrap();
+
+        // Seed `.results.jsonl` with 4 tombstones (> `max_results_tombstones = 2`), placing
+        // `active_done_sid` FIRST (oldest) so it would be evicted first if `active_markers` were empty!
+        let old_ts = current_unix_secs().saturating_sub(86_400 * 60);
+        let mut results_seed = String::new();
+        for (eid, sid) in [
+            (active_done_evt, active_done_sid),
+            ("evt_unpinned_tomb_1", "cs_live_unpinned_tomb_000001"),
+            ("evt_unpinned_tomb_2", "cs_live_unpinned_tomb_000002"),
+            ("evt_unpinned_tomb_3", "cs_live_unpinned_tomb_000003"),
+        ] {
+            results_seed.push_str(&format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": eid,
+                    "session_id": sid,
+                    "order_type": "subscription",
+                    "provisioned_at": old_ts,
+                    "secret_key_burned": true,
+                    "secret_key_claimed": true,
+                    "tombstone": true
+                })
+            ));
+        }
+        write_mode_0600_atomic(&results_path, results_seed.as_bytes()).unwrap();
+
+        // Seed `.processed` with 5 lines (> `max_processed_lines = 3`), placing `active_done_evt` FIRST!
+        write_mode_0600_atomic(
+            &processed_path,
+            format!(
+                "{active_done_evt}\nevt_old_proc_1\nevt_old_proc_2\nevt_old_proc_3\nevt_old_proc_4\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        // Seed `.archive.jsonl` with 8 historical completed events (> `max_seen_ids = 3`)!
+        let mut arch_seed = String::new();
+        for i in 0..8 {
+            arch_seed.push_str(&format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": format!("evt_arch_churn_{i}"),
+                    "session_id": format!("cs_live_arch_churn_{i:010}")
+                })
+            ));
+        }
+        write_mode_0600_atomic(&archive_path, arch_seed.as_bytes()).unwrap();
+
+        let q = OrderQueue::spawn_with_policy(&orders_path, policy)
+            .await
+            .unwrap();
+
+        // 1. `active_done_sid` tombstone & `.processed` marker MUST survive startup compaction!
+        let results_after = std::fs::read_to_string(&results_path).unwrap();
+        assert!(
+            results_after.contains(active_done_sid),
+            "startup compaction must never evict a results.jsonl tombstone still referenced in orders.jsonl"
+        );
+        assert_eq!(
+            results_after.lines().count(),
+            2,
+            "unpinned excess tombstones must still be compacted to max_results_tombstones"
+        );
+        let processed_after = std::fs::read_to_string(&processed_path).unwrap();
+        assert!(
+            processed_after.lines().any(|l| l.trim() == active_done_evt),
+            "startup compaction must never evict a .processed marker still referenced in orders.jsonl"
+        );
+
+        // 2. Push 10 new already-completed/churned events or verify the 3 pending orders stayed pinned
+        //    despite `max_seen_ids = 3` and 8 `.archive.jsonl` entries!
+        q.append(
+            "evt_pending_pin_1".into(),
+            &serde_json::json!({
+                "event_id": "evt_pending_pin_1",
+                "session_id": "cs_live_pending_pin_00000001",
+                "order_type": "subscription"
+            }),
+        )
+        .await
+        .unwrap();
+        q.append(
+            "evt_dup_session_for_pin_2".into(),
+            &serde_json::json!({
+                "event_id": "evt_dup_session_for_pin_2",
+                "session_id": "cs_live_pending_pin_00000002",
+                "order_type": "subscription"
+            }),
+        )
+        .await
+        .unwrap();
+        q.append(
+            "evt_dup_inv_for_pin_3".into(),
+            &serde_json::json!({
+                "event_id": "evt_dup_inv_for_pin_3",
+                "invoice_id": "in_pending_pin_00000003",
+                "order_type": "renewal"
+            }),
+        )
+        .await
+        .unwrap();
+        q.flush().await;
+        assert_eq!(
+            std::fs::read_to_string(&orders_path)
+                .unwrap()
+                .lines()
+                .count(),
+            4,
+            "pending orders in orders.jsonl (< 2048 lines) must be pinned across restart hydration"
+        );
+
+        // 3. Verify `OrderQueue::compact_now` respects `run_queue_blocking_io` semaphore saturation!
+        set_test_lock_timeout_ms(&orders_path, Some(30));
+        let sem = queue_io_semaphore_for_path(&orders_path);
+        let held_all = sem
+            .acquire_many(MAX_CONCURRENT_BLOCKING_OPS_PER_QUEUE as u32)
+            .await
+            .unwrap();
+        let sat_err = q
+            .compact_now()
+            .await
+            .expect_err("compact_now must fail fast when queue I/O semaphore is saturated");
+        assert!(sat_err.contains("timed out"));
+        drop(held_all);
+        set_test_lock_timeout_ms(&orders_path, None);
+        q.compact_now().await.unwrap();
+
+        drop(q);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
