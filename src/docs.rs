@@ -4,6 +4,7 @@
 
 use crate::app::PageMeta;
 use leptos::prelude::*;
+use leptos_router::components::A;
 
 const SYNC_PUT: &str = r#"import boto3
 
@@ -97,7 +98,7 @@ pub fn Docs() -> impl IntoView {
             <p class="fine">
                 "These interfaces are part of the early-access service and may change. Pin your \
                  integration to what you test. Looking for our ready-to-use desktop, mobile, or \
-                 browser client instead? "<a href="/download">"Download the S3nomi app or launch the Web Vault"</a>"."
+                 browser client instead? "<A href="/download">"Download the S3nomi app or launch the Web Vault"</A>"."
             </p>
 
             <nav aria-label="On this page" class="toc">
@@ -124,39 +125,41 @@ pub fn Docs() -> impl IntoView {
             </p>
 
             <h2 id="coords">"The three coordinates"</h2>
-            <table>
-                <caption class="visually-hidden">"Object coordinate fields"</caption>
-                <thead>
-                    <tr><th scope="col">"Field"</th><th scope="col">"Meaning"</th></tr>
-                </thead>
-                <tbody>
-                    <tr>
-                        <th scope="row"><code>"datamap"</code></th>
-                        <td>
-                            "The Autonomi DataMap for the stored container: the pointer that lets a \
-                             client locate and fetch the chunks. In HTTP headers it is prefixed with "
-                            <code>"autonomi://"</code>" followed by JSON. In the manifest it is plain \
-                             JSON (alongside parsed "<code>"datamap_json"</code>")."
-                        </td>
-                    </tr>
-                    <tr>
-                        <th scope="row"><code>"batch-offset"</code></th>
-                        <td>
-                            "Byte offset of your object inside that container. Small files (≤ 18 MB) \
-                             are batched together into ~18 MiB containers in async mode, so this is \
-                             often non-zero. It is "<code>"0"</code>" for a standalone object."
-                        </td>
-                    </tr>
-                    <tr>
-                        <th scope="row"><code>"file-length"</code></th>
-                        <td>
-                            "Length in bytes of your object. Your object is the slice "
-                            <code>"[batch-offset, batch-offset + file-length)"</code>
-                            " of the downloaded container."
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
+            <div class="table-scroll">
+                <table>
+                    <caption class="visually-hidden">"Object coordinate fields"</caption>
+                    <thead>
+                        <tr><th scope="col">"Field"</th><th scope="col">"Meaning"</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row"><code>"datamap"</code></th>
+                            <td>
+                                "The Autonomi DataMap for the stored container: the pointer that lets a \
+                                 client locate and fetch the chunks. In HTTP headers it is prefixed with "
+                                <code>"autonomi://"</code>" followed by JSON. In the manifest it is plain \
+                                 JSON (alongside parsed "<code>"datamap_json"</code>")."
+                            </td>
+                        </tr>
+                        <tr>
+                            <th scope="row"><code>"batch-offset"</code></th>
+                            <td>
+                                "Byte offset of your object inside that container. Small files (≤ 18 MB) \
+                                 are batched together into ~18 MiB containers in async mode, so this is \
+                                 often non-zero. It is "<code>"0"</code>" for a standalone object."
+                            </td>
+                        </tr>
+                        <tr>
+                            <th scope="row"><code>"file-length"</code></th>
+                            <td>
+                                "Length in bytes of your object. Your object is the slice "
+                                <code>"[batch-offset, batch-offset + file-length)"</code>
+                                " of the downloaded container."
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
 
             <h2 id="sources">"Where to get them"</h2>
 
@@ -300,11 +303,11 @@ pub fn Docs() -> impl IntoView {
                         "Questions or something unclear? Email "
                         <a href=mailto_href>{legal.contact_email}</a>
                         " or see contact details on the "
-                        <a href="/terms#changes">"Terms page"</a>"."
+                        <A href="/terms#changes">"Terms page"</A>"."
                     }
                 }
             </p>
-            <p><a class="btn btn-primary" href="/pricing">"Get an endpoint"</a></p>
+            <p><A href="/pricing" {..} class="btn btn-primary">"Get an endpoint"</A></p>
         </article>
     }
 }

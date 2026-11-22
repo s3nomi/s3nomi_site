@@ -4,6 +4,7 @@
 //! `Tenant ID` (`s3nomi-v3-argon2id-tenant-salt`) + Master Passphrase backup requirement.
 
 use leptos::prelude::*;
+use leptos_router::components::A;
 
 use crate::app::{CopyButton, PageMeta};
 use crate::legal::{
@@ -1015,7 +1016,7 @@ pub fn Download() -> impl IntoView {
         <section class="wrap section narrow prose" id="setup" aria-labelledby="setup-title">
             <h2 id="setup-title">"Connecting "<code>"s3nomi_app"</code>" to your S3nomi account"</h2>
             <p>
-                "After subscribing on the "<a href="/pricing">"Pricing page"</a>
+                "After subscribing on the "<A href="/pricing">"Pricing page"</A>
                 ", your post-checkout Welcome screen displays your S3 credentials and "
                 <code>"Tenant ID"</code>". Open "<code>"s3nomi_app"</code>", select the "
                 <strong>"Connection & Vault"</strong>" tab ("<code>"S3nomi Zero-Knowledge Vault"</code>
@@ -1072,7 +1073,7 @@ pub fn Download() -> impl IntoView {
             </p>
             <p>
                 "Building custom S3 or direct-Autonomi integrations instead? Read the "
-                <a href="/docs">"Developer documentation"</a>"."
+                <A href="/docs">"Developer documentation"</A>"."
             </p>
         </section>
     }

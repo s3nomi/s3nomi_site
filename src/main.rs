@@ -42,6 +42,7 @@ mod server {
     const MAX_STRIPE_WEBHOOK_BYTES: usize = 256 * 1024;
     pub(crate) const FAVICON_SVG: &str = include_str!("../public/favicon.svg");
     pub(crate) const ROBOTS_TXT: &str = include_str!("../public/robots.txt");
+    pub(crate) const MAIN_CSS: &str = include_str!("../style/main.css");
 
     /// Publicly-known Void VM demo bearer token seeded by `../s3nomi/deploy.sh`;
     /// MUST NEVER be accepted in production (`LEPTOS_ENV=PROD` or live Stripe key).
@@ -1645,7 +1646,7 @@ mod server {
         }
         let prefers_json = prefers_json_response(req.headers());
         if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
-            return render_checkout_guard_error(
+            return render_checkout_guard_error_with_return(
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 None,
@@ -1653,11 +1654,12 @@ mod server {
                 "For security, Stripe Billing Portal sessions must be started directly from the S3nomi website.",
                 prefers_json,
                 &st.legal,
+                "/pricing#manage-billing",
             );
         }
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_account_mgmt_pre_body(&client_key) {
-            return render_checkout_guard_error(
+            return render_checkout_guard_error_with_return(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
@@ -1667,6 +1669,7 @@ mod server {
                 ),
                 prefers_json,
                 &st.legal,
+                "/pricing#manage-billing",
             );
         }
 
@@ -1727,7 +1730,7 @@ mod server {
             .check_billing_portal_target_and_global(&ak_norm)
         {
             sk.zeroize();
-            return render_checkout_guard_error(
+            return render_checkout_guard_error_with_return(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
@@ -1737,6 +1740,7 @@ mod server {
                 ),
                 prefers_json,
                 &st.legal,
+                "/pricing#manage-billing",
             );
         }
 
@@ -2453,6 +2457,15 @@ mod server {
             .unwrap()
     }
 
+    async fn serve_main_css() -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=3600")
+            .body(Body::from(MAIN_CSS))
+            .unwrap()
+    }
+
     fn normalize_origin_scheme_authority(raw_url: &str) -> Option<String> {
         let trimmed = raw_url.trim();
         let (scheme, rest) = trimmed.split_once("://")?;
@@ -2793,7 +2806,7 @@ mod server {
                         <a class=\"brand\" href=\"/\"{nav_target} aria-label=\"S3nomi home\">\
                             <svg id=\"s3nomi-snake-icon\" class=\"brand-mark s3nomi-snake-icon\" viewBox=\"0 0 32 32\" aria-hidden=\"true\" focusable=\"false\">\
                                 <rect width=\"32\" height=\"32\" rx=\"9\" fill=\"currentColor\" />\
-                                <path class=\"snake-tongue\" d=\"M20.8 10.5L22.8 12.3L24.8 12.0M22.8 12.3L23.1 14.3\" fill=\"none\" stroke=\"var(--snake-tongue, #ff6b9d)\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" />\
+                                <path class=\"snake-tongue\" d=\"M20.8 10.5L22.8 12.3L24.8 12.0M22.8 12.3L23.1 14.3\" fill=\"none\" stroke=\"var(--snake-tongue, #ff9ec0)\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" />\
                                 <path class=\"snake-body\" d=\"M10 21c1.2 1.4 3 2 5.4 2 3 0 4.7-1.1 4.7-2.9 0-4.1-9.6-1.9-9.6-7 0-2.5 2.2-4.2 5.4-4.2 2 0 3.7.5 4.9 1.6\" fill=\"none\" stroke=\"var(--on-accent)\" stroke-width=\"2.4\" stroke-linecap=\"round\" />\
                             </svg>\
                             <span>S3nomi</span>\
@@ -3119,7 +3132,7 @@ mod server {
                          <summary class=\"btn btn-ghost\">I have saved my new AWS_SECRET_ACCESS_KEY…</summary>\
                          <div class=\"confirm-leave-body\">\
                              <p class=\"fine\">Leaving this page permanently closes your one-time secret view.</p>\
-                             <p><a class=\"btn btn-ghost\" href=\"/pricing\">Return to Pricing</a></p>\
+                             <p><a class=\"btn btn-ghost\" href=\"/pricing#rotate-keys\">Return to Pricing</a></p>\
                          </div>\
                      </details>",
                     old_ak_html.as_str(),
@@ -3178,7 +3191,7 @@ mod server {
             st.is_production(),
             true,
         ) {
-            return render_checkout_guard_error(
+            return render_checkout_guard_error_with_return(
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 None,
@@ -3186,12 +3199,13 @@ mod server {
                 "For security, S3 credential rotation must be submitted directly from the S3nomi website.",
                 prefers_json,
                 &st.legal,
+                "/pricing#rotate-keys",
             );
         }
 
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_account_mgmt_pre_body(&client_key) {
-            return render_checkout_guard_error(
+            return render_checkout_guard_error_with_return(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
@@ -3201,6 +3215,7 @@ mod server {
                 ),
                 prefers_json,
                 &st.legal,
+                "/pricing#rotate-keys",
             );
         }
 
@@ -3328,7 +3343,7 @@ mod server {
 
         if let Err(retry_secs) = st.rate_limiter.check_rotate_key_target(&ak_norm) {
             sk.zeroize();
-            return render_checkout_guard_error(
+            return render_checkout_guard_error_with_return(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
@@ -3338,6 +3353,7 @@ mod server {
                 ),
                 is_json_out,
                 &st.legal,
+                "/pricing#rotate-keys",
             );
         }
 
@@ -4017,6 +4033,7 @@ mod server {
         Router::new()
             .route("/favicon.svg", get(serve_favicon_svg))
             .route("/robots.txt", get(serve_robots_txt))
+            .route("/pkg/s3nomi_site.css", get(serve_main_css))
             .route("/checkout", post(checkout))
             .route("/checkout/topup", post(checkout_topup))
             .route("/billing-portal", post(billing_portal))
@@ -7674,6 +7691,43 @@ mod server {
                 "image/svg+xml CSP must authorize exact favicon <style> SHA-256 hash instead of blocking with style-src 'none': {fav_csp}"
             );
 
+            // `/pkg/s3nomi_site.css` serves cleanly via `GET` and `HEAD` with `text/css` + `CSS_ASSET_CSP` even without `target/site/` (`3.11.1`)
+            let css_head = client
+                .head(format!("http://{addr}/pkg/s3nomi_site.css"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(css_head.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                css_head
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok()),
+                Some("text/css; charset=utf-8")
+            );
+            let css_resp = client
+                .get(format!("http://{addr}/pkg/s3nomi_site.css"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(css_resp.status(), reqwest::StatusCode::OK);
+            let css_csp = css_resp
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(
+                css_csp.contains("style-src 'self'") && css_csp.contains("script-src 'none'"),
+                "unexpected CSS CSP: {css_csp}"
+            );
+            let css_body = css_resp.text().await.unwrap();
+            assert!(
+                css_body.contains("--ui-border:") && css_body.contains(".table-scroll"),
+                "served stylesheet must match embedded style/main.css"
+            );
+
             // 3. Every public SSR route renders `200 OK` (`GET` & `HEAD`) with single `<title>`, single `<meta name="description">`,
             //    exact `<link rel="canonical">`, OpenGraph metadata, and aligned CSP nonces (`2.4.1`, `2.4.3`, `2.9.3`)
             let public_routes = [
@@ -8632,7 +8686,10 @@ mod server {
             //    - Cross-origin POSTs to `/billing-portal` and `/account/rotate-key` return `403` with `no-store` + `no-referrer`!
             //    - Same-origin `POST /billing-portal` with ONLY `access_key_id=AKIAACTIVE1234567890` (empty secret!)
             //      is rejected BEFORE contacting `s3nomi` (`admin_calls == 0`)!
-            for path in ["/billing-portal", "/account/rotate-key"] {
+            for (path, expected_return_anchor) in [
+                ("/billing-portal", "href=\"/pricing#manage-billing\""),
+                ("/account/rotate-key", "href=\"/pricing#rotate-keys\""),
+            ] {
                 let csrf_resp = client
                     .post(format!("http://{site_addr}{path}"))
                     .header("origin", "https://evil.example")
@@ -8654,6 +8711,11 @@ mod server {
                         .to_str()
                         .unwrap()
                         .contains("no-store")
+                );
+                let csrf_html = csrf_resp.text().await.unwrap();
+                assert!(
+                    csrf_html.contains(expected_return_anchor),
+                    "guard error page on {path} must return user to {expected_return_anchor}"
                 );
             }
             let secretless_portal = client
@@ -8839,6 +8901,7 @@ mod server {
             assert!(rot_html.contains("AKIAACTIVE1234567890"));
             assert!(rot_html.contains("cus_active_sub_3_3"));
             assert!(rot_html.contains("<details class=\"confirm-leave-gate\">"));
+            assert!(rot_html.contains("href=\"/pricing#rotate-keys\">Return to Pricing</a>"));
 
             // Regression check for `3.9.3`: Old `/welcome?session_id=cs_live_3_3_seeded_session_12345` MUST NOT
             // trigger `NeedsAdminRecovery` (`LEAKED_VIA_NEEDS_ADMIN_RECOVERY_BUG`), and reflects `AKIAROTATED999999999`!

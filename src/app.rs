@@ -165,16 +165,46 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     }
 }
 
+/// Synchronizes `#fragment` anchor targets across initial hydration and client-side `<A>` route
+/// transitions: opens target `<details id="...">` disclosures (such as `/faq#manage-billing` and
+/// `/faq#rotate-keys`) and scrolls the target element into view after the route view mounts.
+#[component]
+fn RouteHashSync() -> impl IntoView {
+    #[cfg(feature = "hydrate")]
+    {
+        let location = leptos_router::hooks::use_location();
+        Effect::new(move |_| {
+            let _path = location.pathname.get();
+            let hash = location.hash.get();
+            if !hash.is_empty() {
+                s3nomi_sync_hash_target(&hash);
+            }
+        });
+    }
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
+
+    let on_skip_link_click = move |_ev: leptos::ev::MouseEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            // `leptos_router` intercepts same-origin `<a href="#main">` clicks with
+            // `preventDefault()`, which suppresses native browser focus transfer onto
+            // `<main id="main" tabindex="-1">`. Explicitly move focus so keyboard `Tab`
+            // navigation skips `<header>` (WCAG 2.1 SC 2.4.1 Bypass Blocks).
+            s3nomi_focus_element_by_id("main");
+        }
+    };
 
     view! {
         <Stylesheet id="leptos" href="/pkg/s3nomi_site.css" />
         <Link rel="icon" href="/favicon.svg" type_="image/svg+xml" />
 
-        <a class="skip-link" href="#main">"Skip to main content"</a>
+        <a class="skip-link" href="#main" on:click=on_skip_link_click>"Skip to main content"</a>
         <Router>
+            <RouteHashSync />
             <SiteHeader />
             <main id="main" tabindex="-1">
                 <Routes fallback=NotFound>
@@ -211,7 +241,7 @@ pub fn S3nomiSnakeIcon() -> impl IntoView {
                 class="snake-tongue"
                 d="M20.8 10.5L22.8 12.3L24.8 12.0M22.8 12.3L23.1 14.3"
                 fill="none"
-                stroke="var(--snake-tongue, #ff6b9d)"
+                stroke="var(--snake-tongue, #ff9ec0)"
                 stroke-width="1.35"
                 stroke-linecap="round"
                 stroke-linejoin="round"
@@ -233,10 +263,10 @@ fn SiteHeader() -> impl IntoView {
     view! {
         <header class="site-header">
             <div class="wrap header-row">
-                <a class="brand" href="/" aria-label="S3nomi home">
+                <A href="/" exact=true {..} class="brand" aria-label="S3nomi home">
                     <S3nomiSnakeIcon />
                     <span>"S3nomi"</span>
-                </a>
+                </A>
                 <nav aria-label="Main">
                     <ul class="nav-list">
                         <li><A href="/pricing">"Pricing"</A></li>
@@ -372,7 +402,7 @@ fn CheckoutForm() -> impl IntoView {
                 "Secure checkout by Stripe. Renews yearly; cancel any time. Need extra room? "
                 {format!("Add {TOPUP_QUOTA_GB} GB top-ups for ${TOPUP_PRICE_USD}. ")}
                 "By subscribing you agree to the "
-                <a href="/terms">"Terms"</a>" and "<a href="/privacy">"Privacy Policy"</a>"."
+                <A href="/terms">"Terms"</A>" and "<A href="/privacy">"Privacy Policy"</A>"."
             </p>
         </form>
     }
@@ -486,7 +516,7 @@ fn TopupCheckoutForm(
                          exhausted or the end of your annual term. Subject to the "
                     )
                 }}
-                <a href="/terms">"Terms"</a>" and "<a href="/privacy">"Privacy Policy"</a>"."
+                <A href="/terms">"Terms"</A>" and "<A href="/privacy">"Privacy Policy"</A>"."
             </p>
         </form>
     }
@@ -601,7 +631,7 @@ fn Home() -> impl IntoView {
                     <p>"After checkout you receive an endpoint, an access key and a secret."</p>
                     <pre tabindex="0" aria-label="Example AWS CLI commands"><code>{HOME_CLI_SNIPPET}</code></pre>
                     <p class="fine">
-                        "Building on S3nomi? Read about "<a href="/docs">"out-of-band reads and the manifest API"</a>"."
+                        "Building on S3nomi? Read about "<A href="/docs">"out-of-band reads and the manifest API"</A>"."
                     </p>
                 </article>
                 <article class="panel">
@@ -622,7 +652,7 @@ fn Home() -> impl IntoView {
                         let web_url = crate::download::active_app_release_config().web_app_url;
                         view! {
                             <div class="cta-row">
-                                <a class="btn btn-primary" href="/download">"Download the app"</a>
+                                <A href="/download" {..} class="btn btn-primary">"Download the app"</A>
                                 <a
                                     class="btn btn-ghost"
                                     href=web_url
@@ -648,7 +678,7 @@ fn Home() -> impl IntoView {
                      verification pipeline with mechanical anti-reward-hacking gates—and to open-source \
                      the "<code>"s3nomi"</code>" gateway at 2,000 subscribers."
                 </p>
-                <a class="btn btn-ghost" href="/mission">"Read the mission"</a>
+                <A href="/mission" {..} class="btn btn-ghost">"Read the mission"</A>
             </div>
         </section>
     }
@@ -717,7 +747,7 @@ fn Pricing() -> impl IntoView {
                     <li>"Uncommitted local spool deletes and rapid overwrites refund quota in full"</li>
                     <li>"SigV4, presigned URL, API key, or Bearer token authentication"</li>
                     <li>
-                        <a href="/download">"S3nomi app"</a>
+                        <A href="/download">"S3nomi app"</A>
                         " for Linux, macOS, Windows, Web, Android & iOS (with Code Vault)"
                     </li>
                     <li>"Per-account isolation, token-bucket rate limiting & decentralized DR chain"</li>
@@ -880,7 +910,7 @@ fn Mission() -> impl IntoView {
                      the Dart VM heap. It ships with 6 WCAG 2.1 AAA contrast presets (≥ 7.0:1 up to \
                      21.0:1), verified 2.0× dynamic text scaling, background-isolate recursive folder \
                      transfers, and a pixel-streaming DRM Code Vault ("
-                    <a href="/download">"download or launch Web Vault"</a>")."
+                    <A href="/download">"download or launch Web Vault"</A>")."
                 </li>
             </ul>
 
@@ -1065,10 +1095,10 @@ fn Mission() -> impl IntoView {
                  payment processing, Autonomi network storage commits, hosting and operating costs, \
                  we intend to direct net proceeds to engineering time on "<code>"bigger_picture"</code>" \
                  and "<code>"ant-node-sel4"</code>". It's our intention rather than a contract, as \
-                 the "<a href="/terms#funding">"Terms"</a>" explain."
+                 the "<A href="/terms#funding">"Terms"</A>" explain."
             </p>
             <p>
-                <a class="btn btn-primary" href="/pricing">"Get storage, fund the work"</a>
+                <A href="/pricing" {..} class="btn btn-primary">"Get storage, fund the work"</A>
             </p>
         </section>
     }
@@ -1076,6 +1106,18 @@ fn Mission() -> impl IntoView {
 
 #[component]
 fn Faq() -> impl IntoView {
+    let manage_billing_open = RwSignal::new(false);
+    let rotate_keys_open = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    {
+        let location = leptos_router::hooks::use_location();
+        Effect::new(move |_| match location.hash.get().as_str() {
+            "#manage-billing" => manage_billing_open.set(true),
+            "#rotate-keys" => rotate_keys_open.set(true),
+            _ => {}
+        });
+    }
+
     view! {
         <PageMeta
             title="FAQ — S3nomi"
@@ -1098,7 +1140,7 @@ fn Faq() -> impl IntoView {
                     <summary>"Which tools work with it?"</summary>
                     <p>
                         "Anything that speaks S3: the AWS CLI, rclone, SDKs for most languages, and "
-                        <a href="/download">"our cross-platform client ("<code>"s3nomi_app"</code>")"</a>
+                        <A href="/download">"our cross-platform client ("<code>"s3nomi_app"</code>")"</A>
                         " for Linux, macOS, Windows, Web, Android, and iOS. Supports standard bucket and \
                          object CRUD, Bucket Versioning, server-side "<code>"CopyObject"</code>
                         ", and Multipart Uploads. The app handles encryption for you; with other S3 tools, \
@@ -1130,7 +1172,7 @@ fn Faq() -> impl IntoView {
                          exact case-sensitive "<code>"Tenant ID"</code>" ("<code>"cus_..."</code>
                         "), so back up both your "<code>"Tenant ID"</code>
                         " and your Master Passphrase together (see "
-                        <a href="/download#setup">"Connection & Vault setup"</a>")."
+                        <A href="/download#setup">"Connection & Vault setup"</A>")."
                     </p>
                 </details>
                 <details>
@@ -1139,7 +1181,7 @@ fn Faq() -> impl IntoView {
                         "Not your file contents. We do see bucket and object names, version IDs, \
                          sizes, custom metadata headers, and timestamps, because the gateway needs \
                          them to run your index and quotas. See the "
-                        <a href="/privacy">"Privacy Policy"</a>" for details."
+                        <A href="/privacy">"Privacy Policy"</A>" for details."
                     </p>
                 </details>
                 <details>
@@ -1172,7 +1214,7 @@ fn Faq() -> impl IntoView {
                              charges. Whenever you need extra room, you can add a ${TOPUP_PRICE_USD} / \
                              {TOPUP_QUOTA_GB} GB top-up on the "
                         )}
-                        <a href="/pricing#topup">"Pricing page"</a>
+                        <A href="/pricing#topup">"Pricing page"</A>
                         ", which applies 10–100 GB (1–10 packs) directly to your current month (and annual total) and carries over any unused balance across subsequent months until exhausted or the end of your annual term."
                     </p>
                 </details>
@@ -1195,7 +1237,7 @@ fn Faq() -> impl IntoView {
                          without re-uploading payload chunks, charging only the 32 KiB metadata floor."
                     </p>
                 </details>
-                <details id="manage-billing">
+                <details id="manage-billing" prop:open=move || manage_billing_open.get()>
                     <summary>"How do I pay, update my card, download invoices, or cancel?"</summary>
                     <p>
                         {format!(
@@ -1209,7 +1251,7 @@ fn Faq() -> impl IntoView {
                     <p>
                         "To cancel auto-renewal, update an expiring credit card before Year-2 renewal, \
                          or download PDF invoices and VAT/tax receipts: open "
-                        <a href="/pricing#manage-billing">"Manage Subscription & Billing on the Pricing page"</a>
+                        <A href="/pricing#manage-billing">"Manage Subscription & Billing on the Pricing page"</A>
                         ", enter both your active "<code>"AWS_ACCESS_KEY_ID"</code>" ("<code>"AKIA..."</code>
                         ") and "<code>"AWS_SECRET_ACCESS_KEY"</code>
                         ", and click "<strong>"Open Stripe Billing Portal"</strong>
@@ -1249,7 +1291,7 @@ fn Faq() -> impl IntoView {
                         }
                     }}
                 </details>
-                <details id="rotate-keys">
+                <details id="rotate-keys" prop:open=move || rotate_keys_open.get()>
                     <summary>
                         "How do I rotate a compromised key—or what if I lost my AWS_SECRET_ACCESS_KEY?"
                     </summary>
@@ -1271,7 +1313,7 @@ fn Faq() -> impl IntoView {
                         view! {
                             <p>
                                 <strong>"If you still have your current S3 keys:"</strong>" Use "
-                                <a href="/pricing#rotate-keys">"Rotate S3 Access Credentials"</a>
+                                <A href="/pricing#rotate-keys">"Rotate S3 Access Credentials"</A>
                                 " on the Pricing page to atomically revoke your current key pair and reveal \
                                  a replacement "<code>"AWS_ACCESS_KEY_ID"</code>" and one-time "
                                 <code>"AWS_SECRET_ACCESS_KEY"</code>
@@ -1298,7 +1340,7 @@ fn Faq() -> impl IntoView {
                          as we intend, to developing our formally verified seL4 MCS Autonomi node ("
                         <code>"bigger_picture"</code>" and "<code>"ant-node-sel4"</code>") and \
                          open-sourcing the "<code>"s3nomi"</code>" gateway at 2,000 subscribers. \
-                         Read the "<a href="/mission">"mission"</a>"."
+                         Read the "<A href="/mission">"mission"</A>"."
                     </p>
                 </details>
             </div>
@@ -1729,6 +1771,41 @@ export function s3nomi_off_pageshow(id) {
     window.removeEventListener('pageshow', handler);
   }
 }
+
+export function s3nomi_focus_element_by_id(id) {
+  if (typeof document === 'undefined' || !id) return;
+  const el = document.getElementById(id);
+  if (!el) return;
+  try {
+    el.focus({ preventScroll: false });
+    el.scrollIntoView();
+  } catch (_) {
+    try { el.focus(); } catch (_) {}
+  }
+}
+
+export function s3nomi_sync_hash_target(rawHash) {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || !rawHash) return;
+  let id = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+  if (!id) return;
+  try {
+    id = decodeURIComponent(id);
+  } catch (_) {}
+  const apply = () => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (el.tagName && el.tagName.toUpperCase() === 'DETAILS') {
+      el.open = true;
+    }
+    try {
+      el.scrollIntoView();
+    } catch (_) {}
+  };
+  apply();
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(apply);
+  }
+}
 ")]
 extern "C" {
     fn s3nomi_set_unsaved_secret_guard(active: bool);
@@ -1736,6 +1813,8 @@ extern "C" {
     fn s3nomi_clear_timeout(id: i32);
     fn s3nomi_on_pageshow(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>) -> i32;
     fn s3nomi_off_pageshow(id: i32);
+    fn s3nomi_focus_element_by_id(id: &str);
+    fn s3nomi_sync_hash_target(raw_hash: &str);
     fn s3nomi_copy_text(text: &str, on_done: &wasm_bindgen::closure::Closure<dyn FnMut(bool)>);
     fn s3nomi_download_env_blob(filename: &str, content: &str) -> bool;
     fn s3nomi_claim_secret_json(
@@ -2519,8 +2598,11 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         placeholder="AKIA..."
                                         autocomplete="off"
                                         spellcheck="false"
+                                        value=move || rotate_ak.get()
                                         prop:value=move || rotate_ak.get()
-                                        on:input=move |ev| rotate_ak.set(event_target_value(&ev))
+                                        on:input=move |ev| {
+                                            rotate_ak.set(normalize_topup_access_key_input(&event_target_value(&ev)));
+                                        }
                                     />
                                 </div>
                                 <div class="field-group">
@@ -3152,7 +3234,7 @@ fn WelcomeRevealedCredentials(
         {move || {
             if saved_confirmed.get() {
                 view! {
-                    <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                    <p><A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A></p>
                 }
                 .into_any()
             } else {
@@ -3469,11 +3551,11 @@ fn Welcome() -> impl IntoView {
                                     </p>
                                 </div>
                                 <p>
-                                    <a class="btn btn-primary" href="/download">"Open S3nomi App / Web Vault"</a>
+                                    <A href="/download" {..} class="btn btn-primary">"Open S3nomi App / Web Vault"</A>
                                     " "
-                                    <a class="btn btn-ghost" href="/pricing#manage-account">"Manage billing or rotate keys"</a>
+                                    <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
                                     " "
-                                    <a class="btn btn-ghost" href="/">"Back to home"</a>
+                                    <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
                                 </p>
                             }.into_any()
                         }
@@ -3536,11 +3618,11 @@ fn Welcome() -> impl IntoView {
                                     </p>
                                 </div>
                                 <p>
-                                    <a class="btn btn-primary" href="/download">"Open S3nomi App / Web Vault"</a>
+                                    <A href="/download" {..} class="btn btn-primary">"Open S3nomi App / Web Vault"</A>
                                     " "
-                                    <a class="btn btn-ghost" href="/pricing#manage-account">"Manage billing or rotate keys"</a>
+                                    <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
                                     " "
-                                    <a class="btn btn-ghost" href="/">"Back to home"</a>
+                                    <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
                                 </p>
                             }.into_any()
                         }
@@ -3737,7 +3819,7 @@ fn Welcome() -> impl IntoView {
                                     secret_claimable=true
                                     hydrated=hydrated
                                 />
-                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                                <p><A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A></p>
                             }.into_any()
                         }
                         Some(order) if order.status == "provisioned" => {
@@ -3852,12 +3934,12 @@ fn Welcome() -> impl IntoView {
                                 })}
                                 <p>
                                     {(!has_full_meta).then(|| view! {
-                                        <a class="btn btn-primary" href="/download">"Download S3nomi App / Web Vault"</a>
+                                        <A href="/download" {..} class="btn btn-primary">"Download S3nomi App / Web Vault"</A>
                                         " "
                                     })}
-                                    <a class="btn btn-ghost" href="/pricing#manage-account">"Manage billing or rotate keys"</a>
+                                    <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
                                     " "
-                                    <a class="btn btn-ghost" href="/">"Back to home"</a>
+                                    <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
                                 </p>
                             }.into_any()
                         }
@@ -3896,7 +3978,7 @@ fn Welcome() -> impl IntoView {
                                             }}
                                         </button>
                                     </form>
-                                    <a class="btn btn-ghost" href="/">"Back to home"</a>
+                                    <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
                                 </div>
                             }.into_any()
                         }
@@ -3915,7 +3997,7 @@ fn Welcome() -> impl IntoView {
                                     " so we can resolve or refund your order promptly."
                                 </p>
                                 <p>
-                                    <a class="btn btn-primary" href="/pricing">"Return to Pricing"</a>
+                                    <A href="/pricing" {..} class="btn btn-primary">"Return to Pricing"</A>
                                     " "
                                     <a class="btn btn-ghost" href=mailto_btn>"Contact Support"</a>
                                 </p>
@@ -4077,9 +4159,9 @@ fn Welcome() -> impl IntoView {
                                 </p>
                                 <p>
                                     "Need to subscribe or add a 10–100 GB top-up to an existing "
-                                    <code>"AWS_ACCESS_KEY_ID"</code>"? Visit the "<a href="/pricing#topup">"Pricing page"</a>"."
+                                    <code>"AWS_ACCESS_KEY_ID"</code>"? Visit the "<A href="/pricing#topup">"Pricing page"</A>"."
                                 </p>
-                                <p><a class="btn btn-ghost" href="/">"Back to home"</a></p>
+                                <p><A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A></p>
                             }.into_any()
                         }
                     }
@@ -4104,7 +4186,7 @@ fn NotFound() -> impl IntoView {
         />
         <section class="wrap section narrow prose">
             <h1>"Page not found"</h1>
-            <p>"That page doesn't exist. Try the "<a href="/">"home page"</a>"."</p>
+            <p>"That page doesn't exist. Try the "<A href="/" exact=true>"home page"</A>"."</p>
         </section>
     }
 }
@@ -4717,5 +4799,259 @@ mod tests {
         .await;
         assert!(qty5_html.contains("Add 50 GB top-up — $50"));
         assert!(!qty5_html.contains("evil()"));
+    }
+
+    fn srgb_channel_to_linear(c: u8) -> f64 {
+        let v = (c as f64) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn wcag_relative_luminance(hex: &str) -> f64 {
+        let h = hex.trim().strip_prefix('#').expect("6-digit #hex color");
+        assert_eq!(h.len(), 6, "expected 6-digit hex color, got {hex}");
+        let r = u8::from_str_radix(&h[0..2], 16).expect("red hex");
+        let g = u8::from_str_radix(&h[2..4], 16).expect("green hex");
+        let b = u8::from_str_radix(&h[4..6], 16).expect("blue hex");
+        0.2126 * srgb_channel_to_linear(r)
+            + 0.7152 * srgb_channel_to_linear(g)
+            + 0.0722 * srgb_channel_to_linear(b)
+    }
+
+    fn wcag_contrast_ratio(fg_hex: &str, bg_hex: &str) -> f64 {
+        let l1 = wcag_relative_luminance(fg_hex);
+        let l2 = wcag_relative_luminance(bg_hex);
+        let (bright, dark) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (bright + 0.05) / (dark + 0.05)
+    }
+
+    fn extract_css_hex_tokens(block: &str) -> std::collections::HashMap<String, String> {
+        let mut map = std::collections::HashMap::new();
+        for raw_line in block.lines() {
+            let line = raw_line.trim();
+            if let Some(rest) = line.strip_prefix("--")
+                && let Some((name, val_part)) = rest.split_once(':')
+            {
+                let val = val_part.trim().trim_end_matches(';').trim();
+                if val.starts_with('#') && val.len() == 7 {
+                    map.insert(name.trim().to_string(), val.to_string());
+                }
+            }
+        }
+        map
+    }
+
+    fn extract_all_hex_colors(text: &str) -> Vec<String> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 7 <= bytes.len() {
+            if bytes[i] == b'#' && bytes[i + 1..i + 7].iter().all(|b| b.is_ascii_hexdigit()) {
+                let next_is_hex = bytes.get(i + 7).is_some_and(|b| b.is_ascii_hexdigit());
+                if !next_is_hex {
+                    out.push(text[i..i + 7].to_string());
+                    i += 7;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn wcag_2_1_aaa_and_ui_contrast_tokens_mobile_table_and_320px_reflow_regression_3_5_and_3_11() {
+        let css = include_str!("../style/main.css");
+        let favicon = include_str!("../public/favicon.svg");
+
+        let (light_section, dark_and_rest) = css
+            .split_once("@media (prefers-color-scheme: dark)")
+            .expect("dark mode @media block in style/main.css");
+        let dark_root_end = dark_and_rest.find("\n}\n").expect("end of dark @media");
+        let dark_section = &dark_and_rest[..dark_root_end];
+
+        let light = extract_css_hex_tokens(light_section);
+        let dark = extract_css_hex_tokens(dark_section);
+
+        let (_, light_glow_after) = light_section
+            .split_once("--hero-glow:")
+            .expect("light --hero-glow");
+        let (light_glow_val, _) = light_glow_after.split_once(';').unwrap();
+        let light_glow_stops = extract_all_hex_colors(light_glow_val);
+        assert_eq!(light_glow_stops.len(), 2, "expected 2 light hero stops");
+
+        let (_, dark_glow_after) = dark_section
+            .split_once("--hero-glow:")
+            .expect("dark --hero-glow");
+        let (dark_glow_val, _) = dark_glow_after.split_once(';').unwrap();
+        let dark_glow_stops = extract_all_hex_colors(dark_glow_val);
+        assert_eq!(dark_glow_stops.len(), 2, "expected 2 dark hero stops");
+
+        for (mode_name, p, glow_stops) in [
+            ("light", &light, &light_glow_stops),
+            ("dark", &dark, &dark_glow_stops),
+        ] {
+            let mut bgs: Vec<(&str, &str)> = vec![
+                ("bg", p.get("bg").expect("bg")),
+                ("surface", p.get("surface").expect("surface")),
+                ("surface-2", p.get("surface-2").expect("surface-2")),
+            ];
+            for (idx, stop) in glow_stops.iter().enumerate() {
+                bgs.push((
+                    if idx == 0 {
+                        "hero-stop-1"
+                    } else {
+                        "hero-stop-2"
+                    },
+                    stop,
+                ));
+            }
+
+            // 1. Every body, muted, link, and inline accent text pair MUST achieve >= 7.0:1 (WCAG AAA)
+            for fg_key in ["text", "muted", "link", "accent"] {
+                let fg = p
+                    .get(fg_key)
+                    .unwrap_or_else(|| panic!("missing --{fg_key}"));
+                for &(bg_name, bg) in &bgs {
+                    let cr = wcag_contrast_ratio(fg, bg);
+                    assert!(
+                        cr >= 7.0,
+                        "[{mode_name}] --{fg_key} ({fg}) on {bg_name} ({bg}) = {cr:.2}:1 < 7.0:1 WCAG AAA"
+                    );
+                }
+            }
+
+            // 2. Primary button / skip-link foreground on `--accent` and `--accent-hover` MUST achieve >= 7.0:1
+            let on_accent = p.get("on-accent").expect("on-accent");
+            for acc_key in ["accent", "accent-hover"] {
+                let acc = p.get(acc_key).expect(acc_key);
+                let cr = wcag_contrast_ratio(on_accent, acc);
+                assert!(
+                    cr >= 7.0,
+                    "[{mode_name}] --on-accent ({on_accent}) on --{acc_key} ({acc}) = {cr:.2}:1 < 7.0:1 WCAG AAA"
+                );
+            }
+
+            // 3. Alert text & links on `--warn-bg` and `.alert code` on `--surface-2` MUST achieve >= 7.0:1
+            let warn_bg = p.get("warn-bg").expect("warn-bg");
+            let warn_text = p.get("warn-text").expect("warn-text");
+            let link = p.get("link").expect("link");
+            let surface_2 = p.get("surface-2").expect("surface-2");
+            assert!(wcag_contrast_ratio(warn_text, warn_bg) >= 7.0);
+            assert!(wcag_contrast_ratio(link, warn_bg) >= 7.0);
+            assert!(wcag_contrast_ratio(warn_text, surface_2) >= 7.0);
+
+            // 4. Interactive `--ui-border` (`.text-input` & `.btn-ghost`) MUST achieve >= 4.5:1 (exceeding WCAG 1.4.11 3.0:1)
+            let ui_border = p.get("ui-border").expect("missing --ui-border token");
+            for &(bg_name, bg) in &bgs {
+                let cr = wcag_contrast_ratio(ui_border, bg);
+                assert!(
+                    cr >= 4.5,
+                    "[{mode_name}] --ui-border ({ui_border}) on {bg_name} ({bg}) = {cr:.2}:1 < 4.5:1 UI target"
+                );
+            }
+
+            // 5. `:focus-visible` (`--focus`) and brand snake-tongue (`--snake-tongue` on `--accent`) MUST achieve >= 4.5:1
+            let focus = p.get("focus").expect("focus");
+            for &(bg_name, bg) in &bgs {
+                let cr = wcag_contrast_ratio(focus, bg);
+                assert!(
+                    cr >= 4.5,
+                    "[{mode_name}] --focus ({focus}) on {bg_name} ({bg}) = {cr:.2}:1 < 4.5:1"
+                );
+            }
+            assert!(wcag_contrast_ratio(focus, warn_bg) >= 4.5);
+
+            let tongue = p.get("snake-tongue").expect("snake-tongue");
+            let accent = p.get("accent").expect("accent");
+            let tongue_cr = wcag_contrast_ratio(tongue, accent);
+            assert!(
+                tongue_cr >= 4.5,
+                "[{mode_name}] --snake-tongue ({tongue}) on --accent ({accent}) = {tongue_cr:.2}:1 < 4.5:1"
+            );
+        }
+
+        // 6. `<pre>` code block & `public/favicon.svg` light + dark strokes meet contrast targets
+        assert!(wcag_contrast_ratio("#e6edf3", "#10161d") >= 7.0);
+        assert!(favicon.contains("fill=\"#065249\"") && favicon.contains("stroke=\"#ff9ec0\""));
+        assert!(favicon.contains(".bg{fill:#5fd6c4}.tongue{stroke:#9e0b41}.body{stroke:#04201b}"));
+        assert!(wcag_contrast_ratio("#ff9ec0", "#065249") >= 4.5);
+        assert!(wcag_contrast_ratio("#9e0b41", "#5fd6c4") >= 4.5);
+
+        // 7. Verify `.btn-ghost`, `.text-input`, `::placeholder`, mobile `.docs` table, `320px` grid reflow, and `forced-colors` rules
+        assert!(
+            css.contains(".btn-ghost { background: transparent; color: var(--text); border-color: var(--ui-border); }")
+        );
+        assert!(css.contains("border: 2px solid var(--ui-border);"));
+        assert!(css.contains(".text-input::placeholder { color: var(--muted); opacity: 1; }"));
+        assert!(css.contains(".table-scroll { overflow-x: auto; max-width: 100%;"));
+        let (_, docs_css) = css.split_once("/* Docs */").expect("Docs CSS section");
+        assert!(
+            !docs_css.contains("display: block"),
+            ".docs table cells/rows must NOT use display: block at max-width: 40rem (breaks thead alignment and WAI-ARIA table semantics)"
+        );
+        assert!(
+            !css.contains("minmax(19rem, 1fr)") && !css.contains("minmax(15rem, 1fr)"),
+            "grid tracks must clamp with min(100%, ...) so 320px mobile viewports never overflow horizontally"
+        );
+        assert!(css.contains("minmax(min(100%, 19rem), 1fr)"));
+        assert!(css.contains("minmax(min(100%, 15rem), 1fr)"));
+        assert!(
+            css.contains(
+                ".ticks li::before { background: CanvasText; forced-color-adjust: none; }"
+            )
+        );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn leptos_router_internal_links_aria_current_and_docs_table_scroll_ssr_3_5() {
+        let legal = crate::legal::LegalConfig::default();
+
+        // 1. On `/`, `.brand` (`exact=true`) carries `aria-current="page"`, whereas subpage nav links do not
+        let (_, home_html) = render_ssr_for_test("/", legal.clone(), "https://s3nomi.net").await;
+        assert!(
+            home_html.contains("aria-current=\"page\"")
+                && home_html.matches("aria-current=\"page\"").count() == 1,
+            "only the exact `/` brand link should carry aria-current=\"page\" on Home"
+        );
+
+        // 2. On each subpage, Main + Footer `<A>` nav links carry `aria-current="page"` while `.brand` (`exact=true`) does NOT
+        for (path, expected_active_count) in [
+            ("/pricing", 2usize),
+            ("/download", 2),
+            ("/docs", 2),
+            ("/mission", 2),
+            ("/faq", 2),
+            ("/terms", 1),
+            ("/privacy", 1),
+            ("/nonexistent-404", 0),
+        ] {
+            let (_, html) = render_ssr_for_test(path, legal.clone(), "https://s3nomi.net").await;
+            let active_count = html.matches("aria-current=\"page\"").count();
+            assert_eq!(
+                active_count, expected_active_count,
+                "unexpected aria-current=\"page\" count on {path}"
+            );
+            assert!(
+                !html.contains("href=\"/\" aria-current=\"page\""),
+                "brand link href=\"/\" must NOT carry aria-current=\"page\" on {path}"
+            );
+        }
+
+        // 3. `/docs` wraps `<table>` in `<div class="table-scroll">` with intact `<th scope="col">` & `<th scope="row">`
+        let (_, docs_html) = render_ssr_for_test("/docs", legal, "https://s3nomi.net").await;
+        let wrap_idx = docs_html
+            .find("<div class=\"table-scroll\">")
+            .expect("/docs table must be wrapped in .table-scroll");
+        let table_idx = docs_html[wrap_idx..]
+            .find("<table>")
+            .expect("<table> inside .table-scroll");
+        assert!(table_idx < 64);
+        assert!(docs_html.contains("<th scope=\"col\">Field</th><th scope=\"col\">Meaning</th>"));
+        assert_eq!(docs_html.matches("<th scope=\"row\">").count(), 3);
     }
 }

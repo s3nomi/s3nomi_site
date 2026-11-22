@@ -8,6 +8,7 @@
 //! and hydrated deterministically from `<head>` `<meta name="s3nomi-legal-*">` tags on WASM.
 
 use leptos::prelude::*;
+use leptos_router::components::A;
 
 use crate::app::{
     MONTHLY_QUOTA_GB, PRICE_USD, PageMeta, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB,
@@ -647,7 +648,7 @@ pub fn Terms() -> impl IntoView {
             </Clause>
             <Clause n="2.3">
                 "If you suspect your S3 credentials were exposed, rotate them immediately via "
-                <a href="/pricing#rotate-keys">"Credential Rotation"</a>
+                <A href="/pricing#rotate-keys">"Credential Rotation"</A>
                 " and tell us promptly at "
                 <a href=mailto_clause>{email_clause}</a>
                 "."
@@ -703,7 +704,7 @@ pub fn Terms() -> impl IntoView {
                  annual subscription renews automatically each year (every 365 days) until you \
                  cancel. You can update your payment card, download invoices and tax receipts, or \
                  cancel auto-renewal at any time via the "
-                <a href="/pricing#manage-billing">"Subscription & Billing Portal"</a>
+                <A href="/pricing#manage-billing">"Subscription & Billing Portal"</A>
                 "; access continues until the end of the term you have paid for."
             </Clause>
             <Clause n="4.3">
