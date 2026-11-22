@@ -72,6 +72,8 @@ pub struct StripeConfig {
     pub price_id: Option<String>,
     /// Optional pre-created Stripe Price id for the 10 GB top-up; otherwise inline price_data is used.
     pub topup_price_id: Option<String>,
+    /// Optional Stripe Billing Portal Configuration ID (`bpc_...`) passed to `POST /v1/billing_portal/sessions`.
+    pub portal_config_id: Option<String>,
     pub orders_path: String,
 }
 
@@ -90,6 +92,7 @@ impl std::fmt::Debug for StripeConfig {
             .field("api_base", &self.api_base)
             .field("price_id", &self.price_id)
             .field("topup_price_id", &self.topup_price_id)
+            .field("portal_config_id", &self.portal_config_id)
             .field("orders_path", &self.orders_path)
             .finish()
     }
@@ -308,6 +311,7 @@ impl StripeConfig {
                 .unwrap_or_else(|| DEFAULT_STRIPE_API_BASE.into()),
             price_id: get_plain(&mut lookup, "STRIPE_PRICE_ID"),
             topup_price_id: get_plain(&mut lookup, "STRIPE_TOPUP_PRICE_ID"),
+            portal_config_id: get_plain(&mut lookup, "STRIPE_PORTAL_CONFIG_ID"),
             orders_path: get_plain(&mut lookup, "ORDERS_FILE")
                 .unwrap_or_else(|| "data/orders.jsonl".into()),
         }
@@ -427,6 +431,22 @@ impl StripeConfig {
             } else if is_placeholder_token_body(id.strip_prefix("price_").unwrap_or("")) {
                 problems
                     .push("STRIPE_TOPUP_PRICE_ID is incomplete or uses a placeholder value".into());
+            }
+        }
+        if let Some(id) = self.portal_config_id.as_deref() {
+            if id == INVALID_UTF8_SENTINEL {
+                problems.push("STRIPE_PORTAL_CONFIG_ID contains invalid non-UTF-8 bytes".into());
+            } else if !is_visible_ascii_token(id) {
+                problems.push(
+                    "STRIPE_PORTAL_CONFIG_ID must contain only visible ASCII characters without whitespace"
+                        .into(),
+                );
+            } else if !id.starts_with("bpc_") {
+                problems.push("STRIPE_PORTAL_CONFIG_ID must start with bpc_".into());
+            } else if is_placeholder_token_body(id.strip_prefix("bpc_").unwrap_or("")) {
+                problems.push(
+                    "STRIPE_PORTAL_CONFIG_ID is incomplete or uses a placeholder value".into(),
+                );
             }
         }
         if self.site_url == INVALID_UTF8_SENTINEL {
@@ -904,8 +924,8 @@ impl StripeLookupGuard {
 }
 
 /// Configurable token-bucket and exponential-backoff parameters for public HTTP endpoints
-/// (`POST /checkout`, `POST /checkout/topup`, `GET /api/order-status`, `POST /welcome/claim-secret`,
-/// and `POST /api/*`).
+/// (`POST /checkout`, `POST /checkout/topup`, `POST /billing-portal`, `POST /account/rotate-key`,
+/// `GET /api/order-status`, `POST /welcome/claim-secret`, and `POST /api/*`).
 #[derive(Clone, Copy, Debug)]
 pub struct EndpointRateLimits {
     pub checkout_per_ip_burst: f64,
@@ -916,6 +936,12 @@ pub struct EndpointRateLimits {
     pub topup_per_key_refill_per_sec: f64,
     pub checkout_global_burst: f64,
     pub checkout_global_refill_per_sec: f64,
+    pub account_mgmt_per_ip_burst: f64,
+    pub account_mgmt_per_ip_refill_per_sec: f64,
+    pub account_mgmt_per_key_burst: f64,
+    pub account_mgmt_per_key_refill_per_sec: f64,
+    pub billing_portal_global_burst: f64,
+    pub billing_portal_global_refill_per_sec: f64,
     pub order_status_per_ip_burst: f64,
     pub order_status_per_ip_refill_per_sec: f64,
     pub claim_secret_per_ip_burst: f64,
@@ -939,6 +965,14 @@ impl Default for EndpointRateLimits {
             // Global outbound `POST /v1/checkout/sessions` cap (<= 10% of Stripe's 100 req/s live limit)
             checkout_global_burst: 25.0,
             checkout_global_refill_per_sec: 10.0,
+            // Strict 5 req/min per IP + 3 req/min per `AKIA...` on `POST /billing-portal` & `POST /account/rotate-key`
+            account_mgmt_per_ip_burst: 5.0,
+            account_mgmt_per_ip_refill_per_sec: 5.0 / 60.0,
+            account_mgmt_per_key_burst: 3.0,
+            account_mgmt_per_key_refill_per_sec: 3.0 / 60.0,
+            // Isolated global outbound `POST /v1/billing_portal/sessions` cap (cannot starve `checkout_global`!)
+            billing_portal_global_burst: 15.0,
+            billing_portal_global_refill_per_sec: 5.0,
             // 60 req/min sustained (burst 30) per IP on `GET /api/order-status` & `POST /api/*`
             order_status_per_ip_burst: 30.0,
             order_status_per_ip_refill_per_sec: 1.0,
@@ -1035,13 +1069,18 @@ struct EndpointRateLimiterInner {
     topup_key_buckets: HashMap<String, TokenBucket>,
     topup_ip_backoff: HashMap<String, ExponentialBackoffEntry>,
     topup_key_secret_backoff: HashMap<String, ExponentialBackoffEntry>,
+    account_mgmt_ip_buckets: HashMap<String, TokenBucket>,
+    account_mgmt_key_buckets: HashMap<String, TokenBucket>,
+    account_mgmt_ip_backoff: HashMap<String, ExponentialBackoffEntry>,
+    billing_portal_global: TokenBucket,
     order_status_ip_buckets: HashMap<String, TokenBucket>,
     claim_secret_ip_buckets: HashMap<String, TokenBucket>,
     checkout_global: TokenBucket,
 }
 
 /// Bounded in-memory HTTP rate limiter and brute-force backoff guard protecting `/checkout`,
-/// `/checkout/topup`, `/api/order-status`, `/api/*`, and `/welcome/claim-secret`.
+/// `/checkout/topup`, `/billing-portal`, `/account/rotate-key`, `/api/order-status`, `/api/*`,
+/// and `/welcome/claim-secret`.
 #[derive(Clone)]
 pub struct EndpointRateLimiter {
     inner: Arc<Mutex<EndpointRateLimiterInner>>,
@@ -1068,6 +1107,10 @@ impl EndpointRateLimiter {
                 topup_key_buckets: HashMap::new(),
                 topup_ip_backoff: HashMap::new(),
                 topup_key_secret_backoff: HashMap::new(),
+                account_mgmt_ip_buckets: HashMap::new(),
+                account_mgmt_key_buckets: HashMap::new(),
+                account_mgmt_ip_backoff: HashMap::new(),
+                billing_portal_global: TokenBucket::new(limits.billing_portal_global_burst, now),
                 order_status_ip_buckets: HashMap::new(),
                 claim_secret_ip_buckets: HashMap::new(),
                 checkout_global: TokenBucket::new(limits.checkout_global_burst, now),
@@ -1274,6 +1317,151 @@ impl EndpointRateLimiter {
             now,
         )
     }
+
+    /// Pre-body gate for `POST /billing-portal` and `POST /account/rotate-key`: blocks callers
+    /// under exponential credential-failure backoff (either from account-mgmt or top-up probes)
+    /// and enforces the strict per-IP `5 req/min` token bucket before reading body bytes.
+    pub fn check_account_mgmt_pre_body(&self, client_key: &str) -> Result<(), u64> {
+        let ip = client_key.trim();
+        let ip_key = if ip.is_empty() { "global" } else { ip };
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = g.account_mgmt_ip_backoff.get(ip_key)
+            && let Some(retry) = entry.active_retry_after_secs(now)
+        {
+            return Err(retry);
+        }
+        if let Some(entry) = g.topup_ip_backoff.get(ip_key)
+            && let Some(retry) = entry.active_retry_after_secs(now)
+        {
+            return Err(retry);
+        }
+        let lim = g.limits;
+        try_consume_ip_bucket(
+            &mut g.account_mgmt_ip_buckets,
+            ip_key,
+            lim.account_mgmt_per_ip_burst,
+            lim.account_mgmt_per_ip_refill_per_sec,
+            now,
+        )
+    }
+
+    /// Post-form-parse gate for `POST /billing-portal`: enforces shared per-`AKIA` secret-failure
+    /// exponential backoff (`topup_key_secret_backoff`), per-`AKIA` portal rate cap (`3/min`),
+    /// and the isolated `billing_portal_global` token bucket (so portal sessions never starve `checkout_global`).
+    pub fn check_billing_portal_target_and_global(&self, access_key_id: &str) -> Result<(), u64> {
+        let ak_key = access_key_id.trim().to_ascii_uppercase();
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = g.topup_key_secret_backoff.get(&ak_key)
+            && let Some(retry) = entry.active_retry_after_secs(now)
+        {
+            return Err(retry);
+        }
+        let lim = g.limits;
+        evict_ip_bucket_map_if_needed(&mut g.account_mgmt_key_buckets, &ak_key, now);
+        let key_retry = {
+            let b = g
+                .account_mgmt_key_buckets
+                .entry(ak_key.clone())
+                .or_insert_with(|| TokenBucket::new(lim.account_mgmt_per_key_burst, now));
+            b.refill(
+                lim.account_mgmt_per_key_burst,
+                lim.account_mgmt_per_key_refill_per_sec,
+                now,
+            );
+            b.retry_after_secs(lim.account_mgmt_per_key_refill_per_sec)
+        };
+        g.billing_portal_global.refill(
+            lim.billing_portal_global_burst,
+            lim.billing_portal_global_refill_per_sec,
+            now,
+        );
+        let global_retry = g
+            .billing_portal_global
+            .retry_after_secs(lim.billing_portal_global_refill_per_sec);
+        if key_retry > 0 || global_retry > 0 {
+            return Err(key_retry.max(global_retry).max(1));
+        }
+        if let Some(b) = g.account_mgmt_key_buckets.get_mut(&ak_key) {
+            b.tokens -= 1.0;
+        }
+        g.billing_portal_global.tokens -= 1.0;
+        Ok(())
+    }
+
+    /// Post-form-parse gate for `POST /account/rotate-key`: enforces shared per-`AKIA` secret-failure
+    /// exponential backoff and per-`AKIA` rotation rate cap (`3/min`).
+    pub fn check_rotate_key_target(&self, access_key_id: &str) -> Result<(), u64> {
+        let ak_key = access_key_id.trim().to_ascii_uppercase();
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = g.topup_key_secret_backoff.get(&ak_key)
+            && let Some(retry) = entry.active_retry_after_secs(now)
+        {
+            return Err(retry);
+        }
+        let lim = g.limits;
+        try_consume_ip_bucket(
+            &mut g.account_mgmt_key_buckets,
+            &ak_key,
+            lim.account_mgmt_per_key_burst,
+            lim.account_mgmt_per_key_refill_per_sec,
+            now,
+        )
+    }
+
+    /// Records a credential failure on `POST /billing-portal` or `POST /account/rotate-key`,
+    /// escalating exponential backoff (`2s..=300s`) per client IP and (when `target_access_key`
+    /// is a valid `AKIA...`) in the shared `topup_key_secret_backoff` map so attackers cannot
+    /// multiply secret guesses across `/checkout/topup`, `/billing-portal`, and `/account/rotate-key`.
+    pub fn record_account_mgmt_invalid_credentials(
+        &self,
+        client_key: &str,
+        target_access_key: Option<&str>,
+    ) -> Duration {
+        let ip = client_key.trim();
+        let ip_key = if ip.is_empty() { "global" } else { ip };
+        let now = Instant::now();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let lim = g.limits;
+        let ip_delay = record_backoff_failure(
+            &mut g.account_mgmt_ip_backoff,
+            ip_key,
+            lim.invalid_key_base_backoff,
+            lim.invalid_key_max_backoff,
+            now,
+        );
+        if let Some(ak) = target_access_key.map(str::trim).filter(|s| !s.is_empty()) {
+            let ak_upper = ak.to_ascii_uppercase();
+            let _ = record_backoff_failure(
+                &mut g.topup_key_secret_backoff,
+                &ak_upper,
+                lim.invalid_key_base_backoff,
+                lim.invalid_key_max_backoff,
+                now,
+            );
+        }
+        ip_delay
+    }
+
+    /// Clears IP and per-`AKIA` secret-failure exponential backoff after verified credential authentication.
+    pub fn record_account_mgmt_valid_credentials(
+        &self,
+        client_key: &str,
+        verified_access_key: &str,
+    ) {
+        let ip = client_key.trim();
+        let ip_key = if ip.is_empty() { "global" } else { ip };
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.account_mgmt_ip_backoff.remove(ip_key);
+        g.topup_ip_backoff.remove(ip_key);
+        let ak_trimmed = verified_access_key.trim();
+        if !ak_trimmed.is_empty() {
+            g.topup_key_secret_backoff
+                .remove(&ak_trimmed.to_ascii_uppercase());
+        }
+    }
 }
 
 /// Creates a subscription Checkout Session ($89/year for 8.4 GB/month, 100 GB/year) and returns its hosted URL.
@@ -1351,6 +1539,12 @@ pub async fn create_checkout_session_tracked(
     send_checkout_form(cfg, key, &form, guard).await
 }
 
+/// Normalizes a user-supplied `AWS_ACCESS_KEY_ID` by trimming whitespace and uppercasing ASCII
+/// characters so accidental lowercase `akia...` pastes match `s3nomi`'s uppercase `AKIA...` store keys.
+pub fn normalize_access_key_id(raw: &str) -> String {
+    raw.trim().to_ascii_uppercase()
+}
+
 /// Validates that `access_key_id` is a well-formed S3nomi Access Key ID (`AKIA` followed by 12..=32 ASCII alphanumeric characters).
 pub fn is_valid_access_key_id(access_key_id: &str) -> bool {
     let trimmed = access_key_id.trim();
@@ -1358,6 +1552,15 @@ pub fn is_valid_access_key_id(access_key_id: &str) -> bool {
         && trimmed.len() <= 36
         && trimmed.starts_with("AKIA")
         && trimmed.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Validates that `secret_access_key` is a non-empty, syntactically plausible S3 Secret Access Key
+/// (`32..=128` visible ASCII characters `0x21..=0x7E` with zero whitespace or control bytes).
+/// Strictly required on privileged account endpoints (`POST /billing-portal`, `POST /account/rotate-key`)
+/// so secretless `AKIA...` strings can never open billing sessions or rotate keys (`3.9.2`).
+pub fn is_valid_secret_access_key(secret_key: &str) -> bool {
+    let trimmed = secret_key.trim();
+    (32..=128).contains(&trimmed.len()) && is_visible_ascii_token(trimmed)
 }
 
 /// Validates that `customer_id` is a syntactically well-formed Stripe Customer ID
@@ -1501,6 +1704,149 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
     }
 
     send_checkout_form(cfg, key, &base_form, guard).await
+}
+
+/// Failure reasons returned when creating a hosted Stripe Billing Portal session (`POST /v1/billing_portal/sessions`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BillingPortalError {
+    /// Tenant ID is absent or not a valid `cus_*` Stripe Customer ID (e.g. CLI-provisioned local tenant).
+    InvalidCustomerId,
+    /// Stripe reported HTTP `400`/`404` `No such customer` for `customer_id`.
+    MissingStripeCustomer,
+    /// Stripe Customer Portal has not yet been activated/saved in the Stripe Dashboard.
+    PortalNotConfigured(String),
+    /// Network, timeout, authentication, `429`, `5xx`, or malformed response error.
+    Other(String),
+}
+
+pub(crate) fn validate_stripe_redirect_url(
+    cfg: &StripeConfig,
+    raw_url: &str,
+) -> Result<String, String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b))
+    {
+        return Err("stripe session response contained an empty or unsafe redirect URL".into());
+    }
+    if trimmed.starts_with("https://") {
+        return Ok(trimmed.to_owned());
+    }
+    if !cfg.is_live_key()
+        && (trimmed.starts_with("http://127.0.0.1")
+            || trimmed.starts_with("http://localhost")
+            || trimmed.starts_with("http://[::1]"))
+    {
+        return Ok(trimmed.to_owned());
+    }
+    Err("stripe session response URL must use https://".into())
+}
+
+/// Creates a short-lived, single-use Stripe Billing Portal session (`POST /v1/billing_portal/sessions`)
+/// bound to `customer_id` (`cus_...`), allowing the authenticated subscriber to cancel auto-renewal at
+/// period end, update an expiring payment method before Year-2 renewal, or download invoices / VAT receipts.
+///
+/// `return_page` is strictly whitelisted to `"/faq"` (`{site_url}/faq#manage-billing`) or default
+/// `"/pricing"` (`{site_url}/pricing#manage-billing`) so `return_url` can never act as an open redirect.
+pub async fn create_billing_portal_session(
+    cfg: &StripeConfig,
+    customer_id: &str,
+    return_page: &str,
+) -> Result<String, BillingPortalError> {
+    let cid = customer_id.trim();
+    if !is_valid_stripe_customer_id(cid) {
+        return Err(BillingPortalError::InvalidCustomerId);
+    }
+    let key = cfg
+        .secret_key_str()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| BillingPortalError::Other("STRIPE_SECRET_KEY not set".into()))?;
+    if !is_visible_ascii_token(key) {
+        return Err(BillingPortalError::Other(
+            "STRIPE_SECRET_KEY contains invalid characters".into(),
+        ));
+    }
+
+    let base_site = cfg.site_url.trim_end_matches('/');
+    let return_url = match return_page.trim() {
+        "faq" | "/faq" => format!("{base_site}/faq#manage-billing"),
+        _ => format!("{base_site}/pricing#manage-billing"),
+    };
+
+    let mut form: Vec<(String, String)> = vec![
+        ("customer".into(), cid.to_owned()),
+        ("return_url".into(), return_url),
+    ];
+    if let Some(ref bpc) = cfg.portal_config_id {
+        let bpc_trimmed = bpc.trim();
+        if !bpc_trimmed.is_empty() {
+            form.push(("configuration".into(), bpc_trimmed.to_owned()));
+        }
+    }
+
+    let endpoint = format!(
+        "{}/v1/billing_portal/sessions",
+        cfg.api_base.trim_end_matches('/')
+    );
+    let client = http_client().map_err(BillingPortalError::Other)?;
+    let resp = client
+        .post(&endpoint)
+        .bearer_auth(key)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| {
+            BillingPortalError::Other(format!("stripe billing portal request failed: {e}"))
+        })?;
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.map_err(|e| {
+        BillingPortalError::Other(format!("bad stripe billing portal response: {e}"))
+    })?;
+    if !status.is_success() {
+        if is_missing_stripe_customer_error(status, &body) {
+            return Err(BillingPortalError::MissingStripeCustomer);
+        }
+        let msg = body["error"]["message"]
+            .as_str()
+            .unwrap_or("unknown stripe billing portal error");
+        if status == reqwest::StatusCode::BAD_REQUEST
+            && msg
+                .to_ascii_lowercase()
+                .contains("configuration has not been created")
+        {
+            return Err(BillingPortalError::PortalNotConfigured(format!(
+                "stripe billing portal unconfigured: {msg}"
+            )));
+        }
+        return Err(BillingPortalError::Other(format!(
+            "stripe billing portal error {status}: {msg}"
+        )));
+    }
+    if let Some(obj) = body.get("object").and_then(serde_json::Value::as_str)
+        && obj != "billing_portal.session"
+    {
+        return Err(BillingPortalError::Other(
+            "unexpected object type in billing_portal/sessions response".into(),
+        ));
+    }
+    if let Some(live) = body.get("livemode").and_then(serde_json::Value::as_bool) {
+        if cfg.is_live_key() && !live {
+            return Err(BillingPortalError::Other(
+                "test-mode billing portal session rejected in live mode".into(),
+            ));
+        }
+        if cfg.is_test_key() && live {
+            return Err(BillingPortalError::Other(
+                "live-mode billing portal session rejected in test mode".into(),
+            ));
+        }
+    }
+    let raw_url = body["url"]
+        .as_str()
+        .ok_or_else(|| BillingPortalError::Other("no url in billing portal session".into()))?;
+    validate_stripe_redirect_url(cfg, raw_url).map_err(BillingPortalError::Other)
 }
 
 /// Outcome of inspecting a Checkout Session via Stripe's REST API.
@@ -3108,6 +3454,7 @@ mod tests {
             api_base: "https://api.stripe.com".into(),
             price_id: None,
             topup_price_id: None,
+            portal_config_id: None,
             orders_path: "data/orders.jsonl".into(),
         }
     }
@@ -4110,6 +4457,12 @@ mod tests {
             topup_per_key_refill_per_sec: 0.05,
             checkout_global_burst: 10.0,
             checkout_global_refill_per_sec: 5.0,
+            account_mgmt_per_ip_burst: 3.0,
+            account_mgmt_per_ip_refill_per_sec: 0.1,
+            account_mgmt_per_key_burst: 2.0,
+            account_mgmt_per_key_refill_per_sec: 0.05,
+            billing_portal_global_burst: 5.0,
+            billing_portal_global_refill_per_sec: 1.0,
             order_status_per_ip_burst: 3.0,
             order_status_per_ip_refill_per_sec: 0.5,
             claim_secret_per_ip_burst: 2.0,
@@ -4289,6 +4642,7 @@ mod tests {
             api_base: "https://api.stripe.com".into(),
             price_id: None,
             topup_price_id: None,
+            portal_config_id: Some("bpc_live_portal_cfg_123".into()),
             orders_path: "data/orders.jsonl".into(),
         };
         let c2 = c1.clone();
@@ -4310,5 +4664,219 @@ mod tests {
         assert!(dbg.contains("[REDACTED]"));
         assert!(!dbg.contains("sk_live_TOP_SECRET_DO_NOT_LOG"));
         assert!(!dbg.contains("whsec_TOP_SECRET_DO_NOT_LOG"));
+    }
+
+    #[tokio::test]
+    async fn billing_portal_session_secret_validation_and_cross_endpoint_backoff_guards() {
+        use axum::{Router, routing::post};
+
+        // 1. `normalize_access_key_id`, `is_valid_secret_access_key`, and `STRIPE_PORTAL_CONFIG_ID` validation
+        assert_eq!(
+            normalize_access_key_id("  akiatest1234567890ab "),
+            "AKIATEST1234567890AB"
+        );
+        assert!(is_valid_access_key_id(&normalize_access_key_id(
+            "akiatest1234567890ab"
+        )));
+        assert!(is_valid_secret_access_key(
+            "VALID_40_CHAR_SECRET_KEY_0123456789ABCDE"
+        ));
+        assert!(!is_valid_secret_access_key(""));
+        assert!(!is_valid_secret_access_key("   "));
+        assert!(!is_valid_secret_access_key("too_short_secret_key"));
+        assert!(!is_valid_secret_access_key(
+            "SECRET_WITH_WHITESPACE_0123456789ABCDEF 1"
+        ));
+        assert!(!is_valid_secret_access_key(
+            "SECRET_WITH_NEWLINE_0123456789ABCDEF\n123"
+        ));
+
+        let mut bad_portal_cfg = cfg();
+        bad_portal_cfg.portal_config_id = Some("price_wrong_prefix".into());
+        assert!(
+            bad_portal_cfg
+                .validate_production()
+                .iter()
+                .any(|e| e.contains("STRIPE_PORTAL_CONFIG_ID must start with bpc_"))
+        );
+        bad_portal_cfg.portal_config_id = Some("bpc_...".into());
+        assert!(
+            bad_portal_cfg
+                .validate_production()
+                .iter()
+                .any(|e| e.contains("STRIPE_PORTAL_CONFIG_ID is incomplete"))
+        );
+        bad_portal_cfg.portal_config_id = Some("bpc_live_real_cfg_12345".into());
+        assert!(bad_portal_cfg.validate_production().is_empty());
+
+        // 2. Cross-endpoint `topup_key_secret_backoff` sharing + isolated `billing_portal_global` bucket (`3.9.2`)
+        let limiter = EndpointRateLimiter::with_limits(EndpointRateLimits {
+            billing_portal_global_burst: 1.0,
+            billing_portal_global_refill_per_sec: 0.01,
+            checkout_global_burst: 3.0,
+            invalid_key_base_backoff: Duration::from_secs(10),
+            invalid_key_max_backoff: Duration::from_secs(60),
+            ..Default::default()
+        });
+        let _ = limiter.record_account_mgmt_invalid_credentials(
+            "198.51.100.88",
+            Some("akiaCrossEndpoint1234"),
+        );
+        // Same IP blocked pre-body on both account-mgmt and topup:
+        assert!(
+            limiter
+                .check_account_mgmt_pre_body("198.51.100.88")
+                .is_err()
+        );
+        // Different IP trying to brute-force the SAME `AKIA...` on `/account/rotate-key`, `/billing-portal`,
+        // or secret-bearing `/checkout/topup` is blocked immediately!
+        assert!(
+            limiter
+                .check_rotate_key_target("AKIACROSSENDPOINT1234")
+                .is_err()
+        );
+        assert!(
+            limiter
+                .check_billing_portal_target_and_global("AKIACROSSENDPOINT1234")
+                .is_err()
+        );
+        assert!(
+            limiter
+                .check_topup_target_and_global("AKIACROSSENDPOINT1234", true)
+                .is_err()
+        );
+        // Yet a legitimate secretless top-up (`has_secret = false`) on that `AKIA...` STILL succeeds!
+        assert!(
+            limiter
+                .check_topup_target_and_global("AKIACROSSENDPOINT1234", false)
+                .is_ok()
+        );
+        // Exhausting `billing_portal_global` (`burst == 1.0`) NEVER starves `checkout_global`!
+        assert!(
+            limiter
+                .check_billing_portal_target_and_global("AKIAOTHERVALIDKEY001")
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .check_billing_portal_target_and_global("AKIAOTHERVALIDKEY002")
+                .is_err()
+        );
+        assert!(limiter.check_checkout("203.0.113.99").is_ok());
+
+        // 3. `create_billing_portal_session` enforces `cus_*` syntax, `return_url` open-redirect whitelist,
+        //    `bpc_*` configuration forwarding, `livemode` checks, `MissingStripeCustomer`, and `PortalNotConfigured`!
+        let last_form = Arc::new(Mutex::new(String::new()));
+        let lf_srv = last_form.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let app = Router::new().route(
+                "/v1/billing_portal/sessions",
+                post(move |body: axum::body::Bytes| {
+                    let lf = lf_srv.clone();
+                    async move {
+                        let s = String::from_utf8_lossy(&body).into_owned();
+                        *lf.lock().unwrap() = s.clone();
+                        if s.contains("cus_missing_123") {
+                            (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                axum::Json(serde_json::json!({
+                                    "error": {
+                                        "code": "resource_missing",
+                                        "param": "customer",
+                                        "message": "No such customer: 'cus_missing_123'"
+                                    }
+                                })),
+                            )
+                        } else if s.contains("cus_unconfigured_123") {
+                            (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                axum::Json(serde_json::json!({
+                                    "error": {
+                                        "message": "No configuration provided and your live mode default configuration has not been created."
+                                    }
+                                })),
+                            )
+                        } else if s.contains("cus_test_mismatch") {
+                            (
+                                axum::http::StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": "bps_test_1",
+                                    "object": "billing_portal.session",
+                                    "livemode": false,
+                                    "url": "https://billing.stripe.com/p/session/test_mismatch"
+                                })),
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": "bps_live_ok_1",
+                                    "object": "billing_portal.session",
+                                    "livemode": true,
+                                    "url": "https://billing.stripe.com/p/session/live_ok_token_123"
+                                })),
+                            )
+                        }
+                    }
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut portal_cfg = cfg();
+        portal_cfg.api_base = format!("http://{addr}");
+        portal_cfg.portal_config_id = Some("bpc_live_custom_99".into());
+
+        assert_eq!(
+            create_billing_portal_session(&portal_cfg, "cli-tenant-local", "/pricing").await,
+            Err(BillingPortalError::InvalidCustomerId)
+        );
+        assert_eq!(
+            create_billing_portal_session(&portal_cfg, "cus_missing_123", "/pricing").await,
+            Err(BillingPortalError::MissingStripeCustomer)
+        );
+        assert!(matches!(
+            create_billing_portal_session(&portal_cfg, "cus_unconfigured_123", "/pricing").await,
+            Err(BillingPortalError::PortalNotConfigured(_))
+        ));
+        // Live key rejects `livemode: false` response
+        assert!(matches!(
+            create_billing_portal_session(&portal_cfg, "cus_test_mismatch", "/pricing").await,
+            Err(BillingPortalError::Other(ref e)) if e.contains("test-mode billing portal session rejected")
+        ));
+
+        // Open-redirect attempt in `return_page` (`https://evil.example`) safely defaults to `{site_url}/pricing#manage-billing`!
+        let ok_url =
+            create_billing_portal_session(&portal_cfg, "cus_live_sub_42", "https://evil.example")
+                .await
+                .unwrap();
+        assert_eq!(
+            ok_url,
+            "https://billing.stripe.com/p/session/live_ok_token_123"
+        );
+        {
+            let posted = last_form.lock().unwrap().clone();
+            assert!(posted.contains("customer=cus_live_sub_42"));
+            assert!(posted.contains("configuration=bpc_live_custom_99"));
+            assert!(
+                posted.contains("return_url=https%3A%2F%2Fs3nomi.net%2Fpricing%23manage-billing")
+            );
+            assert!(!posted.contains("evil.example"));
+        }
+
+        // `"faq"` maps strictly to `{site_url}/faq#manage-billing`
+        let _ = create_billing_portal_session(&portal_cfg, "cus_live_sub_42", "faq")
+            .await
+            .unwrap();
+        assert!(
+            last_form
+                .lock()
+                .unwrap()
+                .contains("return_url=https%3A%2F%2Fs3nomi.net%2Ffaq%23manage-billing")
+        );
+
+        srv.abort();
     }
 }

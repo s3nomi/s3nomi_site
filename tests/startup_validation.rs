@@ -238,6 +238,32 @@ async fn production_startup_rejects_missing_admin_token_bad_admin_url_staging_se
     assert!(out_app_bad.contains("S3NOMI_APP_VERSION"), "{out_app_bad}");
     assert!(out_app_bad.contains("S3NOMI_SHA256_LINUX"), "{out_app_bad}");
 
+    // 8. Regression test for 3.3 & 3.9: PROD rejects malformed `STRIPE_PORTAL_CONFIG_ID` and test-mode `STRIPE_PORTAL_LOGIN_URL`!
+    let (code_portal_bad, out_portal_bad) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.net"),
+        ("STRIPE_SECRET_KEY", "sk_live_real_secret_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_real_webhook_secret_12345"),
+        ("S3NOMI_ADMIN_TOKEN", "live_admin_tok_12345"),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("STRIPE_PORTAL_CONFIG_ID", "price_not_a_bpc_id"),
+        (
+            "STRIPE_PORTAL_LOGIN_URL",
+            "https://billing.stripe.com/p/login/test_abc123",
+        ),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_portal_bad, Some(1), "output:\n{out_portal_bad}");
+    assert!(
+        out_portal_bad.contains("STRIPE_PORTAL_CONFIG_ID"),
+        "{out_portal_bad}"
+    );
+    assert!(
+        out_portal_bad.contains("STRIPE_PORTAL_LOGIN_URL"),
+        "{out_portal_bad}"
+    );
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 

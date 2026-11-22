@@ -8,9 +8,7 @@ use leptos_router::{
     components::{A, Route, Router, Routes},
     hooks::use_query_map,
 };
-#[cfg(feature = "hydrate")]
-use zeroize::Zeroize;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const PRICE_USD: u32 = 89;
 pub const QUOTA_GB: u32 = 100;
@@ -88,6 +86,10 @@ fn HydrationConfigMetas() -> impl IntoView {
         <meta
             name=crate::download::META_IOS_URL
             content=app_rel.ios_app_url.unwrap_or_default()
+        />
+        <meta
+            name=crate::download::META_PORTAL_LOGIN_URL
+            content=app_rel.stripe_portal_login_url.unwrap_or_default()
         />
         <meta
             name=crate::download::META_SHA256_LINUX
@@ -564,6 +566,8 @@ fn Pricing() -> impl IntoView {
                 <TopupCheckoutForm />
             </div>
 
+            <SubscriptionAndKeyManagement />
+
             <p class="fine">
                 "Pricing is provisional while we are in early access. Existing subscribers keep their rate for the term they paid for."
             </p>
@@ -936,16 +940,101 @@ fn Faq() -> impl IntoView {
                          without re-uploading payload chunks, charging only the 32 KiB metadata floor."
                     </p>
                 </details>
-                <details>
-                    <summary>"How do I pay and cancel?"</summary>
+                <details id="manage-billing">
+                    <summary>"How do I pay, update my card, download invoices, or cancel?"</summary>
                     <p>
                         {format!(
                             "Billing runs through Stripe at ${PRICE_USD} per year (with optional \
                              ${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GB top-ups). The annual plan \
-                             renews yearly, and you can cancel any time. Access continues until the \
-                             end of the 365-day term you paid for."
+                             renews automatically every 365 days until canceled, and you can cancel \
+                             at any time—storage access continues until the end of the 365-day term \
+                             you have already paid for."
                         )}
                     </p>
+                    <p>
+                        "To cancel auto-renewal, update an expiring credit card before Year-2 renewal, \
+                         or download PDF invoices and VAT/tax receipts: open "
+                        <a href="/pricing#manage-billing">"Manage Subscription & Billing on the Pricing page"</a>
+                        ", enter both your active "<code>"AWS_ACCESS_KEY_ID"</code>" ("<code>"AKIA..."</code>
+                        ") and "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                        ", and click "<strong>"Open Stripe Billing Portal"</strong>
+                        " to launch a single-use Stripe Customer Portal session."
+                    </p>
+                    {move || {
+                        let legal = crate::legal::active_legal_config();
+                        let mailto_href = format!("mailto:{}", legal.contact_email);
+                        let email_label = legal.contact_email;
+                        let portal_login =
+                            crate::download::active_app_release_config().stripe_portal_login_url;
+                        match portal_login {
+                            Some(login_url) => view! {
+                                <p>
+                                    "Lost your S3 keys? You can also "
+                                    <a href=login_url target="_blank" rel="noopener noreferrer">
+                                        "sign in to the Stripe Billing Portal via your checkout email"
+                                    </a>
+                                    ", or email "<a href=mailto_href>{email_label}</a>
+                                    " from your billing email address (quoting your "<code>"Tenant ID"</code>
+                                    " "<code>"cus_..."</code>" or "<code>"AKIA..."</code>" if available)."
+                                </p>
+                            }
+                            .into_any(),
+                            None => view! {
+                                <p>
+                                    "Lost your "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                    " and need to cancel or update billing? Email "
+                                    <a href=mailto_href>{email_label}</a>
+                                    " from the billing email address used at Stripe Checkout (quoting your "
+                                    <code>"Tenant ID"</code>" "<code>"cus_..."</code>" or "
+                                    <code>"AWS_ACCESS_KEY_ID"</code>" if available) and we will cancel auto-renewal \
+                                     or send a direct Stripe Billing Portal link."
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    }}
+                </details>
+                <details id="rotate-keys">
+                    <summary>
+                        "How do I rotate a compromised key—or what if I lost my AWS_SECRET_ACCESS_KEY?"
+                    </summary>
+                    <p>
+                        "S3nomi separates "<strong>"S3 gateway authentication keys"</strong>" ("
+                        <code>"AWS_ACCESS_KEY_ID"</code>" + "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                        ") from your "<strong>"client-side encryption keys"</strong>" (your "
+                        <code>"s3nomi_app"</code>" Master Passphrase + "<code>"Tenant ID"</code>
+                        ", or your "<code>"age"</code>"/AWS CSE key). Rotating your S3 gateway keys \
+                         immediately revokes the old "<code>"AKIA..."</code>
+                        " key pair and issues a new pair on the same "<code>"Tenant ID"</code>
+                        " ("<code>"cus_..."</code>
+                        ") and bucket—without re-encrypting or invalidating any stored objects."
+                    </p>
+                    {move || {
+                        let legal = crate::legal::active_legal_config();
+                        let mailto_href = format!("mailto:{}", legal.contact_email);
+                        let email_label = legal.contact_email;
+                        view! {
+                            <p>
+                                <strong>"If you still have your current S3 keys:"</strong>" Use "
+                                <a href="/pricing#rotate-keys">"Rotate S3 Access Credentials"</a>
+                                " on the Pricing page to atomically revoke your current key pair and reveal \
+                                 a replacement "<code>"AWS_ACCESS_KEY_ID"</code>" and one-time "
+                                <code>"AWS_SECRET_ACCESS_KEY"</code>
+                                ", then update those two fields in "<code>"s3nomi_app"</code>
+                                " (your "<code>"Tenant ID"</code>" and Master Passphrase stay unchanged). "
+                                <strong>"If you closed the Welcome tab before claiming:"</strong>
+                                " Reopen your original "<code>"/welcome?session_id=cs_..."</code>
+                                " URL within 30 days to claim your initial key once. "
+                                <strong>"If your secret key was lost after claiming:"</strong>
+                                " Email "<a href=mailto_href>{email_label}</a>
+                                " from your verified Stripe checkout email address quoting your "
+                                <code>"Tenant ID"</code>" ("<code>"cus_..."</code>") or "
+                                <code>"AWS_ACCESS_KEY_ID"</code>
+                                " to request an email-verified key rotation (remember: we can replace S3 \
+                                 gateway keys, never your zero-knowledge encryption passphrase)."
+                            </p>
+                        }
+                    }}
                 </details>
                 <details>
                     <summary>"Where does my money go?"</summary>
@@ -1316,6 +1405,54 @@ export function s3nomi_claim_secret_json(sessionId, onDone) {
     onDone('0\\x1fnetwork_error\\x1f0');
   });
 }
+
+export function s3nomi_rotate_key_json(accessKeyId, secretAccessKey, confirmRotate, onDone) {
+  const SEP = '\\x1f';
+  const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
+  fetch('/account/rotate-key', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-S3nomi-Claim': '1'
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    body: JSON.stringify({
+      access_key_id: accessKeyId,
+      secret_access_key: secretAccessKey,
+      confirm_rotate: confirmRotate ? '1' : '0',
+      format: 'json'
+    })
+  }).then(async (resp) => {
+    const hdrRetry = resp.headers.get('retry-after') || '';
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    const retryVal = hdrRetry || (data && data.retry_after_secs != null ? String(data.retry_after_secs) : '0');
+    const out = [
+      String(resp.status),
+      clean(data && data.status),
+      clean(retryVal),
+      clean(data && data.tenant_id),
+      clean(data && data.bucket),
+      clean(data && data.old_access_key),
+      clean(data && data.access_key),
+      clean(data && data.secret_key),
+      clean(data && data.endpoint_url),
+      clean(data && data.monthly_quota_bytes),
+      clean(data && data.yearly_quota_bytes)
+    ].join(SEP);
+    if (data && typeof data === 'object') {
+      data.secret_key = '';
+    }
+    onDone(out);
+  }).catch(() => {
+    onDone('0\\x1fnetwork_error\\x1f0');
+  });
+}
 ")]
 extern "C" {
     fn s3nomi_set_unsaved_secret_guard(active: bool);
@@ -1325,6 +1462,12 @@ extern "C" {
     fn s3nomi_download_env_blob(filename: &str, content: &str) -> bool;
     fn s3nomi_claim_secret_json(
         session_id: &str,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_rotate_key_json(
+        access_key_id: &str,
+        secret_access_key: &str,
+        confirm_rotate: bool,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
     );
 }
@@ -1439,6 +1582,741 @@ pub fn parse_wire_claim_response_zeroizing(session_id: &str, raw: &str) -> WireC
         }
     };
     WireClaimOutcome::RetryableError(msg)
+}
+
+/// One-time rotated S3 credentials held strictly in component memory with `Zeroizing<String>`
+/// protection so `secret_key` is wiped when `SubscriptionAndKeyManagement` unmounts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HydratedRotatedCredentials {
+    pub tenant_id: String,
+    pub bucket: String,
+    pub old_access_key: String,
+    pub access_key: String,
+    pub secret_key: Zeroizing<String>,
+    pub endpoint_url: String,
+    pub monthly_quota_bytes: i64,
+    pub yearly_quota_bytes: i64,
+}
+
+/// Parsed outcome of an in-place hydrated `POST /account/rotate-key` (`format=json`) call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WireRotateOutcome {
+    Rotated(Box<HydratedRotatedCredentials>),
+    ActionError(String),
+}
+
+/// Parses the `\x1f`-delimited response from `s3nomi_rotate_key_json` without requiring
+/// `serde_json` in the WASM bundle, wrapping the new `secret_key` directly in `Zeroizing<String>`.
+pub fn parse_wire_rotate_response_zeroizing(raw: &str) -> WireRotateOutcome {
+    let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
+    let http_status: u16 = parts
+        .first()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let json_status = parts.get(1).copied().unwrap_or("").trim();
+    let retry_after: u64 = parts
+        .get(2)
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+
+    if http_status == 200 && json_status == "rotated" {
+        let new_ak = parts.get(6).copied().unwrap_or("").trim();
+        let new_sk = parts.get(7).copied().unwrap_or("").trim();
+        if !new_ak.is_empty() && !new_sk.is_empty() {
+            return WireRotateOutcome::Rotated(Box::new(HydratedRotatedCredentials {
+                tenant_id: parts.get(3).copied().unwrap_or("").trim().to_string(),
+                bucket: parts.get(4).copied().unwrap_or("").trim().to_string(),
+                old_access_key: parts.get(5).copied().unwrap_or("").trim().to_string(),
+                access_key: new_ak.to_string(),
+                secret_key: Zeroizing::new(new_sk.to_string()),
+                endpoint_url: parts
+                    .get(8)
+                    .copied()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("https://s3.s3nomi.net")
+                    .trim()
+                    .to_string(),
+                monthly_quota_bytes: parts
+                    .get(9)
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0),
+                yearly_quota_bytes: parts
+                    .get(10)
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0),
+            }));
+        }
+    }
+
+    let msg = match (http_status, json_status) {
+        (400, "confirm_required") | (_, "confirm_required") => {
+            "Please check the revocation confirmation box before rotating your S3 credentials."
+                .to_string()
+        }
+        (400 | 401, _) | (_, "invalid_credentials") => {
+            "Could not verify your current AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Your existing key was NOT revoked."
+                .to_string()
+        }
+        (403, "inactive_account") | (_, "inactive_account") => {
+            "This S3 account's subscription is currently inactive or expired. Renew or update billing above first—your key was NOT changed."
+                .to_string()
+        }
+        (403, _) | (_, "csrf_rejected") => {
+            "Same-origin security check failed. Please reload this page directly on S3nomi and try again."
+                .to_string()
+        }
+        (429, _) | (_, "rate_limited") => {
+            let secs = retry_after.max(1);
+            format!(
+                "Too many credential attempts. Please wait {secs} seconds before trying again—your existing key was NOT revoked."
+            )
+        }
+        (0, _) | (_, "network_error") => {
+            "Network connection interrupted while contacting S3nomi. Check whether your current key still authenticates before retrying."
+                .to_string()
+        }
+        _ => {
+            "Self-service key rotation is temporarily unavailable—your existing key was NOT revoked. Please try again shortly or contact support."
+                .to_string()
+        }
+    };
+    WireRotateOutcome::ActionError(msg)
+}
+
+#[component]
+fn RotatedCredentialsReveal(
+    creds: HydratedRotatedCredentials,
+    saved_confirmed: RwSignal<bool>,
+    hydrated: RwSignal<bool>,
+) -> impl IntoView {
+    let env_file = build_credentials_env_file_zeroizing(
+        &creds.access_key,
+        creds.secret_key.as_str(),
+        &creds.endpoint_url,
+        &creds.bucket,
+        &creds.tenant_id,
+    );
+    let cli_snippet = build_aws_cli_quickstart_zeroizing(
+        &creds.access_key,
+        creds.secret_key.as_str(),
+        &creds.endpoint_url,
+        &creds.bucket,
+    );
+    let env_for_download = StoredValue::new(env_file.clone());
+    let dl_status = RwSignal::new(Option::<&'static str>::None);
+
+    let old_ak_display = creds.old_access_key.clone();
+    let ak_display = creds.access_key.clone();
+    let sk_display = creds.secret_key.as_str().to_owned();
+    let bkt_display = creds.bucket.clone();
+    let ep_display = creds.endpoint_url.clone();
+    let tid_display = creds.tenant_id.clone();
+    let cli_display = cli_snippet.as_str().to_owned();
+
+    let ak_copy = Zeroizing::new(creds.access_key.clone());
+    let sk_copy = creds.secret_key.clone();
+    let bkt_copy = Zeroizing::new(creds.bucket.clone());
+    let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
+    let tid_copy = Zeroizing::new(creds.tenant_id.clone());
+
+    let on_download_env = move |_| {
+        #[cfg(feature = "hydrate")]
+        {
+            let ok = env_for_download
+                .with_value(|buf| s3nomi_download_env_blob("s3nomi-credentials.env", buf.as_str()));
+            dl_status.set(Some(if ok {
+                "Downloaded s3nomi-credentials.env (keep permissions 0600)."
+            } else {
+                "Browser blocked automatic download—use \"Copy .env exports\" instead."
+            }));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&env_for_download, &dl_status);
+        }
+    };
+
+    view! {
+        <p class="alert" role="alert">
+            "S3 credentials rotated! Previous key "<code>{old_ak_display}</code>
+            " has been immediately and permanently revoked. Save your new "
+            <code>"AWS_ACCESS_KEY_ID"</code>" and one-time "<code>"AWS_SECRET_ACCESS_KEY"</code>
+            " below before closing or leaving this page."
+        </p>
+        <dl class="creds-grid">
+            <dt>"New AWS_ACCESS_KEY_ID"</dt>
+            <dd>
+                <span class="cred-dd-row">
+                    <code>{ak_display}</code>
+                    <CopyButton
+                        value=ak_copy
+                        aria_label="Copy new AWS_ACCESS_KEY_ID"
+                        hydrated=hydrated
+                    />
+                </span>
+            </dd>
+            <dt>"New AWS_SECRET_ACCESS_KEY"</dt>
+            <dd>
+                <span class="cred-dd-row">
+                    <code>{sk_display}</code>
+                    <CopyButton
+                        value=sk_copy
+                        aria_label="Copy new AWS_SECRET_ACCESS_KEY"
+                        hydrated=hydrated
+                    />
+                </span>
+            </dd>
+            {(!bkt_display.is_empty()).then(|| view! {
+                <dt>"Default Bucket"</dt>
+                <dd>
+                    <span class="cred-dd-row">
+                        <code>{bkt_display}</code>
+                        <CopyButton
+                            value=bkt_copy
+                            aria_label="Copy Default Bucket"
+                            hydrated=hydrated
+                        />
+                    </span>
+                </dd>
+            })}
+            <dt>"S3 Endpoint URL"</dt>
+            <dd>
+                <span class="cred-dd-row">
+                    <code>{ep_display}</code>
+                    <CopyButton
+                        value=ep_copy
+                        aria_label="Copy S3 Endpoint URL"
+                        hydrated=hydrated
+                    />
+                </span>
+            </dd>
+            {(!tid_display.is_empty()).then(|| view! {
+                <dt>"Tenant ID (unchanged)"</dt>
+                <dd>
+                    <span class="cred-dd-row">
+                        <code>{tid_display}</code>
+                        <CopyButton
+                            value=tid_copy
+                            aria_label="Copy Tenant ID"
+                            hydrated=hydrated
+                        />
+                    </span>
+                </dd>
+            })}
+        </dl>
+        <p class="fine">
+            "Your "<code>"Tenant ID"</code>", Master Passphrase, buckets, quotas, and stored encrypted \
+             objects are unchanged—simply update "<code>"AWS Access Key ID"</code>" and "
+            <code>"AWS Secret Access Key"</code>" in "<code>"s3nomi_app"</code>" ("
+            <strong>"Connection & Vault"</strong>") or your CLI environment."
+        </p>
+        <div class="cta-row">
+            <button type="button" class="btn btn-primary" on:click=on_download_env>
+                "Download s3nomi-credentials.env"
+            </button>
+            <CopyButton
+                value=env_file
+                aria_label="Copy rotated s3nomi-credentials.env exports"
+                button_text="Copy .env exports"
+                btn_class="btn btn-ghost"
+                hydrated=hydrated
+            />
+            {(!creds.bucket.is_empty()).then(|| view! {
+                <CopyButton
+                    value=cli_snippet
+                    aria_label="Copy rotated AWS CLI commands"
+                    button_text="Copy CLI commands"
+                    btn_class="btn btn-ghost"
+                    hydrated=hydrated
+                />
+            })}
+        </div>
+        {move || {
+            dl_status.get().map(|msg| view! {
+                <p class="fine" role="status" aria-live="polite">{msg}</p>
+            })
+        }}
+        {(!creds.bucket.is_empty()).then(|| view! {
+            <pre tabindex="0" aria-label="Updated AWS CLI environment variables">
+                <code>{cli_display}</code>
+            </pre>
+        })}
+        <div class="creds-confirm-box">
+            <label class="checkbox-row" for="confirm-rotated-secret-saved">
+                <input
+                    id="confirm-rotated-secret-saved"
+                    type="checkbox"
+                    prop:checked=move || saved_confirmed.get()
+                    on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
+                />
+                <span>
+                    "I have saved my new one-time "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                    " in my password manager or "<code>".env"</code>" file."
+                </span>
+            </label>
+        </div>
+    }
+    .into_any()
+}
+
+/// Self-service Stripe Billing Portal launcher (`POST /billing-portal`) and S3 key rotation
+/// panel (`POST /account/rotate-key`) rendered on `/pricing#manage-account`.
+#[component]
+fn SubscriptionAndKeyManagement() -> impl IntoView {
+    let query = use_query_map();
+    let billing_error = move || {
+        query
+            .read()
+            .get("billing_error")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let rotate_query_error = move || {
+        query
+            .read()
+            .get("rotate_error")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let error_ref_param = move || {
+        query.read().get("ref").filter(|r| {
+            !r.is_empty() && r.len() <= 16 && r.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+    };
+
+    let hydrated = RwSignal::new(false);
+    let rotate_ak = RwSignal::new(String::new());
+    let rotate_sk = RwSignal::new(Zeroizing::new(String::new()));
+    let rotate_confirmed_revoke = RwSignal::new(false);
+    let rotate_in_flight = RwSignal::new(false);
+    let rotate_auto_dl = RwSignal::new(false);
+    let rotate_inline_error = RwSignal::new(Option::<String>::None);
+    let rotated_creds = RwSignal::new(Option::<HydratedRotatedCredentials>::None);
+    let saved_rotated_confirmed = RwSignal::new(false);
+
+    #[cfg(feature = "hydrate")]
+    let rotate_cb_slot: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
+
+    #[cfg(feature = "hydrate")]
+    {
+        on_cleanup(move || {
+            s3nomi_set_unsaved_secret_guard(false);
+            let _ = rotate_cb_slot.try_update_value(|slot| slot.take());
+            rotate_sk.update(|z| z.zeroize());
+            rotated_creds.update(|opt| {
+                if let Some(mut c) = opt.take() {
+                    c.secret_key.zeroize();
+                }
+            });
+        });
+
+        Effect::new(move |_| {
+            hydrated.set(true);
+        });
+
+        Effect::new(move |_| {
+            let has_unconfirmed_rotated =
+                rotated_creds.with(|opt| opt.is_some()) && !saved_rotated_confirmed.get();
+            s3nomi_set_unsaved_secret_guard(has_unconfirmed_rotated);
+        });
+    }
+
+    let on_rotate_submit = move |ev: leptos::ev::SubmitEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            ev.prevent_default();
+            if rotate_in_flight.get_untracked() {
+                return;
+            }
+            if !rotate_confirmed_revoke.get_untracked() {
+                rotate_inline_error.set(Some(
+                    "Please check the revocation confirmation box before rotating your S3 credentials."
+                        .to_string(),
+                ));
+                return;
+            }
+            let ak_val = rotate_ak.get_untracked().trim().to_ascii_uppercase();
+            let sk_val = rotate_sk.with_untracked(|z| Zeroizing::new(z.trim().to_owned()));
+            let auto_dl = rotate_auto_dl.get_untracked();
+            rotate_in_flight.set(true);
+            rotate_inline_error.set(None);
+
+            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
+                let zeroized_raw = Zeroizing::new(raw);
+                rotate_in_flight.set(false);
+                match parse_wire_rotate_response_zeroizing(zeroized_raw.as_str()) {
+                    WireRotateOutcome::Rotated(creds_box) => {
+                        let creds = *creds_box;
+                        rotate_sk.update(|z| z.zeroize());
+                        if auto_dl {
+                            let env_buf = build_credentials_env_file_zeroizing(
+                                &creds.access_key,
+                                creds.secret_key.as_str(),
+                                &creds.endpoint_url,
+                                &creds.bucket,
+                                &creds.tenant_id,
+                            );
+                            let _ = s3nomi_download_env_blob(
+                                "s3nomi-credentials.env",
+                                env_buf.as_str(),
+                            );
+                        }
+                        saved_rotated_confirmed.set(false);
+                        rotated_creds.set(Some(creds));
+                    }
+                    WireRotateOutcome::ActionError(msg) => {
+                        rotate_inline_error.set(Some(msg));
+                    }
+                }
+            }) as Box<dyn FnMut(String)>);
+            s3nomi_rotate_key_json(&ak_val, sk_val.as_str(), true, &cb);
+            let _ = rotate_cb_slot.try_update_value(|slot| *slot = Some(cb));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (
+                &ev,
+                &rotate_ak,
+                &rotate_sk,
+                &rotate_confirmed_revoke,
+                &rotate_in_flight,
+                &rotate_auto_dl,
+                &rotate_inline_error,
+            );
+        }
+    };
+
+    view! {
+        <div id="manage-account">
+            <div class="price-card standalone" id="manage-billing">
+                <h2>"Existing subscriber? Manage billing or cancel"</h2>
+                <p>
+                    "Open a single-use Stripe Billing Portal session to cancel auto-renewal (keeping \
+                     full storage access through the end of your paid 365-day term), update an expiring \
+                     payment card before Year-2 renewal, or download invoices and VAT/tax receipts."
+                </p>
+                {move || {
+                    billing_error().map(|code| {
+                        let legal = crate::legal::active_legal_config();
+                        let mailto_href = format!("mailto:{}", legal.contact_email);
+                        let email_label = legal.contact_email;
+                        let portal_login =
+                            crate::download::active_app_release_config().stripe_portal_login_url;
+                        let ref_opt = error_ref_param();
+                        match code.as_str() {
+                            "invalid_credentials" => view! {
+                                <p class="alert" role="alert">
+                                    "Could not verify those S3 credentials. Both your active "
+                                    <code>"AWS_ACCESS_KEY_ID"</code>" ("<code>"AKIA..."</code>
+                                    ") and matching "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                    " are required to open your Stripe Billing Portal."
+                                </p>
+                            }
+                            .into_any(),
+                            "inactive_account" => view! {
+                                <p class="alert" role="alert">
+                                    "This S3 account's subscription is currently inactive or past due. "
+                                    {match portal_login {
+                                        Some(login_url) => view! {
+                                            "Sign in via your "
+                                            <a href=login_url target="_blank" rel="noopener noreferrer">
+                                                "Stripe Billing Portal email link"
+                                            </a>
+                                            " or email "<a href=mailto_href>{email_label}</a>
+                                            " from your checkout email address to update your payment card or access past invoices."
+                                        }
+                                        .into_any(),
+                                        None => view! {
+                                            "Please email "<a href=mailto_href>{email_label}</a>
+                                            " from your Stripe checkout email address (quoting your "
+                                            <code>"AWS_ACCESS_KEY_ID"</code>
+                                            ") for a direct Stripe Billing Portal link to update your card or download invoices."
+                                        }
+                                        .into_any(),
+                                    }}
+                                </p>
+                            }
+                            .into_any(),
+                            "no_stripe_customer" => view! {
+                                <p class="alert" role="alert">
+                                    "No hosted Stripe customer record is linked to this access key. Please email "
+                                    <a href=mailto_href>{email_label}</a>
+                                    " quoting your "<code>"AWS_ACCESS_KEY_ID"</code>
+                                    " for billing assistance."
+                                </p>
+                            }
+                            .into_any(),
+                            _ => view! {
+                                <p class="alert" role="alert">
+                                    "We couldn't open the Stripe Billing Portal right now. Please try again in a moment."
+                                    {ref_opt.map(|r| view! {
+                                        " If this persists, quote reference "<code>{r}</code>
+                                        " to "<a href=mailto_href>{email_label}</a>"."
+                                    })}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                }}
+                <form class="checkout topup-form" method="post" action="/billing-portal">
+                    <input type="hidden" name="return_to" value="pricing" />
+                    <div class="field-group">
+                        <label class="field-label" for="billing-access-key-id">
+                            "Your S3 Access Key ID ("<code>"AWS_ACCESS_KEY_ID"</code>")"
+                        </label>
+                        <input
+                            id="billing-access-key-id"
+                            class="text-input"
+                            type="text"
+                            name="access_key_id"
+                            required=true
+                            minlength="16"
+                            maxlength="36"
+                            pattern="[Aa][Kk][Ii][Aa][A-Za-z0-9]{12,32}"
+                            placeholder="AKIA..."
+                            autocomplete="off"
+                            spellcheck="false"
+                        />
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label" for="billing-secret-access-key">
+                            "Your S3 Secret Access Key ("<code>"AWS_SECRET_ACCESS_KEY"</code>", required to verify account ownership)"
+                        </label>
+                        <input
+                            id="billing-secret-access-key"
+                            class="text-input"
+                            type="password"
+                            name="secret_access_key"
+                            required=true
+                            minlength="32"
+                            maxlength="128"
+                            placeholder="40-character secret key"
+                            autocomplete="off"
+                        />
+                    </div>
+                    <div class="cta-row">
+                        <button class="btn btn-ghost btn-lg" type="submit">
+                            "Open Stripe Billing Portal"
+                        </button>
+                        {move || {
+                            crate::download::active_app_release_config()
+                                .stripe_portal_login_url
+                                .map(|login_url| view! {
+                                    <a
+                                        class="btn btn-ghost btn-lg"
+                                        href=login_url
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                    >
+                                        "Sign in by billing email"
+                                    </a>
+                                })
+                        }}
+                    </div>
+                    {move || {
+                        let legal = crate::legal::active_legal_config();
+                        let mailto_href = format!("mailto:{}", legal.contact_email);
+                        let email_label = legal.contact_email;
+                        view! {
+                            <p class="fine">
+                                "Lost your "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                "? Email "<a href=mailto_href>{email_label}</a>
+                                " from the billing email used at Stripe Checkout (quoting your "
+                                <code>"Tenant ID"</code>" "<code>"cus_..."</code>" or "
+                                <code>"AKIA..."</code>" if saved) to cancel auto-renewal or request a billing link."
+                            </p>
+                        }
+                    }}
+                </form>
+            </div>
+
+            <div class="price-card standalone" id="rotate-keys">
+                <h2>"Suspect key exposure? Rotate S3 credentials"</h2>
+                <p>
+                    "Atomically revoke your current "<code>"AWS_ACCESS_KEY_ID"</code>" and "
+                    <code>"AWS_SECRET_ACCESS_KEY"</code>
+                    " and mint a replacement S3 key pair on your existing "<code>"Tenant ID"</code>
+                    " and bucket—without re-encrypting or affecting your stored vault objects."
+                </p>
+                {move || {
+                    if let Some(creds) = rotated_creds.get() {
+                        return view! {
+                            <RotatedCredentialsReveal
+                                creds=creds
+                                saved_confirmed=saved_rotated_confirmed
+                                hydrated=hydrated
+                            />
+                        }
+                        .into_any();
+                    }
+
+                    view! {
+                        <div>
+                            {move || {
+                                if let Some(msg) = rotate_inline_error.get() {
+                                    return Some(view! {
+                                        <p class="alert" role="alert">{msg}</p>
+                                    }.into_any());
+                                }
+                                rotate_query_error().map(|code| {
+                                    let legal = crate::legal::active_legal_config();
+                                    let mailto_href = format!("mailto:{}", legal.contact_email);
+                                    let email_label = legal.contact_email;
+                                    let ref_opt = error_ref_param();
+                                    match code.as_str() {
+                                        "confirm_required" => view! {
+                                            <p class="alert" role="alert">
+                                                "Please check the revocation confirmation box before rotating your S3 credentials. Your existing key was not changed."
+                                            </p>
+                                        }.into_any(),
+                                        "invalid_credentials" => view! {
+                                            <p class="alert" role="alert">
+                                                "Could not verify your current "<code>"AWS_ACCESS_KEY_ID"</code>
+                                                " and "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                                ". Your existing key was NOT revoked."
+                                            </p>
+                                        }.into_any(),
+                                        "inactive_account" => view! {
+                                            <p class="alert" role="alert">
+                                                "This S3 account's subscription is currently inactive or expired. Renew or update your payment method in the Billing Portal above first."
+                                            </p>
+                                        }.into_any(),
+                                        _ => view! {
+                                            <p class="alert" role="alert">
+                                                "Self-service key rotation is temporarily unavailable—your existing key was NOT revoked. Please email "
+                                                <a href=mailto_href>{email_label}</a>
+                                                {ref_opt.map(|r| view! {
+                                                    " quoting reference "<code>{r}</code>
+                                                })}
+                                                " for immediate credential rotation."
+                                            </p>
+                                        }.into_any(),
+                                    }
+                                })
+                            }}
+                            <form
+                                class="checkout topup-form"
+                                method="post"
+                                action="/account/rotate-key"
+                                on:submit=on_rotate_submit
+                            >
+                                <input type="hidden" name="return_to" value="pricing" />
+                                <div class="field-group">
+                                    <label class="field-label" for="rotate-access-key-id">
+                                        "Current S3 Access Key ID ("<code>"AWS_ACCESS_KEY_ID"</code>")"
+                                    </label>
+                                    <input
+                                        id="rotate-access-key-id"
+                                        class="text-input"
+                                        type="text"
+                                        name="access_key_id"
+                                        required=true
+                                        minlength="16"
+                                        maxlength="36"
+                                        pattern="[Aa][Kk][Ii][Aa][A-Za-z0-9]{12,32}"
+                                        placeholder="AKIA..."
+                                        autocomplete="off"
+                                        spellcheck="false"
+                                        prop:value=move || rotate_ak.get()
+                                        on:input=move |ev| rotate_ak.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <div class="field-group">
+                                    <label class="field-label" for="rotate-secret-access-key">
+                                        "Current S3 Secret Access Key ("<code>"AWS_SECRET_ACCESS_KEY"</code>")"
+                                    </label>
+                                    <input
+                                        id="rotate-secret-access-key"
+                                        class="text-input"
+                                        type="password"
+                                        name="secret_access_key"
+                                        required=true
+                                        minlength="32"
+                                        maxlength="128"
+                                        placeholder="Current 40-character secret key"
+                                        autocomplete="off"
+                                        on:input=move |ev| {
+                                            rotate_sk.update(|z| {
+                                                z.zeroize();
+                                                **z = event_target_value(&ev);
+                                            });
+                                        }
+                                    />
+                                </div>
+                                <label class="checkbox-row" for="confirm-rotate-key">
+                                    <input
+                                        id="confirm-rotate-key"
+                                        type="checkbox"
+                                        name="confirm_rotate"
+                                        value="1"
+                                        required=true
+                                        prop:checked=move || rotate_confirmed_revoke.get()
+                                        on:change=move |ev| {
+                                            rotate_confirmed_revoke.set(event_target_checked(&ev));
+                                        }
+                                    />
+                                    <span>
+                                        "I understand my current "<code>"AWS_ACCESS_KEY_ID"</code>
+                                        " and "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                        " will be immediately and permanently revoked."
+                                    </span>
+                                </label>
+                                <div class="cta-row">
+                                    <button
+                                        class="btn btn-ghost btn-lg"
+                                        type="submit"
+                                        name="format"
+                                        value="html"
+                                        disabled=move || rotate_in_flight.get()
+                                        on:click=move |_| rotate_auto_dl.set(false)
+                                    >
+                                        {move || {
+                                            if rotate_in_flight.get() {
+                                                "Rotating credentials…"
+                                            } else {
+                                                "Rotate & Reveal New Secret Key"
+                                            }
+                                        }}
+                                    </button>
+                                    <button
+                                        class="btn btn-ghost btn-lg"
+                                        type="submit"
+                                        name="format"
+                                        value="env"
+                                        disabled=move || rotate_in_flight.get()
+                                        on:click=move |_| rotate_auto_dl.set(true)
+                                    >
+                                        "Rotate & Download s3nomi-credentials.env"
+                                    </button>
+                                </div>
+                                {move || {
+                                    let legal = crate::legal::active_legal_config();
+                                    let mailto_href = format!("mailto:{}", legal.contact_email);
+                                    let email_label = legal.contact_email;
+                                    view! {
+                                        <p class="fine">
+                                            "Missed your one-time Welcome key without claiming it? Reopen your original "
+                                            <code>"/welcome?session_id=cs_..."</code>
+                                            " URL within 30 days. Lost an already-claimed secret key? Email "
+                                            <a href=mailto_href>{email_label}</a>
+                                            " from your verified Stripe checkout email quoting your "
+                                            <code>"Tenant ID"</code>" ("<code>"cus_..."</code>") or "
+                                            <code>"AWS_ACCESS_KEY_ID"</code>
+                                            ". (S3 gateway keys can be rotated; your zero-knowledge encryption passphrase and "
+                                            <code>"Tenant ID"</code>" salt can never be recovered by S3nomi.)"
+                                        </p>
+                                    }
+                                }}
+                            </form>
+                        </div>
+                    }
+                    .into_any()
+                }}
+            </div>
+        </div>
+    }
+    .into_any()
 }
 
 #[cfg(feature = "hydrate")]
@@ -2292,6 +3170,8 @@ fn Welcome() -> impl IntoView {
                                 <p>
                                     <a class="btn btn-primary" href="/download">"Open S3nomi App / Web Vault"</a>
                                     " "
+                                    <a class="btn btn-ghost" href="/pricing#manage-account">"Manage billing or rotate keys"</a>
+                                    " "
                                     <a class="btn btn-ghost" href="/">"Back to home"</a>
                                 </p>
                             }.into_any()
@@ -2356,6 +3236,8 @@ fn Welcome() -> impl IntoView {
                                 </div>
                                 <p>
                                     <a class="btn btn-primary" href="/download">"Open S3nomi App / Web Vault"</a>
+                                    " "
+                                    <a class="btn btn-ghost" href="/pricing#manage-account">"Manage billing or rotate keys"</a>
                                     " "
                                     <a class="btn btn-ghost" href="/">"Back to home"</a>
                                 </p>
@@ -2672,6 +3554,8 @@ fn Welcome() -> impl IntoView {
                                         <a class="btn btn-primary" href="/download">"Download S3nomi App / Web Vault"</a>
                                         " "
                                     })}
+                                    <a class="btn btn-ghost" href="/pricing#manage-account">"Manage billing or rotate keys"</a>
+                                    " "
                                     <a class="btn btn-ghost" href="/">"Back to home"</a>
                                 </p>
                             }.into_any()
@@ -3274,5 +4158,150 @@ mod tests {
         assert!(nf_html.contains("name=\"robots\" content=\"noindex, nofollow\""));
         assert!(!nf_html.contains("rel=\"canonical\""));
         assert!(!nf_html.contains("property=\"og:url\""));
+    }
+
+    #[test]
+    fn wire_rotate_parser_handles_success_and_all_error_modes_zeroizing_secrets() {
+        let ok_raw = [
+            "200",
+            "rotated",
+            "0",
+            "cus_RotWire42",
+            "s3nomi-cus-rotwire",
+            "AKIAOLD0000000000001",
+            "AKIANEW9999999999999",
+            "ROTATED_WIRE_SECRET_0123456789ABCDEF0123",
+            "https://s3.s3nomi.net",
+            "9019431321",
+            "107374182400",
+        ]
+        .join("\x1f");
+        match parse_wire_rotate_response_zeroizing(&ok_raw) {
+            WireRotateOutcome::Rotated(c) => {
+                assert_eq!(c.tenant_id, "cus_RotWire42");
+                assert_eq!(c.old_access_key, "AKIAOLD0000000000001");
+                assert_eq!(c.access_key, "AKIANEW9999999999999");
+                assert_eq!(
+                    c.secret_key.as_str(),
+                    "ROTATED_WIRE_SECRET_0123456789ABCDEF0123"
+                );
+            }
+            other => panic!("expected Rotated, got {other:?}"),
+        }
+        assert!(matches!(
+            parse_wire_rotate_response_zeroizing("400\x1fconfirm_required\x1f0"),
+            WireRotateOutcome::ActionError(ref m) if m.contains("confirmation box")
+        ));
+        assert!(matches!(
+            parse_wire_rotate_response_zeroizing("401\x1finvalid_credentials\x1f0"),
+            WireRotateOutcome::ActionError(ref m) if m.contains("NOT revoked")
+        ));
+        assert!(matches!(
+            parse_wire_rotate_response_zeroizing("403\x1finactive_account\x1f0"),
+            WireRotateOutcome::ActionError(ref m) if m.contains("inactive or expired")
+        ));
+        assert!(matches!(
+            parse_wire_rotate_response_zeroizing("429\x1frate_limited\x1f22"),
+            WireRotateOutcome::ActionError(ref m) if m.contains("22 seconds") && m.contains("NOT revoked")
+        ));
+        assert!(matches!(
+            parse_wire_rotate_response_zeroizing("503\x1fservice_unavailable\x1f0"),
+            WireRotateOutcome::ActionError(ref m) if m.contains("temporarily unavailable") && m.contains("NOT revoked")
+        ));
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn pricing_and_faq_3_3_render_billing_portal_key_rotation_portal_login_url_and_error_banners()
+     {
+        let legal = crate::legal::LegalConfig::default();
+        let rel_with_portal = crate::download::AppReleaseConfig {
+            stripe_portal_login_url: Some(
+                "https://billing.stripe.com/p/login/live_s3nomi_portal".into(),
+            ),
+            ..Default::default()
+        };
+
+        // 1. Default `/pricing` with `STRIPE_PORTAL_LOGIN_URL` renders `#manage-account`, `#manage-billing`,
+        //    `#rotate-keys`, `POST /billing-portal`, `POST /account/rotate-key` (`html` & `env`),
+        //    `Sign in by billing email`, and ZERO `role="alert"` banners!
+        let (status, pr_html) = render_ssr_for_test_with_release(
+            "/pricing",
+            legal.clone(),
+            rel_with_portal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(!pr_html.contains("role=\"alert\""));
+        assert!(pr_html.contains("id=\"manage-account\""));
+        assert!(pr_html.contains("id=\"manage-billing\""));
+        assert!(pr_html.contains("id=\"rotate-keys\""));
+        assert!(pr_html.contains("action=\"/billing-portal\""));
+        assert!(pr_html.contains("action=\"/account/rotate-key\""));
+        assert!(pr_html.contains("name=\"confirm_rotate\""));
+        assert!(pr_html.contains("name=\"format\" value=\"html\""));
+        assert!(pr_html.contains("name=\"format\" value=\"env\""));
+        assert!(pr_html.contains(
+            "name=\"s3nomi-portal-login-url\" content=\"https://billing.stripe.com/p/login/live_s3nomi_portal\""
+        ));
+        assert!(pr_html.contains("href=\"https://billing.stripe.com/p/login/live_s3nomi_portal\""));
+        assert!(pr_html.contains("Sign in by billing email"));
+
+        // 2. Error query states on `/pricing` render clear, non-destructive `role="alert"` guidance
+        for (uri, expected_snippet) in [
+            (
+                "/pricing?billing_error=invalid_credentials",
+                "Both your active",
+            ),
+            (
+                "/pricing?billing_error=inactive_account",
+                "Stripe Billing Portal email link",
+            ),
+            (
+                "/pricing?billing_error=no_stripe_customer",
+                "No hosted Stripe customer record",
+            ),
+            (
+                "/pricing?billing_error=unavailable&ref=deadbeef",
+                "<code>deadbeef</code>",
+            ),
+            (
+                "/pricing?rotate_error=confirm_required",
+                "revocation confirmation box",
+            ),
+            ("/pricing?rotate_error=invalid_credentials", "NOT revoked"),
+            (
+                "/pricing?rotate_error=inactive_account",
+                "inactive or expired",
+            ),
+            (
+                "/pricing?rotate_error=unavailable&ref=cafe1234",
+                "<code>cafe1234</code>",
+            ),
+        ] {
+            let (_, err_html) = render_ssr_for_test_with_release(
+                uri,
+                legal.clone(),
+                rel_with_portal.clone(),
+                "https://s3nomi.net",
+            )
+            .await;
+            assert!(err_html.contains("role=\"alert\""), "uri={uri}");
+            assert!(
+                err_html.contains(expected_snippet),
+                "uri={uri} missing snippet {expected_snippet:?}"
+            );
+        }
+
+        // 3. `/faq` renders step-by-step `#manage-billing` and `#rotate-keys` sections linking to `/pricing`
+        let (_, faq_html) =
+            render_ssr_for_test_with_release("/faq", legal, rel_with_portal, "https://s3nomi.net")
+                .await;
+        assert!(faq_html.contains("id=\"manage-billing\""));
+        assert!(faq_html.contains("id=\"rotate-keys\""));
+        assert!(faq_html.contains("href=\"/pricing#manage-billing\""));
+        assert!(faq_html.contains("href=\"/pricing#rotate-keys\""));
+        assert!(faq_html.contains("https://billing.stripe.com/p/login/live_s3nomi_portal"));
     }
 }

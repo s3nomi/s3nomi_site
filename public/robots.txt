@@ -3,4 +3,6 @@ Allow: /
 Disallow: /welcome
 Disallow: /api/
 Disallow: /checkout
+Disallow: /billing-portal
+Disallow: /account/
 Disallow: /stripe/

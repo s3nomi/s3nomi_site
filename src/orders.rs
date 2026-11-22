@@ -4555,6 +4555,187 @@ pub fn revoke_provisioned_secrets_for_deactivation(
     })
 }
 
+/// Atomically scrubs any unburned plaintext `secret_key` in `<orders_path>.results.jsonl` belonging
+/// to `old_access_key` (or `tenant_id` on subscription/renewal entries), marks `secret_key_claimed = true`,
+/// and updates `"access_key"` to `new_access_key` without marking the account `revoked`.
+///
+/// Defends against two post-rotation hazards (`3.9.3`):
+/// 1. Prevents any unexpired `old_secret_key` from lingering in plaintext on disk after rotation, and
+/// 2. Marks `secret_key_claimed = true` so an old `/welcome?session_id=cs_...` link within the 30-day
+///    `NeedsAdminRecovery` window can never invoke `recover_unclaimed_secret_from_s3nomi` (which replays
+///    `existing.last_access_key` in `s3nomi`) and exfiltrate the **newly rotated** `AWS_SECRET_ACCESS_KEY`.
+pub fn record_rotated_key_in_results(
+    orders_path: &str,
+    tenant_id: Option<&str>,
+    old_access_key: &str,
+    new_access_key: &str,
+) -> std::io::Result<usize> {
+    let tid = tenant_id.map(str::trim).filter(|s| !s.is_empty());
+    let old_ak = old_access_key.trim();
+    let new_ak = new_access_key.trim();
+    if old_ak.is_empty() && tid.is_none() {
+        return Ok(0);
+    }
+
+    let results_path = format!("{orders_path}.results.jsonl");
+    match std::fs::symlink_metadata(&results_path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to write symlink at {results_path}"),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    }
+
+    with_results_file_lock(orders_path, |cache| {
+        let meta = match std::fs::symlink_metadata(&results_path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to write symlink at {results_path}"),
+                ));
+            }
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                cache.invalidate();
+                return Ok(0);
+            }
+            Err(e) => return Err(e),
+        };
+        let fallback_mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or_else(current_unix_secs);
+
+        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
+        if raw.is_empty() {
+            cache.fingerprint = Some((0, fnv1a64(b"")));
+            return Ok(0);
+        }
+        let raw_lines = split_nonempty_byte_lines(&raw);
+        let mut dirty = !raw.ends_with(b"\n");
+        let mut updated_count = 0usize;
+        let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
+
+        for (idx, line) in raw_lines.into_iter().enumerate() {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            let may_match = clean.contains(&b'\\')
+                || tid.is_some_and(|t| contains_bytes(clean, t.as_bytes()))
+                || (!old_ak.is_empty()
+                    && clean
+                        .windows(old_ak.len())
+                        .any(|w| w.eq_ignore_ascii_case(old_ak.as_bytes())));
+            if clean.len() == line.len()
+                && !clean.is_empty()
+                && !clean.contains(&0)
+                && !may_match
+                && std::str::from_utf8(clean).is_ok()
+            {
+                out_lines.push(OutLine::Borrowed(clean));
+                continue;
+            }
+            let mut line_mod = clean.len() != line.len();
+            if line_mod {
+                dirty = true;
+            }
+            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+                None
+            } else {
+                std::str::from_utf8(clean)
+                    .ok()
+                    .and_then(|s| parse_results_json_line(orders_path, s))
+            };
+            let Some(mut disk_val) = parsed_opt else {
+                tracing::warn!(
+                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
+                    idx + 1,
+                    line.len()
+                );
+                dirty = true;
+                continue;
+            };
+
+            let ot = disk_val["order_type"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("subscription");
+            let is_tombstone = disk_val
+                .get("tombstone")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let ak_matches = !old_ak.is_empty()
+                && disk_val["access_key"]
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|k| k.eq_ignore_ascii_case(old_ak));
+            let tenant_matches = tid.is_some_and(|t| {
+                disk_val["tenant_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|dt| dt == t)
+            });
+            let is_sub_or_renewal = !ot.eq_ignore_ascii_case("topup");
+
+            if !is_tombstone && (ak_matches || (is_sub_or_renewal && tenant_matches)) {
+                let already_claimed = disk_val
+                    .get("secret_key_claimed")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let had_secret_or_lease = disk_val.get("secret_key").is_some_and(|v| !v.is_null())
+                    || disk_val.get("secret_key_claiming_at").is_some();
+                let ak_needs_update = !new_ak.is_empty()
+                    && disk_val["access_key"]
+                        .as_str()
+                        .map(str::trim)
+                        .is_some_and(|cur| cur != new_ak);
+                if !already_claimed || had_secret_or_lease || ak_needs_update {
+                    if let Some(obj) = disk_val.as_object_mut() {
+                        scrub_secret_field_in_obj(obj, true);
+                        if ak_needs_update {
+                            obj.insert(
+                                "access_key".to_string(),
+                                serde_json::Value::String(new_ak.to_owned()),
+                            );
+                        }
+                    }
+                    line_mod = true;
+                    dirty = true;
+                    updated_count += 1;
+                }
+            }
+
+            if line_mod {
+                if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
+                    out_lines.push(OutLine::Owned(ser));
+                }
+            } else {
+                out_lines.push(OutLine::Borrowed(clean));
+            }
+            zeroize_json_value(&mut disk_val);
+        }
+
+        if dirty {
+            let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
+            for item in &out_lines {
+                match item {
+                    OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
+                    OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
+                }
+                out_bytes.push(b'\n');
+            }
+            write_mode_0600_atomic(&results_path, &out_bytes)?;
+            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
+        }
+        Ok(updated_count)
+    })
+}
+
 /// Legacy test/helper wrapper: atomically claims and returns the raw JSON result once.
 pub fn consume_provisioned_result_with_ttl(
     orders_path: &str,
@@ -5491,6 +5672,7 @@ mod tests {
             api_base: format!("http://{addr}"),
             price_id: None,
             topup_price_id: None,
+            portal_config_id: None,
             orders_path: path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -6183,6 +6365,7 @@ mod tests {
             api_base: "https://api.stripe.com".into(),
             price_id: None,
             topup_price_id: None,
+            portal_config_id: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -6863,6 +7046,7 @@ mod tests {
             api_base: "https://api.stripe.com".into(),
             price_id: None,
             topup_price_id: None,
+            portal_config_id: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -6933,5 +7117,120 @@ mod tests {
                 "expected production rejection for S3NOMI_PUBLIC_ENDPOINT={bad_prod_ep}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn record_rotated_key_in_results_scrubs_old_secrets_blocks_admin_recovery_exfiltration_and_updates_access_key()
+     {
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_site_rotate_key_3_9_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+        let now = current_unix_secs();
+
+        // 1. Active unclaimed subscription (`cs_rot_unclaimed`) with live `old_secret_key` on disk
+        let rec_unclaimed = serde_json::json!({
+            "event_id": "evt_rot_1",
+            "session_id": "cs_rot_unclaimed_1234",
+            "order_type": "subscription",
+            "tenant_id": "cus_rot_tenant_1",
+            "bucket": "s3nomi-cus-rot-1",
+            "access_key": "AKIAOLDKEY1111111111",
+            "secret_key": "OLD_UNCLAIMED_SECRET_MUST_BE_WIPED_ON_ROTATE",
+            "endpoint_url": "https://s3.s3nomi.net",
+            "quota_gb": 100,
+            "provisioned_at": now
+        });
+        // 2. TTL-scrubbed subscription (`cs_rot_ttl_expired`, `secret_key: null`, `secret_key_claimed: false`)
+        //    within the 30-day `NeedsAdminRecovery` window — prior to `3.9.3`, rotating the key left
+        //    `secret_key_claimed: false`, allowing `/welcome?session_id=cs_rot_ttl_expired` to trigger
+        //    `NeedsAdminRecovery` and exfiltrate the NEWLY rotated secret key!
+        let rec_ttl_window = serde_json::json!({
+            "event_id": "evt_rot_2",
+            "session_id": "cs_rot_ttl_window_5678",
+            "order_type": "subscription",
+            "tenant_id": "cus_rot_tenant_1",
+            "bucket": "s3nomi-cus-rot-1",
+            "access_key": "AKIAOLDKEY1111111111",
+            "secret_key": serde_json::Value::Null,
+            "secret_key_burned": true,
+            "secret_key_claimed": false,
+            "endpoint_url": "https://s3.s3nomi.net",
+            "quota_gb": 100,
+            "provisioned_at": now.saturating_sub(1800)
+        });
+        // 3. Unrelated subscriber's unclaimed secret must remain 100% untouched!
+        let rec_other = serde_json::json!({
+            "event_id": "evt_other_3",
+            "session_id": "cs_other_untouched_99",
+            "order_type": "subscription",
+            "tenant_id": "cus_other_tenant_2",
+            "bucket": "s3nomi-cus-other-2",
+            "access_key": "AKIAOTHER22222222222",
+            "secret_key": "OTHER_SUBSCRIBER_SECRET_STAYS_CLAIMABLE",
+            "endpoint_url": "https://s3.s3nomi.net",
+            "quota_gb": 100,
+            "provisioned_at": now
+        });
+        write_mode_0600_atomic(
+            &results_path,
+            format!("{rec_unclaimed}\n{rec_ttl_window}\n{rec_other}\n").as_bytes(),
+        )
+        .unwrap();
+
+        let updated = record_rotated_key_in_results(
+            &orders_path,
+            Some("cus_rot_tenant_1"),
+            "akiaoldkey1111111111",
+            "AKIANEWKEY9999999999",
+        )
+        .unwrap();
+        assert_eq!(updated, 2);
+
+        let disk_after = std::fs::read_to_string(&results_path).unwrap();
+        assert!(
+            !disk_after.contains("OLD_UNCLAIMED_SECRET_MUST_BE_WIPED_ON_ROTATE"),
+            "revoked plaintext secret must be wiped from results.jsonl on rotation"
+        );
+        assert!(
+            disk_after.contains("OTHER_SUBSCRIBER_SECRET_STAYS_CLAIMABLE"),
+            "unrelated subscriber's secret must remain untouched"
+        );
+
+        // Both `cs_rot_unclaimed_1234` and `cs_rot_ttl_window_5678` now return `AlreadyClaimed` (NOT `Claimed`
+        // and NOT `NeedsAdminRecovery`!) even when `allow_admin_recovery == true`, and reflect `AKIANEWKEY9999999999`!
+        for sid in ["cs_rot_unclaimed_1234", "cs_rot_ttl_window_5678"] {
+            match attempt_claim_provisioned_secret(&orders_path, sid, true) {
+                SecretClaimAttempt::AlreadyClaimed(meta) => {
+                    assert_eq!(meta.access_key, "AKIANEWKEY9999999999");
+                    assert!(!meta.revoked);
+                }
+                other => {
+                    panic!("expected AlreadyClaimed after key rotation for {sid}, got {other:?}")
+                }
+            }
+            let peek = try_peek_provisioned_result(&orders_path, sid, true)
+                .unwrap()
+                .expect("provisioned metadata remains visible on /welcome");
+            assert_eq!(peek.access_key, "AKIANEWKEY9999999999");
+            assert!(!peek.secret_claimable);
+            assert!(peek.secret_key_claimed);
+            assert!(!peek.revoked);
+        }
+
+        // Unrelated subscriber can still claim their secret normally!
+        match attempt_claim_provisioned_secret(&orders_path, "cs_other_untouched_99", true) {
+            SecretClaimAttempt::Claimed(creds) => {
+                assert_eq!(
+                    creds.secret_key.as_str(),
+                    "OTHER_SUBSCRIBER_SECRET_STAYS_CLAIMABLE"
+                );
+            }
+            other => panic!("expected Claimed for unrelated tenant, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 #[cfg(feature = "ssr")]
 mod server {
     use std::pin::Pin;
@@ -612,6 +614,38 @@ mod server {
         ServiceUnavailable(String),
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) enum BillingAuthOutcome {
+        Valid {
+            tenant_id: Option<String>,
+            access_key: String,
+        },
+        AccountInactive,
+        InvalidCredentials,
+        ServiceUnavailable(String),
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct RotatedCredentials {
+        pub(crate) tenant_id: String,
+        pub(crate) bucket: String,
+        pub(crate) old_access_key: String,
+        pub(crate) access_key: String,
+        pub(crate) secret_key: Zeroizing<String>,
+        pub(crate) endpoint_url: String,
+        pub(crate) monthly_quota_bytes: i64,
+        pub(crate) yearly_quota_bytes: i64,
+    }
+
+    #[derive(Debug)]
+    pub(crate) enum KeyRotationOutcome {
+        Rotated(RotatedCredentials),
+        AccountInactive,
+        InvalidCredentials,
+        UnsupportedByGateway(String),
+        ServiceUnavailable(String),
+    }
+
     fn admin_http_client() -> Result<&'static reqwest::Client, String> {
         static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
         CLIENT
@@ -772,6 +806,252 @@ mod server {
             KeyValidationOutcome::ServiceUnavailable(format!(
                 "admin endpoint returned HTTP {status}"
             ))
+        }
+    }
+
+    fn is_inactive_account_error_msg(err_msg: &str) -> bool {
+        let lower = err_msg.to_ascii_lowercase();
+        lower.contains("deactivated") || lower.contains("subscription has expired")
+    }
+
+    /// Authenticates a subscriber's `(access_key_id, secret_access_key)` pair against local `s3nomi`
+    /// (`/_s3nomi/admin/onboard`) on a strict **fail-closed, secret-mandatory** basis (`3.3.1`, `3.9.2`):
+    /// - Rejects empty/malformed `secret_access_key` BEFORE sending any request so secretless `AKIA...`
+    ///   strings can never hijack a subscriber's Stripe Billing Portal session,
+    /// - Passes `"allow_inactive": true` (ignored safely by older `s3nomi` builds, honored once `5.15` lands),
+    /// - Distinguishes `AccountInactive` from `InvalidCredentials` so past-due/expired subscribers receive
+    ///   actionable billing-email recovery guidance rather than a false `"invalid key"` error.
+    pub(crate) async fn authenticate_billing_against_s3nomi(
+        admin: &AdminAuthConfig,
+        access_key_id: &str,
+        secret_access_key: &str,
+    ) -> BillingAuthOutcome {
+        let ak = stripe::normalize_access_key_id(access_key_id);
+        let sk = secret_access_key.trim();
+        if !stripe::is_valid_access_key_id(&ak) || !stripe::is_valid_secret_access_key(sk) {
+            return BillingAuthOutcome::InvalidCredentials;
+        }
+        let token = match admin.validated_bearer_token() {
+            Ok(t) => t,
+            Err(reason) => return BillingAuthOutcome::ServiceUnavailable(reason),
+        };
+        let endpoint = match admin.normalized_local_endpoint() {
+            Ok(ep) => ep,
+            Err(reason) => return BillingAuthOutcome::ServiceUnavailable(reason),
+        };
+        let mut payload = serde_json::json!({
+            "order_type": "validate_key",
+            "access_key": ak,
+            "secret_key": sk,
+            "allow_inactive": true,
+        });
+        let body_str = match serde_json::to_string(&payload) {
+            Ok(s) => Zeroizing::new(s),
+            Err(e) => {
+                orders::zeroize_json_value(&mut payload);
+                return BillingAuthOutcome::ServiceUnavailable(e.to_string());
+            }
+        };
+        orders::zeroize_json_value(&mut payload);
+
+        let client = match admin_http_client() {
+            Ok(c) => c,
+            Err(e) => return BillingAuthOutcome::ServiceUnavailable(e),
+        };
+        let resp = match client
+            .post(&endpoint)
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(reqwest::Body::from(Bytes::from_owner(body_str)))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return BillingAuthOutcome::ServiceUnavailable(format!(
+                    "admin billing authentication request failed: {e}"
+                ));
+            }
+        };
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::OK {
+            match resp.json::<serde_json::Value>().await {
+                Ok(mut json) => {
+                    let is_ok = json["status"].as_str() == Some("ok");
+                    let tenant_id = json["tenant_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    orders::zeroize_json_value(&mut json);
+                    if is_ok {
+                        BillingAuthOutcome::Valid {
+                            tenant_id,
+                            access_key: ak,
+                        }
+                    } else {
+                        BillingAuthOutcome::ServiceUnavailable(
+                            "unexpected JSON payload from /_s3nomi/admin/onboard".into(),
+                        )
+                    }
+                }
+                Err(e) => BillingAuthOutcome::ServiceUnavailable(format!(
+                    "malformed JSON from /_s3nomi/admin/onboard: {e}"
+                )),
+            }
+        } else if matches!(
+            status,
+            reqwest::StatusCode::BAD_REQUEST
+                | reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::GONE
+                | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            let mut json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            let err_msg = json["error"].as_str().unwrap_or("").to_owned();
+            orders::zeroize_json_value(&mut json);
+            if status == reqwest::StatusCode::GONE || is_inactive_account_error_msg(&err_msg) {
+                BillingAuthOutcome::AccountInactive
+            } else {
+                BillingAuthOutcome::InvalidCredentials
+            }
+        } else {
+            BillingAuthOutcome::ServiceUnavailable(format!("admin endpoint returned HTTP {status}"))
+        }
+    }
+
+    /// Atomically rotates an authenticated subscriber's S3 credentials against local `s3nomi`
+    /// (`POST /_s3nomi/admin/onboard` with `"order_type": "rotate_key"`), failing closed if either
+    /// `access_key_id` or `secret_access_key` is missing/invalid (`3.3.2`, `3.9.2`, `5.15`).
+    pub(crate) async fn rotate_key_against_s3nomi(
+        admin: &AdminAuthConfig,
+        access_key_id: &str,
+        secret_access_key: &str,
+        default_endpoint_url: &str,
+    ) -> KeyRotationOutcome {
+        let old_ak = stripe::normalize_access_key_id(access_key_id);
+        let sk = secret_access_key.trim();
+        if !stripe::is_valid_access_key_id(&old_ak) || !stripe::is_valid_secret_access_key(sk) {
+            return KeyRotationOutcome::InvalidCredentials;
+        }
+        let token = match admin.validated_bearer_token() {
+            Ok(t) => t,
+            Err(reason) => return KeyRotationOutcome::ServiceUnavailable(reason),
+        };
+        let endpoint = match admin.normalized_local_endpoint() {
+            Ok(ep) => ep,
+            Err(reason) => return KeyRotationOutcome::ServiceUnavailable(reason),
+        };
+        let mut payload = serde_json::json!({
+            "order_type": "rotate_key",
+            "access_key": old_ak,
+            "secret_key": sk,
+        });
+        let body_str = match serde_json::to_string(&payload) {
+            Ok(s) => Zeroizing::new(s),
+            Err(e) => {
+                orders::zeroize_json_value(&mut payload);
+                return KeyRotationOutcome::ServiceUnavailable(e.to_string());
+            }
+        };
+        orders::zeroize_json_value(&mut payload);
+
+        let client = match admin_http_client() {
+            Ok(c) => c,
+            Err(e) => return KeyRotationOutcome::ServiceUnavailable(e),
+        };
+        let resp = match client
+            .post(&endpoint)
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(reqwest::Body::from(Bytes::from_owner(body_str)))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return KeyRotationOutcome::ServiceUnavailable(format!(
+                    "admin rotate_key request failed: {e}"
+                ));
+            }
+        };
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::OK {
+            match resp.json::<serde_json::Value>().await {
+                Ok(mut json) => {
+                    let is_ok = json["status"].as_str() == Some("ok");
+                    let new_ak = json["access_key"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| stripe::is_valid_access_key_id(s))
+                        .map(ToOwned::to_owned);
+                    let new_sk = json["secret_key"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| Zeroizing::new(s.to_owned()));
+                    let tenant_id = json["tenant_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_owned();
+                    let bucket = json["bucket"]
+                        .as_str()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_owned();
+                    let endpoint_url = json["endpoint_url"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default_endpoint_url)
+                        .to_owned();
+                    let monthly_quota_bytes = json["monthly_quota_bytes"].as_i64().unwrap_or(0);
+                    let yearly_quota_bytes = json["yearly_quota_bytes"].as_i64().unwrap_or(0);
+                    orders::zeroize_json_value(&mut json);
+                    match (is_ok, new_ak, new_sk) {
+                        (true, Some(access_key), Some(secret_key)) => {
+                            KeyRotationOutcome::Rotated(RotatedCredentials {
+                                tenant_id,
+                                bucket,
+                                old_access_key: old_ak,
+                                access_key,
+                                secret_key,
+                                endpoint_url,
+                                monthly_quota_bytes,
+                                yearly_quota_bytes,
+                            })
+                        }
+                        _ => KeyRotationOutcome::ServiceUnavailable(
+                            "incomplete rotate_key payload from /_s3nomi/admin/onboard".into(),
+                        ),
+                    }
+                }
+                Err(e) => KeyRotationOutcome::ServiceUnavailable(format!(
+                    "malformed JSON from /_s3nomi/admin/onboard rotate_key: {e}"
+                )),
+            }
+        } else if matches!(
+            status,
+            reqwest::StatusCode::BAD_REQUEST
+                | reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::GONE
+                | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            let mut json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            let err_msg = json["error"].as_str().unwrap_or("").to_owned();
+            orders::zeroize_json_value(&mut json);
+            if err_msg.contains("Invalid order_type") {
+                KeyRotationOutcome::UnsupportedByGateway(err_msg)
+            } else if status == reqwest::StatusCode::GONE || is_inactive_account_error_msg(&err_msg)
+            {
+                KeyRotationOutcome::AccountInactive
+            } else {
+                KeyRotationOutcome::InvalidCredentials
+            }
+        } else {
+            KeyRotationOutcome::ServiceUnavailable(format!("admin endpoint returned HTTP {status}"))
         }
     }
 
@@ -1092,6 +1372,277 @@ mod server {
         resp
     }
 
+    fn resolve_account_return_base_page(raw_return_to: Option<&str>) -> &'static str {
+        match raw_return_to.map(str::trim) {
+            Some("faq" | "/faq") => "/faq",
+            _ => "/pricing",
+        }
+    }
+
+    /// Handles `POST /billing-portal`: authenticates `(access_key_id, secret_access_key)` against
+    /// local `s3nomi` (strictly requiring BOTH fields so secretless `AKIA...` strings cannot hijack
+    /// billing sessions), resolves `tenant_id` (`cus_...`), and redirects (`303 See Other`) to a
+    /// single-use Stripe Billing Portal session (`POST /v1/billing_portal/sessions`).
+    pub(crate) async fn billing_portal(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
+            let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+        let prefers_json = prefers_json_response(req.headers());
+        if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
+            return render_checkout_guard_error(
+                StatusCode::FORBIDDEN,
+                "csrf_rejected",
+                None,
+                "Cross-Origin Billing Request Blocked",
+                "For security, Stripe Billing Portal sessions must be started directly from the S3nomi website.",
+                prefers_json,
+                &st.legal,
+            );
+        }
+        let client_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_account_mgmt_pre_body(&client_key) {
+            return render_checkout_guard_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Billing Portal Attempts",
+                &format!(
+                    "Too many credential checks from this address. Please wait {retry_secs} seconds and try again."
+                ),
+                prefers_json,
+                &st.legal,
+            );
+        }
+
+        let (_parts, body) = req.into_parts();
+        let body = match read_bounded_body_with_timeout(
+            body,
+            MAX_CHECKOUT_FORM_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                let mut resp = code.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+        };
+
+        let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
+        let ak_norm = parse_query_or_form_field_zeroizing(&form_str, "access_key_id")
+            .map(|z| stripe::normalize_access_key_id(z.as_str()))
+            .unwrap_or_default();
+        let mut sk = parse_query_or_form_field_zeroizing(&form_str, "secret_access_key")
+            .unwrap_or_else(|| Zeroizing::new(String::new()));
+        let return_page = resolve_account_return_base_page(
+            parse_query_or_form_field_zeroizing(&form_str, "return_to")
+                .as_ref()
+                .map(|z| z.as_str()),
+        );
+        form_str.zeroize();
+
+        let ak_valid = stripe::is_valid_access_key_id(&ak_norm);
+        let sk_valid = stripe::is_valid_secret_access_key(sk.as_str());
+        if !ak_valid || !sk_valid {
+            sk.zeroize();
+            let _ = st
+                .rate_limiter
+                .record_account_mgmt_invalid_credentials(&client_key, ak_valid.then_some(&ak_norm));
+            let mut resp = if prefers_json {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(serde_json::json!({ "status": "invalid_credentials" })),
+                )
+                    .into_response()
+            } else {
+                Redirect::to(&format!(
+                    "{return_page}?billing_error=invalid_credentials#manage-billing"
+                ))
+                .into_response()
+            };
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+
+        if let Err(retry_secs) = st
+            .rate_limiter
+            .check_billing_portal_target_and_global(&ak_norm)
+        {
+            sk.zeroize();
+            return render_checkout_guard_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Billing Portal Attempts",
+                &format!(
+                    "Please wait {retry_secs} seconds before opening another Billing Portal session for this key."
+                ),
+                prefers_json,
+                &st.legal,
+            );
+        }
+
+        let auth_outcome =
+            authenticate_billing_against_s3nomi(&st.admin, &ak_norm, sk.as_str()).await;
+        sk.zeroize();
+
+        let tenant_id = match auth_outcome {
+            BillingAuthOutcome::Valid { tenant_id, .. } => {
+                st.rate_limiter
+                    .record_account_mgmt_valid_credentials(&client_key, &ak_norm);
+                tenant_id
+            }
+            BillingAuthOutcome::InvalidCredentials => {
+                let _ = st
+                    .rate_limiter
+                    .record_account_mgmt_invalid_credentials(&client_key, Some(&ak_norm));
+                let mut resp = if prefers_json {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(serde_json::json!({ "status": "invalid_credentials" })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!(
+                        "{return_page}?billing_error=invalid_credentials#manage-billing"
+                    ))
+                    .into_response()
+                };
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+            BillingAuthOutcome::AccountInactive => {
+                let _ = st
+                    .rate_limiter
+                    .record_account_mgmt_invalid_credentials(&client_key, None);
+                let mut resp = if prefers_json {
+                    (
+                        StatusCode::FORBIDDEN,
+                        axum::Json(serde_json::json!({ "status": "inactive_account" })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!(
+                        "{return_page}?billing_error=inactive_account#manage-billing"
+                    ))
+                    .into_response()
+                };
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+            BillingAuthOutcome::ServiceUnavailable(reason) => {
+                let reference = error_ref();
+                tracing::error!(
+                    error_ref = %reference,
+                    "billing portal authentication unavailable (failing closed): {reason}"
+                );
+                let mut resp = if prefers_json {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({
+                            "status": "service_unavailable",
+                            "ref": reference,
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!(
+                        "{return_page}?billing_error=unavailable&ref={reference}#manage-billing"
+                    ))
+                    .into_response()
+                };
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+        };
+
+        let Some(cid) = tenant_id
+            .as_deref()
+            .filter(|id| stripe::is_valid_stripe_customer_id(id))
+        else {
+            let mut resp = if prefers_json {
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(serde_json::json!({ "status": "no_stripe_customer" })),
+                )
+                    .into_response()
+            } else {
+                Redirect::to(&format!(
+                    "{return_page}?billing_error=no_stripe_customer#manage-billing"
+                ))
+                .into_response()
+            };
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        };
+
+        let mut resp =
+            match stripe::create_billing_portal_session(&st.stripe, cid, return_page).await {
+                Ok(url) => {
+                    if prefers_json {
+                        (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "url": url,
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        Redirect::to(&url).into_response()
+                    }
+                }
+                Err(
+                    stripe::BillingPortalError::InvalidCustomerId
+                    | stripe::BillingPortalError::MissingStripeCustomer,
+                ) => {
+                    if prefers_json {
+                        (
+                            StatusCode::NOT_FOUND,
+                            axum::Json(serde_json::json!({ "status": "no_stripe_customer" })),
+                        )
+                            .into_response()
+                    } else {
+                        Redirect::to(&format!(
+                            "{return_page}?billing_error=no_stripe_customer#manage-billing"
+                        ))
+                        .into_response()
+                    }
+                }
+                Err(
+                    stripe::BillingPortalError::PortalNotConfigured(e)
+                    | stripe::BillingPortalError::Other(e),
+                ) => {
+                    let reference = error_ref();
+                    tracing::error!(
+                        error_ref = %reference,
+                        "stripe billing portal session creation failed: {e}"
+                    );
+                    if prefers_json {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(serde_json::json!({
+                                "status": "service_unavailable",
+                                "ref": reference,
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        Redirect::to(&format!(
+                            "{return_page}?billing_error=unavailable&ref={reference}#manage-billing"
+                        ))
+                        .into_response()
+                    }
+                }
+            };
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
     /// Extracts a single non-empty `Stripe-Signature` header value, failing closed (`None`)
     /// when duplicate `Stripe-Signature` headers are present to prevent header-smuggling ambiguity.
     fn extract_single_stripe_signature(headers: &HeaderMap) -> Option<&str> {
@@ -1318,6 +1869,10 @@ mod server {
             || path.starts_with("/api/")
             || trimmed == "/checkout"
             || path.starts_with("/checkout/")
+            || trimmed == "/billing-portal"
+            || path.starts_with("/billing-portal/")
+            || trimmed == "/account"
+            || path.starts_with("/account/")
             || trimmed == "/stripe/webhook"
             || path.starts_with("/stripe/webhook/")
     }
@@ -1328,6 +1883,8 @@ mod server {
             || path.starts_with("/welcome/")
             || trimmed == "/api"
             || path.starts_with("/api/")
+            || trimmed == "/account"
+            || path.starts_with("/account/")
     }
 
     fn build_csp_header_value(
@@ -1357,12 +1914,26 @@ mod server {
             } else {
                 "'self'".to_string()
             };
+            let custom_portal_origin = st
+                .app_release
+                .sanitized_for_render()
+                .portal_login_origin()
+                .filter(|orig| {
+                    orig != "https://billing.stripe.com" && orig != "https://checkout.stripe.com"
+                });
             let form_action = if is_welcome_or_api_path(path) {
-                "'self'"
-            } else if production {
-                "'self' https://checkout.stripe.com"
+                "'self'".to_string()
             } else {
-                "'self' https://checkout.stripe.com http://127.0.0.1:* http://localhost:* http://[::1]:*"
+                let mut fa = if production {
+                    "'self' https://checkout.stripe.com https://billing.stripe.com".to_string()
+                } else {
+                    "'self' https://checkout.stripe.com https://billing.stripe.com http://127.0.0.1:* http://localhost:* http://[::1]:*".to_string()
+                };
+                if let Some(extra) = custom_portal_origin {
+                    fa.push(' ');
+                    fa.push_str(&extra);
+                }
+                fa
             };
             let dynamic_csp = format!(
                 "default-src 'none'; script-src 'self' 'nonce-{csp_nonce}' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src {connect_src}; manifest-src 'self'; object-src 'none'; media-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action {form_action}"
@@ -2151,6 +2722,439 @@ mod server {
         resp
     }
 
+    fn render_rotated_credentials_response(
+        creds: RotatedCredentials,
+        output_mode: &str,
+        legal: &LegalConfig,
+        app_release: &AppReleaseConfig,
+    ) -> Response {
+        let mut resp = match output_mode {
+            "json" => {
+                let mut payload = serde_json::json!({
+                    "status": "rotated",
+                    "order_type": "rotate_key",
+                    "tenant_id": creds.tenant_id,
+                    "bucket": creds.bucket,
+                    "old_access_key": creds.old_access_key,
+                    "access_key": creds.access_key,
+                    "secret_key": creds.secret_key.as_str(),
+                    "endpoint_url": creds.endpoint_url,
+                    "monthly_quota_bytes": creds.monthly_quota_bytes,
+                    "yearly_quota_bytes": creds.yearly_quota_bytes,
+                });
+                let body = Zeroizing::new(serde_json::to_vec(&payload).unwrap_or_default());
+                orders::zeroize_json_value(&mut payload);
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(Bytes::from_owner(body)))
+                    .unwrap()
+            }
+            "env" => {
+                let env_file = s3nomi_site::app::build_credentials_env_file_zeroizing(
+                    &creds.access_key,
+                    &creds.secret_key,
+                    &creds.endpoint_url,
+                    &creds.bucket,
+                    &creds.tenant_id,
+                );
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/plain; charset=utf-8",
+                    )
+                    .header(
+                        axum::http::header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"s3nomi-credentials.env\"",
+                    )
+                    .body(Body::from(Bytes::from_owner(env_file)))
+                    .unwrap()
+            }
+            _ => {
+                let safe_app_rel = app_release.sanitized_for_render();
+                let web_app_html = escape_html_zeroizing(&safe_app_rel.web_app_url);
+                let old_ak_html = escape_html_zeroizing(&creds.old_access_key);
+                let ak_html = escape_html_zeroizing(&creds.access_key);
+                let sk_html = escape_html_zeroizing(&creds.secret_key);
+                let bkt_html = escape_html_zeroizing(if creds.bucket.is_empty() {
+                    "your-existing-bucket"
+                } else {
+                    &creds.bucket
+                });
+                let ep_html = escape_html_zeroizing(&creds.endpoint_url);
+                let tid_html = escape_html_zeroizing(&creds.tenant_id);
+                let raw_cli = s3nomi_site::app::build_aws_cli_quickstart_zeroizing(
+                    &creds.access_key,
+                    &creds.secret_key,
+                    &creds.endpoint_url,
+                    if creds.bucket.is_empty() {
+                        "your-existing-bucket"
+                    } else {
+                        &creds.bucket
+                    },
+                );
+                let cli_html = escape_html_zeroizing(&raw_cli);
+
+                let inner = Zeroizing::new(format!(
+                    "<h1>Your Rotated S3nomi Credentials</h1>\
+                     <p class=\"alert\" role=\"alert\">\
+                         Previous access key <code>{}</code> has been immediately and permanently revoked. \
+                         Save your new <code>AWS_ACCESS_KEY_ID</code> and one-time <code>AWS_SECRET_ACCESS_KEY</code> \
+                         now before closing or leaving this tab—this secret key is shown only once and is never emailed.\
+                     </p>\
+                     <div class=\"creds-card\">\
+                         <h2>Replacement S3 Access Keys</h2>\
+                         <dl class=\"creds-grid\">\
+                             <dt>New AWS_ACCESS_KEY_ID</dt><dd><code>{}</code></dd>\
+                             <dt>New AWS_SECRET_ACCESS_KEY</dt><dd><code>{}</code></dd>\
+                             <dt>Revoked Previous Key</dt><dd><code>{}</code></dd>\
+                             <dt>Default Bucket</dt><dd><code>{}</code></dd>\
+                             <dt>S3 Endpoint URL</dt><dd><code>{}</code></dd>\
+                             <dt>S3 Region</dt><dd><code>us-east-1</code></dd>\
+                             <dt>Tenant ID (unchanged)</dt><dd><code>{}</code></dd>\
+                         </dl>\
+                         <h3>Updated AWS CLI Environment</h3>\
+                         <pre tabindex=\"0\" aria-label=\"Updated AWS CLI environment variables\"><code>{}</code></pre>\
+                     </div>\
+                     <div class=\"creds-card\" id=\"app-quickstart\">\
+                         <h2>Updating the S3nomi App (Desktop, Mobile &amp; Web)</h2>\
+                         <p class=\"alert\" role=\"note\">\
+                             Your <code>Tenant ID</code> (<code>{}</code>), Master Passphrase, buckets, quotas, and \
+                             all stored encrypted objects are <strong>unchanged</strong>! Simply open \
+                             <code>s3nomi_app</code> &rarr; <strong>Connection &amp; Vault</strong>, replace \
+                             <strong>AWS Access Key ID</strong> (<code>{}</code>) and <strong>AWS Secret Access Key</strong>, \
+                             and click <strong>Connect to Gateway</strong>.\
+                         </p>\
+                         <div class=\"cta-row\">\
+                             <a class=\"btn btn-primary\" href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\">Download S3nomi App (new tab)</a>\
+                             <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Launch Web Vault (new tab)</a>\
+                         </div>\
+                     </div>\
+                     <details class=\"confirm-leave-gate\">\
+                         <summary class=\"btn btn-ghost\">I have saved my new AWS_SECRET_ACCESS_KEY…</summary>\
+                         <div class=\"confirm-leave-body\">\
+                             <p class=\"fine\">Leaving this page permanently closes your one-time secret view.</p>\
+                             <p><a class=\"btn btn-ghost\" href=\"/pricing\">Return to Pricing</a></p>\
+                         </div>\
+                     </details>",
+                    old_ak_html.as_str(),
+                    ak_html.as_str(),
+                    sk_html.as_str(),
+                    old_ak_html.as_str(),
+                    bkt_html.as_str(),
+                    ep_html.as_str(),
+                    tid_html.as_str(),
+                    cli_html.as_str(),
+                    tid_html.as_str(),
+                    ak_html.as_str(),
+                    web_app_html.as_str(),
+                ));
+                let full_page = build_standalone_welcome_page_with_nav_mode_zeroizing(
+                    "Your Rotated S3nomi Credentials — S3nomi",
+                    &inner,
+                    legal,
+                    true,
+                );
+                let mut r = Response::builder()
+                    .status(StatusCode::OK)
+                    .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                    .body(Body::from(Bytes::from_owner(full_page)))
+                    .unwrap();
+                r.extensions_mut().insert(StandaloneZeroJsHtml);
+                r
+            }
+        };
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    /// Handles `POST /account/rotate-key`: verifies same-origin CSRF, rate-limit + shared per-`AKIA`
+    /// brute-force backoff, explicit revocation confirmation (`confirm_rotate`), and current
+    /// `(access_key_id, secret_access_key)` against local `s3nomi`, scrubs any matching `results.jsonl`
+    /// secret/recovery state (`3.9.3`), and reveals the replacement one-time secret (`html`, `env`, or `json`).
+    pub(crate) async fn rotate_account_key(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
+            let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+        let is_json_body = req
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("application/json");
+        let prefers_json = prefers_json_response(req.headers());
+
+        if !verify_same_origin_post_ext(
+            req.headers(),
+            &st.stripe.site_url,
+            st.is_production(),
+            true,
+        ) {
+            return render_checkout_guard_error(
+                StatusCode::FORBIDDEN,
+                "csrf_rejected",
+                None,
+                "Cross-Origin Credential Rotation Blocked",
+                "For security, S3 credential rotation must be submitted directly from the S3nomi website.",
+                prefers_json,
+                &st.legal,
+            );
+        }
+
+        let client_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_account_mgmt_pre_body(&client_key) {
+            return render_checkout_guard_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Credential Rotation Attempts",
+                &format!(
+                    "Too many credential checks from this address. Please wait {retry_secs} seconds and try again."
+                ),
+                prefers_json,
+                &st.legal,
+            );
+        }
+
+        let (_parts, raw_body) = req.into_parts();
+        let body = match read_bounded_body_with_timeout(
+            raw_body,
+            MAX_CHECKOUT_FORM_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                let mut resp = code.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+        };
+
+        let (ak_norm, mut sk, confirmed, fmt_owned, return_page) = if is_json_body {
+            match serde_json::from_slice::<serde_json::Value>(&body) {
+                Ok(mut j) => {
+                    let ak =
+                        stripe::normalize_access_key_id(j["access_key_id"].as_str().unwrap_or(""));
+                    let sk_z =
+                        Zeroizing::new(j["secret_access_key"].as_str().unwrap_or("").to_owned());
+                    let conf = j["confirm_rotate"].as_bool().unwrap_or_else(|| {
+                        matches!(
+                            j["confirm_rotate"].as_str().map(str::trim),
+                            Some("1" | "true" | "on")
+                        )
+                    });
+                    let fmt = j["format"]
+                        .as_str()
+                        .unwrap_or("json")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let ret = resolve_account_return_base_page(j["return_to"].as_str());
+                    orders::zeroize_json_value(&mut j);
+                    (ak, sk_z, conf, fmt, ret)
+                }
+                Err(_) => (
+                    String::new(),
+                    Zeroizing::new(String::new()),
+                    false,
+                    "json".to_string(),
+                    "/pricing",
+                ),
+            }
+        } else {
+            let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
+            let ak = parse_query_or_form_field_zeroizing(&form_str, "access_key_id")
+                .map(|z| stripe::normalize_access_key_id(z.as_str()))
+                .unwrap_or_default();
+            let sk_z = parse_query_or_form_field_zeroizing(&form_str, "secret_access_key")
+                .unwrap_or_else(|| Zeroizing::new(String::new()));
+            let conf = parse_query_or_form_field_zeroizing(&form_str, "confirm_rotate")
+                .is_some_and(|z| {
+                    matches!(
+                        z.as_str().trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "on"
+                    )
+                });
+            let fmt = parse_query_or_form_field_zeroizing(&form_str, "format")
+                .map(|z| z.as_str().trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let ret = resolve_account_return_base_page(
+                parse_query_or_form_field_zeroizing(&form_str, "return_to")
+                    .as_ref()
+                    .map(|z| z.as_str()),
+            );
+            form_str.zeroize();
+            (ak, sk_z, conf, fmt, ret)
+        };
+
+        let output_mode = match fmt_owned.as_str() {
+            "json" => "json",
+            "env" | "download" => "env",
+            "html" => "html",
+            _ if prefers_json => "json",
+            _ => "html",
+        };
+        let is_json_out = output_mode == "json";
+
+        if !confirmed {
+            sk.zeroize();
+            let mut resp = if is_json_out {
+                (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({ "status": "confirm_required" })),
+                )
+                    .into_response()
+            } else {
+                Redirect::to(&format!(
+                    "{return_page}?rotate_error=confirm_required#rotate-keys"
+                ))
+                .into_response()
+            };
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+
+        let ak_valid = stripe::is_valid_access_key_id(&ak_norm);
+        let sk_valid = stripe::is_valid_secret_access_key(sk.as_str());
+        if !ak_valid || !sk_valid {
+            sk.zeroize();
+            let _ = st
+                .rate_limiter
+                .record_account_mgmt_invalid_credentials(&client_key, ak_valid.then_some(&ak_norm));
+            let mut resp = if is_json_out {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(serde_json::json!({ "status": "invalid_credentials" })),
+                )
+                    .into_response()
+            } else {
+                Redirect::to(&format!(
+                    "{return_page}?rotate_error=invalid_credentials#rotate-keys"
+                ))
+                .into_response()
+            };
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+
+        if let Err(retry_secs) = st.rate_limiter.check_rotate_key_target(&ak_norm) {
+            sk.zeroize();
+            return render_checkout_guard_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Credential Rotation Attempts",
+                &format!(
+                    "Please wait {retry_secs} seconds before attempting another key rotation."
+                ),
+                is_json_out,
+                &st.legal,
+            );
+        }
+
+        let default_s3_endpoint = orders::resolve_default_public_s3_endpoint();
+        let outcome =
+            rotate_key_against_s3nomi(&st.admin, &ak_norm, sk.as_str(), &default_s3_endpoint).await;
+        sk.zeroize();
+
+        match outcome {
+            KeyRotationOutcome::Rotated(creds) => {
+                st.rate_limiter
+                    .record_account_mgmt_valid_credentials(&client_key, &ak_norm);
+                let orders_path = st.stripe.orders_path.clone();
+                let orders_path_scrub = orders_path.clone();
+                let tid_scrub = creds.tenant_id.clone();
+                let old_ak_scrub = creds.old_access_key.clone();
+                let new_ak_scrub = creds.access_key.clone();
+                if let Err(e) = orders::run_queue_blocking_io(&orders_path, move || {
+                    orders::record_rotated_key_in_results(
+                        &orders_path_scrub,
+                        (!tid_scrub.is_empty()).then_some(tid_scrub.as_str()),
+                        &old_ak_scrub,
+                        &new_ak_scrub,
+                    )
+                    .map(|_| ())
+                })
+                .await
+                {
+                    tracing::error!(
+                        "rotated credentials in s3nomi for {}, but failed to scrub results.jsonl: {e}",
+                        creds.old_access_key
+                    );
+                }
+                render_rotated_credentials_response(creds, output_mode, &st.legal, &st.app_release)
+            }
+            KeyRotationOutcome::InvalidCredentials => {
+                let _ = st
+                    .rate_limiter
+                    .record_account_mgmt_invalid_credentials(&client_key, Some(&ak_norm));
+                let mut resp = if is_json_out {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(serde_json::json!({ "status": "invalid_credentials" })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!(
+                        "{return_page}?rotate_error=invalid_credentials#rotate-keys"
+                    ))
+                    .into_response()
+                };
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                resp
+            }
+            KeyRotationOutcome::AccountInactive => {
+                let _ = st
+                    .rate_limiter
+                    .record_account_mgmt_invalid_credentials(&client_key, None);
+                let mut resp = if is_json_out {
+                    (
+                        StatusCode::FORBIDDEN,
+                        axum::Json(serde_json::json!({ "status": "inactive_account" })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!(
+                        "{return_page}?rotate_error=inactive_account#rotate-keys"
+                    ))
+                    .into_response()
+                };
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                resp
+            }
+            KeyRotationOutcome::UnsupportedByGateway(reason)
+            | KeyRotationOutcome::ServiceUnavailable(reason) => {
+                let reference = error_ref();
+                tracing::error!(
+                    error_ref = %reference,
+                    "credential rotation unavailable (failing closed without revoking key): {reason}"
+                );
+                let mut resp = if is_json_out {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({
+                            "status": "service_unavailable",
+                            "ref": reference,
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!(
+                        "{return_page}?rotate_error=unavailable&ref={reference}#rotate-keys"
+                    ))
+                    .into_response()
+                };
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                resp
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_claim_error_response_ext(
         status_code: StatusCode,
@@ -2731,6 +3735,8 @@ mod server {
             .route("/robots.txt", get(serve_robots_txt))
             .route("/checkout", post(checkout))
             .route("/checkout/topup", post(checkout_topup))
+            .route("/billing-portal", post(billing_portal))
+            .route("/account/rotate-key", post(rotate_account_key))
             .route("/welcome/claim-secret", post(claim_welcome_secret))
             .route("/welcome/", get(redirect_welcome_trailing_slash))
             .route(
@@ -3217,6 +4223,7 @@ mod server {
                     api_base: "https://api.stripe.com".into(),
                     price_id: None,
                     topup_price_id: None,
+                    portal_config_id: None,
                     orders_path: orders_path.into(),
                 },
                 stripe_lookup_guard: stripe::StripeLookupGuard::new(),
@@ -4445,6 +5452,7 @@ mod server {
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
                 topup_price_id: None,
+                portal_config_id: None,
                 orders_path: "data/orders.jsonl".into(),
             };
             let valid_legal = LegalConfig::default();
@@ -5017,6 +6025,12 @@ mod server {
                     topup_per_key_refill_per_sec: 0.05,
                     checkout_global_burst: 20.0,
                     checkout_global_refill_per_sec: 5.0,
+                    account_mgmt_per_ip_burst: 4.0,
+                    account_mgmt_per_ip_refill_per_sec: 0.1,
+                    account_mgmt_per_key_burst: 2.0,
+                    account_mgmt_per_key_refill_per_sec: 0.05,
+                    billing_portal_global_burst: 10.0,
+                    billing_portal_global_refill_per_sec: 2.0,
                     order_status_per_ip_burst: 4.0,
                     order_status_per_ip_refill_per_sec: 0.1,
                     claim_secret_per_ip_burst: 2.0,
@@ -6147,6 +7161,7 @@ mod server {
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
                 topup_price_id: None,
+                portal_config_id: None,
                 orders_path: "data/orders.jsonl".into(),
             };
             let valid_prod_admin = AdminAuthConfig {
@@ -7046,6 +8061,558 @@ mod server {
 
             srv.abort();
             stripe_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn billing_portal_and_key_rotation_3_3_and_3_9_end_to_end_security_and_recovery() {
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+            let admin_calls = Arc::new(AtomicUsize::new(0));
+            let rotate_supported = Arc::new(AtomicBool::new(false));
+            let ac_srv = admin_calls.clone();
+            let rs_srv = rotate_supported.clone();
+
+            // 1. Mock local `s3nomi` admin server handling `validate_key` (`allow_inactive`) and `rotate_key`
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                        let ac = ac_srv.clone();
+                        let rs = rs_srv.clone();
+                        async move {
+                            ac.fetch_add(1, Ordering::SeqCst);
+                            let ot = req["order_type"].as_str().unwrap_or("");
+                            let ak = req["access_key"].as_str().unwrap_or("");
+                            let sk = req["secret_key"].as_str();
+
+                            if ot == "validate_key" {
+                                if ak == "AKIAACTIVE1234567890" {
+                                    if sk.is_none()
+                                        || sk
+                                            == Some("ACTIVE_SECRET_KEY_VALUE_0123456789ABCDEF")
+                                    {
+                                        return (
+                                            StatusCode::OK,
+                                            axum::Json(serde_json::json!({
+                                                "status": "ok",
+                                                "order_type": "validate_key",
+                                                "tenant_id": "cus_active_sub_3_3"
+                                            })),
+                                        );
+                                    }
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        axum::Json(serde_json::json!({
+                                            "error": "Invalid credentials: secret_key does not match access_key"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAPASTDUE123456789"
+                                    && sk == Some("PASTDUE_SECRET_KEY_VALUE_0123456789ABCDE")
+                                {
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        axum::Json(serde_json::json!({
+                                            "error": "Tenant account is deactivated or subscription has expired"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIACLILOCAL12345678"
+                                    && sk == Some("CLI_LOCAL_SECRET_VALUE_0123456789ABCDEF0")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "validate_key",
+                                            "tenant_id": "cli-manual-tenant-01"
+                                        })),
+                                    );
+                                }
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({ "error": "Tenant not found" })),
+                                );
+                            }
+
+                            if ot == "rotate_key" {
+                                if !rs.load(Ordering::SeqCst) {
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        axum::Json(serde_json::json!({
+                                            "error": "Invalid order_type 'rotate_key': must be 'subscription', 'topup', 'renewal', or 'validate_key'"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAACTIVE1234567890"
+                                    && sk == Some("ACTIVE_SECRET_KEY_VALUE_0123456789ABCDEF")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "rotate_key",
+                                            "tenant_id": "cus_active_sub_3_3",
+                                            "bucket": "s3nomi-cus-3-3",
+                                            "access_key": "AKIAROTATED999999999",
+                                            "secret_key": "BRAND_NEW_ROTATED_SECRET_0123456789ABCDE",
+                                            "endpoint_url": "https://s3.s3nomi.net",
+                                            "monthly_quota_bytes": 9_019_431_321_i64,
+                                            "yearly_quota_bytes": 107_374_182_400_i64
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAROTATED999999999"
+                                    && sk == Some("BRAND_NEW_ROTATED_SECRET_0123456789ABCDE")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "rotate_key",
+                                            "tenant_id": "cus_active_sub_3_3",
+                                            "bucket": "s3nomi-cus-3-3",
+                                            "access_key": "AKIAROTATED888888888",
+                                            "secret_key": "SECOND_ROTATED_SECRET_VALUE_0123456789AB",
+                                            "endpoint_url": "https://s3.s3nomi.net",
+                                            "monthly_quota_bytes": 9_019_431_321_i64,
+                                            "yearly_quota_bytes": 107_374_182_400_i64
+                                        })),
+                                    );
+                                }
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error": "Invalid credentials: secret_key does not match access_key"
+                                    })),
+                                );
+                            }
+
+                            // If `recover_unclaimed_secret_from_s3nomi` were ever allowed to run after rotation,
+                            // `s3nomi` would return the newly rotated key!
+                            if ot == "subscription" {
+                                return (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "status": "ok",
+                                        "order_type": "subscription",
+                                        "secret_key": "LEAKED_VIA_NEEDS_ADMIN_RECOVERY_BUG"
+                                    })),
+                                );
+                            }
+
+                            (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({})))
+                        }
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            // 2. Mock Stripe API server (`POST /v1/billing_portal/sessions` & `POST /v1/checkout/sessions`)
+            let captured_portal_form = Arc::new(std::sync::Mutex::new(String::new()));
+            let cpf_srv = captured_portal_form.clone();
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new()
+                    .route(
+                        "/v1/billing_portal/sessions",
+                        post(move |body: Bytes| {
+                            let cpf = cpf_srv.clone();
+                            async move {
+                                *cpf.lock().unwrap() =
+                                    String::from_utf8_lossy(&body).into_owned();
+                                (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": "bps_live_3_3_ok",
+                                        "object": "billing_portal.session",
+                                        "livemode": true,
+                                        "url": "https://billing.stripe.com/p/session/live_portal_3_3_session"
+                                    })),
+                                )
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/checkout/sessions",
+                        post(|| async {
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": "cs_live_3_3_topup_secretless_123",
+                                    "url": "https://checkout.stripe.com/c/pay/cs_live_3_3_topup_secretless_123"
+                                })),
+                            )
+                        }),
+                    );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_3_3_e2e_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+
+            // Seed a TTL-scrubbed subscription result (`secret_key: null`, `secret_key_claimed: false`) for
+            // `cus_active_sub_3_3` (`AKIAACTIVE1234567890`) to test `3.9.3` `NeedsAdminRecovery` protection!
+            let now_ts = orders::current_unix_secs();
+            let seeded_res = serde_json::json!({
+                "event_id": "evt_3_3_seed",
+                "session_id": "cs_live_3_3_seeded_session_12345",
+                "order_type": "subscription",
+                "tenant_id": "cus_active_sub_3_3",
+                "bucket": "s3nomi-cus-3-3",
+                "access_key": "AKIAACTIVE1234567890",
+                "secret_key": serde_json::Value::Null,
+                "secret_key_burned": true,
+                "secret_key_claimed": false,
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "provisioned_at": now_ts.saturating_sub(1800)
+            });
+            std::fs::write(&results_path, format!("{seeded_res}\n")).unwrap();
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_3_3"),
+            )
+            .await;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_3_3_test_key"));
+            st.stripe.portal_config_id = Some("bpc_live_3_3_cfg".into());
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            st.app_release.stripe_portal_login_url =
+                Some("https://portal.s3nomi.net/p/login/live_custom_domain".into());
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let site_srv = tokio::spawn({
+                let r = build_app_router(st.clone());
+                async move {
+                    let _ = axum::serve(listener, r).await;
+                }
+            });
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // A. Regression test for `3.9.1`: Public `/pricing` CSP `form-action` allows BOTH
+            //    `https://checkout.stripe.com`, `https://billing.stripe.com`, AND custom `portal_login_origin()`,
+            //    and `/robots.txt` disallows `/billing-portal` and `/account/`!
+            let pricing_resp = client
+                .get(format!("http://{site_addr}/pricing"))
+                .send()
+                .await
+                .unwrap();
+            let pricing_csp = pricing_resp
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(
+                pricing_csp.contains(
+                    "form-action 'self' https://checkout.stripe.com https://billing.stripe.com https://portal.s3nomi.net"
+                ),
+                "unexpected /pricing CSP: {pricing_csp}"
+            );
+            let robots_txt = client
+                .get(format!("http://{site_addr}/robots.txt"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(robots_txt.contains("Disallow: /billing-portal"));
+            assert!(robots_txt.contains("Disallow: /account/"));
+
+            // B. Cross-origin CSRF & secretless `AKIA` rejection (`3.9.2`):
+            //    - Cross-origin POSTs to `/billing-portal` and `/account/rotate-key` return `403` with `no-store` + `no-referrer`!
+            //    - Same-origin `POST /billing-portal` with ONLY `access_key_id=AKIAACTIVE1234567890` (empty secret!)
+            //      is rejected BEFORE contacting `s3nomi` (`admin_calls == 0`)!
+            for path in ["/billing-portal", "/account/rotate-key"] {
+                let csrf_resp = client
+                    .post(format!("http://{site_addr}{path}"))
+                    .header("origin", "https://evil.example")
+                    .header("sec-fetch-site", "cross-site")
+                    .body("access_key_id=AKIAACTIVE1234567890&secret_access_key=ACTIVE_SECRET_KEY_VALUE_0123456789ABCDEF&confirm_rotate=1")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(csrf_resp.status(), reqwest::StatusCode::FORBIDDEN);
+                assert_eq!(
+                    csrf_resp.headers().get("referrer-policy").unwrap(),
+                    "no-referrer"
+                );
+                assert!(
+                    csrf_resp
+                        .headers()
+                        .get("cache-control")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .contains("no-store")
+                );
+            }
+            let secretless_portal = client
+                .post(format!("http://{site_addr}/billing-portal"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.41")
+                .body("access_key_id=AKIAACTIVE1234567890&secret_access_key=")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(secretless_portal.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                secretless_portal.headers().get("location").unwrap(),
+                "/pricing?billing_error=invalid_credentials#manage-billing"
+            );
+            assert_eq!(
+                admin_calls.load(Ordering::SeqCst),
+                0,
+                "secretless billing-portal attempt must NEVER call s3nomi validate_key"
+            );
+
+            // C. Cross-endpoint per-`AKIA` secret brute-force protection (`3.9.2`):
+            //    `198.51.100.41` already triggered secret backoff on `AKIAACTIVE1234567890` above;
+            //    an immediate secret-bearing attempt from a DIFFERENT IP (`198.51.100.42`) on `/account/rotate-key`
+            //    is blocked (`429`), while a secretless `$10` top-up on `AKIAACTIVE1234567890` from `198.51.100.43` succeeds!
+            let botnet_rotate = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.42")
+                .body("access_key_id=AKIAACTIVE1234567890&secret_access_key=WRONG_GUESS_SECRET_0123456789ABCDEF000&confirm_rotate=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                botnet_rotate.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS
+            );
+            let legit_secretless_topup = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.43")
+                .body("access_key_id=AKIAACTIVE1234567890")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                legit_secretless_topup.status(),
+                reqwest::StatusCode::SEE_OTHER
+            );
+
+            // Clear backoff via `st.rate_limiter.record_account_mgmt_valid_credentials` so we don't sleep 2s in test
+            st.rate_limiter
+                .record_account_mgmt_valid_credentials("198.51.100.41", "AKIAACTIVE1234567890");
+
+            // D. Valid `POST /billing-portal` with lowercase `akiaactive...` normalizes key, authenticates secret,
+            //    passes `bpc_live_3_3_cfg` + whitelisted `return_url` to Stripe, and redirects `303` to `billing.stripe.com`!
+            let ok_portal = client
+                .post(format!("http://{site_addr}/billing-portal"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.50")
+                .body("access_key_id=akiaactive1234567890&secret_access_key=ACTIVE_SECRET_KEY_VALUE_0123456789ABCDEF&return_to=faq")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ok_portal.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                ok_portal.headers().get("location").unwrap(),
+                "https://billing.stripe.com/p/session/live_portal_3_3_session"
+            );
+            {
+                let form = captured_portal_form.lock().unwrap().clone();
+                assert!(form.contains("customer=cus_active_sub_3_3"));
+                assert!(form.contains("configuration=bpc_live_3_3_cfg"));
+                assert!(
+                    form.contains("return_url=https%3A%2F%2Fs3nomi.net%2Ffaq%23manage-billing")
+                );
+            }
+
+            // Inactive/past-due account -> `billing_error=inactive_account`; CLI non-`cus_*` account -> `no_stripe_customer`
+            let inactive_portal = client
+                .post(format!("http://{site_addr}/billing-portal"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.51")
+                .body("access_key_id=AKIAPASTDUE123456789&secret_access_key=PASTDUE_SECRET_KEY_VALUE_0123456789ABCDE")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                inactive_portal.headers().get("location").unwrap(),
+                "/pricing?billing_error=inactive_account#manage-billing"
+            );
+
+            let cli_portal = client
+                .post(format!("http://{site_addr}/billing-portal"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.52")
+                .body("access_key_id=AKIACLILOCAL12345678&secret_access_key=CLI_LOCAL_SECRET_VALUE_0123456789ABCDEF0")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                cli_portal.headers().get("location").unwrap(),
+                "/pricing?billing_error=no_stripe_customer#manage-billing"
+            );
+
+            // E. `POST /account/rotate-key`:
+            //    1. Missing `confirm_rotate` fails non-destructively (`confirm_required`) without calling `s3nomi`,
+            //    2. Pre-`5.15` `s3nomi` (`Invalid order_type 'rotate_key'`) maps to `unavailable` (`503` JSON) without locking out the user,
+            //    3. Once `rotate_supported == true`, `format=html` returns zero-JS (`script-src 'none'`) one-time credentials,
+            //       scrubs `results.jsonl` so `POST /welcome/claim-secret` on `cs_live_3_3_seeded_session_12345` returns `410 Gone`
+            //       (`already_claimed` — NEVER leaking via `NeedsAdminRecovery`!), and subsequent hydrated `format=json` rotation works!
+            let calls_before_unconfirmed = admin_calls.load(Ordering::SeqCst);
+            let unconfirmed = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.60")
+                .body("access_key_id=AKIAACTIVE1234567890&secret_access_key=ACTIVE_SECRET_KEY_VALUE_0123456789ABCDEF&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                unconfirmed.headers().get("location").unwrap(),
+                "/pricing?rotate_error=confirm_required#rotate-keys"
+            );
+            assert_eq!(admin_calls.load(Ordering::SeqCst), calls_before_unconfirmed);
+
+            let unupgraded_json = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.60")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIAACTIVE1234567890",
+                        "secret_access_key": "ACTIVE_SECRET_KEY_VALUE_0123456789ABCDEF",
+                        "confirm_rotate": true,
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                unupgraded_json.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE
+            );
+
+            rotate_supported.store(true, Ordering::SeqCst);
+
+            let rot_html_resp = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.60")
+                .body("access_key_id=akiaactive1234567890&secret_access_key=ACTIVE_SECRET_KEY_VALUE_0123456789ABCDEF&confirm_rotate=1&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rot_html_resp.status(), reqwest::StatusCode::OK);
+            let rot_csp = rot_html_resp
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(rot_csp.contains("script-src 'none'"));
+            assert!(rot_csp.contains("form-action 'self'"));
+            let rot_html = rot_html_resp.text().await.unwrap();
+            assert!(rot_html.contains("AKIAROTATED999999999"));
+            assert!(rot_html.contains("BRAND_NEW_ROTATED_SECRET_0123456789ABCDE"));
+            assert!(rot_html.contains("AKIAACTIVE1234567890"));
+            assert!(rot_html.contains("cus_active_sub_3_3"));
+            assert!(rot_html.contains("<details class=\"confirm-leave-gate\">"));
+
+            // Regression check for `3.9.3`: Old `/welcome?session_id=cs_live_3_3_seeded_session_12345` MUST NOT
+            // trigger `NeedsAdminRecovery` (`LEAKED_VIA_NEEDS_ADMIN_RECOVERY_BUG`), and reflects `AKIAROTATED999999999`!
+            let claim_after_rot = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.70")
+                .body("session_id=cs_live_3_3_seeded_session_12345&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(claim_after_rot.status(), reqwest::StatusCode::GONE);
+            let claim_after_txt = claim_after_rot.text().await.unwrap();
+            assert!(!claim_after_txt.contains("LEAKED_VIA_NEEDS_ADMIN_RECOVERY_BUG"));
+            assert!(!claim_after_txt.contains("BRAND_NEW_ROTATED_SECRET_0123456789ABCDE"));
+
+            let status_after_rot: serde_json::Value = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id=cs_live_3_3_seeded_session_12345"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(status_after_rot["status"], "provisioned");
+            assert_eq!(status_after_rot["access_key"], "AKIAROTATED999999999");
+            assert_eq!(status_after_rot["secret_claimable"], false);
+
+            // Second rotation via hydrated `format=json` (`X-S3nomi-Claim: 1`) succeeds cleanly!
+            let rot_json_resp = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.60")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIAROTATED999999999",
+                        "secret_access_key": "BRAND_NEW_ROTATED_SECRET_0123456789ABCDE",
+                        "confirm_rotate": "1",
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rot_json_resp.status(), reqwest::StatusCode::OK);
+            let rot_json: serde_json::Value = rot_json_resp.json().await.unwrap();
+            assert_eq!(rot_json["status"], "rotated");
+            assert_eq!(rot_json["old_access_key"], "AKIAROTATED999999999");
+            assert_eq!(rot_json["access_key"], "AKIAROTATED888888888");
+            assert_eq!(
+                rot_json["secret_key"],
+                "SECOND_ROTATED_SECRET_VALUE_0123456789AB"
+            );
+
+            site_srv.abort();
+            stripe_srv.abort();
+            admin_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }

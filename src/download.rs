@@ -18,6 +18,7 @@ pub const META_WEB_APP_URL: &str = "s3nomi-web-app-url";
 pub const META_RELEASES_URL: &str = "s3nomi-releases-url";
 pub const META_APP_VERSION: &str = "s3nomi-app-version";
 pub const META_IOS_URL: &str = "s3nomi-ios-url";
+pub const META_PORTAL_LOGIN_URL: &str = "s3nomi-portal-login-url";
 pub const META_SHA256_LINUX: &str = "s3nomi-sha256-linux";
 pub const META_SHA256_MACOS: &str = "s3nomi-sha256-macos";
 pub const META_SHA256_WINDOWS: &str = "s3nomi-sha256-windows";
@@ -26,7 +27,8 @@ pub const META_SHA256_ANDROID: &str = "s3nomi-sha256-android";
 const INVALID_UTF8_SENTINEL: &str = "\0<invalid-non-utf8>";
 
 /// Runtime configuration for `s3nomi_app` Web Vault URL, binary release origin, version tag,
-/// optional iOS App Store / TestFlight link, and optional pinned per-platform SHA-256 digests.
+/// optional iOS App Store / TestFlight link, optional Stripe Customer Portal hosted email-login
+/// link (`STRIPE_PORTAL_LOGIN_URL`), and optional pinned per-platform SHA-256 digests.
 ///
 /// Validated at server startup (`validate` / `validate_production`) and hydrated deterministically
 /// from `<head>` `<meta name="s3nomi-*">` tags on WASM so SSR and client-side navigation stay
@@ -37,6 +39,7 @@ pub struct AppReleaseConfig {
     pub releases_base_url: String,
     pub app_version: String,
     pub ios_app_url: Option<String>,
+    pub stripe_portal_login_url: Option<String>,
     pub sha256_linux: Option<String>,
     pub sha256_macos: Option<String>,
     pub sha256_windows: Option<String>,
@@ -50,6 +53,7 @@ impl Default for AppReleaseConfig {
             releases_base_url: DEFAULT_RELEASES_BASE_URL.to_string(),
             app_version: DEFAULT_APP_VERSION.to_string(),
             ios_app_url: None,
+            stripe_portal_login_url: None,
             sha256_linux: None,
             sha256_macos: None,
             sha256_windows: None,
@@ -382,6 +386,7 @@ impl AppReleaseConfig {
             releases_base_url,
             app_version,
             ios_app_url: read_optional("S3NOMI_IOS_APP_URL"),
+            stripe_portal_login_url: read_optional("STRIPE_PORTAL_LOGIN_URL"),
             sha256_linux: read_optional("S3NOMI_SHA256_LINUX"),
             sha256_macos: read_optional("S3NOMI_SHA256_MACOS"),
             sha256_windows: read_optional("S3NOMI_SHA256_WINDOWS"),
@@ -419,6 +424,18 @@ impl AppReleaseConfig {
         {
             problems.push(e);
         }
+        if let Some(ref portal_login) = self.stripe_portal_login_url {
+            match validate_app_external_url(portal_login, "STRIPE_PORTAL_LOGIN_URL", production) {
+                Ok(norm) if production && norm.to_ascii_lowercase().contains("/p/login/test_") => {
+                    problems.push(
+                        "STRIPE_PORTAL_LOGIN_URL uses a test-mode Stripe Customer Portal link (/p/login/test_...) in production"
+                            .into(),
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => problems.push(e),
+            }
+        }
         for (opt_hash, var) in [
             (&self.sha256_linux, "S3NOMI_SHA256_LINUX"),
             (&self.sha256_macos, "S3NOMI_SHA256_MACOS"),
@@ -449,6 +466,10 @@ impl AppReleaseConfig {
             .ios_app_url
             .as_deref()
             .and_then(|u| validate_app_external_url(u, "S3NOMI_IOS_APP_URL", false).ok());
+        let stripe_portal_login_url = self
+            .stripe_portal_login_url
+            .as_deref()
+            .and_then(|u| validate_app_external_url(u, "STRIPE_PORTAL_LOGIN_URL", false).ok());
         let sha256_linux = self
             .sha256_linux
             .as_deref()
@@ -471,10 +492,30 @@ impl AppReleaseConfig {
             releases_base_url,
             app_version,
             ios_app_url,
+            stripe_portal_login_url,
             sha256_linux,
             sha256_macos,
             sha256_windows,
             sha256_android,
+        }
+    }
+
+    /// Extracts the normalized `scheme://authority` origin of `stripe_portal_login_url` when set,
+    /// allowing CSP `form-action` to authorize custom Stripe Billing Portal domains alongside
+    /// `https://billing.stripe.com`.
+    pub fn portal_login_origin(&self) -> Option<String> {
+        let valid = validate_app_external_url(
+            self.stripe_portal_login_url.as_deref()?,
+            "STRIPE_PORTAL_LOGIN_URL",
+            false,
+        )
+        .ok()?;
+        let (scheme, rest) = valid.split_once("://")?;
+        let authority = rest.split('/').next()?;
+        if authority.is_empty() {
+            None
+        } else {
+            Some(format!("{scheme}://{authority}"))
         }
     }
 
@@ -520,6 +561,8 @@ fn read_app_release_config_from_dom_meta() -> AppReleaseConfig {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_APP_VERSION.to_string());
     let ios_app_url = read_dom_meta_content(META_IOS_URL).filter(|s| !s.trim().is_empty());
+    let stripe_portal_login_url =
+        read_dom_meta_content(META_PORTAL_LOGIN_URL).filter(|s| !s.trim().is_empty());
     let sha256_linux = read_dom_meta_content(META_SHA256_LINUX).filter(|s| !s.trim().is_empty());
     let sha256_macos = read_dom_meta_content(META_SHA256_MACOS).filter(|s| !s.trim().is_empty());
     let sha256_windows =
@@ -532,6 +575,7 @@ fn read_app_release_config_from_dom_meta() -> AppReleaseConfig {
         releases_base_url,
         app_version,
         ios_app_url,
+        stripe_portal_login_url,
         sha256_linux,
         sha256_macos,
         sha256_windows,
@@ -1065,6 +1109,9 @@ mod tests {
                 .into(),
             app_version: "v1.2.3-rc.1".into(),
             ios_app_url: Some("https://apps.apple.com/us/app/s3nomi/id1234567890".into()),
+            stripe_portal_login_url: Some(
+                "https://billing.stripe.com/p/login/live_abc123def456/".into(),
+            ),
             sha256_linux: Some(
                 "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855".into(),
             ),
@@ -1085,19 +1132,28 @@ mod tests {
         );
         assert_eq!(norm.app_version, "1.2.3-rc.1");
         assert_eq!(
+            norm.stripe_portal_login_url.as_deref(),
+            Some("https://billing.stripe.com/p/login/live_abc123def456")
+        );
+        assert_eq!(
+            norm.portal_login_origin().as_deref(),
+            Some("https://billing.stripe.com")
+        );
+        assert_eq!(
             norm.sha256_linux.as_deref(),
             Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         );
 
-        // `http://` loopback is allowed in DEV (`validate()`), rejected in PROD (`validate_production()`)
+        // `http://` loopback and `/p/login/test_...` are allowed in DEV (`validate()`), rejected in PROD (`validate_production()`)
         let dev_http = AppReleaseConfig {
             web_app_url: "http://127.0.0.1:8090".into(),
             releases_base_url: "http://localhost:8091/v1.0.0".into(),
+            stripe_portal_login_url: Some("https://billing.stripe.com/p/login/test_dev123".into()),
             ..Default::default()
         };
         assert!(dev_http.validate().is_empty(), "{:?}", dev_http.validate());
         let prod_errs = dev_http.validate_production();
-        assert_eq!(prod_errs.len(), 2, "{prod_errs:?}");
+        assert_eq!(prod_errs.len(), 3, "{prod_errs:?}");
 
         // Placeholders, `s3nomi.io`, `example.com`, bad semver, shell-injection chars, and dummy hashes fail!
         let bad = AppReleaseConfig {
@@ -1105,6 +1161,7 @@ mod tests {
             releases_base_url: "https://releases.example.com/[VERSION]".into(),
             app_version: "1.0.0; rm -rf /".into(),
             ios_app_url: Some("javascript:alert(1)".into()),
+            stripe_portal_login_url: Some("https://billing.s3nomi.io/p/login/live_123".into()),
             sha256_linux: Some("0".repeat(64)),
             sha256_macos: Some("deadbeef".repeat(8)),
             sha256_windows: Some("not-a-64-char-hex-digest".into()),
@@ -1113,8 +1170,8 @@ mod tests {
         let bad_errs = bad.validate_production();
         assert_eq!(
             bad_errs.len(),
-            8,
-            "expected all 8 fields flagged: {bad_errs:?}"
+            9,
+            "expected all 9 fields flagged: {bad_errs:?}"
         );
 
         // Defense-in-depth `sanitized_for_render()` strips every unsafe field back to safe defaults
@@ -1123,6 +1180,7 @@ mod tests {
         assert_eq!(safe.releases_base_url, DEFAULT_RELEASES_BASE_URL);
         assert_eq!(safe.app_version, DEFAULT_APP_VERSION);
         assert!(safe.ios_app_url.is_none());
+        assert!(safe.stripe_portal_login_url.is_none());
         assert!(safe.sha256_linux.is_none());
         assert!(safe.sha256_macos.is_none());
         assert!(safe.sha256_windows.is_none());

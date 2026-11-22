@@ -646,8 +646,11 @@ pub fn Terms() -> impl IntoView {
                  yours. Do not share or resell them."
             </Clause>
             <Clause n="2.3">
-                "Tell us promptly at "<a href=mailto_clause>{email_clause}</a>
-                " if you suspect your credentials were exposed."
+                "If you suspect your S3 credentials were exposed, rotate them immediately via "
+                <a href="/pricing#rotate-keys">"Credential Rotation"</a>
+                " and tell us promptly at "
+                <a href=mailto_clause>{email_clause}</a>
+                "."
             </Clause>
 
             <h2 id="encryption">"3. Client-side encryption"</h2>
@@ -698,8 +701,10 @@ pub fn Terms() -> impl IntoView {
             <Clause n="4.2">
                 "Payments are processed by Stripe. We never see or store your full card details. The \
                  annual subscription renews automatically each year (every 365 days) until you \
-                 cancel. You can cancel at any time; access continues until the end of the term you \
-                 have paid for."
+                 cancel. You can update your payment card, download invoices and tax receipts, or \
+                 cancel auto-renewal at any time via the "
+                <a href="/pricing#manage-billing">"Subscription & Billing Portal"</a>
+                "; access continues until the end of the term you have paid for."
             </Clause>
             <Clause n="4.3">
                 "Subscription and top-up fees are non-refundable except where required by law or \
