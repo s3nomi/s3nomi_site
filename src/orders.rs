@@ -914,22 +914,35 @@ fn best_effort_wipe_and_unlink_file(path: &Path) -> bool {
     std::fs::remove_file(path).is_ok()
 }
 
-fn wipe_and_remove_orphan_tmp_files(dir: &Path, prefixes: &[String]) -> usize {
+fn wipe_and_remove_orphan_tmp_files_with_age(
+    dir: &Path,
+    prefixes: &[String],
+    min_age: Option<Duration>,
+) -> usize {
     if prefixes.is_empty() {
         return 0;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
+    let now = std::time::SystemTime::now();
     let mut removed = 0usize;
     for entry in entries.flatten() {
         let file_name_os = entry.file_name();
         let Some(name) = file_name_os.to_str() else {
             continue;
         };
-        if prefixes.iter().any(|pfx| name.starts_with(pfx))
-            && best_effort_wipe_and_unlink_file(&entry.path())
+        if !prefixes.iter().any(|pfx| name.starts_with(pfx)) {
+            continue;
+        }
+        if let Some(min_d) = min_age
+            && let Ok(meta) = std::fs::symlink_metadata(entry.path())
+            && let Ok(modified) = meta.modified()
+            && now.duration_since(modified).is_ok_and(|age| age < min_d)
         {
+            continue;
+        }
+        if best_effort_wipe_and_unlink_file(&entry.path()) {
             removed += 1;
         }
     }
@@ -941,6 +954,10 @@ fn wipe_and_remove_orphan_tmp_files(dir: &Path, prefixes: &[String]) -> usize {
         );
     }
     removed
+}
+
+fn wipe_and_remove_orphan_tmp_files(dir: &Path, prefixes: &[String]) -> usize {
+    wipe_and_remove_orphan_tmp_files_with_age(dir, prefixes, None)
 }
 
 fn is_orphan_tmp_sweep_due(orders_path: &str, now_secs: u64) -> bool {
@@ -977,14 +994,19 @@ fn sweep_results_and_awaiting_orphan_tmps_locked(orders_path: &str, force: bool)
         }
         map.insert(key, now);
     }
+    let dir = parent_dir_or_dot(orders_path);
     let prefixes = [
         format!("{base_name}.results.jsonl.tmp."),
         format!("{base_name}.awaiting.jsonl.tmp."),
         format!("{base_name}.processed.tmp."),
         format!("{base_name}.failed.tmp."),
+        format!("{base_name}.failed.1.tmp."),
         format!("{base_name}.archive.jsonl.tmp."),
     ];
-    let _ = wipe_and_remove_orphan_tmp_files(parent_dir_or_dot(orders_path), &prefixes);
+    let _ = wipe_and_remove_orphan_tmp_files(dir, &prefixes);
+    let email_map_prefixes = [format!("{base_name}.email_map.json.tmp.")];
+    let email_min_age = (!force).then_some(Duration::from_secs(30));
+    let _ = wipe_and_remove_orphan_tmp_files_with_age(dir, &email_map_prefixes, email_min_age);
 }
 
 fn write_mode_0600_atomic(path: &str, contents: &[u8]) -> std::io::Result<()> {
@@ -1024,8 +1046,8 @@ fn write_mode_0600_atomic(path: &str, contents: &[u8]) -> std::io::Result<()> {
         std::fs::rename(&tmp_path, path)?;
         sync_parent_dir(path)
     })();
-    if res.is_err() {
-        let _ = best_effort_wipe_and_unlink_file(Path::new(&tmp_path));
+    if res.is_err() && best_effort_wipe_and_unlink_file(Path::new(&tmp_path)) {
+        let _ = sync_parent_dir(path);
     }
     res
 }
@@ -1678,6 +1700,7 @@ fn load_completed_markers_from_aux_files(orders_path: &str) -> CompletedMarkers 
     for candidate in [
         format!("{orders_path}.results.jsonl"),
         format!("{orders_path}.failed"),
+        format!("{orders_path}.failed.1"),
         format!("{orders_path}.processed"),
     ] {
         let Ok(raw) = read_non_symlink_bytes_zeroizing(&candidate) else {
@@ -2635,6 +2658,7 @@ impl OrderQueue {
                 format!("{path_for_open}.archive.jsonl"),
                 format!("{path_for_open}.processed"),
                 results_candidate,
+                format!("{path_for_open}.failed.1"),
                 format!("{path_for_open}.failed"),
                 path_for_open.clone(),
             ] {
@@ -5265,14 +5289,43 @@ fn try_find_matching_session_in_jsonl(
     Ok(None)
 }
 
-/// Fallible lookup of a dead-lettered order in `<orders_path>.failed` by `session_id`
-/// (returning `Ok(None)` only when `.failed` is absent or lacks `session_id`, and `Err` on storage/symlink errors).
+/// Fallible lookup of a dead-lettered order in `<orders_path>.failed` or rotated `<orders_path>.failed.1`
+/// by `session_id` under shared `.results.lock` (`LOCK_SH`), returning `Ok(None)` only when neither file
+/// contains `session_id`, and `Err` on storage/symlink errors.
 pub fn try_find_failed_order(
     orders_path: &str,
     session_id: &str,
 ) -> std::io::Result<Option<serde_json::Value>> {
+    let sid = session_id.trim();
+    if !is_valid_checkout_session_id(sid) {
+        return Ok(None);
+    }
     let failed_path = format!("{orders_path}.failed");
-    try_find_matching_session_in_jsonl(&failed_path, session_id)
+    let failed_backup_path = format!("{failed_path}.1");
+    let mut any_exists = false;
+    for candidate in [&failed_path, &failed_backup_path] {
+        match std::fs::symlink_metadata(candidate) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to read symlink at {candidate}"),
+                ));
+            }
+            Ok(_) => any_exists = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if !any_exists {
+        return Ok(None);
+    }
+
+    with_results_shared_lock(orders_path, |_| {
+        if let Some(found) = try_find_matching_session_in_jsonl(&failed_path, sid)? {
+            return Ok(Some(found));
+        }
+        try_find_matching_session_in_jsonl(&failed_backup_path, sid)
+    })
 }
 
 /// Looks up a dead-lettered order in `<orders_path>.failed` by `session_id`.
@@ -7283,5 +7336,198 @@ mod tests {
         let meta_real = extract_metadata_from_disk_val(&topup_with_real_bucket, false, true, false);
         assert_eq!(meta_real.bucket, "s3nomi-cus-topup-5-16");
         assert_eq!(meta_real.quota_gb, 40);
+    }
+
+    #[tokio::test]
+    async fn rotated_failed_backup_preserves_failed_resolution_dedup_hydration_and_orphan_tmp_sweep()
+     {
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_site_failed_rot_1_21_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let failed_path = format!("{orders_path}.failed");
+        let failed_bak_path = format!("{failed_path}.1");
+        let processed_path = format!("{orders_path}.processed");
+
+        let policy = QueueRetentionPolicy {
+            max_seen_ids: 16,
+            max_completed_orders_in_queue: 2,
+            keep_completed_orders_in_queue: 1,
+            max_failed_lines: 2,
+            keep_failed_lines: 1,
+            ..Default::default()
+        };
+        let q = OrderQueue::spawn_with_policy(&orders_path, policy)
+            .await
+            .unwrap();
+
+        let rotated_sid = "cs_live_dead_rot_000000000001";
+        let mut fail_buf = String::new();
+        for i in 1..=4 {
+            let eid = format!("evt_dead_rot_{i}");
+            let sid = format!("cs_live_dead_rot_{i:012}");
+            q.append(
+                eid.clone(),
+                &serde_json::json!({
+                    "event_id": eid,
+                    "session_id": sid,
+                    "order_type": "topup"
+                }),
+            )
+            .await
+            .unwrap();
+            fail_buf.push_str(&format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": eid,
+                    "session_id": sid,
+                    "order_type": "topup"
+                })
+            ));
+        }
+        write_mode_0600_atomic(&failed_path, fail_buf.as_bytes()).unwrap();
+        write_mode_0600_atomic(&processed_path, b"evt_extra_done\n").unwrap();
+
+        // Compact so `cs_live_dead_rot_000000000001` is evicted from `orders.jsonl` AND rotated into `.failed.1`!
+        q.compact_now().await.unwrap();
+        assert!(find_pending_order(&orders_path, rotated_sid).is_none());
+        assert!(
+            !std::fs::read_to_string(&failed_path)
+                .unwrap()
+                .contains(rotated_sid),
+            "oldest failed order must have rotated out of primary .failed"
+        );
+        assert!(
+            std::fs::read_to_string(&failed_bak_path)
+                .unwrap()
+                .contains(rotated_sid),
+            "oldest failed order must reside in .failed.1"
+        );
+        assert!(
+            try_find_failed_order(&orders_path, rotated_sid)
+                .unwrap()
+                .is_some(),
+            "try_find_failed_order must locate dead-lettered sessions rotated into .failed.1"
+        );
+
+        // Spawn a mock Stripe server that would return 200 Paid if `resolve_order_status` wrongly fell through!
+        let stripe_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stripe_hits_srv = stripe_hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock_stripe = axum::Router::new().route(
+            "/v1/checkout/sessions/{sid}",
+            axum::routing::get(
+                move |axum::extract::Path(sid): axum::extract::Path<String>| {
+                    let hits = stripe_hits_srv.clone();
+                    async move {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": sid,
+                                "object": "checkout.session",
+                                "livemode": true,
+                                "mode": "payment",
+                                "status": "complete",
+                                "payment_status": "paid",
+                                "metadata": {
+                                    "order_type": "topup",
+                                    "access_key_id": "AKIA1234567890ABCDEF",
+                                    "quota_gb": "10"
+                                }
+                            })),
+                        )
+                    }
+                },
+            ),
+        );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_stripe).await;
+        });
+
+        let cfg = StripeConfig {
+            secret_key: Some(stripe::shared_secret("sk_live_mock_rot")),
+            webhook_secret: Some(stripe::shared_secret("whsec_mock_rot")),
+            site_url: "https://s3nomi.net".into(),
+            api_base: format!("http://{addr}"),
+            price_id: None,
+            topup_price_id: None,
+            portal_config_id: None,
+            orders_path: orders_path.clone(),
+        };
+        let guard = StripeLookupGuard::new();
+        guard.record_minted_session(rotated_sid);
+
+        assert_eq!(
+            resolve_order_status(&cfg, &q, &guard, false, rotated_sid, Some("203.0.113.55")).await,
+            OrderStatusResolution::Failed,
+            "rotated .failed.1 session must resolve as Failed without falling back to Stripe Paid"
+        );
+        assert_eq!(stripe_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Verify orphan `.failed.1.tmp.*` is swept immediately while fresh (<30s) `.email_map.json.tmp.*`
+        // survives non-forced runtime sweep and is wiped on forced startup sweep!
+        let orphan_fail1_tmp = dir.join("orders.jsonl.failed.1.tmp.12345.0");
+        let fresh_email_tmp = dir.join("orders.jsonl.email_map.json.tmp.12345.0");
+        std::fs::write(&orphan_fail1_tmp, b"{}").unwrap();
+        std::fs::write(&fresh_email_tmp, br#"{"u@example.com":"cus_1"}"#).unwrap();
+        LAST_ORPHAN_TMP_SWEEP
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .remove(&canonical_queue_key(&orders_path));
+        sweep_results_and_awaiting_orphan_tmps_locked(&orders_path, false);
+        assert!(
+            !orphan_fail1_tmp.exists(),
+            "locked sidecar .failed.1.tmp.* must be wiped immediately"
+        );
+        assert!(
+            fresh_email_tmp.exists(),
+            "fresh (<30s) .email_map.json.tmp.* must survive non-forced runtime sweep"
+        );
+        sweep_results_and_awaiting_orphan_tmps_locked(&orders_path, true);
+        assert!(
+            !fresh_email_tmp.exists(),
+            "forced startup sweep must wipe orphan .email_map.json.tmp.*"
+        );
+
+        // Remove `.archive.jsonl` and restart `OrderQueue`: `.failed.1` hydration must still deduplicate `rotated_sid`!
+        drop(q);
+        let _ = std::fs::remove_file(format!("{orders_path}.archive.jsonl"));
+        let _ = std::fs::remove_file(format!("{orders_path}.archive.1.jsonl"));
+        let q2 = OrderQueue::spawn_with_policy(&orders_path, policy)
+            .await
+            .unwrap();
+        let before_lines = std::fs::read_to_string(&orders_path)
+            .unwrap()
+            .lines()
+            .count();
+        q2.append(
+            "evt_retry_dead_rot_1".into(),
+            &serde_json::json!({
+                "event_id": "evt_retry_dead_rot_1",
+                "session_id": rotated_sid,
+                "order_type": "topup"
+            }),
+        )
+        .await
+        .unwrap();
+        q2.flush().await;
+        assert_eq!(
+            std::fs::read_to_string(&orders_path)
+                .unwrap()
+                .lines()
+                .count(),
+            before_lines,
+            "OrderQueue::spawn must hydrate .failed.1 so rotated dead-lettered sessions are never re-queued"
+        );
+
+        srv.abort();
+        drop(q2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
