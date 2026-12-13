@@ -2154,22 +2154,51 @@ mod server {
             );
         }
 
-        let stripe_customer_id = validated_tenant_id
-            .as_deref()
-            .filter(|id| stripe::is_valid_stripe_customer_id(id));
-        let mut resp = match stripe::create_topup_checkout_session_with_quantity_tracked(
-            &st.stripe,
-            &ak_norm,
-            quantity,
-            stripe_customer_id,
-            Some(&st.stripe_lookup_guard),
-        )
-        .await
-        {
-            Ok(url) => Redirect::to(&url).into_response(),
-            Err(e) => {
+        let secret_authenticated = has_secret;
+        let stripe_customer_id = if secret_authenticated {
+            validated_tenant_id
+                .as_deref()
+                .filter(|id| stripe::is_valid_stripe_customer_id(id))
+        } else {
+            None
+        };
+        let (minted_session_id, checkout_url) =
+            match stripe::create_topup_checkout_session_with_auth_and_quantity_tracked(
+                &st.stripe,
+                &ak_norm,
+                quantity,
+                stripe_customer_id,
+                secret_authenticated,
+                Some(&st.stripe_lookup_guard),
+            )
+            .await
+            {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let reference = error_ref();
+                    tracing::error!(error_ref = %reference, "top-up checkout failed: {e}");
+                    return build_topup_error_redirect(
+                        "unavailable",
+                        &ak_norm,
+                        Some(quantity),
+                        Some(&reference),
+                    );
+                }
+            };
+        if !secret_authenticated {
+            let orders_path = st.stripe.orders_path.clone();
+            let orders_path_inner = orders_path.clone();
+            let sid_owned = minted_session_id;
+            if let Err(e) = orders::run_queue_blocking_io(&orders_path, move || {
+                orders::record_secretless_topup_marker(&orders_path_inner, &sid_owned)
+            })
+            .await
+            {
                 let reference = error_ref();
-                tracing::error!(error_ref = %reference, "top-up checkout failed: {e}");
+                tracing::error!(
+                    error_ref = %reference,
+                    "cannot persist secretless top-up marker: {e}"
+                );
                 return build_topup_error_redirect(
                     "unavailable",
                     &ak_norm,
@@ -2177,7 +2206,8 @@ mod server {
                     Some(&reference),
                 );
             }
-        };
+        }
+        let mut resp = Redirect::to(&checkout_url).into_response();
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
     }
@@ -2620,6 +2650,10 @@ mod server {
                 }
             };
         if let Some((sid, order_type, async_state)) = async_update {
+            let is_secretless_topup = order_type.eq_ignore_ascii_case("topup")
+                && !stripe::is_topup_checkout_session_secret_authenticated(
+                    &event["data"]["object"],
+                );
             let orders_path = st.stripe.orders_path.clone();
             let orders_path_inner = orders_path.clone();
             match orders::run_queue_blocking_io(&orders_path, move || {
@@ -2628,7 +2662,11 @@ mod server {
                     &sid,
                     &order_type,
                     async_state,
-                )
+                )?;
+                if is_secretless_topup {
+                    orders::record_secretless_topup_marker(&orders_path_inner, &sid)?;
+                }
+                Ok(())
             })
             .await
             {
@@ -2699,6 +2737,25 @@ mod server {
                             return StatusCode::INTERNAL_SERVER_ERROR;
                         }
                     }
+                }
+            }
+            if record["order_type"].as_str() == Some("topup")
+                && record["secret_authenticated"].as_bool() == Some(false)
+                && let Some(sid) = record["session_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let orders_path = st.stripe.orders_path.clone();
+                let orders_path_inner = orders_path.clone();
+                let sid_owned = sid.to_owned();
+                if let Err(e) = orders::run_queue_blocking_io(&orders_path, move || {
+                    orders::record_secretless_topup_marker(&orders_path_inner, &sid_owned)
+                })
+                .await
+                {
+                    tracing::error!("cannot record secretless topup marker: {e}");
+                    return StatusCode::INTERNAL_SERVER_ERROR;
                 }
             }
             if let Err(e) = st.orders.append(event_id.clone(), &record).await {
@@ -4867,22 +4924,48 @@ mod server {
                 axum::Json(serde_json::json!({ "status": "invalid_session_id" })),
             ),
             OrderStatusResolution::Provisioned(meta) => {
-                let out = serde_json::json!({
+                let is_topup = meta.order_type.eq_ignore_ascii_case("topup");
+                let is_secretless_topup = is_topup && !meta.secret_authenticated;
+                let mut out = serde_json::json!({
                     "status": "provisioned",
                     "order_type": meta.order_type,
-                    "tenant_id": meta.tenant_id,
-                    "bucket": meta.bucket,
+                    "tenant_id": if is_secretless_topup {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::Value::String(meta.tenant_id)
+                    },
+                    "bucket": if is_secretless_topup {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::Value::String(meta.bucket)
+                    },
                     "access_key": meta.access_key,
                     "secret_key": serde_json::Value::Null,
-                    "secret_claimable": meta.secret_claimable,
+                    "secret_claimable": if is_secretless_topup {
+                        false
+                    } else {
+                        meta.secret_claimable
+                    },
                     "secret_key_redacted": true,
                     "secret_key_burned": meta.secret_key_burned,
                     "secret_key_claimed": meta.secret_key_claimed,
                     "endpoint_url": meta.endpoint_url,
                     "quota_gb": meta.quota_gb,
-                    "monthly_quota_bytes": meta.monthly_quota_bytes,
-                    "yearly_quota_bytes": meta.yearly_quota_bytes,
+                    "monthly_quota_bytes": if is_secretless_topup {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::json!(meta.monthly_quota_bytes)
+                    },
+                    "yearly_quota_bytes": if is_secretless_topup {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::json!(meta.yearly_quota_bytes)
+                    },
                 });
+                if is_topup {
+                    out["secret_authenticated"] =
+                        serde_json::Value::Bool(meta.secret_authenticated);
+                }
                 (StatusCode::OK, headers, axum::Json(out))
             }
             OrderStatusResolution::AlreadyClaimedAndCompacted => {
@@ -7267,8 +7350,10 @@ mod server {
                 .build()
                 .unwrap();
 
-            // A. `POST /checkout/topup` binds `customer=cus_existing_sub_1` from `validate_key` without `customer_creation=always`!
-            let topup_resp = client
+            // A1. Secretless `POST /checkout/topup` (omitting `secret_access_key`) MUST isolate the
+            //     guest Checkout Session: NEVER send `customer=cus_existing_sub_1` or `customer_creation`,
+            //     and stamp `metadata[secret_authenticated]=0` + `payment_intent_data[metadata][secret_authenticated]=0`!
+            let secretless_topup_resp = client
                 .post(format!("http://{site_addr}/checkout/topup"))
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
@@ -7276,15 +7361,50 @@ mod server {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(topup_resp.status(), reqwest::StatusCode::SEE_OTHER);
             assert_eq!(
-                topup_resp.headers().get("location").unwrap(),
+                secretless_topup_resp.status(),
+                reqwest::StatusCode::SEE_OTHER
+            );
+            assert_eq!(
+                secretless_topup_resp.headers().get("location").unwrap(),
+                "https://checkout.stripe.com/c/pay/cs_test_topup_bound_1234567890"
+            );
+            {
+                let posted = captured_checkout_body.lock().unwrap().clone();
+                assert!(!posted.contains("customer="));
+                assert!(!posted.contains("customer_creation"));
+                assert!(posted.contains("metadata%5Bsecret_authenticated%5D=0"));
+                assert!(
+                    posted
+                        .contains("payment_intent_data%5Bmetadata%5D%5Bsecret_authenticated%5D=0")
+                );
+                assert!(posted.contains("payment_intent_data%5Bmetadata%5D%5Border_type%5D=topup"));
+            }
+
+            // A2. Secret-authenticated `POST /checkout/topup` (with verified `secret_access_key`)
+            //     binds `customer=cus_existing_sub_1` without `customer_creation=always` and stamps `secret_authenticated=1`!
+            let auth_topup_resp = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.com")
+                .header("sec-fetch-site", "same-origin")
+                .body("access_key_id=AKIA1234567890ABCDEF&secret_access_key=VALID_TEST_SECRET_KEY_0123456789ABCDEF&confirm_immediate_provisioning=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(auth_topup_resp.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                auth_topup_resp.headers().get("location").unwrap(),
                 "https://checkout.stripe.com/c/pay/cs_test_topup_bound_1234567890"
             );
             {
                 let posted = captured_checkout_body.lock().unwrap().clone();
                 assert!(posted.contains("customer=cus_existing_sub_1"));
                 assert!(!posted.contains("customer_creation"));
+                assert!(posted.contains("metadata%5Bsecret_authenticated%5D=1"));
+                assert!(
+                    posted
+                        .contains("payment_intent_data%5Bmetadata%5D%5Bsecret_authenticated%5D=1")
+                );
                 assert!(posted.contains("payment_intent_data%5Bmetadata%5D%5Border_type%5D=topup"));
             }
 
@@ -10409,7 +10529,8 @@ mod server {
             );
 
             // 3. Lowercase `akiaactive1234567890` + `quantity=4` (secretless, clearing secret backoff not needed)
-            //    normalizes to uppercase `AKIAACTIVE1234567890`, forwards `quantity=4` (`quota_gb=40`) to Stripe!
+            //    normalizes to uppercase `AKIAACTIVE1234567890`, forwards `quantity=4` (`quota_gb=40`) to Stripe,
+            //    and omits `customer=cus_...` with `metadata[secret_authenticated]=0` (`6.14`)!
             let ok_pack4 = client
                 .post(format!("http://{site_addr}/checkout/topup"))
                 .header("origin", "https://s3nomi.net")
@@ -10435,7 +10556,8 @@ mod server {
                 assert!(last.contains("line_items%5B0%5D%5Bquantity%5D=4"));
                 assert!(last.contains("metadata%5Baccess_key_id%5D=AKIAACTIVE1234567890"));
                 assert!(last.contains("metadata%5Bquota_gb%5D=40"));
-                assert!(last.contains("customer=cus_topup_3_4"));
+                assert!(last.contains("metadata%5Bsecret_authenticated%5D=0"));
+                assert!(!last.contains("customer="));
             }
 
             // 4. Distinct failure codes (`expired_subscription`, `deactivated_key`, `inactive_account`,
@@ -13265,6 +13387,415 @@ mod server {
             assert!(!awaiting_raw.contains(&fr_pi));
             assert!(!awaiting_raw.contains(&fr_ch));
             assert!(!awaiting_raw.contains("sub_eea_bill_FR"));
+
+            admin_srv.abort();
+            stripe_srv.abort();
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn secretless_topup_6_14_e2e_isolation_redaction_and_deactivation_reason() {
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_6_14_e2e_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+            let processed_path = format!("{orders_path}.processed");
+            let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(|axum::Json(req): axum::Json<serde_json::Value>| async move {
+                        if let Some(sk) = req["secret_key"].as_str()
+                            && sk != "VALID_SECRET_KEY_614_0123456789ABCDEF"
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(serde_json::json!({
+                                    "error": "Invalid credentials: secret_key does not match access_key"
+                                })),
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "order_type": "validate_key",
+                                "tenant_id": "cus_victim_e2e_614",
+                                "access_key": "AKIAVICTIM6140000001",
+                            })),
+                        )
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let stripe_posts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let sp_srv = stripe_posts.clone();
+            let stripe_seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let ss_srv = stripe_seq.clone();
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/v1/checkout/sessions",
+                    post(move |body: Bytes| {
+                        let sp = sp_srv.clone();
+                        let ss = ss_srv.clone();
+                        async move {
+                            sp.lock()
+                                .unwrap()
+                                .push(String::from_utf8_lossy(&body).into_owned());
+                            let n = ss.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            let sid = format!("cs_live_614_e2e_{n:010}");
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "url": format!("https://checkout.stripe.com/c/pay/{sid}")
+                                })),
+                            )
+                        }
+                    }),
+                );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_6_14"),
+            )
+            .await;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_6_14_test_key"));
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            st.stripe.topup_price_id = Some("price_topup_6_14".into());
+
+            let router = build_app_router(st.clone());
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(
+                    site_listener,
+                    router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await;
+            });
+
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // 1. Secretless `POST /checkout/topup` omits `customer=` and `customer_creation`,
+            //    stamps `secret_authenticated=0`, and persists `pr1:`-blinded `"secretless_topup"` in `.awaiting.jsonl`!
+            let r_sl = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.11")
+                .body("access_key_id=AKIAVICTIM6140000001&quantity=2&confirm_immediate_provisioning=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_sl.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                r_sl.headers().get("location").unwrap(),
+                "https://checkout.stripe.com/c/pay/cs_live_614_e2e_0000000001"
+            );
+            let sid_sl = "cs_live_614_e2e_0000000001";
+
+            // 2. Secret-authenticated `POST /checkout/topup` binds `customer=cus_victim_e2e_614`
+            //    and stamps `secret_authenticated=1`!
+            let r_auth = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.12")
+                .body("access_key_id=AKIAVICTIM6140000001&secret_access_key=VALID_SECRET_KEY_614_0123456789ABCDEF&quantity=3&confirm_immediate_provisioning=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_auth.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                r_auth.headers().get("location").unwrap(),
+                "https://checkout.stripe.com/c/pay/cs_live_614_e2e_0000000002"
+            );
+            let sid_auth = "cs_live_614_e2e_0000000002";
+
+            {
+                let posts = stripe_posts.lock().unwrap();
+                assert_eq!(posts.len(), 2);
+                assert!(!posts[0].contains("customer="));
+                assert!(!posts[0].contains("customer_creation"));
+                assert!(posts[0].contains("metadata%5Bsecret_authenticated%5D=0"));
+                assert!(
+                    posts[0]
+                        .contains("payment_intent_data%5Bmetadata%5D%5Bsecret_authenticated%5D=0")
+                );
+
+                assert!(posts[1].contains("customer=cus_victim_e2e_614"));
+                assert!(!posts[1].contains("customer_creation"));
+                assert!(posts[1].contains("metadata%5Bsecret_authenticated%5D=1"));
+                assert!(
+                    posts[1]
+                        .contains("payment_intent_data%5Bmetadata%5D%5Bsecret_authenticated%5D=1")
+                );
+            }
+
+            let awaiting_raw = std::fs::read_to_string(&awaiting_path).unwrap();
+            assert!(
+                !awaiting_raw.contains(sid_sl),
+                ".awaiting.jsonl must not store plaintext cs_ session_id"
+            );
+            assert!(awaiting_raw.contains("\"status\":\"secretless_topup\""));
+
+            // 3. Deliver Stripe webhooks for both sessions, simulate `s3nomi-onboard` writing
+            //    `.results.jsonl` WITHOUT `secret_authenticated`, mark processed, and compact `orders.jsonl`!
+            let now_i64 = orders::current_unix_secs() as i64;
+            let post_wh = |ev: serde_json::Value| {
+                let cli = &client;
+                let url = format!("http://{site_addr}/stripe/webhook");
+                async move {
+                    let body = serde_json::to_vec(&ev).unwrap();
+                    let sig = sign_webhook("whsec_test_secret_821", now_i64, &body);
+                    cli.post(url)
+                        .header("stripe-signature", sig)
+                        .body(body)
+                        .send()
+                        .await
+                        .unwrap()
+                        .status()
+                }
+            };
+
+            assert_eq!(
+                post_wh(serde_json::json!({
+                    "id": "evt_614_sl_done",
+                    "type": "checkout.session.completed",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": sid_sl,
+                        "mode": "payment",
+                        "payment_status": "paid",
+                        "customer_details": { "address": { "country": "US" } },
+                        "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIAVICTIM6140000001",
+                            "unit_quota_gb": "10",
+                            "topup_quantity": "2",
+                            "quota_gb": "20",
+                            "price_id": "price_topup_6_14",
+                            "secret_authenticated": "0"
+                        }
+                    }}
+                }))
+                .await,
+                reqwest::StatusCode::OK
+            );
+            assert_eq!(
+                post_wh(serde_json::json!({
+                    "id": "evt_614_auth_done",
+                    "type": "checkout.session.completed",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": sid_auth,
+                        "mode": "payment",
+                        "payment_status": "paid",
+                        "customer": "cus_victim_e2e_614",
+                        "customer_details": { "address": { "country": "US" } },
+                        "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIAVICTIM6140000001",
+                            "unit_quota_gb": "10",
+                            "topup_quantity": "3",
+                            "quota_gb": "30",
+                            "price_id": "price_topup_6_14",
+                            "secret_authenticated": "1"
+                        }
+                    }}
+                }))
+                .await,
+                reqwest::StatusCode::OK
+            );
+
+            let now_u64 = orders::current_unix_secs();
+            let results_body = format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "event_id": "evt_614_sl_done",
+                    "session_id": sid_sl,
+                    "order_type": "topup",
+                    "tenant_id": "cus_victim_e2e_614",
+                    "bucket": "sn-victim-e2e-614",
+                    "access_key": "AKIAVICTIM6140000001",
+                    "quota_gb": 20,
+                    "monthly_quota_bytes": 9_019_431_321_i64,
+                    "yearly_quota_bytes": 107_374_182_400_i64,
+                    "provisioned_at": now_u64,
+                }),
+                serde_json::json!({
+                    "event_id": "evt_614_auth_done",
+                    "session_id": sid_auth,
+                    "order_type": "topup",
+                    "tenant_id": "cus_victim_e2e_614",
+                    "bucket": "sn-victim-e2e-614",
+                    "access_key": "AKIAVICTIM6140000001",
+                    "quota_gb": 30,
+                    "monthly_quota_bytes": 41_875_931_136_i64,
+                    "yearly_quota_bytes": 139_586_437_120_i64,
+                    "provisioned_at": now_u64,
+                }),
+            );
+            std::fs::write(&results_path, results_body).unwrap();
+            std::fs::write(&processed_path, "evt_614_sl_done\nevt_614_auth_done\n").unwrap();
+            st.orders.compact_now().await.unwrap();
+
+            // 4. `GET /api/order-status` & `GET /welcome` redact secretless top-up completely!
+            let api_sl_text = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id={sid_sl}"
+                ))
+                .header("x-real-ip", "198.51.100.21")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(!api_sl_text.contains("cus_victim_e2e_614"));
+            assert!(!api_sl_text.contains("sn-victim-e2e-614"));
+            assert!(!api_sl_text.contains("9019431321"));
+            assert!(!api_sl_text.contains("107374182400"));
+            let api_sl: serde_json::Value = serde_json::from_str(&api_sl_text).unwrap();
+            assert_eq!(api_sl["status"], "provisioned");
+            assert_eq!(api_sl["order_type"], "topup");
+            assert_eq!(api_sl["secret_authenticated"], false);
+            assert_eq!(api_sl["quota_gb"], 20);
+            assert_eq!(api_sl["secret_claimable"], false);
+            assert!(api_sl["tenant_id"].is_null());
+            assert!(api_sl["bucket"].is_null());
+            assert!(api_sl["monthly_quota_bytes"].is_null());
+            assert!(api_sl["yearly_quota_bytes"].is_null());
+
+            let welcome_sl = client
+                .get(format!("http://{site_addr}/welcome?session_id={sid_sl}"))
+                .header("x-real-ip", "198.51.100.22")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(welcome_sl.contains("Top-Up Credited (+20 GiB)"));
+            assert!(!welcome_sl.contains("cus_victim_e2e_614"));
+            assert!(!welcome_sl.contains("sn-victim-e2e-614"));
+            assert!(!welcome_sl.contains("9019431321"));
+            assert!(!welcome_sl.contains("107374182400"));
+
+            // 5. Secret-authenticated top-up exposes full metadata on `/api/order-status` & `/welcome`!
+            let api_auth: serde_json::Value = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id={sid_auth}"
+                ))
+                .header("x-real-ip", "198.51.100.23")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(api_auth["status"], "provisioned");
+            assert_eq!(api_auth["order_type"], "topup");
+            assert_eq!(api_auth["secret_authenticated"], true);
+            assert_eq!(api_auth["tenant_id"], "cus_victim_e2e_614");
+            assert_eq!(api_auth["bucket"], "sn-victim-e2e-614");
+            assert_eq!(api_auth["quota_gb"], 30);
+            assert_eq!(api_auth["monthly_quota_bytes"], 41_875_931_136_i64);
+            assert_eq!(api_auth["yearly_quota_bytes"], 139_586_437_120_i64);
+
+            let welcome_auth = client
+                .get(format!("http://{site_addr}/welcome?session_id={sid_auth}"))
+                .header("x-real-ip", "198.51.100.24")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(welcome_auth.contains("Storage Quota Top-Up Confirmed"));
+            assert!(welcome_auth.contains("cus_victim_e2e_614"));
+            assert!(welcome_auth.contains("sn-victim-e2e-614"));
+
+            // 6. Top-up chargeback/refund emits `revoke_topup` (NEVER `deactivate`), while subscription
+            //    deactivations emit `PaymentRevoked` vs `LapsedNaturalExpiry`!
+            assert_eq!(
+                post_wh(serde_json::json!({
+                    "id": "evt_614_e2e_topup_dispute",
+                    "type": "charge.dispute.created",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "dp_614_e2e_topup",
+                        "charge": {
+                            "id": "ch_614_e2e_topup",
+                            "metadata": {
+                                "order_type": "topup",
+                                "access_key_id": "AKIAVICTIM6140000001",
+                                "quota_gb": "20",
+                                "price_id": "price_topup_6_14",
+                                "secret_authenticated": "0"
+                            }
+                        }
+                    }}
+                }))
+                .await,
+                reqwest::StatusCode::OK
+            );
+            assert_eq!(
+                post_wh(serde_json::json!({
+                    "id": "evt_614_e2e_sub_del",
+                    "type": "customer.subscription.deleted",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "sub_614_e2e_del",
+                        "status": "canceled",
+                        "customer": "cus_614_e2e_lapsed",
+                        "metadata": { "order_type": "subscription" }
+                    }}
+                }))
+                .await,
+                reqwest::StatusCode::OK
+            );
+
+            let orders_tail = std::fs::read_to_string(&orders_path).unwrap();
+            let parsed_tail: Vec<serde_json::Value> = orders_tail
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            let topup_dp = parsed_tail
+                .iter()
+                .find(|v| v["event_id"] == "evt_614_e2e_topup_dispute")
+                .expect("topup dispute queued");
+            assert_eq!(topup_dp["order_type"], "revoke_topup");
+            assert_eq!(topup_dp["reason"], "dispute_created");
+            assert!(topup_dp["deactivation_reason"].is_null());
+
+            let sub_del = parsed_tail
+                .iter()
+                .find(|v| v["event_id"] == "evt_614_e2e_sub_del")
+                .expect("sub deleted queued");
+            assert_eq!(sub_del["order_type"], "deactivate");
+            assert_eq!(sub_del["reason"], "subscription_deleted");
+            assert_eq!(sub_del["deactivation_reason"], "LapsedNaturalExpiry");
 
             admin_srv.abort();
             stripe_srv.abort();

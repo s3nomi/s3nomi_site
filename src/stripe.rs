@@ -2525,7 +2525,8 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
 /// Creates a one-time multi-pack top-up Checkout Session (`quantity` in `1..=MAX_TOPUP_QUANTITY`,
 /// `quantity * $10` for `quantity * 10 GB`) bound to normalized uppercase `access_key_id` (`AKIA...`)
 /// and optional existing `customer_id` (`cus_*`), stamping exact `unit_quota_gb`, `topup_quantity`,
-/// and `quota_gb` metadata on both the Checkout Session and `payment_intent_data[metadata]`.
+/// `quota_gb`, and `secret_authenticated` metadata on both the Checkout Session and
+/// `payment_intent_data[metadata]`.
 pub async fn create_topup_checkout_session_with_quantity_tracked(
     cfg: &StripeConfig,
     access_key_id: &str,
@@ -2533,6 +2534,39 @@ pub async fn create_topup_checkout_session_with_quantity_tracked(
     customer_id: Option<&str>,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<String, String> {
+    let secret_authenticated = customer_id
+        .map(str::trim)
+        .is_some_and(is_valid_stripe_customer_id);
+    create_topup_checkout_session_with_auth_and_quantity_tracked(
+        cfg,
+        access_key_id,
+        quantity,
+        customer_id,
+        secret_authenticated,
+        guard,
+    )
+    .await
+    .map(|(_sid, url)| url)
+}
+
+/// Creates a one-time multi-pack top-up Checkout Session (`quantity` in `1..=MAX_TOPUP_QUANTITY`),
+/// returning `(session_id, checkout_url)`.
+///
+/// Anti-griefing isolation (`6.14`):
+/// - When `secret_authenticated == false` (`secret_access_key` omitted), **never** sends
+///   `customer` or `customer_creation` to Stripe, creating an isolated guest session stamped with
+///   `metadata[secret_authenticated]="0"` and `payment_intent_data[metadata][secret_authenticated]="0"`.
+/// - When `secret_authenticated == true` (`secret_access_key` supplied & verified), binds
+///   `("customer", cus_id)` (with automatic guest fallback on `No such customer`) and stamps
+///   `metadata[secret_authenticated]="1"` + `payment_intent_data[metadata][secret_authenticated]="1"`.
+pub async fn create_topup_checkout_session_with_auth_and_quantity_tracked(
+    cfg: &StripeConfig,
+    access_key_id: &str,
+    quantity: u32,
+    customer_id: Option<&str>,
+    secret_authenticated: bool,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<(String, String), String> {
     if !(1..=MAX_TOPUP_QUANTITY).contains(&quantity) {
         return Err(format!(
             "invalid top-up quantity {quantity}: must be between 1 and {MAX_TOPUP_QUANTITY}"
@@ -2544,6 +2578,7 @@ pub async fn create_topup_checkout_session_with_quantity_tracked(
     }
     let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
     let total_quota_gb = u64::from(TOPUP_QUOTA_GB) * u64::from(quantity);
+    let auth_flag = if secret_authenticated { "1" } else { "0" };
 
     let mut base_form: Vec<(String, String)> = vec![
         ("mode".into(), "payment".into()),
@@ -2575,6 +2610,7 @@ pub async fn create_topup_checkout_session_with_quantity_tracked(
         ("metadata[unit_quota_gb]".into(), TOPUP_QUOTA_GB.to_string()),
         ("metadata[topup_quantity]".into(), quantity.to_string()),
         ("metadata[quota_gb]".into(), total_quota_gb.to_string()),
+        ("metadata[secret_authenticated]".into(), auth_flag.into()),
         (
             "payment_intent_data[metadata][order_type]".into(),
             "topup".into(),
@@ -2594,6 +2630,10 @@ pub async fn create_topup_checkout_session_with_quantity_tracked(
         (
             "payment_intent_data[metadata][quota_gb]".into(),
             total_quota_gb.to_string(),
+        ),
+        (
+            "payment_intent_data[metadata][secret_authenticated]".into(),
+            auth_flag.into(),
         ),
     ];
     match &cfg.topup_price_id {
@@ -2622,14 +2662,15 @@ pub async fn create_topup_checkout_session_with_quantity_tracked(
         }
     }
 
-    if let Some(cid) = customer_id
-        .map(str::trim)
-        .filter(|c| is_valid_stripe_customer_id(c))
+    if secret_authenticated
+        && let Some(cid) = customer_id
+            .map(str::trim)
+            .filter(|c| is_valid_stripe_customer_id(c))
     {
         let mut with_customer = base_form.clone();
         with_customer.push(("customer".into(), cid.to_owned()));
         match send_checkout_form_inner(cfg, key, &with_customer, guard).await {
-            Ok((_sid, url)) => return Ok(url),
+            Ok(pair) => return Ok(pair),
             Err(CheckoutFormSubmitError::MissingStripeCustomer) => {
                 tracing::warn!(
                     "Stripe customer not found during top-up checkout; retrying checkout without customer binding"
@@ -2639,9 +2680,7 @@ pub async fn create_topup_checkout_session_with_quantity_tracked(
         }
     }
 
-    send_checkout_form(cfg, key, &base_form, guard)
-        .await
-        .map(|(_sid, url)| url)
+    send_checkout_form(cfg, key, &base_form, guard).await
 }
 
 /// Failure reasons returned when creating a hosted Stripe Billing Portal session (`POST /v1/billing_portal/sessions`).
@@ -3366,6 +3405,35 @@ fn sanitize_extracted_email<'a>(
         .filter(|e| !e.is_empty() && !is_synthetic_anonymous_email(e))
 }
 
+fn extract_topup_secret_authenticated(meta_sources: &[&serde_json::Value]) -> Option<bool> {
+    for meta in meta_sources {
+        match meta.get("secret_authenticated") {
+            Some(serde_json::Value::Bool(b)) => return Some(*b),
+            Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" => return Some(true),
+                "0" | "false" => return Some(false),
+                _ => {}
+            },
+            Some(serde_json::Value::Number(n)) if n.as_u64() == Some(1) => return Some(true),
+            Some(serde_json::Value::Number(n)) if n.as_u64() == Some(0) => return Some(false),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Returns `true` when a Stripe top-up Checkout Session carries `metadata.secret_authenticated == "1"`.
+/// Defaults to `false` (fail-closed) when missing or `"0"`.
+pub fn is_topup_checkout_session_secret_authenticated(s: &serde_json::Value) -> bool {
+    let session_meta_sources = [
+        &s["metadata"],
+        &s["subscription_data"]["metadata"],
+        &s["subscription"]["metadata"],
+        &s["payment_intent"]["metadata"],
+    ];
+    extract_topup_secret_authenticated(&session_meta_sources).unwrap_or(false)
+}
+
 /// Validates and normalizes a Stripe Checkout Session JSON object into a `pending_provisioning` order queue record
 /// shared by both webhook ingestion and fallback Checkout Session resolution.
 pub fn normalize_checkout_session_order_record_with_cfg(
@@ -3414,7 +3482,7 @@ pub fn normalize_checkout_session_order_record_with_cfg(
             .cloned()
             .unwrap_or_else(|| serde_json::json!(MONTHLY_QUOTA_GB))
     };
-    Ok(serde_json::json!({
+    let mut rec = serde_json::json!({
         "event_id": event_id,
         "session_id": session_id,
         "order_type": order_type,
@@ -3425,7 +3493,13 @@ pub fn normalize_checkout_session_order_record_with_cfg(
         "quota_gb": quota_gb,
         "monthly_quota_gb": monthly_quota_gb,
         "status": "pending_provisioning",
-    }))
+    });
+    if order_type == "topup" {
+        let secret_authenticated =
+            extract_topup_secret_authenticated(&session_meta_sources).unwrap_or(false);
+        rec["secret_authenticated"] = serde_json::Value::Bool(secret_authenticated);
+    }
+    Ok(rec)
 }
 
 /// Extracts delayed/asynchronous checkout session state changes that should NOT yet trigger provisioning:
@@ -4646,6 +4720,15 @@ fn build_revocation_order_record(
     target_invoice_id: Option<&str>,
     target_session_id: Option<&str>,
 ) -> serde_json::Value {
+    let deactivation_reason = if order_type == "deactivate" {
+        match reason {
+            "dispute_created" | "charge_refunded" => Some("PaymentRevoked"),
+            "subscription_deleted" | "invoice_payment_failed" => Some("LapsedNaturalExpiry"),
+            _ => None,
+        }
+    } else {
+        None
+    };
     serde_json::json!({
         "event_id": event_id,
         "revocation_id": revocation_id,
@@ -4653,6 +4736,7 @@ fn build_revocation_order_record(
         "invoice_id": serde_json::Value::Null,
         "order_type": order_type,
         "reason": reason,
+        "deactivation_reason": deactivation_reason,
         "access_key_id": access_key_id,
         "email": email,
         "customer": customer,
@@ -8517,5 +8601,270 @@ mod tests {
         }
 
         mock_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn topup_6_14_guest_isolation_secret_authenticated_and_deactivation_reason_mapping() {
+        let recorded_forms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let rf_srv = recorded_forms.clone();
+        let seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seq_srv = seq.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock_stripe = axum::Router::new().route(
+            "/v1/checkout/sessions",
+            axum::routing::post(move |body: axum::body::Bytes| {
+                let rf = rf_srv.clone();
+                let s_cnt = seq_srv.clone();
+                async move {
+                    let s = String::from_utf8_lossy(&body).into_owned();
+                    rf.lock().unwrap().push(s);
+                    let n = s_cnt.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    let sid = format!("cs_live_614_topup_{n:010}");
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(serde_json::json!({
+                            "id": sid,
+                            "url": format!("https://checkout.stripe.com/c/pay/{sid}")
+                        })),
+                    )
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_stripe).await;
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.api_base = format!("http://{addr}");
+        test_cfg.topup_price_id = Some("price_topup_10gb".into());
+        let guard = StripeLookupGuard::new();
+
+        // 1. Secretless top-up (`secret_authenticated = false`): even if a `cus_*` was passed,
+        //    customer binding is NEVER sent, `customer_creation` is omitted, and `secret_authenticated=0` is stamped!
+        let (sid_guest, url_guest) = create_topup_checkout_session_with_auth_and_quantity_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            2,
+            Some("cus_victim_must_not_bind"),
+            false,
+            Some(&guard),
+        )
+        .await
+        .unwrap();
+        assert!(sid_guest.starts_with("cs_live_614_topup_"));
+        assert!(url_guest.starts_with("https://checkout.stripe.com/"));
+
+        // 2. Secret-authenticated top-up (`secret_authenticated = true`): binds `customer=cus_auth_bound_42`
+        //    without `customer_creation`, and stamps `secret_authenticated=1`!
+        let (sid_auth, url_auth) = create_topup_checkout_session_with_auth_and_quantity_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            3,
+            Some("cus_auth_bound_42"),
+            true,
+            Some(&guard),
+        )
+        .await
+        .unwrap();
+        assert!(sid_auth.starts_with("cs_live_614_topup_"));
+        assert!(url_auth.starts_with("https://checkout.stripe.com/"));
+
+        {
+            let forms = recorded_forms.lock().unwrap();
+            assert_eq!(forms.len(), 2);
+            let f_guest = &forms[0];
+            assert!(!f_guest.contains("customer="));
+            assert!(!f_guest.contains("customer_creation"));
+            assert!(f_guest.contains("metadata%5Bsecret_authenticated%5D=0"));
+            assert!(
+                f_guest.contains("payment_intent_data%5Bmetadata%5D%5Bsecret_authenticated%5D=0")
+            );
+            assert!(f_guest.contains("metadata%5Bquota_gb%5D=20"));
+
+            let f_auth = &forms[1];
+            assert!(f_auth.contains("customer=cus_auth_bound_42"));
+            assert!(!f_auth.contains("customer_creation"));
+            assert!(f_auth.contains("metadata%5Bsecret_authenticated%5D=1"));
+            assert!(
+                f_auth.contains("payment_intent_data%5Bmetadata%5D%5Bsecret_authenticated%5D=1")
+            );
+            assert!(f_auth.contains("metadata%5Bquota_gb%5D=30"));
+        }
+
+        // 3. Normalized top-up records preserve `"secret_authenticated": bool` across both
+        //    `normalize_checkout_session_record` and `extract_webhook_order_record_with_cfg`.
+        for (raw_flag, expected_bool) in [(Some("0"), false), (Some("1"), true), (None, false)] {
+            let mut meta = serde_json::json!({
+                "order_type": "topup",
+                "access_key_id": "AKIA1234567890ABCDEF",
+                "quota_gb": "20",
+                "price_id": "price_topup_10gb",
+            });
+            if let Some(f) = raw_flag {
+                meta["secret_authenticated"] = serde_json::json!(f);
+            }
+            let session_obj = serde_json::json!({
+                "id": "cs_live_topup_norm_614_0001",
+                "mode": "payment",
+                "payment_status": "paid",
+                "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                "metadata": meta,
+            });
+            let norm = normalize_checkout_session_record(&session_obj).unwrap();
+            assert_eq!(norm["order_type"], "topup");
+            assert_eq!(norm["secret_authenticated"], expected_bool);
+
+            let wh_ev = serde_json::json!({
+                "id": "evt_topup_norm_614",
+                "type": "checkout.session.completed",
+                "livemode": true,
+                "data": { "object": session_obj }
+            });
+            let (_, wh_rec) = extract_webhook_order_record_with_cfg(&wh_ev, Some(&test_cfg))
+                .unwrap()
+                .unwrap();
+            assert_eq!(wh_rec["order_type"], "topup");
+            assert_eq!(wh_rec["secret_authenticated"], expected_bool);
+        }
+
+        // 4. All 4 `"deactivate"` webhook causes map 1:1 to `PaymentRevoked` vs `LapsedNaturalExpiry`,
+        //    while top-up disputes & refunds strictly emit `"revoke_topup"` (NEVER `"deactivate"`).
+        let cases = [
+            (
+                serde_json::json!({
+                    "id": "evt_614_dp_sub",
+                    "type": "charge.dispute.created",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "dp_614_1",
+                        "charge": {
+                            "id": "ch_614_1",
+                            "customer": "cus_614_1",
+                            "invoice": {
+                                "id": "in_614_1",
+                                "subscription": "sub_614_1",
+                                "subscription_details": { "metadata": { "order_type": "subscription" } }
+                            }
+                        }
+                    }}
+                }),
+                "deactivate",
+                "dispute_created",
+                Some("PaymentRevoked"),
+            ),
+            (
+                serde_json::json!({
+                    "id": "evt_614_ref_sub",
+                    "type": "charge.refunded",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "ch_614_2",
+                        "amount": 10000,
+                        "amount_refunded": 10000,
+                        "refunded": true,
+                        "customer": "cus_614_2",
+                        "invoice": "in_614_2"
+                    }}
+                }),
+                "deactivate",
+                "charge_refunded",
+                Some("PaymentRevoked"),
+            ),
+            (
+                serde_json::json!({
+                    "id": "evt_614_sub_del",
+                    "type": "customer.subscription.deleted",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "sub_614_3",
+                        "status": "canceled",
+                        "customer": "cus_614_3",
+                        "metadata": { "order_type": "subscription" }
+                    }}
+                }),
+                "deactivate",
+                "subscription_deleted",
+                Some("LapsedNaturalExpiry"),
+            ),
+            (
+                serde_json::json!({
+                    "id": "evt_614_inv_fail",
+                    "type": "invoice.payment_failed",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "in_614_4",
+                        "status": "open",
+                        "paid": false,
+                        "billing_reason": "subscription_cycle",
+                        "customer": "cus_614_4",
+                        "subscription": "sub_614_4"
+                    }}
+                }),
+                "deactivate",
+                "invoice_payment_failed",
+                Some("LapsedNaturalExpiry"),
+            ),
+            (
+                serde_json::json!({
+                    "id": "evt_614_dp_topup",
+                    "type": "charge.dispute.created",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "dp_614_topup",
+                        "charge": {
+                            "id": "ch_614_topup",
+                            "metadata": {
+                                "order_type": "topup",
+                                "access_key_id": "AKIA1234567890ABCDEF",
+                                "quota_gb": "20",
+                                "price_id": "price_topup_10gb",
+                                "secret_authenticated": "0"
+                            }
+                        }
+                    }}
+                }),
+                "revoke_topup",
+                "dispute_created",
+                None,
+            ),
+            (
+                serde_json::json!({
+                    "id": "evt_614_ref_topup",
+                    "type": "charge.refunded",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "ch_614_ref_topup",
+                        "amount": 2000,
+                        "amount_refunded": 2000,
+                        "refunded": true,
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIA1234567890ABCDEF",
+                            "quota_gb": "20",
+                            "price_id": "price_topup_10gb",
+                            "secret_authenticated": "0"
+                        }
+                    }}
+                }),
+                "revoke_topup",
+                "charge_refunded",
+                None,
+            ),
+        ];
+
+        for (ev, exp_ot, exp_reason, exp_deact_reason) in cases {
+            let (_, rec) = extract_webhook_order_record_with_cfg(&ev, Some(&test_cfg))
+                .unwrap()
+                .unwrap();
+            assert_eq!(rec["order_type"], exp_ot);
+            assert_eq!(rec["reason"], exp_reason);
+            match exp_deact_reason {
+                Some(dr) => assert_eq!(rec["deactivation_reason"], dr),
+                None => assert!(rec["deactivation_reason"].is_null()),
+            }
+        }
+
+        srv.abort();
     }
 }

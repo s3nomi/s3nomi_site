@@ -3422,20 +3422,44 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
             status: "not_found".into(),
             ..Default::default()
         },
-        crate::orders::OrderStatusResolution::Provisioned(meta) => WelcomeOrderView {
-            status: "provisioned".into(),
-            order_type: meta.order_type,
-            tenant_id: meta.tenant_id,
-            bucket: meta.bucket,
-            access_key: meta.access_key,
-            secret_claimable: meta.secret_claimable,
-            secret_key_claimed: meta.secret_key_claimed,
-            endpoint_url: meta.endpoint_url,
-            quota_gb: meta.quota_gb,
-            monthly_quota_bytes: meta.monthly_quota_bytes,
-            yearly_quota_bytes: meta.yearly_quota_bytes,
-            retry_after_secs: 0,
-        },
+        crate::orders::OrderStatusResolution::Provisioned(meta) => {
+            let is_secretless_topup =
+                meta.order_type.eq_ignore_ascii_case("topup") && !meta.secret_authenticated;
+            WelcomeOrderView {
+                status: "provisioned".into(),
+                order_type: meta.order_type,
+                tenant_id: if is_secretless_topup {
+                    String::new()
+                } else {
+                    meta.tenant_id
+                },
+                bucket: if is_secretless_topup {
+                    String::new()
+                } else {
+                    meta.bucket
+                },
+                access_key: meta.access_key,
+                secret_claimable: if is_secretless_topup {
+                    false
+                } else {
+                    meta.secret_claimable
+                },
+                secret_key_claimed: meta.secret_key_claimed,
+                endpoint_url: meta.endpoint_url,
+                quota_gb: meta.quota_gb,
+                monthly_quota_bytes: if is_secretless_topup {
+                    0
+                } else {
+                    meta.monthly_quota_bytes
+                },
+                yearly_quota_bytes: if is_secretless_topup {
+                    0
+                } else {
+                    meta.yearly_quota_bytes
+                },
+                retry_after_secs: 0,
+            }
+        }
         crate::orders::OrderStatusResolution::AlreadyClaimedAndCompacted => WelcomeOrderView {
             status: "provisioned".into(),
             order_type: "subscription".into(),
@@ -4017,58 +4041,121 @@ fn Welcome() -> impl IntoView {
                     match resolved_order {
                         Some(order) if order.status == "provisioned" && order.order_type.eq_ignore_ascii_case("topup") => {
                             let ak_copy = Zeroizing::new(order.access_key.clone());
-                            let tid_copy = Zeroizing::new(order.tenant_id.clone());
-                            view! {
-                                <h1>"Storage Quota Top-Up Confirmed"</h1>
-                                <p class="lead">
-                                    {format!("+{0} GB has been added to your S3nomi account.", order.quota_gb)}
-                                </p>
-                                <div class="creds-card">
-                                    <h2>"Updated Quota Summary"</h2>
-                                    <dl class="creds-grid">
-                                        {(!order.access_key.is_empty()).then(|| view! {
-                                            <dt>"AWS_ACCESS_KEY_ID"</dt>
-                                            <dd>
-                                                <span class="cred-dd-row">
-                                                    <code>{order.access_key.clone()}</code>
-                                                    <CopyButton
-                                                        value=ak_copy
-                                                        aria_label="Copy AWS_ACCESS_KEY_ID"
-                                                        hydrated=hydrated
-                                                    />
-                                                </span>
-                                            </dd>
-                                        })}
-                                        <dt>"Tenant ID"</dt>
-                                        <dd>
-                                            <span class="cred-dd-row">
-                                                <code>{order.tenant_id.clone()}</code>
-                                                <CopyButton
-                                                    value=tid_copy
-                                                    aria_label="Copy Tenant ID"
-                                                    hydrated=hydrated
-                                                />
-                                            </span>
-                                        </dd>
-                                        <dt>"Added Top-Up"</dt>
-                                        <dd>{format!("+{} GB", order.quota_gb)}</dd>
-                                        <dt>"Monthly Quota Cap"</dt>
-                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
-                                        <dt>"Annual Quota Cap"</dt>
-                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
-                                    </dl>
-                                    <p class="fine">
-                                        "Your existing S3 Access Key ID and Secret Access Key remain active. Unused top-up capacity carries over month to month until exhausted or the end of your annual term."
+                            let is_redacted_secretless_topup = order.tenant_id.is_empty()
+                                && order.bucket.is_empty()
+                                && order.monthly_quota_bytes <= 0
+                                && order.yearly_quota_bytes <= 0;
+                            if is_redacted_secretless_topup {
+                                view! {
+                                    <h1>{format!("Top-Up Credited (+{} GiB)", order.quota_gb)}</h1>
+                                    <p class="lead">
+                                        {format!("+{} GiB of storage quota has been credited to your S3nomi access key.", order.quota_gb)}
                                     </p>
-                                </div>
-                                <p>
-                                    <A href="/download" {..} class="btn btn-primary">"Open S3nomi App / Web Vault"</A>
-                                    " "
-                                    <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
-                                    " "
-                                    <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
-                                </p>
-                            }.into_any()
+                                    <div class="creds-card">
+                                        <h2>"Top-Up Summary"</h2>
+                                        <dl class="creds-grid">
+                                            {(!order.access_key.is_empty()).then(|| view! {
+                                                <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                                <dd>
+                                                    <span class="cred-dd-row">
+                                                        <code>{order.access_key.clone()}</code>
+                                                        <CopyButton
+                                                            value=ak_copy
+                                                            aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                            hydrated=hydrated
+                                                        />
+                                                    </span>
+                                                </dd>
+                                            })}
+                                            <dt>"Added Top-Up"</dt>
+                                            <dd>{format!("+{} GiB", order.quota_gb)}</dd>
+                                        </dl>
+                                        <p class="fine">
+                                            "Your existing S3 Access Key ID and Secret Access Key remain active. Unused top-up capacity carries over month to month until exhausted or the end of your annual term."
+                                        </p>
+                                    </div>
+                                    <p>
+                                        <A href="/download" {..} class="btn btn-primary">"Open S3nomi App / Web Vault"</A>
+                                        " "
+                                        <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
+                                        " "
+                                        <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
+                                    </p>
+                                }.into_any()
+                            } else {
+                                let bkt_copy = Zeroizing::new(order.bucket.clone());
+                                let tid_copy = Zeroizing::new(order.tenant_id.clone());
+                                view! {
+                                    <h1>"Storage Quota Top-Up Confirmed"</h1>
+                                    <p class="lead">
+                                        {format!("+{0} GB has been added to your S3nomi account.", order.quota_gb)}
+                                    </p>
+                                    <div class="creds-card">
+                                        <h2>"Updated Quota Summary"</h2>
+                                        <dl class="creds-grid">
+                                            {(!order.access_key.is_empty()).then(|| view! {
+                                                <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                                <dd>
+                                                    <span class="cred-dd-row">
+                                                        <code>{order.access_key.clone()}</code>
+                                                        <CopyButton
+                                                            value=ak_copy
+                                                            aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                            hydrated=hydrated
+                                                        />
+                                                    </span>
+                                                </dd>
+                                            })}
+                                            {(!order.bucket.is_empty()).then(|| view! {
+                                                <dt>"Default Bucket"</dt>
+                                                <dd>
+                                                    <span class="cred-dd-row">
+                                                        <code>{order.bucket.clone()}</code>
+                                                        <CopyButton
+                                                            value=bkt_copy
+                                                            aria_label="Copy Default Bucket"
+                                                            hydrated=hydrated
+                                                        />
+                                                    </span>
+                                                </dd>
+                                            })}
+                                            {(!order.tenant_id.is_empty()).then(|| view! {
+                                                <dt>"Tenant ID"</dt>
+                                                <dd>
+                                                    <span class="cred-dd-row">
+                                                        <code>{order.tenant_id.clone()}</code>
+                                                        <CopyButton
+                                                            value=tid_copy
+                                                            aria_label="Copy Tenant ID"
+                                                            hydrated=hydrated
+                                                        />
+                                                    </span>
+                                                </dd>
+                                            })}
+                                            <dt>"Added Top-Up"</dt>
+                                            <dd>{format!("+{} GB", order.quota_gb)}</dd>
+                                            {(order.monthly_quota_bytes > 0).then(|| view! {
+                                                <dt>"Monthly Quota Cap"</dt>
+                                                <dd>{format_gib(order.monthly_quota_bytes)}</dd>
+                                            })}
+                                            {(order.yearly_quota_bytes > 0).then(|| view! {
+                                                <dt>"Annual Quota Cap"</dt>
+                                                <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                            })}
+                                        </dl>
+                                        <p class="fine">
+                                            "Your existing S3 Access Key ID and Secret Access Key remain active. Unused top-up capacity carries over month to month until exhausted or the end of your annual term."
+                                        </p>
+                                    </div>
+                                    <p>
+                                        <A href="/download" {..} class="btn btn-primary">"Open S3nomi App / Web Vault"</A>
+                                        " "
+                                        <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
+                                        " "
+                                        <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
+                                    </p>
+                                }.into_any()
+                            }
                         }
                         Some(order) if order.status == "provisioned" && (order.order_type.eq_ignore_ascii_case("renewal") || order.order_type.eq_ignore_ascii_case("renew")) => {
                             let ak_copy = Zeroizing::new(order.access_key.clone());
@@ -6175,5 +6262,155 @@ mod tests {
                 ".checkout-waiver-box, .eligibility-note { border: 1px solid CanvasText; }"
             )
         );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn welcome_6_14_secretless_topup_redacts_hydration_and_renders_credited_delta_only() {
+        use http_body_util::BodyExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_site_app_welcome_6_14_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+
+        let queue = crate::orders::OrderQueue::spawn(&orders_path)
+            .await
+            .unwrap();
+        let sid_sl = "cs_live_secretless_topup_app_1";
+        let sid_auth = "cs_live_auth_topup_app_2";
+
+        crate::orders::record_secretless_topup_marker(&orders_path, sid_sl).unwrap();
+        queue
+            .append(
+                "evt_app_sl_1".into(),
+                &serde_json::json!({
+                    "event_id": "evt_app_sl_1",
+                    "session_id": sid_sl,
+                    "order_type": "topup",
+                    "access_key_id": "AKIAAPPSECRETLESS001",
+                    "quota_gb": "30",
+                    "secret_authenticated": false,
+                }),
+            )
+            .await
+            .unwrap();
+        queue
+            .append(
+                "evt_app_auth_2".into(),
+                &serde_json::json!({
+                    "event_id": "evt_app_auth_2",
+                    "session_id": sid_auth,
+                    "order_type": "topup",
+                    "access_key_id": "AKIAAPPAUTHENTICATED2",
+                    "quota_gb": "20",
+                    "secret_authenticated": true,
+                }),
+            )
+            .await
+            .unwrap();
+
+        let now_u64 = crate::orders::current_unix_secs();
+        let results_content = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "event_id": "evt_app_sl_1",
+                "session_id": sid_sl,
+                "order_type": "topup",
+                "tenant_id": "cus_secretless_leak_99",
+                "bucket": "sn-secretless-leak-99",
+                "access_key": "AKIAAPPSECRETLESS001",
+                "quota_gb": 30,
+                "monthly_quota_bytes": 41_875_931_136_i64,
+                "yearly_quota_bytes": 139_586_437_120_i64,
+                "provisioned_at": now_u64,
+            }),
+            serde_json::json!({
+                "event_id": "evt_app_auth_2",
+                "session_id": sid_auth,
+                "order_type": "topup",
+                "tenant_id": "cus_auth_ok_88",
+                "bucket": "sn-auth-ok-88",
+                "access_key": "AKIAAPPAUTHENTICATED2",
+                "quota_gb": 20,
+                "monthly_quota_bytes": 31_138_512_896_i64,
+                "yearly_quota_bytes": 128_849_018_880_i64,
+                "provisioned_at": now_u64,
+            }),
+        );
+        std::fs::write(&results_path, results_content).unwrap();
+
+        let mut stripe_cfg = crate::stripe::StripeConfig::from_env_with(|_| Ok(None));
+        stripe_cfg.orders_path = orders_path.clone();
+        stripe_cfg.site_url = "https://s3nomi.net".into();
+        let lookup_guard = crate::stripe::StripeLookupGuard::new();
+        let legal_cfg = crate::legal::LegalConfig::default();
+        let app_release_cfg = crate::download::AppReleaseConfig::default();
+        let origin = crate::legal::SiteOrigin("https://s3nomi.net".into());
+
+        let _ = leptos_axum::generate_route_list(App);
+        let options = LeptosOptions::builder()
+            .output_name("s3nomi_site")
+            .site_root("target/site")
+            .build();
+        let handler = leptos_axum::render_app_to_stream_in_order_with_context(
+            move || {
+                provide_context(stripe_cfg.clone());
+                provide_context(queue.clone());
+                provide_context(lookup_guard.clone());
+                provide_context(crate::orders::WelcomeAdminRecoveryCap(false));
+                provide_context(legal_cfg.clone());
+                provide_context(app_release_cfg.clone());
+                provide_context(origin.clone());
+            },
+            move || shell(options.clone()),
+        );
+
+        let render = |uri: String| {
+            let h = &handler;
+            async move {
+                let req = axum::http::Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("accept", "text/html")
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                let resp = h(req).await;
+                assert_eq!(resp.status(), axum::http::StatusCode::OK);
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                String::from_utf8(bytes.to_vec()).unwrap()
+            }
+        };
+
+        // 1. Secretless top-up SSR HTML & hydration `<script>` redacts tenant_id, bucket, and cumulative quotas!
+        let html_sl = render(format!("/welcome?session_id={sid_sl}")).await;
+        assert!(html_sl.contains("Top-Up Credited (+30 GiB)"));
+        assert!(html_sl.contains("+30 GiB"));
+        assert!(html_sl.contains("AKIAAPPSECRETLESS001"));
+        assert!(!html_sl.contains("cus_secretless_leak_99"));
+        assert!(!html_sl.contains("sn-secretless-leak-99"));
+        assert!(!html_sl.contains("41875931136"));
+        assert!(!html_sl.contains("139586437120"));
+        assert!(!html_sl.contains("Tenant ID"));
+        assert!(!html_sl.contains("Default Bucket"));
+        assert!(!html_sl.contains("Monthly Quota Cap"));
+        assert!(!html_sl.contains("Annual Quota Cap"));
+
+        // 2. Secret-authenticated top-up continues rendering full account metadata & cumulative quotas!
+        let html_auth = render(format!("/welcome?session_id={sid_auth}")).await;
+        assert!(html_auth.contains("Storage Quota Top-Up Confirmed"));
+        assert!(html_auth.contains("AKIAAPPAUTHENTICATED2"));
+        assert!(html_auth.contains("cus_auth_ok_88"));
+        assert!(html_auth.contains("sn-auth-ok-88"));
+        assert!(html_auth.contains("Tenant ID"));
+        assert!(html_auth.contains("Default Bucket"));
+        assert!(html_auth.contains("Monthly Quota Cap"));
+        assert!(html_auth.contains("Annual Quota Cap"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

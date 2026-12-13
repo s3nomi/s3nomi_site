@@ -2948,40 +2948,42 @@ fn compact_awaiting_jsonl_locked(
 
     struct AwaitRec<'a> {
         sid: String,
-        is_eea_refunded: bool,
+        is_protected: bool,
+        is_secretless_topup: bool,
         raw_clean: &'a [u8],
     }
     let mut entries: Vec<AwaitRec<'_>> = Vec::with_capacity(lines.len());
-    let mut latest_by_sid: HashMap<String, usize> = HashMap::new();
+    let mut latest_by_sid: HashMap<(String, bool), usize> = HashMap::new();
 
     for line_bytes in lines {
         let clean = trim_nul_and_ascii_ws_bytes(line_bytes);
-        if clean.len() != line_bytes.len() {
+        if clean.is_empty() || clean.contains(&0) {
             dirty = true;
         }
-        let Some((sid, updated_at, is_eea_refunded)) = (!clean.is_empty() && !clean.contains(&0))
-            .then(|| std::str::from_utf8(clean).ok())
-            .flatten()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .and_then(|mut v| {
-                let sid_opt = v["session_id"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|x| {
-                        is_valid_checkout_session_id(x) || is_payment_ref_blind_index_token(x)
-                    })
-                    .map(ToOwned::to_owned);
-                let ts = v["updated_at"].as_u64().unwrap_or(0);
-                let is_eea = v["status"].as_str() == Some("refunded_eea_excluded");
-                zeroize_json_value(&mut v);
-                sid_opt.map(|sid| (sid, ts, is_eea))
-            })
-        else {
+        let Some((sid, updated_at, is_eea_refunded, is_secretless_topup)) = (!clean.is_empty()
+            && !clean.contains(&0))
+        .then(|| std::str::from_utf8(clean).ok())
+        .flatten()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|mut v| {
+            let sid_opt = v["session_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|x| is_valid_checkout_session_id(x) || is_payment_ref_blind_index_token(x))
+                .map(ToOwned::to_owned);
+            let ts = v["updated_at"].as_u64().unwrap_or(0);
+            let st_str = v["status"].as_str().unwrap_or("");
+            let is_eea = st_str == "refunded_eea_excluded";
+            let is_secretless = st_str == "secretless_topup";
+            zeroize_json_value(&mut v);
+            sid_opt.map(|sid| (sid, ts, is_eea, is_secretless))
+        }) else {
             dirty = true;
             continue;
         };
 
-        let is_settled = !is_eea_refunded
+        let is_protected = is_eea_refunded || is_secretless_topup;
+        let is_settled = !is_protected
             && (done.is_order_completed(&blind_key, None, Some(&sid), None, None)
                 || prior_done.is_some_and(|m| {
                     m.is_order_completed(&blind_key, None, Some(&sid), None, None)
@@ -2994,21 +2996,22 @@ fn compact_awaiting_jsonl_locked(
             && now_secs.saturating_sub(updated_at) > policy.awaiting_retention_secs;
         if is_settled || is_expired_age {
             dirty = true;
-            // Remove any earlier occurrence for this settled/expired `sid` too!
-            if let Some(prev_idx) = latest_by_sid.remove(&sid) {
+            // Remove any earlier occurrence for this settled/expired `(sid, kind)` too!
+            if let Some(prev_idx) = latest_by_sid.remove(&(sid, is_secretless_topup)) {
                 entries[prev_idx].sid.clear();
             }
             continue;
         }
 
         let idx = entries.len();
-        if let Some(prev_idx) = latest_by_sid.insert(sid.clone(), idx) {
+        if let Some(prev_idx) = latest_by_sid.insert((sid.clone(), is_secretless_topup), idx) {
             entries[prev_idx].sid.clear();
             dirty = true;
         }
         entries.push(AwaitRec {
             sid,
-            is_eea_refunded,
+            is_protected,
+            is_secretless_topup,
             raw_clean: clean,
         });
     }
@@ -3016,7 +3019,10 @@ fn compact_awaiting_jsonl_locked(
     let kept: Vec<(bool, &[u8])> = entries
         .iter()
         .filter(|e| !e.sid.is_empty())
-        .map(|e| (e.is_eea_refunded, e.raw_clean))
+        .map(|e| {
+            let _ = e.is_secretless_topup;
+            (e.is_protected, e.raw_clean)
+        })
         .collect();
     let (bounded, trimmed) = bounded_awaiting_slices(&kept, policy.max_awaiting_entries);
     if trimmed {
@@ -3792,7 +3798,22 @@ pub struct ProvisionedOrderMetadata {
     pub secret_claimable: bool,
     pub secret_key_burned: bool,
     pub secret_key_claimed: bool,
+    pub secret_authenticated: bool,
     pub revoked: bool,
+}
+
+impl ProvisionedOrderMetadata {
+    /// Redacts account-identifying and cumulative-quota metadata on secretless top-ups
+    /// (`order_type == "topup"` and `secret_authenticated == false`) so `/welcome` and
+    /// `/api/order-status` expose only the credited top-up pack delta (`+N GiB`).
+    pub fn redact_secretless_topup_metadata(&mut self) {
+        self.secret_authenticated = false;
+        self.tenant_id.clear();
+        self.bucket.clear();
+        self.monthly_quota_bytes = 0;
+        self.yearly_quota_bytes = 0;
+        self.secret_claimable = false;
+    }
 }
 
 /// One-time claimed credentials returned only by `POST /welcome/claim-secret`.
@@ -3991,7 +4012,11 @@ fn extract_metadata_from_disk_val(
         raw_bucket.to_string()
     };
 
-    ProvisionedOrderMetadata {
+    let secret_authenticated = disk_val
+        .get("secret_authenticated")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let mut meta = ProvisionedOrderMetadata {
         event_id: disk_val["event_id"]
             .as_str()
             .map(str::trim)
@@ -4022,11 +4047,16 @@ fn extract_metadata_from_disk_val(
         secret_claimable,
         secret_key_burned,
         secret_key_claimed,
+        secret_authenticated,
         revoked: disk_val
             .get("revoked")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
+    };
+    if meta.order_type.eq_ignore_ascii_case("topup") && !meta.secret_authenticated {
+        meta.redact_secretless_topup_metadata();
     }
+    meta
 }
 
 fn payment_ref_from_disk_val(disk_val: &serde_json::Value) -> Option<String> {
@@ -6408,7 +6438,9 @@ fn record_awaiting_async_order_at(
                         zeroize_json_value(&mut v);
                         continue;
                     }
-                    let is_eea = v["status"].as_str() == Some("refunded_eea_excluded");
+                    let st_str = v["status"].as_str().unwrap_or("");
+                    let is_eea = st_str == "refunded_eea_excluded";
+                    let is_secretless = st_str == "secretless_topup";
                     let is_same = line_may_match_sid(clean, &tokens)
                         && (tokens.matches_json_session(&v)
                             || (is_eea
@@ -6424,10 +6456,13 @@ fn record_awaiting_async_order_at(
                             // `"awaiting_payment"` or `"failed"`.
                             existing_is_eea = true;
                             kept.push((true, clean));
+                        } else if is_secretless {
+                            // Always preserve `"secretless_topup"` markers without blocking async payment updates.
+                            kept.push((true, clean));
                         }
                         continue;
                     }
-                    kept.push((is_eea, clean));
+                    kept.push((is_eea || is_secretless, clean));
                 }
                 let max_prior = if existing_is_eea {
                     policy.max_awaiting_entries
@@ -6577,7 +6612,14 @@ fn record_refunded_eea_excluded_at(
                     zeroize_json_value(&mut v);
                     continue;
                 }
-                let is_eea = v["status"].as_str() == Some("refunded_eea_excluded");
+                let st_str = v["status"].as_str().unwrap_or("");
+                let is_eea = st_str == "refunded_eea_excluded";
+                let is_secretless = st_str == "secretless_topup";
+                if is_secretless {
+                    zeroize_json_value(&mut v);
+                    kept.push((true, Zeroizing::new(clean.to_vec())));
+                    continue;
+                }
                 let is_same = tokens.matches_json_session(&v)
                     || (is_eea
                         && v["payment_refs"].as_array().is_some_and(|arr| {
@@ -6603,7 +6645,7 @@ fn record_refunded_eea_excluded_at(
                     continue;
                 }
                 zeroize_json_value(&mut v);
-                kept.push((is_eea, Zeroizing::new(clean.to_vec())));
+                kept.push((is_eea || is_secretless, Zeroizing::new(clean.to_vec())));
             }
         }
 
@@ -6630,6 +6672,225 @@ fn record_refunded_eea_excluded_at(
         }
         out.extend_from_slice(encoded.as_bytes());
         write_mode_0600_atomic(&awaiting_path, &out)
+    })
+}
+
+/// Durably records a `pr1:`-blinded `"secretless_topup"` marker in `<orders_path>.awaiting.jsonl`
+/// (mode `0600`, `O_NOFOLLOW`, `sync_all`, parent-dir `fsync`) so `/welcome` and `/api/order-status`
+/// continue redacting `tenant_id`, `bucket`, and cumulative account quotas even after
+/// `s3nomi-onboard` writes `.results.jsonl` without `secret_authenticated` and `orders.jsonl` rotates.
+pub fn record_secretless_topup_marker(orders_path: &str, session_id: &str) -> std::io::Result<()> {
+    record_secretless_topup_marker_at(orders_path, session_id, current_unix_secs())
+}
+
+fn record_secretless_topup_marker_at(
+    orders_path: &str,
+    session_id: &str,
+    updated_at: u64,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let sid = session_id.trim();
+    if !is_valid_checkout_session_id(sid) {
+        return Ok(());
+    }
+    let policy = policy_for_path(orders_path);
+    let blind_key = blind_index_key_for_path(orders_path);
+    let Some(blinded_sid) = blind_index_payment_ref(&blind_key, sid) else {
+        return Ok(());
+    };
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+    with_results_file_lock(orders_path, |_| {
+        let existed_before = match std::fs::symlink_metadata(&awaiting_path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to write symlink at {awaiting_path}"),
+                ));
+            }
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        ensure_parent_dirs_synced(&awaiting_path)?;
+        let new_line = serde_json::json!({
+            "session_id": blinded_sid,
+            "order_type": "topup",
+            "status": "secretless_topup",
+            "secret_authenticated": false,
+            "updated_at": updated_at,
+        });
+        let encoded = format!("{new_line}\n");
+
+        if existed_before {
+            let raw = read_non_symlink_bytes_zeroizing(&awaiting_path)?;
+            let lines = split_nonempty_byte_lines(&raw);
+            let needs_rewrite = !raw.ends_with(b"\n")
+                || raw.contains(&0)
+                || lines.len() >= policy.max_awaiting_entries
+                || lines.iter().any(|l| line_may_match_sid(l, &tokens));
+            if needs_rewrite {
+                let mut kept: Vec<(bool, &[u8])> = Vec::with_capacity(lines.len());
+                for l in &lines {
+                    let clean = trim_nul_and_ascii_ws_bytes(l);
+                    if clean.is_empty() || clean.contains(&0) {
+                        continue;
+                    }
+                    let Ok(s) = std::str::from_utf8(clean) else {
+                        continue;
+                    };
+                    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s) else {
+                        continue;
+                    };
+                    if !v.is_object() {
+                        zeroize_json_value(&mut v);
+                        continue;
+                    }
+                    let st_str = v["status"].as_str().unwrap_or("");
+                    let is_eea = st_str == "refunded_eea_excluded";
+                    let is_secretless = st_str == "secretless_topup";
+                    let is_same_secretless = is_secretless
+                        && line_may_match_sid(clean, &tokens)
+                        && tokens.matches_json_session(&v);
+                    zeroize_json_value(&mut v);
+                    if is_same_secretless {
+                        continue;
+                    }
+                    kept.push((is_eea || is_secretless, clean));
+                }
+                let max_prior = policy.max_awaiting_entries.saturating_sub(1);
+                let (bounded, _) = bounded_awaiting_slices(&kept, max_prior);
+                let mut out = Zeroizing::new(Vec::with_capacity(raw.len() + encoded.len()));
+                for slice in bounded {
+                    out.extend_from_slice(slice);
+                    out.push(b'\n');
+                }
+                out.extend_from_slice(encoded.as_bytes());
+                return write_mode_0600_atomic(&awaiting_path, &out);
+            }
+        }
+
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).write(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut f = opts.open(&awaiting_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        let prev_len = f.metadata()?.len();
+        if let Err(write_err) = f.write_all(encoded.as_bytes()) {
+            let _ = f.set_len(prev_len);
+            let _ = f.sync_all();
+            return Err(write_err);
+        }
+        if !existed_before {
+            f.sync_all()?;
+            drop(f);
+            sync_parent_dir(&awaiting_path)
+        } else {
+            f.sync_data()
+        }
+    })
+}
+
+/// Returns `true` when `session_id` is marked as a secretless top-up (`secret_authenticated == false`)
+/// via a `pr1:`-blinded `"secretless_topup"` marker in `<orders_path>.awaiting.jsonl` or via
+/// `"secret_authenticated": false` in `orders.jsonl` (including `.1`, `.done`, `.archive.jsonl`, `.archive.1.jsonl`).
+pub fn try_is_secretless_topup_session(
+    orders_path: &str,
+    session_id: &str,
+) -> std::io::Result<bool> {
+    let sid = session_id.trim();
+    if !is_valid_checkout_session_id(sid) {
+        return Ok(false);
+    }
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+    let ord_1 = format!("{orders_path}.1");
+    let ord_done = format!("{orders_path}.done");
+    let arch = format!("{orders_path}.archive.jsonl");
+    let arch_1 = format!("{orders_path}.archive.1.jsonl");
+    let candidates = [
+        awaiting_path.as_str(),
+        orders_path,
+        ord_1.as_str(),
+        ord_done.as_str(),
+        arch.as_str(),
+        arch_1.as_str(),
+    ];
+    let mut any_exists = false;
+    for path in candidates {
+        if reject_if_symlink(path, "read")?.is_some() {
+            any_exists = true;
+        }
+    }
+    if !any_exists {
+        return Ok(false);
+    }
+
+    with_results_shared_lock(orders_path, |_| {
+        match read_non_symlink_bytes_zeroizing(&awaiting_path) {
+            Ok(raw) => {
+                for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
+                    let clean = trim_nul_and_ascii_ws_bytes(line);
+                    if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, &tokens)
+                    {
+                        continue;
+                    }
+                    let Ok(line_str) = std::str::from_utf8(clean) else {
+                        continue;
+                    };
+                    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
+                        continue;
+                    };
+                    let matched = tokens.matches_json_session(&val)
+                        && (val["status"].as_str() == Some("secretless_topup")
+                            || (val["order_type"]
+                                .as_str()
+                                .is_some_and(|ot| ot.trim().eq_ignore_ascii_case("topup"))
+                                && val
+                                    .get("secret_authenticated")
+                                    .and_then(serde_json::Value::as_bool)
+                                    == Some(false)));
+                    zeroize_json_value(&mut val);
+                    if matched {
+                        return Ok(true);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+
+        for path in [
+            orders_path,
+            ord_1.as_str(),
+            ord_done.as_str(),
+            arch.as_str(),
+            arch_1.as_str(),
+        ] {
+            if let Some(mut val) = try_find_matching_session_in_jsonl(path, &tokens)? {
+                let is_secretless = val["order_type"]
+                    .as_str()
+                    .is_some_and(|ot| ot.trim().eq_ignore_ascii_case("topup"))
+                    && val
+                        .get("secret_authenticated")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(false);
+                zeroize_json_value(&mut val);
+                if is_secretless {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     })
 }
 
@@ -6740,18 +7001,22 @@ fn try_find_awaiting_async_order_details_with_refund_state(
             let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
                 continue;
             };
-            let is_eea = val["status"].as_str() == Some("refunded_eea_excluded");
+            let st = val["status"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned();
+            if st == "secretless_topup" {
+                zeroize_json_value(&mut val);
+                continue;
+            }
+            let is_eea = st == "refunded_eea_excluded";
             let matched = tokens.matches_json_session(&val)
                 || (is_eea
                     && val["payment_refs"].as_array().is_some_and(|arr| {
                         arr.iter()
                             .any(|x| x.as_str().is_some_and(|r| tokens.matches_token(r)))
                     }));
-            let st = val["status"]
-                .as_str()
-                .map(str::trim)
-                .unwrap_or("")
-                .to_owned();
             let ot = val["order_type"]
                 .as_str()
                 .map(str::trim)
@@ -7125,7 +7390,7 @@ pub async fn resolve_order_status(
             }
             return Ok(LocalProbe::PendingEeaRefund);
         }
-        if let Some(meta) = try_peek_provisioned_result_with_ttl(
+        if let Some(mut meta) = try_peek_provisioned_result_with_ttl(
             &orders_path_for_probe,
             &sid_owned,
             resolve_secret_key_ttl_secs(),
@@ -7134,6 +7399,12 @@ pub async fn resolve_order_status(
         )? {
             if meta.revoked {
                 return Ok(LocalProbe::Resolved(OrderStatusResolution::Failed));
+            }
+            if meta.order_type.eq_ignore_ascii_case("topup")
+                && (!meta.secret_authenticated
+                    || try_is_secretless_topup_session(&orders_path_for_probe, &sid_owned)?)
+            {
+                meta.redact_secretless_topup_metadata();
             }
             return Ok(LocalProbe::Resolved(OrderStatusResolution::Provisioned(
                 Box::new(meta),
@@ -7274,6 +7545,21 @@ pub async fn resolve_order_status(
                     return OrderStatusResolution::NotFound;
                 }
             };
+            if record["order_type"].as_str() == Some("topup")
+                && record["secret_authenticated"].as_bool() == Some(false)
+            {
+                let orders_path = stripe_cfg.orders_path.clone();
+                let orders_path_inner = orders_path.clone();
+                let sid_owned = sid.to_owned();
+                if let Err(e) = run_queue_blocking_io(&orders_path, move || {
+                    record_secretless_topup_marker(&orders_path_inner, &sid_owned)
+                })
+                .await
+                {
+                    tracing::error!("failed to persist secretless topup marker: {e}");
+                    return OrderStatusResolution::TemporaryError;
+                }
+            }
             match queue.append(evt_id, &record).await {
                 Ok(()) => {
                     lookup_guard.clear_session(sid);
@@ -7312,6 +7598,8 @@ pub async fn resolve_order_status(
                     }
                 };
             }
+            let is_secretless_topup = order_type.eq_ignore_ascii_case("topup")
+                && !stripe::is_topup_checkout_session_secret_authenticated(&s);
             let orders_path = stripe_cfg.orders_path.clone();
             let orders_path_inner = orders_path.clone();
             let sid_owned = sid.to_owned();
@@ -7321,7 +7609,11 @@ pub async fn resolve_order_status(
                     &sid_owned,
                     &order_type,
                     "awaiting_payment",
-                )
+                )?;
+                if is_secretless_topup {
+                    record_secretless_topup_marker(&orders_path_inner, &sid_owned)?;
+                }
+                Ok(())
             })
             .await
             {
@@ -11147,6 +11439,202 @@ mod tests {
         );
 
         srv.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn secretless_topup_6_14_marker_survives_awaiting_transitions_and_compaction_and_redacts_metadata()
+     {
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_site_secretless_topup_6_14_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+        let processed_path = format!("{orders_path}.processed");
+        let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+
+        let policy = QueueRetentionPolicy {
+            max_completed_orders_in_queue: 2,
+            keep_completed_orders_in_queue: 1,
+            max_awaiting_entries: 4,
+            ..Default::default()
+        };
+        let q = OrderQueue::spawn_with_policy(&orders_path, policy)
+            .await
+            .unwrap();
+
+        let sid_secretless = "cs_live_secretless_614_0001";
+        let sid_auth = "cs_live_auth_topup_614_0002";
+
+        // 1. Record `pr1:`-blinded `"secretless_topup"` marker and verify zero plaintext `cs_...` in `.awaiting.jsonl`
+        record_secretless_topup_marker(&orders_path, sid_secretless).unwrap();
+        let awaiting_raw_1 = std::fs::read_to_string(&awaiting_path).unwrap();
+        assert!(!awaiting_raw_1.contains(sid_secretless));
+        assert!(awaiting_raw_1.contains("\"status\":\"secretless_topup\""));
+
+        // 2. Async payment transitions (`awaiting_payment` -> `failed`) MUST work normally without erasing
+        //    `"secretless_topup"` AND `"secretless_topup"` must NOT shadow `awaiting_payment` / `failed`!
+        record_awaiting_async_order(&orders_path, sid_secretless, "topup", "awaiting_payment")
+            .unwrap();
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, sid_secretless),
+            Some(AsyncOrderState::AwaitingPayment)
+        );
+        // Re-recording secretless marker does not break `AwaitingPayment` or `PaymentFailed`!
+        record_secretless_topup_marker(&orders_path, sid_secretless).unwrap();
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, sid_secretless),
+            Some(AsyncOrderState::AwaitingPayment)
+        );
+        record_awaiting_async_order(&orders_path, sid_secretless, "topup", "failed").unwrap();
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, sid_secretless),
+            Some(AsyncOrderState::PaymentFailed)
+        );
+        assert!(try_is_secretless_topup_session(&orders_path, sid_secretless).unwrap());
+
+        // 3. Append both secretless and secret-authenticated topups to `orders.jsonl`, simulate
+        //    `s3nomi-onboard` writing `.results.jsonl` WITHOUT `secret_authenticated`, mark processed,
+        //    and compact both `orders.jsonl` and `.awaiting.jsonl` with filler entries!
+        q.append(
+            "evt_sl_1".into(),
+            &serde_json::json!({
+                "event_id": "evt_sl_1",
+                "session_id": sid_secretless,
+                "order_type": "topup",
+                "access_key_id": "AKIASECRETLESS614001",
+                "quota_gb": "20",
+                "secret_authenticated": false,
+            }),
+        )
+        .await
+        .unwrap();
+        q.append(
+            "evt_auth_2".into(),
+            &serde_json::json!({
+                "event_id": "evt_auth_2",
+                "session_id": sid_auth,
+                "order_type": "topup",
+                "access_key_id": "AKIAAUTHENTICATED6142",
+                "quota_gb": "30",
+                "secret_authenticated": true,
+            }),
+        )
+        .await
+        .unwrap();
+        for i in 0..4 {
+            let f_sid = format!("cs_live_filler_done_{i:04}");
+            q.append(
+                format!("evt_fill_{i}"),
+                &serde_json::json!({
+                    "event_id": format!("evt_fill_{i}"),
+                    "session_id": f_sid,
+                    "order_type": "topup",
+                }),
+            )
+            .await
+            .unwrap();
+            record_awaiting_async_order(
+                &orders_path,
+                &format!("cs_live_filler_await_{i:04}"),
+                "subscription",
+                "awaiting_payment",
+            )
+            .unwrap();
+        }
+
+        // Write `.results.jsonl` WITHOUT `secret_authenticated` (matching `s3nomi-onboard` contract!)
+        let now_u64 = current_unix_secs();
+        let results_lines = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "event_id": "evt_sl_1",
+                "session_id": sid_secretless,
+                "order_type": "topup",
+                "tenant_id": "cus_victim_secretless_614",
+                "bucket": "sn-victim-secretless-614",
+                "access_key": "AKIASECRETLESS614001",
+                "quota_gb": 20,
+                "monthly_quota_bytes": 9_019_431_321_i64,
+                "yearly_quota_bytes": 107_374_182_400_i64,
+                "provisioned_at": now_u64,
+            }),
+            serde_json::json!({
+                "event_id": "evt_auth_2",
+                "session_id": sid_auth,
+                "order_type": "topup",
+                "tenant_id": "cus_auth_topup_614",
+                "bucket": "sn-auth-topup-614",
+                "access_key": "AKIAAUTHENTICATED6142",
+                "quota_gb": 30,
+                "monthly_quota_bytes": 41_875_931_136_i64,
+                "yearly_quota_bytes": 139_586_437_120_i64,
+                "provisioned_at": now_u64,
+            }),
+        );
+        std::fs::write(&results_path, results_lines).unwrap();
+        std::fs::write(&processed_path, "evt_sl_1\nevt_auth_2\n").unwrap();
+
+        q.compact_now().await.unwrap();
+
+        let mut cfg = StripeConfig::from_env_with(|_| Ok(None));
+        cfg.orders_path = orders_path.clone();
+        let guard = StripeLookupGuard::new();
+
+        // Secretless top-up is redacted even after `.results.jsonl` omits `secret_authenticated` & compaction ran!
+        let res_sl = resolve_order_status(&cfg, &q, &guard, false, sid_secretless, None).await;
+        let OrderStatusResolution::Provisioned(meta_sl) = res_sl else {
+            panic!("expected Provisioned for secretless topup, got {res_sl:?}");
+        };
+        assert_eq!(meta_sl.order_type, "topup");
+        assert!(!meta_sl.secret_authenticated);
+        assert_eq!(meta_sl.tenant_id, "");
+        assert_eq!(meta_sl.bucket, "");
+        assert_eq!(meta_sl.monthly_quota_bytes, 0);
+        assert_eq!(meta_sl.yearly_quota_bytes, 0);
+        assert_eq!(meta_sl.quota_gb, 20);
+        assert!(!meta_sl.secret_claimable);
+
+        // Secret-authenticated top-up preserves full tenant_id, bucket, and cumulative quotas!
+        let res_auth = resolve_order_status(&cfg, &q, &guard, false, sid_auth, None).await;
+        let OrderStatusResolution::Provisioned(meta_auth) = res_auth else {
+            panic!("expected Provisioned for authenticated topup, got {res_auth:?}");
+        };
+        assert_eq!(meta_auth.order_type, "topup");
+        assert!(meta_auth.secret_authenticated);
+        assert_eq!(meta_auth.tenant_id, "cus_auth_topup_614");
+        assert_eq!(meta_auth.bucket, "sn-auth-topup-614");
+        assert_eq!(meta_auth.monthly_quota_bytes, 41_875_931_136_i64);
+        assert_eq!(meta_auth.yearly_quota_bytes, 139_586_437_120_i64);
+        assert_eq!(meta_auth.quota_gb, 30);
+
+        // 4. `extract_metadata_from_disk_val` directly redacts if `"secret_authenticated": false` is present
+        let direct_redacted = extract_metadata_from_disk_val(
+            &serde_json::json!({
+                "event_id": "evt_direct_sl",
+                "session_id": "cs_live_direct_sl_0001",
+                "order_type": "topup",
+                "secret_authenticated": false,
+                "tenant_id": "cus_direct_leak",
+                "bucket": "sn-direct-leak",
+                "access_key": "AKIADIRECTLEAK123456",
+                "quota_gb": 10,
+                "monthly_quota_bytes": 9_019_431_321_i64,
+                "yearly_quota_bytes": 107_374_182_400_i64,
+            }),
+            false,
+            true,
+            false,
+        );
+        assert!(!direct_redacted.secret_authenticated);
+        assert_eq!(direct_redacted.tenant_id, "");
+        assert_eq!(direct_redacted.bucket, "");
+        assert_eq!(direct_redacted.monthly_quota_bytes, 0);
+        assert_eq!(direct_redacted.yearly_quota_bytes, 0);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
