@@ -4190,7 +4190,14 @@ mod server {
                          <p class=\"fine\">\
                              Click <strong>Connect to Gateway</strong>—do not click &quot;Start Local S3nomi Server&quot; \
                              (local developer utility), and do not pre-encrypt files with <code>age</code> when uploading \
-                             through <code>s3nomi_app</code> (it encrypts in-place with 8 MiB STREAM ChaCha20-Poly1305, <code>S3N\\x03</code>).\
+                             through <code>s3nomi_app</code> or shared-core <code>s3nomi-cli</code> (both encrypt in-place with 8 MiB STREAM ChaCha20-Poly1305, <code>S3N\\x03</code>).\
+                         </p>\
+                         <p class=\"fine\">\
+                             Path &amp; key privacy: Both <code>s3nomi_app</code> and <code>s3nomi-cli</code> \
+                             (<code>open-share</code>, <code>audit-web</code>) share prefix-preserving SIV path encryption \
+                             with zero GUI/CLI path collisions alongside your opaque <code>sn-&lt;16-char-base32&gt;</code> bucket. \
+                             Using external S3 tools? Pair <code>rclone crypt</code> (<code>filename_encryption = standard</code> EME) \
+                             and opt-in <code>--require-opaque-keys</code> to keep object keys opaque.\
                          </p>\
                          <div class=\"cta-row\">\
                              <a class=\"btn btn-primary\" href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\">Download S3nomi App (new tab)</a>\
@@ -4342,6 +4349,13 @@ mod server {
                              <code>s3nomi_app</code> &rarr; <strong>Connection &amp; Vault</strong>, replace \
                              <strong>AWS Access Key ID</strong> (<code>{}</code>) and <strong>AWS Secret Access Key</strong>, \
                              and click <strong>Connect to Gateway</strong>.\
+                         </p>\
+                         <p class=\"fine\">\
+                             Both <code>s3nomi_app</code> and shared-core <code>s3nomi-cli</code> (<code>open-share</code>, \
+                             <code>audit-web</code>) share prefix-preserving SIV path encryption with zero GUI/CLI path \
+                             collisions alongside your opaque <code>sn-&lt;16-char-base32&gt;</code> bucket; external S3 \
+                             tools can pair <code>rclone crypt</code> (<code>filename_encryption = standard</code> EME) and \
+                             opt-in <code>--require-opaque-keys</code>.\
                          </p>\
                          <div class=\"cta-row\">\
                              <a class=\"btn btn-primary\" href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\">Download S3nomi App (new tab)</a>\
@@ -10255,6 +10269,17 @@ mod server {
                 "href=\"https://app.s3nomi.net\" target=\"_blank\" rel=\"noopener noreferrer\""
             ));
             assert!(claimed_html.contains("10 GiB quota top-up"));
+            assert!(claimed_html.contains("s3nomi-cli"));
+            assert!(claimed_html.contains("open-share"));
+            assert!(claimed_html.contains("audit-web"));
+            assert!(claimed_html.contains("SIV"));
+            assert!(claimed_html.contains("rclone crypt"));
+            assert!(claimed_html.contains("filename_encryption = standard"));
+            assert!(claimed_html.contains("--require-opaque-keys"));
+            assert!(
+                claimed_html.contains("sn-&lt;16-char-base32&gt;")
+                    || claimed_html.contains("sn-<16-char-base32>")
+            );
             assert!(claimed_html.contains("8.4 GiB (9019431321 bytes)"));
             assert!(claimed_html.contains("100.0 GiB (107374182400 bytes)"));
             assert!(!claimed_html.contains("10 GB"));
@@ -10287,7 +10312,77 @@ mod server {
                 .await
                 .unwrap();
             assert!(claimed_env.contains("s3nomi-v3-argon2id-tenant-salt"));
+            assert!(claimed_env.contains("sn-<16-char-base32>"));
+            assert!(claimed_env.contains("s3nomi-cli"));
+            assert!(claimed_env.contains("filename_encryption = standard"));
+            assert!(claimed_env.contains("--require-opaque-keys"));
             assert!(claimed_env.contains("export S3NOMI_TENANT_ID='cus_EnvSalt77'"));
+
+            // Also verify `sn-<16-char-base32>` provisioned accounts render zero `s3nomi-cus-` strings across
+            // `/welcome` SSR, Zero-JS `POST /welcome/claim-secret` HTML, and `.env` output (`6.3`).
+            let sub_sn_rec = serde_json::json!({
+                "event_id": "evt_6_3_sn_html",
+                "session_id": "cs_live_6_3_sn_bucket_000001",
+                "order_type": "subscription",
+                "tenant_id": "cus_Sn63Tenant",
+                "bucket": "sn-a7k9m2p4q8r3t5v2",
+                "access_key": "AKIASN63001234567890",
+                "secret_key": "SECRET_6_3_SN_CLAIM_KEY_0123456789ABCDEF",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "provisioned_at": now_ts
+            });
+            let sub_sn_env_rec = serde_json::json!({
+                "event_id": "evt_6_3_sn_env",
+                "session_id": "cs_live_6_3_sn_env_000000002",
+                "order_type": "subscription",
+                "tenant_id": "cus_Sn63EnvTenant",
+                "bucket": "sn-b8m2n4p6q9r3t7v5",
+                "access_key": "AKIASN63ENV123456789",
+                "secret_key": "SECRET_6_3_SN_ENV_KEY_0123456789ABCDEF01",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "provisioned_at": now_ts
+            });
+            std::fs::write(&results_path, format!("{sub_sn_rec}\n{sub_sn_env_rec}\n")).unwrap();
+            let pre_claim_sn = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_6_3_sn_bucket_000001"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(pre_claim_sn.contains("sn-a7k9m2p4q8r3t5v2"));
+            assert!(!pre_claim_sn.contains("s3nomi-cus-"));
+            let claimed_sn_html = client
+                .post(format!("http://{addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_live_6_3_sn_bucket_000001&format=html")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(claimed_sn_html.contains("sn-a7k9m2p4q8r3t5v2"));
+            assert!(!claimed_sn_html.contains("s3nomi-cus-"));
+            let claimed_sn_env = client
+                .post(format!("http://{addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body("session_id=cs_live_6_3_sn_env_000000002&format=env")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(claimed_sn_env.contains("export S3NOMI_BUCKET='sn-b8m2n4p6q9r3t7v5'"));
+            assert!(!claimed_sn_env.contains("s3nomi-cus-"));
 
             // Unknown paths (both with and without trailing slash) still return `404 Not Found` with `noindex, nofollow`!
             let mut seen_404 = HashSet::new();
@@ -10706,6 +10801,20 @@ mod server {
                                         })),
                                     );
                                 }
+                                if (ak == "AKIASNOPAQUE12345678"
+                                    && sk == Some("SN_OPAQUE_SECRET_VALUE_0123456789ABCDEF0"))
+                                    || (ak == "AKIASNROTATED7777777"
+                                        && sk == Some("SN_OPAQUE_ROTATED_SECRET_0123456789ABCDE"))
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "validate_key",
+                                            "tenant_id": "cus_sn_opaque_6_3"
+                                        })),
+                                    );
+                                }
                                 return (
                                     StatusCode::BAD_REQUEST,
                                     axum::Json(serde_json::json!({ "error": "Tenant not found" })),
@@ -10752,6 +10861,42 @@ mod server {
                                             "bucket": "s3nomi-cus-3-3",
                                             "access_key": "AKIAROTATED888888888",
                                             "secret_key": "SECOND_ROTATED_SECRET_VALUE_0123456789AB",
+                                            "endpoint_url": "https://s3.s3nomi.net",
+                                            "monthly_quota_bytes": 9_019_431_321_i64,
+                                            "yearly_quota_bytes": 107_374_182_400_i64
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIASNOPAQUE12345678"
+                                    && sk == Some("SN_OPAQUE_SECRET_VALUE_0123456789ABCDEF0")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "rotate_key",
+                                            "tenant_id": "cus_sn_opaque_6_3",
+                                            "bucket": "sn-a7k9m2p4q8r3t5v2",
+                                            "access_key": "AKIASNROTATED7777777",
+                                            "secret_key": "SN_OPAQUE_ROTATED_SECRET_0123456789ABCDE",
+                                            "endpoint_url": "https://s3.s3nomi.net",
+                                            "monthly_quota_bytes": 9_019_431_321_i64,
+                                            "yearly_quota_bytes": 107_374_182_400_i64
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIASNROTATED7777777"
+                                    && sk == Some("SN_OPAQUE_ROTATED_SECRET_0123456789ABCDE")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "rotate_key",
+                                            "tenant_id": "cus_sn_opaque_6_3",
+                                            "bucket": "sn-a7k9m2p4q8r3t5v2",
+                                            "access_key": "AKIASNROTATED6666666",
+                                            "secret_key": "SN_OPAQUE_ENV_SECRET_0123456789ABCDEF012",
                                             "endpoint_url": "https://s3.s3nomi.net",
                                             "monthly_quota_bytes": 9_019_431_321_i64,
                                             "yearly_quota_bytes": 107_374_182_400_i64
@@ -11132,6 +11277,14 @@ mod server {
             assert!(rot_html.contains("cus_active_sub_3_3"));
             assert!(rot_html.contains("<details class=\"confirm-leave-gate\">"));
             assert!(rot_html.contains("href=\"/pricing#rotate-keys\">Return to Pricing</a>"));
+            assert!(rot_html.contains("s3nomi-cli"));
+            assert!(rot_html.contains("open-share"));
+            assert!(rot_html.contains("audit-web"));
+            assert!(rot_html.contains("prefix-preserving SIV path encryption"));
+            assert!(rot_html.contains("sn-&lt;16-char-base32&gt;"));
+            assert!(rot_html.contains("rclone crypt"));
+            assert!(rot_html.contains("filename_encryption = standard"));
+            assert!(rot_html.contains("--require-opaque-keys"));
 
             // Regression check for `3.9.3`: Old `/welcome?session_id=cs_live_3_3_seeded_session_12345` MUST NOT
             // trigger `NeedsAdminRecovery` (`LEAKED_VIA_NEEDS_ADMIN_RECOVERY_BUG`), and reflects `AKIAROTATED999999999`!
@@ -11243,6 +11396,51 @@ mod server {
                 rot_json["secret_key"],
                 "SECOND_ROTATED_SECRET_VALUE_0123456789AB"
             );
+
+            // Verify opaque `sn-<16-char-base32>` tenant rotation in both Zero-JS `format=html` and `format=env`
+            // emits zero `s3nomi-cus-` strings while including all `6.3` guidance (`s3nomi-cli`, SIV, `rclone crypt`, `--require-opaque-keys`).
+            let rot_sn_html = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.62")
+                .body("access_key_id=AKIASNOPAQUE12345678&secret_access_key=SN_OPAQUE_SECRET_VALUE_0123456789ABCDEF0&confirm_rotate=1&format=html")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(rot_sn_html.contains("AKIASNROTATED7777777"));
+            assert!(rot_sn_html.contains("sn-a7k9m2p4q8r3t5v2"));
+            assert!(rot_sn_html.contains("sn-&lt;16-char-base32&gt;"));
+            assert!(rot_sn_html.contains("s3nomi-cli"));
+            assert!(rot_sn_html.contains("open-share"));
+            assert!(rot_sn_html.contains("audit-web"));
+            assert!(rot_sn_html.contains("filename_encryption = standard"));
+            assert!(rot_sn_html.contains("--require-opaque-keys"));
+            assert!(!rot_sn_html.contains("s3nomi-cus-"));
+
+            st.rate_limiter
+                .sweep_idle_at(std::time::Instant::now() + Duration::from_secs(605));
+            let rot_sn_env = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.62")
+                .body("access_key_id=AKIASNROTATED7777777&secret_access_key=SN_OPAQUE_ROTATED_SECRET_0123456789ABCDE&confirm_rotate=1&format=env")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(rot_sn_env.contains("export S3NOMI_BUCKET='sn-a7k9m2p4q8r3t5v2'\n"));
+            assert!(rot_sn_env.contains("sn-<16-char-base32>"));
+            assert!(rot_sn_env.contains("s3nomi-cli"));
+            assert!(rot_sn_env.contains("filename_encryption = standard"));
+            assert!(rot_sn_env.contains("--require-opaque-keys"));
+            assert!(!rot_sn_env.contains("s3nomi-cus-"));
 
             site_srv.abort();
             stripe_srv.abort();
@@ -11776,6 +11974,14 @@ mod server {
                     "README.md must not mislabel binary GiB quotas as `{stale_gb}`"
                 );
             }
+
+            // 5. `13.6` opaque `sn-<16-char-base32>` buckets & `s3nomi-cli` / SIV path encryption (`6.3`)
+            assert!(!readme.contains("s3nomi-cus-"));
+            assert!(readme.contains("--bucket \"sn-a7k9m2p4q8r3t5v2\""));
+            assert!(readme.contains("sn-<16-char-base32>"));
+            assert!(readme.contains("s3nomi-cli"));
+            assert!(readme.contains("filename_encryption = standard"));
+            assert!(readme.contains("--require-opaque-keys"));
         }
 
         #[test]

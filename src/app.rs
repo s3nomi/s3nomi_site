@@ -54,7 +54,7 @@ const HOME_CLI_SNIPPET: &str = r#"export AWS_ACCESS_KEY_ID='AKIA...'
 export AWS_SECRET_ACCESS_KEY='YOUR_ONE_TIME_SECRET_KEY'
 export AWS_ENDPOINT_URL='https://s3.s3nomi.net'
 export AWS_DEFAULT_REGION='us-east-1'
-export S3NOMI_BUCKET='s3nomi-cus-...'
+export S3NOMI_BUCKET='sn-a7k9m2p4q8r3t5v2'
 
 # encrypt first: the gateway rejects plaintext with HTTP 403
 age -p -o backup.tar.enc backup.tar
@@ -991,29 +991,38 @@ fn Home() -> impl IntoView {
                     <h3>"1. Standard S3 endpoint"</h3>
                     <p>
                         "After checkout you receive an S3 endpoint ("<code>"https://s3.s3nomi.net"</code>
-                        ", region "<code>"us-east-1"</code>", path-style addressing), a provisioned bucket, \
-                         an access key, and a one-time secret."
+                        ", region "<code>"us-east-1"</code>", supporting both path-style "
+                        <code>"https://s3.s3nomi.net/{bucket}"</code>" and virtual-hosted-style "
+                        <code>"https://{bucket}.s3.s3nomi.net"</code>"), an opaque CSPRNG bucket ("
+                        <code>"sn-<16-char-base32>"</code>"), an access key, and a one-time secret."
                     </p>
                     <pre tabindex="0" aria-label="Example AWS CLI commands"><code>{HOME_CLI_SNIPPET}</code></pre>
                     <p class="fine">
-                        "Using an S3 SDK? Enable path-style URLs ("<code>"force_path_style"</code>
-                        ") and read about "<A href="/docs">"out-of-band reads and the manifest API"</A>"."
+                        "Using an S3 SDK? Default virtual-hosted addressing or explicit path-style URLs ("
+                        <code>"force_path_style"</code>") both work. Pair external S3 tools with "
+                        <code>"rclone crypt"</code>" ("<code>"filename_encryption = standard"</code>
+                        " EME) and opt-in "<code>"--require-opaque-keys"</code>" to hide filenames, and read about "
+                        <A href="/docs">"out-of-band reads and the manifest API"</A>"."
                     </p>
                 </article>
                 <article class="panel">
                     <h3>"2. The S3nomi app"</h3>
                     <p>
                         "An open-source ("<code>"MIT OR Apache-2.0"</code>") cross-platform Flutter + Rust \
-                         client for Linux, macOS, Windows, Web, Android, and iOS. It derives 256-bit keys \
-                         from your passphrase and "<code>"Tenant ID"</code>" via 64 MiB Argon2id v0x13 ("
+                         client for Linux, macOS, Windows, Web, Android, and iOS—paired with shared-core "
+                        <code>"s3nomi-cli"</code>". Both derive 256-bit keys from your passphrase and "
+                        <code>"Tenant ID"</code>" via 64 MiB Argon2id v0x13 ("
                         <code>"s3nomi-v3-argon2id-tenant-salt"</code>
-                        ") and per-object keyed BLAKE3 subkeys, encrypts in-place with 8 MiB STREAM \
+                        ") and per-object keyed BLAKE3 subkeys, encrypt in-place with 8 MiB STREAM \
                          ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
-                        "), and runs recursive folder transfers on background isolates."
+                        ") plus prefix-preserving SIV path encryption (zero GUI/CLI path collisions), and run \
+                         recursive folder transfers on background isolates."
                     </p>
                     <p class="fine">
-                        "Switch between fast spooled uploads and synchronous Autonomi commits, or \
-                         stream downloads directly from Autonomi P2P nodes."
+                        "Switch between fast spooled uploads and synchronous Autonomi commits, stream \
+                         downloads directly from Autonomi P2P nodes, or run headless "
+                        <code>"s3nomi-cli open-share"</code>" and "<code>"s3nomi-cli audit-web"</code>
+                        " workflows."
                     </p>
                     {
                         let web_url = crate::download::active_app_release_config().web_app_url;
@@ -1122,7 +1131,7 @@ fn Pricing() -> impl IntoView {
                     <li>{format!("{MONTHLY_QUOTA_GB} GiB per month ({QUOTA_GB} GiB per year) storage quota")}</li>
                     <li>"All S3nomi storage quotas are measured in binary GiB (1 GiB = 1,073,741,824 bytes ≈ 1.074 GB, so 100 GiB ≈ 107.4 GB)"</li>
                     <li>"Monthly counter resets automatically every 30 days"</li>
-                    <li>"S3-compatible API (path-style) with Bucket Versioning & Multipart Uploads"</li>
+                    <li>"S3-compatible API (path-style & virtual-hosted) with Bucket Versioning & Multipart Uploads"</li>
                     <li>"Zero-cost server-side CopyObject & convergent chunk deduplication credits"</li>
                     <li>"Uncommitted local spool deletes and rapid overwrites refund quota in full"</li>
                     <li>"SigV4, presigned URL, API key, or Bearer token authentication"</li>
@@ -1734,12 +1743,26 @@ fn Faq() -> impl IntoView {
                 <details>
                     <summary>"Which tools work with it?"</summary>
                     <p>
-                        "Anything that speaks S3: the AWS CLI, rclone, SDKs for most languages, and "
-                        <A href="/download">"our cross-platform client ("<code>"s3nomi_app"</code>")"</A>
-                        " for Linux, macOS, Windows, Web, Android, and iOS. Supports standard bucket and \
-                         object CRUD, Bucket Versioning, server-side "<code>"CopyObject"</code>
-                        ", and Multipart Uploads. The app handles encryption for you; with other S3 tools, \
-                         you encrypt files on your side before uploading."
+                        <span>
+                            "Anything that speaks S3—via either path-style ("
+                            <code>"https://s3.s3nomi.net/{bucket}"</code>") or virtual-hosted-style ("
+                            <code>"https://{bucket}.s3.s3nomi.net"</code>
+                            ") addressing: the AWS CLI, "<code>"rclone"</code>", SDKs for most languages, "
+                        </span>
+                        <span>
+                            <A href="/download">"our cross-platform client ("<code>"s3nomi_app"</code>")"</A>
+                            ", and shared-core "<code>"s3nomi-cli"</code>" ("<code>"open-share"</code>", "
+                            <code>"audit-web"</code>"). Supports standard bucket and object CRUD, Bucket Versioning, \
+                             server-side "<code>"CopyObject"</code>", and Multipart Uploads. "
+                        </span>
+                        <span>
+                            "Both "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                            " handle content encryption and prefix-preserving SIV path encryption automatically \
+                             (with zero GUI/CLI path collisions); with other S3 tools, encrypt files and \
+                             filenames client-side—such as "<code>"rclone crypt"</code>" with "
+                            <code>"filename_encryption = standard"</code>" EME and optional "
+                            <code>"--require-opaque-keys"</code>"."
+                        </span>
                     </p>
                 </details>
                 <details>
@@ -1773,10 +1796,20 @@ fn Faq() -> impl IntoView {
                 <details>
                     <summary>"What can you see about my account?"</summary>
                     <p>
-                        "Not your file contents. We do see bucket and object names, version IDs, \
-                         sizes, custom metadata headers, and timestamps, because the gateway needs \
-                         them to run your index and quotas. See the "
-                        <A href="/privacy">"Privacy Policy"</A>" for details."
+                        <span>
+                            "Not your file contents. Default buckets use opaque CSPRNG identifiers ("
+                            <code>"sn-<16-char-base32>"</code>"), and both "<code>"s3nomi_app"</code>
+                            " and shared-core "<code>"s3nomi-cli"</code>
+                            " encrypt object paths with prefix-preserving SIV filename encryption (zero GUI/CLI path collisions). \
+                             External S3 clients can also hide filenames using "
+                        </span>
+                        <span>
+                            <code>"rclone crypt"</code>" ("<code>"filename_encryption = standard"</code>
+                            " EME) and opt-in "<code>"--require-opaque-keys"</code>
+                            " enforcement, so the gateway sees only opaque keys alongside version IDs, sizes, \
+                             custom metadata headers, and timestamps needed for indexing and quotas. See the "
+                            <A href="/privacy">"Privacy Policy"</A>" for details."
+                        </span>
                     </p>
                 </details>
                 <details>
@@ -2159,7 +2192,10 @@ pub fn build_credentials_env_file_zeroizing(
     let q_tid = posix_shell_quote_zeroizing(tenant_id);
     Zeroizing::new(format!(
         "# S3nomi One-Time Credentials (keep mode 0600; never commit to git)\n\
-         # IMPORTANT (s3nomi_app v3 Vault): Back up S3NOMI_TENANT_ID alongside your Master Passphrase!\n\
+         # Provisioned buckets use opaque CSPRNG sn-<16-char-base32> identifiers.\n\
+         # s3nomi_app & s3nomi-cli add prefix-preserving SIV path encryption (zero GUI/CLI path collisions);\n\
+         # for raw S3 tools, pair rclone crypt (filename_encryption = standard EME) or --require-opaque-keys.\n\
+         # IMPORTANT (s3nomi_app / s3nomi-cli v3 Vault): Back up S3NOMI_TENANT_ID alongside your Master Passphrase!\n\
          # s3nomi_app derives its Argon2id master key salt from S3NOMI_TENANT_ID (s3nomi-v3-argon2id-tenant-salt);\n\
          # losing either S3NOMI_TENANT_ID or your Master Passphrase makes vault objects undecryptable.\n\
          export AWS_ACCESS_KEY_ID={}\n\
@@ -2195,7 +2231,10 @@ pub fn build_aws_cli_quickstart_zeroizing(
          export AWS_ENDPOINT_URL={}\n\
          export AWS_DEFAULT_REGION='us-east-1'\n\
          export S3NOMI_BUCKET={}\n\n\
-         # Encrypt client-side first (plaintext uploads are rejected with HTTP 403)\n\
+         # Provisioned buckets use opaque CSPRNG sn-<16-char-base32> identifiers (path-style & virtual-hosted S3).\n\
+         # Encrypt client-side first (plaintext uploads are rejected with HTTP 403).\n\
+         # Use s3nomi_app / s3nomi-cli (prefix-preserving SIV filename encryption, zero GUI/CLI collisions)\n\
+         # or rclone crypt (filename_encryption = standard EME; optional --require-opaque-keys) to hide filenames:\n\
          age -p -o backup.tar.enc backup.tar\n\
          aws --endpoint-url {} s3 cp backup.tar.enc {}",
         q_ak.as_str(),
@@ -3098,10 +3137,23 @@ fn RotatedCredentialsReveal(
             })}
         </dl>
         <p class="fine">
-            "Your "<code>"Tenant ID"</code>", Master Passphrase, buckets, quotas, and stored encrypted \
-             objects are unchanged—simply update "<code>"AWS Access Key ID"</code>" and "
-            <code>"AWS Secret Access Key"</code>" in "<code>"s3nomi_app"</code>" ("
-            <strong>"Connection & Vault"</strong>") or your CLI environment."
+            <span>
+                "Your "<code>"Tenant ID"</code>", Master Passphrase, buckets, quotas, and stored encrypted \
+                 objects are unchanged—simply update "<code>"AWS Access Key ID"</code>" and "
+                <code>"AWS Secret Access Key"</code>" in "<code>"s3nomi_app"</code>" ("
+                <strong>"Connection & Vault"</strong>") or your CLI environment. "
+            </span>
+            <span>
+                "Both "<code>"s3nomi_app"</code>" and shared-core "<code>"s3nomi-cli"</code>" ("
+                <code>"open-share"</code>", "<code>"audit-web"</code>
+                ") share prefix-preserving SIV path encryption with zero GUI/CLI path collisions alongside your opaque "
+                <code>"sn-<16-char-base32>"</code>" bucket; "
+            </span>
+            <span>
+                "external S3 tools can pair "<code>"rclone crypt"</code>" ("
+                <code>"filename_encryption = standard"</code>" EME) and opt-in "
+                <code>"--require-opaque-keys"</code>"."
+            </span>
         </p>
         <div class="cta-row">
             <button type="button" class="btn btn-primary" on:click=on_download_env>
@@ -6315,6 +6367,11 @@ mod tests {
         );
         assert!(cli.contains("export AWS_SECRET_ACCESS_KEY='SEC$KEY`id`!'\\''\"\\0123'\n"));
         assert!(cli.contains("export S3NOMI_BUCKET='bkt$1'\\''test'\n"));
+        assert!(cli.contains("sn-<16-char-base32>"));
+        assert!(cli.contains("s3nomi-cli"));
+        assert!(cli.contains("filename_encryption = standard"));
+        assert!(cli.contains("--require-opaque-keys"));
+        assert!(!cli.contains("s3nomi-cus-"));
         assert!(cli.contains(
             "aws --endpoint-url 'https://s3.s3nomi.net' s3 cp backup.tar.enc 's3://bkt$1'\\''test/backup.tar.enc'"
         ));
@@ -6322,12 +6379,17 @@ mod tests {
             "AKIATEST1234567890AB",
             "SEC$KEY'1",
             "https://s3.s3nomi.net",
-            "s3nomi-bkt",
+            "sn-a7k9m2p4q8r3t5v2",
             "cus_TenantSalt42",
         );
         assert!(env_file.contains("s3nomi-v3-argon2id-tenant-salt"));
+        assert!(env_file.contains("sn-<16-char-base32>"));
+        assert!(env_file.contains("s3nomi-cli"));
+        assert!(env_file.contains("filename_encryption = standard"));
+        assert!(env_file.contains("--require-opaque-keys"));
         assert!(env_file.contains("export AWS_SECRET_ACCESS_KEY='SEC$KEY'\\''1'\n"));
-        assert!(env_file.contains("export S3NOMI_BUCKET='s3nomi-bkt'\n"));
+        assert!(env_file.contains("export S3NOMI_BUCKET='sn-a7k9m2p4q8r3t5v2'\n"));
+        assert!(!env_file.contains("s3nomi-cus-"));
         assert!(env_file.contains("export S3NOMI_TENANT_ID='cus_TenantSalt42'\n"));
 
         // 5. Wire claim parser covers 200 claimed, 410 gone, 409 conflict, 429 retry-after, and network failure
@@ -6437,6 +6499,21 @@ mod tests {
         assert!(home_html.contains("  --versioning-configuration Status=Enabled"));
         assert!(!home_html.contains("YOUR-ENDPOINT"));
         assert!(!home_html.contains("my-bucket"));
+        assert!(!home_html.contains("s3nomi-cus-"));
+        assert!(home_html.contains("sn-a7k9m2p4q8r3t5v2"));
+        assert!(
+            home_html.contains("sn-&lt;16-char-base32&gt;")
+                || home_html.contains("sn-<16-char-base32>")
+        );
+        assert!(home_html.contains("https://s3.s3nomi.net/{bucket}"));
+        assert!(home_html.contains("{bucket}.s3.s3nomi.net"));
+        assert!(home_html.contains("s3nomi-cli"));
+        assert!(home_html.contains("open-share"));
+        assert!(home_html.contains("audit-web"));
+        assert!(home_html.contains("SIV"));
+        assert!(home_html.contains("rclone crypt"));
+        assert!(home_html.contains("filename_encryption = standard"));
+        assert!(home_html.contains("--require-opaque-keys"));
         assert!(home_html.contains("force_path_style"));
         assert!(home_html.contains("href=\"/download\""));
         assert!(home_html.contains("https://app.s3nomi.net"));
@@ -6459,6 +6536,8 @@ mod tests {
         assert!(pr_html.contains("action=\"/checkout/topup\""));
         assert!(!pr_html.contains("role=\"alert\""));
         assert!(pr_html.contains("MIT OR Apache-2.0"));
+        assert!(pr_html.contains("path-style &amp; virtual-hosted"));
+        assert!(!pr_html.contains("s3nomi-cus-"));
         assert!(!pr_html.contains("Code Vault"));
         assert!(!pr_html.contains("DRM"));
         assert!(!pr_html.contains("2,000"));
@@ -6547,6 +6626,20 @@ mod tests {
         assert!(faq_html.contains("up to 240s default wait"));
         assert!(faq_html.contains("clones its DataMap at only the 32 KiB metadata floor"));
         assert!(faq_html.contains("MIT OR Apache-2.0"));
+        assert!(!faq_html.contains("s3nomi-cus-"));
+        assert!(faq_html.contains("https://s3.s3nomi.net/{bucket}"));
+        assert!(faq_html.contains("{bucket}.s3.s3nomi.net"));
+        assert!(
+            faq_html.contains("sn-&lt;16-char-base32&gt;")
+                || faq_html.contains("sn-<16-char-base32>")
+        );
+        assert!(faq_html.contains("s3nomi-cli"));
+        assert!(faq_html.contains("open-share"));
+        assert!(faq_html.contains("audit-web"));
+        assert!(faq_html.contains("SIV"));
+        assert!(faq_html.contains("rclone crypt"));
+        assert!(faq_html.contains("filename_encryption = standard"));
+        assert!(faq_html.contains("--require-opaque-keys"));
         assert!(!faq_html.contains("Code Vault"));
         assert!(!faq_html.contains("DRM"));
         assert!(!faq_html.contains("2,000"));
@@ -7652,6 +7745,7 @@ mod tests {
             .unwrap();
         let sid_sl = "cs_live_secretless_topup_app_1";
         let sid_auth = "cs_live_auth_topup_app_2";
+        let sid_sub = "cs_live_sub_quickstart_6_3";
 
         crate::orders::record_secretless_topup_marker(&orders_path, sid_sl).unwrap();
         queue
@@ -7685,7 +7779,7 @@ mod tests {
 
         let now_u64 = crate::orders::current_unix_secs();
         let results_content = format!(
-            "{}\n{}\n",
+            "{}\n{}\n{}\n",
             serde_json::json!({
                 "event_id": "evt_app_sl_1",
                 "session_id": sid_sl,
@@ -7708,6 +7802,20 @@ mod tests {
                 "quota_gb": 20,
                 "monthly_quota_bytes": 31_138_512_896_i64,
                 "yearly_quota_bytes": 128_849_018_880_i64,
+                "provisioned_at": now_u64,
+            }),
+            serde_json::json!({
+                "event_id": "evt_app_sub_6_3",
+                "session_id": sid_sub,
+                "order_type": "subscription",
+                "tenant_id": "cus_sub_6_3_ok",
+                "bucket": "sn-a7k9m2p4q8r3t5v2",
+                "access_key": "AKIAAPPSUB63OK000001",
+                "secret_key": "SECRET_SUB_6_3_VALUE_0123456789ABCDEF012",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "monthly_quota_bytes": 9_019_431_321_i64,
+                "yearly_quota_bytes": 107_374_182_400_i64,
                 "provisioned_at": now_u64,
             }),
         );
@@ -7781,6 +7889,24 @@ mod tests {
         assert!(html_auth.contains("Default Bucket"));
         assert!(html_auth.contains("Monthly Quota Cap"));
         assert!(html_auth.contains("Annual Quota Cap"));
+        assert!(!html_auth.contains("s3nomi-cus-"));
+
+        // 3. Subscription Welcome SSR (`WelcomeAppQuickstart`) surfaces `s3nomi-cli`, SIV path encryption,
+        //    `rclone crypt`, `--require-opaque-keys`, and opaque `sn-<16-char-base32>` buckets (`6.3`).
+        let html_sub = render(format!("/welcome?session_id={sid_sub}")).await;
+        assert!(html_sub.contains("sn-a7k9m2p4q8r3t5v2"));
+        assert!(!html_sub.contains("s3nomi-cus-"));
+        assert!(html_sub.contains("s3nomi-cli"));
+        assert!(html_sub.contains("open-share"));
+        assert!(html_sub.contains("audit-web"));
+        assert!(html_sub.contains("SIV"));
+        assert!(html_sub.contains("rclone crypt"));
+        assert!(html_sub.contains("filename_encryption = standard"));
+        assert!(html_sub.contains("--require-opaque-keys"));
+        assert!(
+            html_sub.contains("sn-&lt;16-char-base32&gt;")
+                || html_sub.contains("sn-<16-char-base32>")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

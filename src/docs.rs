@@ -16,7 +16,8 @@ s3 = boto3.client(
     region_name="us-east-1",
     aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
     aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
-    # S3nomi uses path-style URLs; synchronous commits wait up to 240s by default.
+    # S3nomi supports both path-style (https://s3.s3nomi.net/{bucket}) and
+    # virtual-hosted-style (https://{bucket}.s3.s3nomi.net) URLs; synchronous commits wait up to 240s by default.
     config=Config(s3={"addressing_style": "path"}, read_timeout=300),
 )
 
@@ -136,7 +137,7 @@ pub fn Docs() -> impl IntoView {
     view! {
         <PageMeta
             title="Developer docs: out-of-band reads — S3nomi"
-            description="Developer guide to S3nomi out-of-band Autonomi DataMap reads, synchronous PutObject headers, path-style S3 SDK setup, and the bucket manifest API."
+            description="Developer guide to S3nomi out-of-band Autonomi DataMap reads, synchronous PutObject headers, path-style & virtual-hosted S3 SDK setup, client-side SIV filename privacy, and the bucket manifest API."
             canonical_path="/docs"
         />
         <article class="wrap section narrow prose docs">
@@ -345,22 +346,36 @@ pub fn Docs() -> impl IntoView {
             <h2 id="notes">"Gotchas"</h2>
             <ul>
                 <li>
-                    <strong>"Path-style S3 addressing and globally unique bucket names."</strong>
-                    " S3nomi's gateway ("<code>"https://s3.s3nomi.net"</code>", region "
-                    <code>"us-east-1"</code>") serves path-style S3 URLs ("
-                    <code>"https://s3.s3nomi.net/{bucket}/{key}"</code>
-                    ") rather than "<code>"{bucket}.s3.s3nomi.net"</code>" virtual hosts. Modern AWS \
-                     v2/v3 SDKs default to virtual-hosted-style even with a custom endpoint, so \
-                     enable path-style explicitly ("<code>"s3={\"addressing_style\": \"path\"}"</code>
-                    " in Python "<code>"boto3"</code>", "<code>".force_path_style(true)"</code>" in \
-                     Rust "<code>"aws-sdk-s3"</code>", "<code>"forcePathStyle: true"</code>" in JS "
-                    <code>"@aws-sdk/client-s3"</code>", or "<code>"UsePathStyle = true"</code>" in \
-                     Go "<code>"aws-sdk-go-v2"</code>"). Bucket names are globally unique across \
-                     tenants: use your provisioned bucket ("<code>"$S3NOMI_BUCKET"</code>", e.g. "
-                    <code>"s3nomi-cus-..."</code>") rather than generic names like "
-                    <code>"my-bucket"</code>" (writing to another tenant's bucket fails with "
-                    <code>"403 AccessDenied"</code>", and calling "<code>"PutBucketVersioning"</code>
-                    " on an uncreated bucket returns "<code>"404 NoSuchBucket"</code>")."
+                    <strong>"Path-style & virtual-hosted S3 addressing and opaque CSPRNG bucket names."</strong>
+                    <span>
+                        " S3nomi's gateway ("<code>"https://s3.s3nomi.net"</code>", region "
+                        <code>"us-east-1"</code>") supports both path-style ("
+                        <code>"https://s3.s3nomi.net/{bucket}/{key}"</code>
+                        ") and virtual-hosted-style ("<code>"https://{bucket}.s3.s3nomi.net/{key}"</code>
+                        ") S3 URLs. Modern AWS v2/v3 SDKs default to virtual-hosted-style and work out of \
+                         the box, or you can enable path-style explicitly ("
+                    </span>
+                    <span>
+                        <code>"s3={\"addressing_style\": \"path\"}"</code>" in Python "
+                        <code>"boto3"</code>", "<code>".force_path_style(true)"</code>" in Rust "
+                        <code>"aws-sdk-s3"</code>", "
+                    </span>
+                    <span>
+                        <code>"forcePathStyle: true"</code>" in JS "
+                        <code>"@aws-sdk/client-s3"</code>", or "<code>"UsePathStyle = true"</code>
+                        " in Go "<code>"aws-sdk-go-v2"</code>"). "
+                    </span>
+                    <span>
+                        "Bucket names are globally unique across tenants and default to opaque CSPRNG \
+                         identifiers: use your provisioned bucket ("<code>"$S3NOMI_BUCKET"</code>", "
+                        <code>"sn-<16-char-base32>"</code>", e.g. "<code>"sn-a7k9m2p4q8r3t5v2"</code>
+                        ") rather than generic names like "<code>"my-bucket"</code>
+                    </span>
+                    <span>
+                        " (writing to another tenant's bucket fails with "<code>"403 AccessDenied"</code>
+                        ", and calling "<code>"PutBucketVersioning"</code>
+                        " on an uncreated bucket returns "<code>"404 NoSuchBucket"</code>")."
+                    </span>
                 </li>
                 <li>
                     <strong>"You download the whole container (unless using ranged chunk reads)."</strong>
@@ -371,10 +386,21 @@ pub fn Docs() -> impl IntoView {
                      read multiple objects sharing the same "<code>"datamap"</code>"."
                 </li>
                 <li>
-                    <strong>"Ciphertext in, ciphertext out."</strong>
-                    " What you fetch is exactly what you uploaded: already client-side encrypted \
-                     (and verified by the gateway's Shannon entropy and 146-format MIME inspector). \
-                     Keep your keys, because nobody else can decrypt it."
+                    <strong>"Ciphertext in, ciphertext out — plus client-side SIV filename privacy."</strong>
+                    <span>
+                        " What you fetch is exactly what you uploaded: already client-side encrypted \
+                         (and verified by the gateway's Shannon entropy and 146-format MIME inspector). \
+                         Both "<code>"s3nomi_app"</code>" and shared-core "<code>"s3nomi-cli"</code>
+                        " ("<code>"open-share"</code>", "<code>"audit-web"</code>
+                        ") encrypt filenames using prefix-preserving SIV path encryption with zero \
+                         GUI/CLI path collisions. "
+                    </span>
+                    <span>
+                        "For third-party S3 tools, pair "<code>"rclone crypt"</code>" ("
+                        <code>"filename_encryption = standard"</code>" EME) and opt-in "
+                        <code>"--require-opaque-keys"</code>
+                        " so sensitive filenames stay opaque. Keep your keys, because nobody else can decrypt it."
+                    </span>
                 </li>
                 <li>
                     <strong>"Overwrites, versioning, and quota."</strong>
@@ -615,6 +641,18 @@ mod tests {
         assert!(html.contains("data_download"));
         assert!(html.contains("data_download_range"));
         assert!(html.contains("force_path_style"));
+        assert!(html.contains("https://s3.s3nomi.net/{bucket}"));
+        assert!(html.contains("{bucket}.s3.s3nomi.net"));
+        assert!(html.contains("sn-&lt;16-char-base32&gt;") || html.contains("sn-<16-char-base32>"));
+        assert!(html.contains("sn-a7k9m2p4q8r3t5v2"));
+        assert!(!html.contains("s3nomi-cus-"));
+        assert!(html.contains("s3nomi-cli"));
+        assert!(html.contains("open-share"));
+        assert!(html.contains("audit-web"));
+        assert!(html.contains("SIV"));
+        assert!(html.contains("rclone crypt"));
+        assert!(html.contains("filename_encryption = standard"));
+        assert!(html.contains("--require-opaque-keys"));
         assert!(!html.contains("YOUR-ENDPOINT"));
         assert!(html.contains("mailto:info@s3nomi.net"));
         assert!(html.contains("href=\"/terms#changes\""));

@@ -207,10 +207,10 @@ S3NOMI_ADMIN_TOKEN="REPLACE_WITH_SHARED_ADMIN_BEARER_TOKEN" \
   --admin-url http://127.0.0.1:8080 \
   --endpoint-url https://s3.s3nomi.net \
   --tenant "cus_..." \
-  --bucket "s3nomi-cus-..." \
+  --bucket "sn-a7k9m2p4q8r3t5v2" \
   --quota-gb 100
 ```
 
 ### 4. Client Onboarding (`../s3nomi_app`) & Verification Stack (`../bigger_picture`)
-- **`../s3nomi_app`:** Subscribers download native binaries (`Linux`, `macOS`, `Windows`, `Android`, `iOS`) or launch the WebAssembly Vault (`https://app.s3nomi.net`) from `/download` and enter the 6 **Connection & Vault** fields shown on `/welcome` (`S3nomi Gateway Endpoint URL`, case-sensitive `Tenant ID` used as the v3 `s3nomi-v3-argon2id-tenant-salt` Argon2id salt, `Default Bucket`, `AWS Access Key ID`, one-time `AWS Secret Access Key`, and zero-knowledge `Master Passphrase`).
+- **`../s3nomi_app` & `s3nomi-cli`:** Subscribers download native binaries (`Linux`, `macOS`, `Windows`, `Android`, `iOS`), the shared-core `s3nomi-cli` (`open-share`, `audit-web`), or launch the WebAssembly Vault (`https://app.s3nomi.net`) from `/download` and enter the 6 **Connection & Vault** fields shown on `/welcome` (`S3nomi Gateway Endpoint URL`, case-sensitive `Tenant ID` used as the v3 `s3nomi-v3-argon2id-tenant-salt` Argon2id salt, opaque CSPRNG `Default Bucket` [`sn-<16-char-base32>`], `AWS Access Key ID`, one-time `AWS Secret Access Key`, and zero-knowledge `Master Passphrase`). Both `s3nomi_app` and `s3nomi-cli` share prefix-preserving SIV path/filename encryption with zero GUI/CLI path collisions; third-party S3 tools can pair `rclone crypt` (`filename_encryption = standard` EME) and opt-in `--require-opaque-keys`.
 - **`../bigger_picture`:** Unified Lean 4.33.0, seL4 MCS (`AARCH64`), Microkit `2.3.x`, SysML/GUMBO codegen, Verus, and Vermilion formal verification workspace funded by S3nomi subscriptions and documented on `/mission` (`13,772` audited declarations and `413` headline theorems across Layers 1–3, with pre-freeze Layer 1–2 fidelity items and the clean-rewrite `ant-node-sel4` Layers 4–6 implementation roadmap).

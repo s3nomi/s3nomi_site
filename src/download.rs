@@ -777,11 +777,26 @@ pub fn WelcomeAppQuickstart(
                 </dd>
             </dl>
             <p class="fine">
-                "Tip: Click "<strong>"Connect to Gateway"</strong>
-                "—do not click \"Start Local S3nomi Server\" (which is only for local offline gateway development). \
-                 Files uploaded through "<code>"s3nomi_app"</code>
-                " are encrypted automatically in-place with 8 MiB STREAM ChaCha20-Poly1305 ("
-                <code>"S3N\\x03"</code>"), so do not pre-encrypt them with "<code>"age"</code>"."
+                <span>
+                    "Tip: Click "<strong>"Connect to Gateway"</strong>
+                    "—do not click \"Start Local S3nomi Server\" (which is only for local offline gateway development). \
+                     Files uploaded through "<code>"s3nomi_app"</code>" or shared-core "<code>"s3nomi-cli"</code>
+                    " are encrypted automatically in-place with 8 MiB STREAM ChaCha20-Poly1305 ("
+                    <code>"S3N\\x03"</code>"), so do not pre-encrypt them with "<code>"age"</code>"."
+                </span>
+            </p>
+            <p class="fine">
+                <span>
+                    "Path & key privacy: Both "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                    " ("<code>"open-share"</code>", "<code>"audit-web"</code>") share prefix-preserving \
+                     SIV path encryption with zero GUI/CLI path collisions alongside your opaque "
+                    <code>"sn-<16-char-base32>"</code>" bucket. "
+                </span>
+                <span>
+                    "Using external S3 tools? Pair "<code>"rclone crypt"</code>" ("
+                    <code>"filename_encryption = standard"</code>" EME) and opt-in "
+                    <code>"--require-opaque-keys"</code>" to keep object keys opaque."
+                </span>
             </p>
             <div class="cta-row">
                 <a
@@ -894,9 +909,14 @@ pub fn Download() -> impl IntoView {
         <section class="wrap section" id="platforms" aria-labelledby="platforms-title">
             <h2 id="platforms-title">{format!("Platform downloads (v{ver})")}</h2>
             <p class="lead">
-                "Every build shares the same pure-Rust cryptographic engine: 64 MiB tenant-salted Argon2id v0x13 \
-                 key derivation, per-object CSPRNG salts with keyed BLAKE3 subkeys, and 8 MiB STREAM \
-                 ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>") authenticated encryption."
+                <span>
+                    "Every build—including desktop, mobile, Web Vault, and shared-core "
+                    <code>"s3nomi-cli"</code>" ("<code>"open-share"</code>", "<code>"audit-web"</code>
+                    ")—shares the same pure-Rust cryptographic engine: 64 MiB tenant-salted Argon2id v0x13 \
+                     key derivation, per-object CSPRNG salts with keyed BLAKE3 subkeys, 8 MiB STREAM \
+                     ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>") authenticated encryption, and \
+                     prefix-preserving SIV path encryption with zero GUI/CLI path collisions."
+                </span>
             </p>
             <ul class="cards platform-cards">
                 <li class="card">
@@ -1155,7 +1175,8 @@ pub fn Download() -> impl IntoView {
                 </li>
                 <li>
                     <strong>"Default Bucket:"</strong>
-                    " Enter your provisioned bucket name (e.g. "<code>"s3nomi-cus-..."</code>")."
+                    " Enter your opaque CSPRNG provisioned bucket name (format "
+                    <code>"sn-<16-char-base32>"</code>", e.g. "<code>"sn-a7k9m2p4q8r3t5v2"</code>")."
                 </li>
                 <li>
                     <strong>"AWS Access Key ID:"</strong>
@@ -1177,7 +1198,20 @@ pub fn Download() -> impl IntoView {
             <p>
                 "Click "<strong>"Connect to Gateway"</strong>
                 " to unlock your vault. Do not click \"Start Local S3nomi Server\" (that developer utility launches a local loopback daemon rather than connecting to your cloud S3nomi account), and do not pre-encrypt files with "
-                <code>"age"</code>" when uploading through the app."
+                <code>"age"</code>" when uploading through "<code>"s3nomi_app"</code>" or shared-core "
+                <code>"s3nomi-cli"</code>"."
+            </p>
+            <p class="fine">
+                <span>
+                    "Both "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                    " ("<code>"open-share"</code>", "<code>"audit-web"</code>") share prefix-preserving \
+                     SIV path encryption so GUI and CLI uploads never collide on object keys. "
+                </span>
+                <span>
+                    "For third-party S3 tools, pair "<code>"rclone crypt"</code>" ("
+                    <code>"filename_encryption = standard"</code>" EME) and opt-in "
+                    <code>"--require-opaque-keys"</code>" so filenames stay encrypted too."
+                </span>
             </p>
             <p>
                 "Building custom S3 or direct-Autonomi integrations instead? Read the "
@@ -1441,6 +1475,15 @@ mod tests {
         assert!(html.contains(CODEBERG_RELEASES_MIRROR_URL));
         assert!(html.contains("s3nomi-cli self-verify"));
         assert!(html.contains("s3nomi-cli audit-web https://vault.s3nomi.net"));
+        assert!(html.contains("open-share"));
+        assert!(html.contains("audit-web"));
+        assert!(html.contains("SIV"));
+        assert!(html.contains("rclone crypt"));
+        assert!(html.contains("filename_encryption = standard"));
+        assert!(html.contains("--require-opaque-keys"));
+        assert!(html.contains("sn-&lt;16-char-base32&gt;") || html.contains("sn-<16-char-base32>"));
+        assert!(html.contains("sn-a7k9m2p4q8r3t5v2"));
+        assert!(!html.contains("s3nomi-cus-"));
         assert!(html.contains("sha256sum --ignore-missing -c SHA256SUMS"));
         assert!(html.contains("shasum -a 256 --ignore-missing -c SHA256SUMS"));
         assert!(html.contains("Get-FileHash"));
