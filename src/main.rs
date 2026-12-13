@@ -14811,6 +14811,21 @@ mod server {
                     && doc("SETUP.md").contains("MX 0 ."),
                 "SETUP.md must document RFC 7505 null-MX (`MX 0 .`) hygiene for no-email.s3nomi.net"
             );
+            for name in [
+                "PRIVACY.md",
+                "LAW_ENFORCEMENT.md",
+                "SPECIFICATION.md",
+                "COMPLIANCE.md",
+                "TERMS_OF_SERVICE.md",
+            ] {
+                let body = doc(name);
+                for needle in ["/24", "/48", "NA-East", "HyperLogLog"] {
+                    assert!(
+                        body.contains(needle),
+                        "{name} must document identity-blind 24h macro-zone capacity planning `{needle}`"
+                    );
+                }
+            }
             for needle in [
                 "anon-",
                 "LapsedNaturalExpiry",
@@ -21115,6 +21130,51 @@ mod server {
             }
 
             stripe_srv.abort();
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn all_six_locales_render_macro_zone_differential_privacy_disclosures_on_privacy_and_law_enforcement()
+         {
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_macro_zone_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", None).await;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            let site_router = build_app_router(st);
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(site_listener, site_router).await;
+            });
+
+            let client = test_reqwest_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
+                for route in ["/privacy", "/law-enforcement"] {
+                    let resp = client
+                        .get(format!("http://{site_addr}{prefix}{route}"))
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+                    let html = resp.text().await.unwrap();
+                    for needle in ["/24", "/48", "NA-East", "HyperLogLog", "s3nomi.db", "HEL1"] {
+                        assert!(
+                            html.contains(needle),
+                            "{prefix}{route} must render macro-zone differential-privacy disclosure `{needle}`"
+                        );
+                    }
+                }
+            }
+
             site_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }

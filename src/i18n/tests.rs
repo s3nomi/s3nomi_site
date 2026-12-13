@@ -1289,3 +1289,52 @@ fn all_six_locales_enforce_zero_email_copy_and_retire_em2_email_index_claims() {
         );
     }
 }
+
+#[test]
+fn all_six_locales_disclose_differentially_private_macro_zone_capacity_planning() {
+    let em2_needle = concat!("em2", ":");
+    let em1_needle = concat!("em1", ":");
+    let required_tokens = [
+        "/24",
+        "/48",
+        "< 100 ns",
+        "NA-East",
+        "HyperLogLog",
+        "ε = 1.0",
+        "s3nomi.db",
+    ];
+
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let priv_copy = legal::privacy_copy(loc);
+        let priv_s2 = priv_copy
+            .s2_bullets
+            .iter()
+            .map(|(head, body)| format!("{head}{body}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        for token in required_tokens {
+            assert!(
+                priv_s2.contains(token),
+                "[{code}] privacy s2_bullets must disclose `{token}`"
+            );
+        }
+        assert!(
+            !priv_s2.contains(em2_needle) && !priv_s2.contains(em1_needle),
+            "[{code}] privacy s2_bullets must not contain {em2_needle}/{em1_needle}"
+        );
+
+        let le_copy = legal::law_enforcement_copy(loc);
+        for token in required_tokens {
+            assert!(
+                le_copy.s6_p.contains(token),
+                "[{code}] law_enforcement s6_p must disclose `{token}`"
+            );
+        }
+        assert!(
+            !le_copy.s6_p.contains(em2_needle) && !le_copy.s6_p.contains(em1_needle),
+            "[{code}] law_enforcement s6_p must not contain {em2_needle}/{em1_needle}"
+        );
+    }
+}

@@ -1554,6 +1554,11 @@ mod tests {
         assert!(priv_html.contains("inherently trusts the live HTTPS web origin"));
         assert!(priv_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
         assert!(!priv_html.contains("age -pq"));
+        assert!(priv_html.contains("NA-East"));
+        assert!(priv_html.contains("HyperLogLog"));
+        assert!(priv_html.contains("/24"));
+        assert!(priv_html.contains("/48"));
+        assert!(priv_html.contains("s3nomi.db"));
 
         let checked_priv_anchors = assert_all_toc_anchors_resolve(&priv_html, "/privacy");
         assert_eq!(
@@ -1636,6 +1641,11 @@ mod tests {
         assert!(!html.contains("em2:"));
         assert!(!html.contains("em1:"));
         assert!(html.contains("pr1:"));
+        assert!(html.contains("NA-East"));
+        assert!(html.contains("HyperLogLog"));
+        assert!(html.contains("/24"));
+        assert!(html.contains("/48"));
+        assert!(html.contains("s3nomi.db"));
         assert!(!html.contains("file://"));
         assert!(!html.contains("s3nomi.com"));
         assert!(!html.contains("s3nomi.io"));
