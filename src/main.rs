@@ -14728,6 +14728,8 @@ mod server {
                     "\"m\":\"claim\"|\"conn\"|\"rotate\",\"pm\"",
                     "em2:",
                     "em1:",
+                    "app.s3nomi.net/s/",
+                    "GET /_s3nomi/shares?",
                 ] {
                     assert!(
                         !content.contains(stale),
@@ -14823,6 +14825,37 @@ mod server {
                     assert!(
                         body.contains(needle),
                         "{name} must document identity-blind 24h macro-zone capacity planning `{needle}`"
+                    );
+                }
+            }
+            for name in [
+                "PRIVACY.md",
+                "LAW_ENFORCEMENT.md",
+                "TERMS_OF_SERVICE.md",
+                "COMPLIANCE.md",
+                "SPECIFICATION.md",
+                "SECURITY.md",
+                "SETUP.md",
+                "LAUNCH.md",
+            ] {
+                let body = doc(name);
+                assert!(
+                    body.contains("s3nomi.link"),
+                    "{name} must document dedicated s3nomi.link share-drop domain"
+                );
+            }
+            for name in [
+                "PRIVACY.md",
+                "LAW_ENFORCEMENT.md",
+                "TERMS_OF_SERVICE.md",
+                "SPECIFICATION.md",
+                "SECURITY.md",
+            ] {
+                let body = doc(name);
+                for needle in ["sealed_issuer_box", "dmca@s3nomi.net", "abuse@s3nomi.net"] {
+                    assert!(
+                        body.contains(needle),
+                        "{name} must document offline hybrid-PQ abuse escrow `{needle}`"
                     );
                 }
             }
@@ -21171,6 +21204,79 @@ mod server {
                             html.contains(needle),
                             "{prefix}{route} must render macro-zone differential-privacy disclosure `{needle}`"
                         );
+                    }
+                }
+            }
+
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn all_six_locales_render_s3nomi_link_capability_shares_and_offline_pq_abuse_escrow()
+        {
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("s3nomi_site_s3nomi_link_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", None).await;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            let site_router = build_app_router(st);
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(site_listener, site_router).await;
+            });
+
+            let client = test_reqwest_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
+                for route in ["/docs", "/faq", "/terms", "/privacy", "/law-enforcement"] {
+                    let resp = client
+                        .get(format!("http://{site_addr}{prefix}{route}"))
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+                    let html = resp.text().await.unwrap();
+                    assert!(
+                        !html.contains("app.s3nomi.net/s/")
+                            && !html.contains("GET /_s3nomi/shares?"),
+                        "{prefix}{route} must not render stale app.s3nomi.net/s/ or GET /_s3nomi/shares? URLs"
+                    );
+                    assert!(
+                        html.contains("s3nomi.link/s/") && html.contains("sealed_issuer_box"),
+                        "{prefix}{route} must render dedicated s3nomi.link/s/ and offline-PQ sealed_issuer_box disclosures"
+                    );
+                    if route == "/docs" {
+                        for needle in [
+                            "/_s3nomi/shares/status",
+                            "X-S3nomi-Share-Revoke-Token",
+                            "capsule_id_token_b64",
+                            "s3nomi_oob_wasm",
+                        ] {
+                            assert!(
+                                html.contains(needle),
+                                "{prefix}{route} must render capability share contract `{needle}`"
+                            );
+                        }
+                    } else if matches!(route, "/terms" | "/privacy" | "/law-enforcement") {
+                        for needle in [
+                            "seal_box_hybrid_pq",
+                            "dmca@s3nomi.net",
+                            "dmca.copyright.gov",
+                            "abuse@s3nomi.net",
+                        ] {
+                            assert!(
+                                html.contains(needle),
+                                "{prefix}{route} must render statutory DMCA/abuse escrow contract `{needle}`"
+                            );
+                        }
                     }
                 }
             }

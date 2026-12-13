@@ -82,25 +82,28 @@ printf 'x-api-key: %s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | \
   }
 ]"#;
 
-const SHARES_AND_NOTICES: &str = r#"# 1. Create, list, or revoke a client-token-bound S3S\x01 share capsule (upload the target
-#    object with x-s3nomi-standalone: true first; pipe credentials via stdin -H @-):
+const SHARES_AND_NOTICES: &str = r#"# 1. Create, probe, or revoke an object-blind S3S\x01 share capsule (upload the target
+#    object with x-s3nomi-standalone: true first; zero bucket/key is persisted server-side;
+#    pipe credentials and capability headers via stdin -H @-):
 printf 'x-api-key: %s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | \
   curl -fsS -H @- -H 'Content-Type: application/json' \
     -X POST "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}/_s3nomi/shares" \
-    --data-binary @capsule_s3s01.json
+    -d '{"capsule_id_token_b64":"...","revoke_verifier_b64":"...","capsule_b64":"...","ttl_secs":604800,"max_opens":0}'
 
 printf 'x-api-key: %s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | \
-  curl -fsS -H @- "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}/_s3nomi/shares"
+  curl -fsS -H @- -H 'Content-Type: application/json' \
+    -X POST "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}/_s3nomi/shares/status" \
+    -d '{"share_ids":["<share_id>"]}'
 
-printf 'x-api-key: %s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | \
+printf 'X-S3nomi-Share-Revoke-Token: %s\n' "$S3NOMI_SHARE_REVOKE_TOKEN" | \
   curl -fsS -H @- -X DELETE "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}/_s3nomi/shares/<share_id>"
 
-# 2. Public zero-auth capsule fetch (the #<capsule_key> fragment stays client-side;
-#    statutorily disabled shares return HTTP 451 Unavailable For Legal Reasons):
-curl -fsS "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}/_s3nomi/shares/<share_id>" -o share.s3s
+# 2. Public zero-auth capsule fetch on s3nomi.link (the #<capsule_key> fragment stays
+#    client-side; statutorily disabled shares return HTTP 451 Unavailable For Legal Reasons):
+curl -fsS "https://s3nomi.link/_s3nomi/shares/<share_id>" -o share.s3s
 
 # Or decrypt and download directly out-of-band (route over Tor/VPN for P2P IP privacy):
-s3nomi-cli open-share 'https://app.s3nomi.net/s/<share_id>#<capsule_key>' -o ./recovered-file
+s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o ./recovered-file
 
 # 3. Poll zero-email account notices (also signaled in-band via x-s3nomi-pending-notices):
 printf 'x-api-key: %s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | \
@@ -547,11 +550,17 @@ mod unit_tests {
         );
 
         // 5. `SHARES_AND_NOTICES`: stdin `-H @-`, `x-s3nomi-standalone: true`, `S3S\x01`,
-        //    `/_s3nomi/shares`, `451`, `s3nomi-cli open-share`, Tor/VPN guidance, and `/_s3nomi/notices`
+        //    object-blind `/_s3nomi/shares` capability workflow, `s3nomi.link/s/`, `451`,
+        //    `s3nomi-cli open-share`, Tor/VPN guidance, and `/_s3nomi/notices`
         assert!(SHARES_AND_NOTICES.contains("curl -fsS -H @-"));
         assert!(SHARES_AND_NOTICES.contains("x-s3nomi-standalone: true"));
         assert!(SHARES_AND_NOTICES.contains("S3S\\x01"));
         assert!(SHARES_AND_NOTICES.contains("/_s3nomi/shares"));
+        assert!(SHARES_AND_NOTICES.contains("/_s3nomi/shares/status"));
+        assert!(SHARES_AND_NOTICES.contains("X-S3nomi-Share-Revoke-Token"));
+        assert!(SHARES_AND_NOTICES.contains("capsule_id_token_b64"));
+        assert!(SHARES_AND_NOTICES.contains("https://s3nomi.link/s/<share_id>#<capsule_key>"));
+        assert!(!SHARES_AND_NOTICES.contains("app.s3nomi.net/s/"));
         assert!(SHARES_AND_NOTICES.contains("451 Unavailable For Legal Reasons"));
         assert!(SHARES_AND_NOTICES.contains("s3nomi-cli open-share"));
         assert!(SHARES_AND_NOTICES.contains("Tor/VPN"));
@@ -663,6 +672,13 @@ mod tests {
         assert!(html.contains("x-s3nomi-standalone"));
         assert!(html.contains("S3S\\x01"));
         assert!(html.contains("/_s3nomi/shares"));
+        assert!(html.contains("/_s3nomi/shares/status"));
+        assert!(html.contains("X-S3nomi-Share-Revoke-Token"));
+        assert!(html.contains("capsule_id_token_b64"));
+        assert!(html.contains("sealed_issuer_box"));
+        assert!(html.contains("s3nomi_oob_wasm"));
+        assert!(html.contains("https://s3nomi.link/s/"));
+        assert!(!html.contains("app.s3nomi.net/s/"));
         assert!(html.contains("451 Unavailable For Legal Reasons"));
         assert!(html.contains("x-s3nomi-pending-notices"));
         assert!(html.contains("/_s3nomi/notices"));

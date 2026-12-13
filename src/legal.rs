@@ -1503,6 +1503,22 @@ mod tests {
         assert!(terms_html.contains("BYO-CSE"));
         assert!(terms_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
         assert!(!terms_html.contains("age -pq"));
+        for token in [
+            "https://s3nomi.link/s/",
+            "sealed_issuer_box",
+            "seal_box_hybrid_pq",
+            "1,200",
+            "dmca@s3nomi.net",
+            "dmca.copyright.gov",
+            "abuse@s3nomi.net",
+        ] {
+            assert!(
+                terms_html.contains(token),
+                "/terms SSR HTML must render `{token}`"
+            );
+        }
+        assert!(!terms_html.contains("app.s3nomi.net/s/"));
+        assert!(!terms_html.contains("GET /_s3nomi/shares?bucket="));
 
         let checked_terms_anchors = assert_all_toc_anchors_resolve(&terms_html, "/terms");
         assert_eq!(
@@ -1559,6 +1575,22 @@ mod tests {
         assert!(priv_html.contains("/24"));
         assert!(priv_html.contains("/48"));
         assert!(priv_html.contains("s3nomi.db"));
+        for token in [
+            "https://s3nomi.link/s/",
+            "sealed_issuer_box",
+            "seal_box_hybrid_pq",
+            "1,200",
+            "dmca@s3nomi.net",
+            "dmca.copyright.gov",
+            "abuse@s3nomi.net",
+        ] {
+            assert!(
+                priv_html.contains(token),
+                "/privacy SSR HTML must render `{token}`"
+            );
+        }
+        assert!(!priv_html.contains("app.s3nomi.net/s/"));
+        assert!(!priv_html.contains("GET /_s3nomi/shares?bucket="));
 
         let checked_priv_anchors = assert_all_toc_anchors_resolve(&priv_html, "/privacy");
         assert_eq!(
@@ -1649,6 +1681,22 @@ mod tests {
         assert!(!html.contains("file://"));
         assert!(!html.contains("s3nomi.com"));
         assert!(!html.contains("s3nomi.io"));
+        for token in [
+            "https://s3nomi.link/s/",
+            "sealed_issuer_box",
+            "seal_box_hybrid_pq",
+            "1,200",
+            "dmca@s3nomi.net",
+            "dmca.copyright.gov",
+            "abuse@s3nomi.net",
+        ] {
+            assert!(
+                html.contains(token),
+                "/law-enforcement SSR HTML must render `{token}`"
+            );
+        }
+        assert!(!html.contains("app.s3nomi.net/s/"));
+        assert!(!html.contains("GET /_s3nomi/shares?bucket="));
 
         let ts_idx = html
             .find("class=\"table-scroll\"")

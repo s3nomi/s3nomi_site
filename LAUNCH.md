@@ -61,8 +61,10 @@ Verify `/etc/s3nomi/s3nomi_site.env` (`0600`) and `/etc/s3nomi/blind_index.key` 
 2. **Sidecar & Blind-Index Alignment:**
    - `S3NOMI_ADMIN_URL` (`http://127.0.0.1:8080` or WireGuard `http://100.64.0.2:8080`), `S3NOMI_ADMIN_TOKEN`, and `S3NOMI_BLIND_INDEX_KEY_FILE="/etc/s3nomi/blind_index.key"` (mandatory non-default 64-hex key in `PROD`) match `s3nomi` and `s3nomi_provisioner`.
    - `S3NOMI_ALLOW_DEV` and `LEPTOS_WATCH` are completely unset.
-3. **Legal Entity Configuration:**
+3. **Legal Entity, Dedicated `s3nomi.link` Share DNS & `§ 512(c)(2)` Agent Configuration:**
    - `LEGAL_COMPANY_NAME="s3nomi LLC"`, `LEGAL_COMPANY_ADDRESS="Bremerton, WA"`, `LEGAL_GOVERNING_STATE="the State of Washington"`, `LEGAL_CONTACT_EMAIL="info@s3nomi.net"`.
+   - Confirm authoritative DNS (`A`/`AAAA`) and Caddy TLS 1.3 (`X25519MLKEM768`) are live for the dedicated **`https://s3nomi.link`** share-drop eTLD+1 (`< 15 KiB` Flutter-free `s3nomi_oob_wasm` + read-only `GET`/`HEAD /_s3nomi/shares/{share_id}`) and that `/s/*` is disabled on `https://app.s3nomi.net`.
+   - Confirm **s3nomi LLC**'s Designated Copyright Agent is registered at `dmca.copyright.gov` (`17 U.S.C. § 512(c)(2)`, `dmca@s3nomi.net`; malware/CSAM abuse reports: `abuse@s3nomi.net`), matching the **100% offline** `X25519 + ML-KEM-768` cold key used to open `1,200`-byte `sealed_issuer_box` records in `s3nomi.db` (`share_cap\0{share_id}`).
 
 ---
 
@@ -85,3 +87,6 @@ Verify `/etc/s3nomi/s3nomi_site.env` (`0600`) and `/etc/s3nomi/blind_index.key` 
    - Validate secretless `$10 / 10 GiB` top-up session creation on `/pricing#topup` with the minted `AKIA...` key (confirming `cus_*` isolation and `/welcome` metadata redaction).
    - Inspect live usage meters & UTC dates via `POST /account/status`, open Stripe Billing Portal from `/pricing#manage-billing` (verifying unknown `AKIA` vs wrong secret returns uniform `401`), and verify `s3nomi-cli audit-web https://app.s3nomi.net`.
    - Rotate S3 credentials from `/pricing#rotate-keys` (`"m": "rotate"`, confirming `vk` is omitted and `"bkt": ""` when blank, old `AKIA...` is immediately rejected by `https://s3.s3nomi.net`, and an immediate second rotation attempt within `300s` returns `429 Too Many Requests` + `Retry-After`).
+4. **Dedicated `s3nomi.link` Share-Drop & Capability `/_s3nomi/shares` Isolation Drill:**
+   - Confirm `/s/*` share routes are disabled (`404`) on `https://app.s3nomi.net`, while `https://s3nomi.link/s/<share_id>#<capsule_key>` serves the `< 15 KiB` Flutter-free `s3nomi_oob_wasm` WebRTC Direct viewer.
+   - Verify capability share lifecycle (`POST /_s3nomi/shares` `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` persisting zero `bucket`/`key` in `s3nomi.db`, `GET /_s3nomi/shares/{share_id}`, `POST /_s3nomi/shares/status` batch probing, and `DELETE /_s3nomi/shares/{share_id}` via `X-S3nomi-Share-Revoke-Token`) and confirm `share_cap\0{share_id}` embeds only the fixed-size `1,200`-byte offline hybrid-PQ `sealed_issuer_box` (`0` live-decryptable `tenant_id` tags or `share_tenant\0`/`share_obj\0` indexes).

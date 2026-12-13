@@ -8810,9 +8810,11 @@ mod tests {
         assert!(faq_html.contains("Fridge Safety Card"));
         assert!(faq_html.contains(".s3nomi-manifest.v3"));
         assert!(
-            faq_html.contains("/s/&lt;share_id&gt;#&lt;capsule_key&gt;")
-                || faq_html.contains("/s/<share_id>#<capsule_key>")
+            faq_html.contains("https://s3nomi.link/s/&lt;share_id&gt;#&lt;capsule_key&gt;")
+                || faq_html.contains("https://s3nomi.link/s/<share_id>#<capsule_key>")
         );
+        assert!(faq_html.contains("sealed_issuer_box"));
+        assert!(!faq_html.contains("app.s3nomi.net/s/"));
         // 6.12 FAQ positive assertions
         assert!(faq_html.contains("X25519 + ML-KEM-768"));
         assert!(faq_html.contains("FIPS 203"));

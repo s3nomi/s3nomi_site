@@ -6,7 +6,7 @@ High-signal operating contract for humans and AI coding agents working in **`s3n
 
 ## 1. Zero-Trust & Anti-Reward-Hacking Rules
 
-1. **Zero Test Weakening or Drops:** Never add `#[ignore]`, weaken assertions, lower rate-limit/timeout thresholds to mask races, or delete tests across the `139` unique test functions (`98` `--lib`, `36` `--bin s3nomi_site`, `5` `tests/startup_validation.rs`).
+1. **Zero Test Weakening or Drops:** Never add `#[ignore]`, weaken assertions, lower rate-limit/timeout thresholds to mask races, or delete tests across the `141` unique test functions (`99` `--lib`, `37` `--bin s3nomi_site`, `5` `tests/startup_validation.rs`).
 2. **Dual-Target Compilation Parity (`ssr` + `wasm32` `hydrate`):** `s3nomi_site` compiles twice—as an Axum SSR server (`--features ssr`) and as a browser WebAssembly hydration bundle (`--target wasm32-unknown-unknown --no-default-features --features hydrate`). Never leak `tokio`, `reqwest`, `rustls-post-quantum` (`aws-lc-sys`), `libc`, or `ssr`-only imports into unguarded shared UI/crypto code; shared client-side pairing and claim crypto (`src/vault_kit/*`: `X25519`, pure-Rust `no_std` `ML-KEM-768`, `ChaCha20-Poly1305`, `BLAKE3`, BIP-39, single-`<path>` inline SVG QR generation) must remain 100% pure-Rust and `wasm32-unknown-unknown` compatible.
 3. **Standalone Hermetic Builds:** `s3nomi_site` must compile and pass 100% of its test suite without requiring `../s3nomi`, `../s3nomi_app`, or `../bigger_picture` on disk.
 4. **Halt on Cross-Repo Contract Contradiction:** The following cross-repository interfaces are frozen wire and storage contracts:

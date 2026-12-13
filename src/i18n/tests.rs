@@ -1338,3 +1338,52 @@ fn all_six_locales_disclose_differentially_private_macro_zone_capacity_planning(
         );
     }
 }
+
+#[test]
+fn all_six_locales_disclose_s3nomi_link_object_blind_shares_and_offline_pq_abuse_escrow() {
+    let required_tokens = [
+        "https://s3nomi.link/s/",
+        "sealed_issuer_box",
+        "seal_box_hybrid_pq",
+        "1,200",
+        "dmca@s3nomi.net",
+        "dmca.copyright.gov",
+        "abuse@s3nomi.net",
+    ];
+    let forbidden_tokens = ["app.s3nomi.net/s/", "GET /_s3nomi/shares?bucket="];
+
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let t = legal::terms_copy(loc);
+        let terms_dmca = [t.c9_1, t.c9_2_after_email, t.c9_4_strong, t.c9_4_body].join("\n");
+
+        let p = legal::privacy_copy(loc);
+        let priv_shares = [p.s3_p, p.s4_alert_body].join("\n");
+
+        let le = legal::law_enforcement_copy(loc);
+        let le_shares = le.s8_p;
+
+        for (page, text) in [
+            ("terms", terms_dmca.as_str()),
+            ("privacy", priv_shares.as_str()),
+            ("law_enforcement", le_shares),
+        ] {
+            for token in required_tokens {
+                assert!(
+                    text.contains(token),
+                    "[{code}] {page} must disclose `{token}`"
+                );
+            }
+            for bad in forbidden_tokens {
+                assert!(
+                    !text.contains(bad),
+                    "[{code}] {page} must not contain stale `{bad}`"
+                );
+            }
+            assert!(
+                !text.contains("`/s/<share_id>`"),
+                "[{code}] {page} must not contain unprefixed `/s/<share_id>`"
+            );
+        }
+    }
+}
