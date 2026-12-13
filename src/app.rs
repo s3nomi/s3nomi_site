@@ -7184,7 +7184,7 @@ mod tests {
             .expect("<table> inside .table-scroll");
         assert!(table_idx < 64);
         assert!(docs_html.contains("<th scope=\"col\">Field</th><th scope=\"col\">Meaning</th>"));
-        assert_eq!(docs_html.matches("<th scope=\"row\">").count(), 3);
+        assert_eq!(docs_html.matches("<th scope=\"row\">").count(), 4);
     }
 
     #[cfg(feature = "ssr")]
