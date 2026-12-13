@@ -1254,22 +1254,9 @@ fn Pricing() -> impl IntoView {
 }
 
 #[component]
-fn Mission() -> impl IntoView {
+fn MissionGatewayAndClientSection() -> impl IntoView {
     view! {
-        <PageMeta
-            title="Mission — S3nomi"
-            description="How S3nomi subscriptions fund bigger_picture and ant-node-sel4: our 7-layer Lean 4 and seL4 MCS formal verification stack and 2,000-subscriber open-source goal."
-            canonical_path="/mission"
-        />
-        <section class="wrap section narrow prose">
-            <h1>"Where the money goes"</h1>
-            <p class="lead">
-                "S3nomi storage is how we fund something bigger: a clean-rewrite storage and \
-                 routing node for the Autonomi network ("<code>"ant-node-sel4"</code>") built on \
-                 the seL4 MCS microkernel so that its protocol and isolation properties are "
-                <em>"checked by proof"</em>" under strict mechanical honesty gates."
-            </p>
-
+        <>
             <h2>"1. The gateway ("<code>"s3nomi"</code>") and client ("<code>"s3nomi_app"</code>") today"</h2>
             <p>
                 "Before asking anyone to fund long-term verification research, we built a \
@@ -1278,35 +1265,52 @@ fn Mission() -> impl IntoView {
             <ul class="ticks">
                 <li>
                     <strong>"Lock-free actor gateway on Fjall ("<code>"s3nomi"</code>")."</strong>
-                    " Built in Rust (Edition 2024) on an embedded 14-keyspace Fjall LSM-tree engine \
-                     with zero "<code>"Arc<Mutex>"</code>" locks in the request or upload paths. \
-                     A dedicated "<code>"QuotaActor"</code>" enforces the 8.4 GiB/month (30-day \
-                     auto-reset) and 100 GiB/year quotas, credits convergent "<code>"self_encryption"</code>" \
-                     chunk deduplication back to your quota upon commit, coalesces rapid uncommitted \
-                     overwrites in the local NVMe spool under default "<code>"EconomicCoalesced"</code>" \
-                     bucket versioning (with opt-in "<code>"StrictS3"</code>" mode), clones committed \
-                     objects via server-side "<code>"CopyObject"</code>" at only the 32 KiB metadata DR \
-                     floor, and batches objects ≤ 18 MB into ~18 MiB containers. Payloads are inspected \
-                     for AWS CSE headers, Shannon entropy (≥ 7.9 bits/byte), and 146 plaintext MIME \
-                     signatures (including inner-stream extraction for encrypted "<code>".7z"</code>", "
-                    <code>".pdf"</code>", RAR4/5, Office "<code>"EncryptedPackage"</code>", WinZip-AES, \
-                     CMS, and "<code>"age"</code>" containers). Tested across 425 unit tests with >95.7% \
-                     branch coverage plus red-team, disaster-recovery, and "<code>"storm"</code>" load suites."
+                    <span>
+                        " Built in Rust (Edition 2024) on an embedded 14-keyspace Fjall LSM-tree engine \
+                         with zero "<code>"Arc<Mutex>"</code>" locks in the request or upload paths. \
+                         A dedicated "<code>"QuotaActor"</code>" enforces the 8.4 GiB/month (30-day \
+                         auto-reset) and 100 GiB/year quotas, credits convergent "
+                        <code>"self_encryption"</code>" chunk deduplication back to your quota upon commit,"
+                    </span>
+                    <span>
+                        " coalesces rapid uncommitted overwrites in the local NVMe spool under default "
+                        <code>"EconomicCoalesced"</code>" bucket versioning (with opt-in "
+                        <code>"StrictS3"</code>" mode), clones committed objects via server-side "
+                        <code>"CopyObject"</code>" at only the 32 KiB metadata DR floor, and batches \
+                         objects ≤ 18 MB into ~18 MiB containers."
+                    </span>
+                    <span>
+                        " Payloads are inspected for AWS CSE headers, Shannon entropy (≥ 7.9 bits/byte), \
+                         and 146 plaintext MIME signatures (including inner-stream extraction for encrypted "
+                        <code>".7z"</code>", "<code>".pdf"</code>", RAR4/5, Office "
+                        <code>"EncryptedPackage"</code>", WinZip-AES, CMS, and "<code>"age"</code>" \
+                         containers). Tested across 425 unit tests with >95.7% branch coverage plus \
+                         red-team, disaster-recovery, and "<code>"storm"</code>" load suites."
+                    </span>
                 </li>
                 <li>
                     <strong>"Zero-copy cross-platform client ("<code>"s3nomi_app"</code>")."</strong>
-                    " A pure-Rust domain core paired with native Material 3, Cupertino, and Fluent UI \
-                     Flutter shells across Linux, macOS, Windows, Web, Android, and iOS. Files are \
-                     encrypted in-place with 8 MiB STREAM ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
-                    ") using 64 MiB tenant-salted Argon2id v0x13 master keys and per-object keyed BLAKE3 \
-                     subkeys, then streamed straight from disk to S3 without copying file bytes through \
-                     the Dart VM heap. It ships with 6 WCAG 2.1 AAA contrast presets (≥ 7.0:1 up to \
-                     21.0:1), verified 2.0× dynamic text scaling, background-isolate recursive folder \
-                     transfers, and a pixel-streaming DRM Code Vault ("
-                    <A href="/download">"download or launch Web Vault"</A>")."
+                    <span>
+                        " A pure-Rust domain core paired with native Material 3, Cupertino, and Fluent UI \
+                         Flutter shells across Linux, macOS, Windows, Web, Android, and iOS. Files are \
+                         encrypted in-place with 8 MiB STREAM ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
+                        ") using 64 MiB tenant-salted Argon2id v0x13 master keys and per-object keyed BLAKE3 \
+                         subkeys, then streamed straight from disk to S3 without copying file bytes through \
+                         the Dart VM heap. It ships with 6 WCAG 2.1 AAA contrast presets (≥ 7.0:1 up to \
+                         21.0:1), verified 2.0× dynamic text scaling, background-isolate recursive folder \
+                         transfers, and a pixel-streaming DRM Code Vault ("
+                        <A href="/download">"download or launch Web Vault"</A>")."
+                    </span>
                 </li>
             </ul>
+        </>
+    }
+}
 
+#[component]
+fn MissionAuditAndHonestySection() -> impl IntoView {
+    view! {
+        <>
             <h2>"2. Why we audited our first seL4 prototype—and built "<code>"bigger_picture"</code></h2>
             <p>
                 "Our original seL4 node prototype ("<code>"ant-node-sel4-multikernel-verified"</code>") \
@@ -1330,131 +1334,279 @@ fn Mission() -> impl IntoView {
                  mechanical "<strong>"Honesty Gates ("<code>"G0"</code>"–"<code>"G5"</code>")"</strong>"."
             </p>
             <p>
-                "In "<code>"bigger_picture"</code>", truth flows strictly top-down, and "
-                <strong>"changing the question is mechanically separated from proving the answer"</strong>": \
-                 every dependency ("<code>"Veil"</code>", "<code>"Vermilion"</code>" with its "
-                <code>"cvc5"</code>"/"<code>"smt"</code>" tactic rung intact, "<code>"Cslib"</code>" "
-                <code>"v4.33.0"</code>", "<code>"Mathlib"</code>" "<code>"v4.33.0"</code>", "
-                <code>"Loom"</code>", "<code>"VerifiedHAMT"</code>", and unified "<code>"lean-smt"</code>") \
-                 is locked by git commit and diff hash under Gate "<code>"G0"</code>"; Gate "
-                <code>"G1"</code>" inspects the compiled "<code>"Lean.Environment"</code>" via "
-                <code>"Lean.collectAxioms"</code>" to forbid "<code>"sorry"</code>", "<code>"admit"</code>", "
-                <code>"native_decide"</code>", or custom axioms across every declaration; and Gate "
-                <code>"G2"</code>" hashes the kernel-elaborated types and bodies of every specification \
-                constant and headline theorem into "<code>"statements.sha"</code>" so an agent can \
-                never silently weaken a definition during proving."
+                <span>
+                    "In "<code>"bigger_picture"</code>", truth flows strictly top-down, and "
+                    <strong>"changing the question is mechanically separated from proving the answer"</strong>
+                    ": every dependency ("<code>"Veil"</code>", "<code>"Vermilion"</code>" with its "
+                    <code>"cvc5"</code>"/"<code>"smt"</code>" tactic rung intact,"
+                </span>
+                <span>
+                    " "<code>"Cslib"</code>" "<code>"v4.33.0"</code>", "<code>"Mathlib"</code>" "
+                    <code>"v4.33.0"</code>","
+                </span>
+                <span>
+                    " "<code>"Loom"</code>", "<code>"VerifiedHAMT"</code>
+                    ", and unified "<code>"lean-smt"</code>") is locked by git commit and diff hash under Gate "
+                    <code>"G0"</code>";"
+                </span>
+                <span>
+                    " Gate "<code>"G1"</code>" inspects the compiled "<code>"Lean.Environment"</code>" via "
+                    <code>"Lean.collectAxioms"</code>" to forbid "<code>"sorry"</code>", "
+                    <code>"admit"</code>", "<code>"native_decide"</code>", or custom axioms across every \
+                     declaration;"
+                </span>
+                <span>
+                    " and Gate "<code>"G2"</code>" hashes the kernel-elaborated types and bodies of every \
+                     specification constant and headline theorem into "<code>"statements.sha"</code>" so an \
+                     agent can never silently weaken a definition during proving."
+                </span>
             </p>
+        </>
+    }
+}
 
+#[component]
+fn MissionSection3ProvedToday() -> impl IntoView {
+    view! {
+        <>
             <h2>"3. What is mathematically proved today in "<code>"bigger_picture"</code></h2>
             <p>
                 "Today, "<code>"bigger_picture"</code>" compiles all 7 dependency libraries and "
-                <strong>"8,563 kernel-checked declarations"</strong>" with "
-                <strong>"215 headline theorems"</strong>" depending solely on Lean 4's three standard \
-                 foundational axioms ("<code>"propext"</code>", "<code>"Classical.choice"</code>", "
-                <code>"Quot.sound"</code>"):"
+                <strong>"13,772 audited public Lean 4.33.0 declarations"</strong>" with "
+                <strong>"413 headline theorems"</strong>" (0 sorry, 0 admit, 0 native_decide, \
+                 and 0 custom axioms—depending solely on Lean 4's three standard foundational axioms: "
+                <span>
+                    <code>"propext"</code>", "<code>"Classical.choice"</code>", and "
+                    <code>"Quot.sound"</code>") across Layers 1–3:"
+                </span>
             </p>
             <ul class="ticks">
                 <li>
-                    <strong>"Layer 1 — OS-agnostic "<code>"Veil"</code>" protocol & byte-level "<code>"ant-protocol"</code>" wire specification ("<code>"BiggerPicture/Protocol/"</code>")."</strong>
-                    " Formalizes the 4-phase Autonomi protocol ("<code>"AutonomiNetworkSpec"</code>", "
-                    <code>"PointerProtocol"</code>", "<code>"ChunkAndQuoteProtocol"</code>", "
-                    <code>"WorkerRpcAndPaymentProtocol"</code>", "<code>"VeilRefinement"</code>") and \
-                     its byte-level wire representation ("<code>"AntProtocolWireSpec.lean"</code>") \
-                     aligned with "<code>"ant-protocol"</code>" and "<code>"evmlib-0.10.0"</code>": \
-                     ADR-0004 storage commitments and 256-bit quadratic pricing ("
-                    <code>"PRICE_BASELINE_WEI = 3,906,250,000,000,000"</code>", "
-                    <code>"PRICE_COEFFICIENT_WEI = 35,156,250,000,000,000"</code>", "
-                    <code>"PRICING_DIVISOR = 6000"</code>"), baseline quotes, ADR-0008/ADR-0013 \
-                     resolve-before-pay settlement, 3× tie-aware 7-quote median "
-                    <code>"SingleNodePayment"</code>" and 16-candidate "<code>"MerklePayment"</code>" \
-                     verification (SHA3-256 Merkle branch folds, Keccak256 quote hashes, little-endian \
-                     signable bytes, and "<code>"2^depth"</code>" batch pricing), per-write "
-                    <code>"paymentVerified"</code>" reset and "<code>"expectedStateId"</code>" binding, \
-                     ADR-0016/ADR-0018 mutable-pointer CRDT convergence ("
-                    <code>"FINAL_COUNTER = u64::MAX"</code>" immutability, "<code>"Reverse"</code>" \
-                     33-byte target tie-breaking, and 7-replica close-group equivocating final-state \
-                     fork retention), multi-address storage maps ("<code>"XorName ↦ RecordState"</code>" \
-                     binding "<code>"committedKeyCount"</code>" to actual stored record cardinality), \
-                     canonical "<code>"postcard"</code>" ULEB128 varint codecs ("
-                    <code>"StorageCommitment"</code>", all 14 "<code>"ChunkMessage"</code>" discriminants, \
-                     and all 11 "<code>"ProtocolError"</code>" discriminants), full "
-                    <code>"rmp_serde"</code>" MessagePack AST codecs for payment proofs, 5,303-byte \
-                     ML-DSA-65 pointer round-trip theorems, and forward simulations ("
-                    <code>"byte_level_protocol_refines_veil_spec"</code>", "
-                    <code>"byte_multi_address_protocol_refines_veil_spec"</code>") plus 3 proved \
-                     spec-hazard refutation counterexamples."
+                    <strong>
+                        "Layer 1 — OS-agnostic "<code>"Veil"</code>" protocol & byte-level "
+                        <code>"ant-protocol"</code>" wire model ("
+                        <code>"BiggerPicture/Protocol/"</code>" & "<code>"Protocol/Wire/"</code>", "
+                        <code>"1.1"</code>"–"<code>"1.36"</code>" closed)."
+                    </strong>
+                    <span>
+                        " Formalizes idealized "<code>"Veil"</code>" relational state machines in "
+                        <code>"BiggerPicture/Protocol/"</code>" alongside the byte-level wire specification \
+                         and transition systems re-exported via "<code>"AntProtocolWireSpec.lean"</code>" ("
+                        <code>"byte_level_protocol_refines_veil_spec"</code>", "
+                        <code>"byte_multi_address_protocol_refines_veil_spec"</code>", "
+                        <code>"byte_multi_address_protocol_refines_byte_single_spec_with_floor"</code>")."
+                    </span>
+                    <span>
+                        " Covers ADR-0004 storage commitments and 256-bit quadratic pricing ("
+                        <code>"PRICE_BASELINE_WEI = 3,906,250,000,000,000"</code>", "
+                        <code>"PRICE_COEFFICIENT_WEI = 35,156,250,000,000,000"</code>", "
+                        <code>"PRICING_DIVISOR = 6000"</code>"), ADR-0006 neighbourhood commitment \
+                         revenue floor (1.34), and ADR-0008/ADR-0013 resolve-before-pay settlement."
+                    </span>
+                    <span>
+                        " Verifies "<code>"SingleNodePayment"</code>" ("<code>"0x01"</code>", 1–7 quotes, \
+                         Keccak256 quote hashes, PaymentVaultV2.sol uint128 wrap rejection, ADR-0004 \
+                         Amendment 2 16-byte payee-redirect check) and "<code>"MerklePayment"</code>" ("
+                        <code>"0x02"</code>", 16-candidate SHA3-256 Merkle folds, BLAKE3 distinct \
+                         candidate peer IDs, "<code>"2^depth"</code>" batch pricing)."
+                    </span>
+                    <span>
+                        " Includes "<code>"rmp_serde"</code>" MessagePack "
+                        <code>"StorageCommitment"</code>" sidecar indexing (1.35) paired with "
+                        <code>"postcard"</code>" "<code>"commitment_hash"</code>" and exact "
+                        <code>"postcard"</code>" wire codecs across all 14 ChunkMessage and 11 \
+                         ProtocolError discriminants."
+                    </span>
+                    <span>
+                        " Adds the node-wide 100,000-entry MRU-to-LRU "<code>"VerifiedCache"</code>" and \
+                         3-way sidecar cross-checking (1.36), 5,303-byte ML-DSA-65 pointer round-trip \
+                         theorems, non-vacuous "<code>"CryptoAssumptions"</code>" ("
+                        <code>"cryptoAssumptions_nonempty"</code>"), and 3 proved spec-hazard refutation \
+                         counterexamples."
+                    </span>
+                    <span>
+                        " "<strong>"Qualification:"</strong>" these proofs establish properties of the \
+                         formalized Layer 1 model—we do not claim unconditional 100% upstream ABI/wire \
+                         parity with "<code>"ant-node v0.22.0"</code>" / "<code>"ant-protocol"</code>" \
+                         where pre-freeze audit deltas remain open in Section 4 (1.37–1.48, including \
+                         4-of-7 vs 5-of-7 ADR-0016 pointer quorums, ADR-0016 vs ADR-0018 u64::MAX version \
+                         pinning, ChunkPut/PointerPut pre-check ordering, FIPS 204 MlDsaPublicKey modulus \
+                         checks, and codec corner cases)."
+                    </span>
                 </li>
                 <li>
-                    <strong>"Layer 2 — Mixed-Criticality Multikernel Microkit & seL4 MCS ("<code>"AARCH64"</code>") specification ("<code>"BiggerPicture/Bridge/"</code>")."</strong>
-                    " Modeled in "<code>"Cslib.LTS"</code>" ("<code>"L4vTypes.lean"</code>", "
-                    <code>"L4vOperations.lean"</code>", "<code>"L4vMultikernelModel.lean"</code>", "
-                    <code>"L4vMultikernelLTS.lean"</code>") with zero Layer 1 imports in the machine \
-                     model (enforced by Gate "<code>"G2"</code>"). Formalizes the "
-                    <strong>"seL4 MCS ("<code>"origin/rt"</code>", "<code>"CONFIG_KERNEL_MCS = 1"</code>")"</strong>" \
-                     kernel (first-class "<code>"SchedContext"</code>" sliding-window sporadic/periodic \
-                     refills, budget accounting, release queues, "<code>"SchedContext"</code>" call-stack \
-                     donation, first-class "<code>"Reply"</code>" objects, 5-slot TCB layout with direct \
-                     "<code>"faultHandler"</code>" and "<code>"timeoutHandler"</code>" capabilities, all \
-                     11 MCS syscalls including "<code>"SysNBSendRecv"</code>" and "<code>"SysReplyRecv"</code>", \
-                     and 4-level recursive AARCH64 "<code>"pt_walk_lookup"</code>" VSpace translation) \
-                     together with "<strong>"seL4 Microkit 2.3.x + Multikernel"</strong>" (Monitor and \
-                     512-slot Protection Domain CSpace geometry, passive-PD "
-                    <code>"seL4_SchedContext_Bind"</code>" initialization, "<code>"libmicrokit"</code>" \
-                     deferred signal coalescing, "<code>"noGrantOnEndpointsAndReplies"</code>" proving \
-                     unconditional static CSpace capability immutability across all IPC, 9 hardware-isolated \
-                     carrels across "<code>"Pacer"</code>", "<code>"SerialDriver"</code>", "
-                    <code>"AntNodeSupervisor"</code>", "<code>"BlockDriver"</code>", "
-                    <code>"BlockVirt"</code>", "<code>"PqcWorker"</code>", "<code>"PointerWorker"</code>", "
-                    <code>"KademliaWorker"</code>", and "<code>"ArmVmm"</code>", 4 KiB cross-core GIC SGI \
-                     doorbell page propagation, and 256-bit "<code>"Word256"</code>" + byte-slice shared \
-                     memory). Clearly separates the unconstrained OS kernel ("
-                    <code>"pureMultikernelOSLTS"</code>", preserving "<code>"DomainSepInv"</code>", \
-                     VSpace isolation, and 8-byte "<code>"AlignedWordCoherent"</code>") from the \
-                     carrel-contract transition system ("<code>"multikernelLTS"</code>"), proving forward \
-                     simulations into both Layer 1 ("<code>"multikernel_refines_autonomi_veil_spec"</code>" \
-                     and "<code>"multikernel_refines_byte_level_autonomi_spec"</code>"), a concrete \
-                     initial multikernel state witness ("
-                    <code>"concreteInitialMultikernelState_satisfies_multikernelInit"</code>"), and an \
-                     11-step end-to-end execution trace theorem ("
-                    <code>"multikernel_end_to_end_sat_trace"</code>") across all 4 protocol worker \
-                     carrels via real user-mode VSpace stores ("<code>"do_user_op"</code>")."
+                    <strong>
+                        "Layer 2 — seL4 MCS + Microkit 2.3.x & 9-carrel multikernel ("
+                        <code>"BiggerPicture/Bridge/"</code>", 2.1–2.19, 2.21–2.62, 2.64–2.72 closed)."
+                    </strong>
+                    <span>
+                        " Clean-room Lean 4 formalization (zero Layer 1 imports in the machine model, \
+                         enforced by Gate "<code>"G2"</code>") of the "
+                        <strong>"seL4 MCS ("<code>"origin/rt"</code>", "<code>"CONFIG_KERNEL_MCS = 1"</code>")"</strong>
+                        " AARCH64 EL2 3-level Stage-2 40-bit IPA VSpace kernel: 11 syscalls, "
+                        <code>".Restart"</code>" invocation flow, "<code>"X8"</code>" "
+                        <code>"nbsendRecvDest"</code>"."
+                    </span>
+                    <span>
+                        " Covers 64-bit badges, "<code>"!rights.allowGrant"</code>" on "
+                        <code>"ReplyCap"</code>", unified X0..X5 "<code>"UserContext"</code>", multi-period "
+                        <code>"refill_split"</code>", priority-ordered wait queues, 24-register vCPU, and "
+                        <code>"DomainSepInv"</code>" IRQ states."
+                    </span>
+                    <span>
+                        " Models "<strong>"seL4 Microkit 2.3.x"</strong>" and 9 hardware-isolated carrels \
+                         (Pacer, SerialDriver, AntNodeSupervisor, BlockDriver, BlockVirt, PqcWorker, \
+                         PointerWorker, KademliaWorker, ArmVmm): 2-level 6 + 49 + 9 immutable PD CSpace, \
+                         hardware-order passive-PD Monitor init, per-worker 4 KiB status pages ("
+                        <code>"0x9000_1000..0x9000_4FFF"</code>") and per-channel GIC SGI bitmask doorbells \
+                         (2.46, 2.70)."
+                    </span>
+                    <span>
+                        " Delivers packed 8-bytes-per-Word64 "<code>"readByteSliceShm"</code>"/"
+                        <code>"writeByteSliceShm"</code>" (2.47), multi-address bridge "
+                        <code>"absMultikernelByteMulti"</code>" and "
+                        <code>"multikernel_multi_address_commitment_trace"</code>" (2.48)."
+                    </span>
+                    <span>
+                        " Delivers 7-replica close-group shared-memory registers ("
+                        <code>"closeGroupReplicaSystem"</code>" forward simulation), node-wide \
+                         100,000-entry MRU-to-LRU "<code>"CarrelVerifiedCache"</code>" ("
+                        <code>"0x9400_0000"</code>", replacing the earlier 3-deep payment history ring), \
+                         chunk-only "<code>"PaidList"</code>", 3-way sidecar cross-checking, and "
+                        <code>"pointerStateId"</code>" / "<code>"pointerPaidStateId"</code>" binding (2.49, 2.72)."
+                    </span>
+                    <span>
+                        " Explicitly separates "<code>"pureMultikernelOSLTS"</code>"—which proves OS spatial \
+                         (VSpace), capability (CSpace), 8-byte "<code>"AlignedWordCoherent"</code>", and \
+                         domain ("<code>"DomainSepInv"</code>") isolation (an OS microkernel does not \
+                         itself refine a network protocol)—from "<code>"multikernelLTS"</code>"."
+                    </span>
+                    <span>
+                        " "<code>"multikernelLTS"</code>" adds the assumed shared-memory contracts of the \
+                         4 protocol worker carrels to prove "
+                        <code>"multikernel_refines_byte_multi_address_autonomi_spec"</code>", "
+                        <code>"concreteInitialMultikernelState_satisfies_multikernelInit"</code>", and the \
+                         expanded multi-step "<code>"multikernel_end_to_end_sat_trace"</code>" via user-mode "
+                        <code>"do_user_op"</code>" VSpace stores."
+                    </span>
+                    <span>
+                        " "<strong>"Qualification:"</strong>" Layer 2 does not claim unconditional "
+                        <code>"l4v"</code>" / "<code>"ant-node"</code>" ABI/wire parity while dynamic l4v \
+                         object invocations & MCS capability finalisation (2.20, 2.63), "
+                        <code>"Carrel*"</code>" mirrors of open Layer 1 items (1.37, 1.42–1.45) & \
+                         existential "<code>"CarrelPaymentProofWitness"</code>" channel binding (2.73), and \
+                         > 3-slot / unindexed quote-payment buffers (2.74) remain open in Section 4."
+                    </span>
+                </li>
+                <li>
+                    <strong>
+                        "Layer 3 — Deterministic SysML v2, Microkit XML & Verus GUMBO codegen ("
+                        <code>"BiggerPicture/Bridge/Layer3/SysMLHamrCodegen.lean"</code>", "
+                        <code>"3.1"</code>" & "<code>"3.5"</code>" closed)."
+                    </strong>
+                    <span>
+                        " Extracts the Layer 2 multikernel architecture deterministically, evaluates \
+                         executable machine-word GUMBO contracts proved sound over "
+                        <code>"MultikernelTr"</code>" via "
+                        <code>"multikernelTr_preserves_extracted_gumbo_contracts"</code>", and provides \
+                         parser-validated emitters ("<code>"renderSysMLv2Package"</code>", "
+                        <code>"renderMicrokitSystemXml"</code>", and "
+                        <code>"renderVerusGumboStub"</code>")."
+                    </span>
                 </li>
             </ul>
+        </>
+    }
+}
 
-            <h2>"4. What remains to be built (Layers 2–6)"</h2>
+#[component]
+fn MissionSection4RemainingWork() -> impl IntoView {
+    view! {
+        <>
+            <h2>"4. What remains to be built (Pre-freeze Layer 1–2 fidelity & Layers 4–6)"</h2>
             <p>
-                "We are just as transparent about what is not finished yet. In "
-                <code>"bigger_picture"</code>", only Layers 1 and 2 exist today; the clean-rewrite "
-                <code>"ant-node-sel4"</code>" implementation in Layers 3–6 is the active engineering \
-                 work your subscription helps fund:"
+                "We are just as transparent about what is not finished yet. While Layers 1–3 are \
+                 formalized and kernel-checked in "<code>"bigger_picture"</code>" today, several \
+                 pre-freeze Layer 1–2 upstream fidelity audit items remain open alongside the entire \
+                 clean-rewrite executable node implementation in Layers 4–6 (0 lines of production \
+                 Rust/C node code exist yet):"
             </p>
             <ul class="ticks">
                 <li>
-                    <strong>"Pre-freeze Layer 2 shared-memory fidelity items ("<code>"TODO.md"</code>" 2.46–2.49 & 2.20)."</strong>
-                    " Splitting the shared status page ("<code>"0x9000_0000"</code>") into per-worker \
-                     writable status pages ("<code>"isPqcWorkerShmPAddr"</code>", etc.) rather than \
-                     global "<code>"syncCarrelProtocolPage"</code>" broadcast, switching "
-                    <code>"readByteSliceShm"</code>"/"<code>"writeByteSliceShm"</code>" from an \
-                     8-byte-per-byte stride ("<code>"base + 8 * i"</code>") to packed 8-bytes-per-"
-                    <code>"Word64"</code>" matching contiguous Rust DMA slices, bridging Layer 2 to the \
-                     multi-address storage map ("<code>"byteMultiAddressSystem"</code>"), and tracking \
-                     a persistent spent-quote anti-replay set in shared memory."
+                    <strong>
+                        "Open pre-freeze Layer 1 protocol & wire fidelity audit items ("
+                        <code>"TODO.md"</code>" 1.37–1.48)."
+                    </strong>
+                    <span>
+                        " Aligning the formal model with "<code>"ant-node v0.22.0"</code>" and "
+                        <code>"ant-protocol"</code>" on: 5-of-7 write and ≥ 2 corroborated read pointer \
+                         quorums (1.37); ADR-0016 (ant-node v0.22.0) vs ADR-0018 (ant-protocol 5.0.0) "
+                        <code>"u64::MAX"</code>" finality (1.38)."
+                    </span>
+                    <span>
+                        " Also closing "<code>"ChunkPut"</code>"/"<code>"PointerPut"</code>" pre-payment \
+                         validation order, "<code>"has_pointer_at_addr"</code>", and payment-free "
+                        <code>"AlreadyExists"</code>"/"<code>"Unchanged"</code>"/Stale short-circuits \
+                         (1.39–1.40)."
+                    </span>
+                    <span>
+                        " Plus FIPS 204 "<code>"MlDsaPublicKey::from_bytes"</code>" modulus validation \
+                         (1.41), and "<code>"rmp_serde"</code>" (1.3.1) / "<code>"postcard"</code>" \
+                         (1.1.3) / "<code>"QuotingMetricsWire"</code>" framing edge cases (1.42–1.43)."
+                    </span>
+                    <span>
+                        " Plus legacy quote "<code>"settlement_gate"</code>" and 0-byte chunk parity \
+                         (1.44–1.45), standalone Veil sub-protocol and upstream seL4 harness sync \
+                         (1.46–1.47), and replication/subtree-audit coverage (1.48)."
+                    </span>
                 </li>
                 <li>
-                    <strong>"Layers 3–6 — Clean-rewrite "<code>"ant-node-sel4"</code>" under Gate "<code>"G4"</code>"."</strong>
-                    " Extracting "<code>".sysml"</code>" architecture definitions from Layer 2 into "
-                    <strong>"Sireum HAMR"</strong>" to auto-generate "<code>"microkit.system"</code>" XML \
-                     and Rust component stubs with GUMBO contracts (Layer 3); implementing pure sequential "
-                    <strong>"Verus"</strong>" functions for full NIST FIPS 204 ML-DSA-65 ("
-                    <code>"libcrux"</code>"), BLAKE3 ("<code>"hash"</code>" and "<code>"derive_key"</code>"), \
-                     "<code>"vest"</code>"/"<code>"postcard"</code>"/"<code>"rmp_serde"</code>" wire \
-                     codecs, quadratic pricing, and pointer ordering (Layer 5); implementing the 9-carrel "
-                    <strong>"Verus"</strong>" "<code>"tokenized_state_machine!"</code>" orchestrator and \
-                     real hardware drivers (Layer 6); and extracting Layers 5 & 6 to Lean 4 via "
-                    <strong>"Vermilion"</strong>" ("<code>"vermilion_direct"</code>" + "
-                    <code>"vrml_gen"</code>" + "<code>"vrml_ladder"</code>", Layer 4) to discharge the \
-                     6 "<code>".protocolStep"</code>" shared-memory contracts on top of "
-                    <code>"pureMultikernelOSLTS"</code>"."
+                    <strong>
+                        "Open pre-freeze Layer 2 kernel & carrel contract items ("
+                        <code>"TODO.md"</code>" 2.20, 2.63, 2.73–2.74)."
+                    </strong>
+                    <span>
+                        " Closing dynamic "<code>"l4v"</code>" object invocations and MCS capability \
+                         finalisation (2.20, 2.63—unused post-boot in static Microkit PDs)."
+                    </span>
+                    <span>
+                        " Closing Layer 2 "<code>"Carrel*"</code>" wire mirrors of the open Layer 1 items \
+                         (1.37, 1.42–1.45) and binding "<code>"CarrelPaymentProofWitness"</code>" to \
+                         explicit EVM/DHT/timer channels."
+                    </span>
+                    <span>
+                        " Binding initial "<code>"STORER_PK_BUF"</code>" / "<code>"STORER_PEER_ID"</code>" / "
+                        <code>"STORER_PK_HASH"</code>" configuration (2.73)."
+                    </span>
+                    <span>
+                        " Plus lifting the "<code>"CARREL_MAX_ADDRESS_SLOTS = 3"</code>" cap and Slot 0 → 1 \
+                         → 2 fill-order constraint, and adding per-slot indexing for the remaining shared \
+                         quote/payment byte buffers and close-group replica registers (2.74)."
+                    </span>
+                </li>
+                <li>
+                    <strong>
+                        "Layers 4–6 — Clean-rewrite executable "<code>"ant-node-sel4"</code>" ("
+                        <code>"TODO.md"</code>" 3.2–3.4) under Gate "<code>"G4"</code>"."
+                    </strong>
+                    <span>
+                        " Implementing pure sequential "<strong>"Verus"</strong>" functions for FIPS 204 \
+                         ML-DSA-65 ("<code>"libcrux"</code>"), BLAKE3, "<code>"vest"</code>"/"
+                        <code>"postcard"</code>"/"<code>"rmp_serde"</code>" codecs, quadratic pricing, and \
+                         payment/pointer verification (3.2, Layer 5)."
+                    </span>
+                    <span>
+                        " Implementing the 9-carrel concurrent "<strong>"Verus"</strong>" "
+                        <code>"tokenized_state_machine!"</code>" orchestrator and hardware drivers consuming \
+                         Layer 3's generated Microkit XML and GUMBO contracts (3.3, Layer 6)."
+                    </span>
+                    <span>
+                        " Extracting Layers 5 & 6 to Lean 4 via "<strong>"Vermilion"</strong>" ("
+                        <code>"vermilion_direct"</code>", "<code>"vrml_gen"</code>", "
+                        <code>"vrml_ladder"</code>", 3.4, Layer 4) to discharge "
+                        <code>"multikernelLTS"</code>"'s carrel contracts on top of "
+                        <code>"pureMultikernelOSLTS"</code>"."
+                    </span>
                 </li>
             </ul>
             <p class="fine">
@@ -1462,7 +1614,24 @@ fn Mission() -> impl IntoView {
                  not certified under any formal assurance scheme such as Common Criteria. We'd rather \
                  be rigorous and upfront about every layer than oversell it."
             </p>
+        </>
+    }
+}
 
+#[component]
+fn MissionFormalVerificationStatus() -> impl IntoView {
+    view! {
+        <>
+            <MissionSection3ProvedToday />
+            <MissionSection4RemainingWork />
+        </>
+    }
+}
+
+#[component]
+fn MissionFundingAndNetworkSection() -> impl IntoView {
+    view! {
+        <>
             <h2>"5. Growing the Autonomi network (and our 2,000-subscriber open-source goal)"</h2>
             <p>
                 "Every S3nomi subscription also puts real, sustained demand onto the Autonomi \
@@ -1493,6 +1662,34 @@ fn Mission() -> impl IntoView {
             <p>
                 <A href="/pricing" {..} class="btn btn-primary">"Get storage, fund the work"</A>
             </p>
+        </>
+    }
+}
+
+#[component]
+fn Mission() -> impl IntoView {
+    view! {
+        <PageMeta
+            title="Mission — S3nomi"
+            description="How S3nomi subscriptions fund bigger_picture and ant-node-sel4: our 7-layer Lean 4 and seL4 MCS formal verification stack and 2,000-subscriber open-source goal."
+            canonical_path="/mission"
+        />
+        <section class="wrap section narrow prose">
+            <h1>"Where the money goes"</h1>
+            <p class="lead">
+                "S3nomi storage is how we fund something bigger: a clean-rewrite storage and \
+                 routing node for the Autonomi network ("<code>"ant-node-sel4"</code>") built on \
+                 the seL4 MCS microkernel so that its protocol and isolation properties are "
+                <em>"checked by proof"</em>" under strict mechanical honesty gates."
+            </p>
+
+            <MissionGatewayAndClientSection />
+
+            <MissionAuditAndHonestySection />
+
+
+            <MissionFormalVerificationStatus />
+            <MissionFundingAndNetworkSection />
         </section>
     }
 }
@@ -5928,6 +6125,22 @@ pub(crate) async fn render_ssr_for_test(
     .await
 }
 
+/// Computes `leptos_axum::generate_route_list(App)` once per process inside a `OnceLock` (`ssr`).
+///
+/// `leptos_router::RouteList::generate` temporarily sets `leptos_server`'s process-global
+/// `IS_SUPPRESSING_RESOURCE_LOAD: AtomicBool` to `true`, which replaces any `Resource::new`
+/// created concurrently on another thread with `std::future::pending()`. Synchronizing route
+/// table generation through `OnceLock::get_or_init` ensures `IS_SUPPRESSING_RESOURCE_LOAD` is
+/// toggled only once before any SSR request renders `<Suspense>` resources.
+#[cfg(feature = "ssr")]
+pub fn cached_leptos_route_list() -> Vec<leptos_axum::AxumRouteListing> {
+    static ROUTES: std::sync::OnceLock<Vec<leptos_axum::AxumRouteListing>> =
+        std::sync::OnceLock::new();
+    ROUTES
+        .get_or_init(|| leptos_axum::generate_route_list(App))
+        .clone()
+}
+
 #[cfg(all(test, feature = "ssr"))]
 pub(crate) async fn render_ssr_for_test_with_release(
     uri: &str,
@@ -5937,7 +6150,7 @@ pub(crate) async fn render_ssr_for_test_with_release(
 ) -> (axum::http::StatusCode, String) {
     use http_body_util::BodyExt;
 
-    let _ = leptos_axum::generate_route_list(App);
+    let _ = cached_leptos_route_list();
     let options = LeptosOptions::builder()
         .output_name("s3nomi_site")
         .site_root("target/site")
@@ -6265,6 +6478,39 @@ mod tests {
         assert!(mission_html.contains("<title>Mission — S3nomi</title>"));
         assert!(mission_html.contains("href=\"https://s3nomi.net/mission\""));
         assert!(mission_html.contains("bigger_picture"));
+        assert!(mission_html.contains("13,772"));
+        assert!(mission_html.contains("413 headline theorems"));
+        assert!(mission_html.contains("propext"));
+        assert!(mission_html.contains("Classical.choice"));
+        assert!(mission_html.contains("Quot.sound"));
+        assert!(mission_html.contains("pureMultikernelOSLTS"));
+        assert!(mission_html.contains("multikernelLTS"));
+        assert!(mission_html.contains("closeGroupReplicaSystem"));
+        assert!(mission_html.contains("CarrelVerifiedCache"));
+        assert!(mission_html.contains("0x9400_0000"));
+        assert!(mission_html.contains("PaidList"));
+        assert!(mission_html.contains("pointerPaidStateId"));
+        assert!(mission_html.contains("SysMLHamrCodegen"));
+        assert!(mission_html.contains("1.37"));
+        assert!(mission_html.contains("1.48"));
+        assert!(mission_html.contains("2.20"));
+        assert!(mission_html.contains("2.63"));
+        assert!(mission_html.contains("2.73"));
+        assert!(mission_html.contains("2.74"));
+        assert!(mission_html.contains("CarrelPaymentProofWitness"));
+        assert!(mission_html.contains("STORER_PK_BUF"));
+        assert!(mission_html.contains("STORER_PEER_ID"));
+        assert!(!mission_html.contains("kcWord"));
+        assert!(mission_html.contains("Layers 4–6"));
+        assert!(mission_html.contains("0 lines of production Rust/C node code"));
+        assert!(mission_html.matches("Qualification:").count() >= 2);
+        assert!(!mission_html.contains("8,563"));
+        assert!(!mission_html.contains("215 headline"));
+        assert!(!mission_html.contains("11-step"));
+        assert!(!mission_html.contains("only Layers 1 and 2 exist today"));
+        assert!(!mission_html.contains("2.46–2.49"));
+        assert!(!mission_html.contains("consumed-payment anti-replay ring"));
+        assert!(!mission_html.contains("5 MiB to 512 KiB"));
         assert!(mission_html.contains("2,000 active paying subscribers"));
 
         let (faq_status, faq_html) =
@@ -7359,7 +7605,7 @@ mod tests {
     }
 
     #[cfg(feature = "ssr")]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn welcome_6_14_secretless_topup_redacts_hydration_and_renders_credited_delta_only() {
         use http_body_util::BodyExt;
 
@@ -7446,12 +7692,14 @@ mod tests {
         let app_release_cfg = crate::download::AppReleaseConfig::default();
         let origin = crate::legal::SiteOrigin("https://s3nomi.net".into());
 
-        let _ = leptos_axum::generate_route_list(App);
+        let _ = cached_leptos_route_list();
         let options = LeptosOptions::builder()
             .output_name("s3nomi_site")
             .site_root("target/site")
             .build();
-        let handler = leptos_axum::render_app_to_stream_in_order_with_context(
+        // `/welcome` uses `ssr=SsrMode::Async` (`leptos_routes_with_context` dispatches it to
+        // `render_app_async_with_context`), never `InOrder` streaming.
+        let handler = leptos_axum::render_app_async_with_context(
             move || {
                 provide_context(stripe_cfg.clone());
                 provide_context(queue.clone());

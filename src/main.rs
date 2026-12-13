@@ -23,13 +23,13 @@ mod server {
     };
     use leptos::config::Env;
     use leptos::prelude::*;
-    use leptos_axum::{LeptosRoutes, file_and_error_handler_with_context, generate_route_list};
+    use leptos_axum::{LeptosRoutes, file_and_error_handler_with_context};
     use s3nomi_site::{
         app::{
-            AccountNoticeView, AccountStatusSnapshot, App, account_status_label,
-            canonicalize_deactivation_reason, format_gib, format_iec_amount,
-            format_iec_meter_readout, format_unix_ms_utc, is_dmca_notice, is_lapsed_natural_expiry,
-            meter_bounds, shell,
+            AccountNoticeView, AccountStatusSnapshot, account_status_label,
+            cached_leptos_route_list, canonicalize_deactivation_reason, format_gib,
+            format_iec_amount, format_iec_meter_readout, format_unix_ms_utc, is_dmca_notice,
+            is_lapsed_natural_expiry, meter_bounds, shell,
         },
         download::AppReleaseConfig,
         legal::LegalConfig,
@@ -5957,7 +5957,7 @@ mod server {
 
     pub(crate) fn build_app_router(state: AppState) -> Router {
         let leptos_options = state.leptos.clone();
-        let routes = generate_route_list(App);
+        let routes = cached_leptos_route_list();
         let orders_ctx = state.orders.clone();
         let stripe_ctx = state.stripe.without_webhook_secret();
         let lookup_guard_ctx = state.stripe_lookup_guard.clone();
