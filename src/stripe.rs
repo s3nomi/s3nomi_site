@@ -3569,47 +3569,12 @@ fn resolve_topup_metadata_quota_gb(meta_sources: &[&serde_json::Value]) -> serde
     serde_json::Value::String(resolved.clamp(1, MAX_SANE_TOPUP_QUOTA_GB).to_string())
 }
 
-const ANONYMOUS_NO_EMAIL_DOMAIN_SUFFIX: &str = "@no-email.s3nomi.net";
-
-fn is_anonymous_flag_val(v: &serde_json::Value) -> bool {
-    is_truthy_json_flag(v)
-}
-
-fn is_anonymous_meta_sources(meta_sources: &[&serde_json::Value]) -> bool {
-    meta_sources
-        .iter()
-        .any(|m| is_anonymous_flag_val(&m["anonymous"]))
-}
-
-fn is_synthetic_anonymous_email(email: &str) -> bool {
-    let trimmed = email.trim();
-    trimmed.len() >= ANONYMOUS_NO_EMAIL_DOMAIN_SUFFIX.len()
-        && trimmed
-            .get(trimmed.len() - ANONYMOUS_NO_EMAIL_DOMAIN_SUFFIX.len()..)
-            .is_some_and(|sfx| sfx.eq_ignore_ascii_case(ANONYMOUS_NO_EMAIL_DOMAIN_SUFFIX))
-}
-
-fn sanitize_extracted_email<'a>(
-    raw_email: Option<&'a str>,
-    meta_sources: &[&serde_json::Value],
-    line_items_container: Option<&serde_json::Value>,
-) -> Option<&'a str> {
-    if is_anonymous_meta_sources(meta_sources) {
-        return None;
-    }
-    if let Some(items) = line_items_container.and_then(|v| v["data"].as_array())
-        && items.iter().any(|item| {
-            is_anonymous_flag_val(&item["metadata"]["anonymous"])
-                || is_anonymous_flag_val(&item["price"]["metadata"]["anonymous"])
-                || is_anonymous_flag_val(&item["pricing"]["price_details"]["metadata"]["anonymous"])
-                || is_anonymous_flag_val(&item["plan"]["metadata"]["anonymous"])
-        })
-    {
-        return None;
-    }
-    raw_email
-        .map(str::trim)
-        .filter(|e| !e.is_empty() && !is_synthetic_anonymous_email(e))
+/// Unconditionally discards customer email addresses across all Stripe checkout and webhook
+/// normalizers (`100%` zero-email infrastructure: Stripe remains the sole custodian of payment/receipt
+/// PII, while `s3nomi_site` never extracts, retains, hashes, or persists buyer email addresses).
+#[inline]
+fn sanitize_extracted_email(_raw_email: Option<&str>) -> Option<&'static str> {
+    None
 }
 
 fn extract_topup_secret_authenticated(meta_sources: &[&serde_json::Value]) -> Option<bool> {
@@ -3662,18 +3627,15 @@ pub fn normalize_checkout_session_order_record_with_cfg(
         .as_str()
         .or_else(|| s["client_reference_id"].as_str())
         .map(normalize_access_key_id)
-        .filter(|v| !v.is_empty());
+        .filter(|v| !v.is_empty() && !v.contains('@'));
     let session_meta_sources = [
         &s["metadata"],
         &s["subscription_data"]["metadata"],
         &s["subscription"]["metadata"],
         &s["payment_intent"]["metadata"],
     ];
-    let raw_email = s["customer_details"]["email"]
-        .as_str()
-        .or_else(|| s["customer_email"].as_str());
-    let email = sanitize_extracted_email(raw_email, &session_meta_sources, Some(&s["line_items"]));
-    let customer = str_or_obj_id(&s["customer"]);
+    let email = sanitize_extracted_email(None);
+    let customer = str_or_obj_id(&s["customer"]).filter(|c| !c.contains('@'));
     let subscription = str_or_obj_id(&s["subscription"]);
     let quota_gb = if order_type == "topup" {
         resolve_topup_session_quota_gb(s)?
@@ -3809,9 +3771,9 @@ pub fn dispute_event_needs_charge_hydration(
 }
 
 /// Hydrates `event["data"]["object"]["charge"]` on an HMAC-verified `charge.dispute.created` webhook
-/// via `GET {api_base}/v1/charges/{charge_id}?expand[]=invoice` so `customer`, `billing_details.email`,
+/// via `GET {api_base}/v1/charges/{charge_id}?expand[]=invoice` so `customer`,
 /// `invoice`, and `metadata` (`order_type`, `access_key_id`, `quota_gb`) are populated even when Stripe
-/// delivers `charge` unexpanded.
+/// delivers `charge` unexpanded (buyer email fields are always discarded).
 ///
 /// Returns `Err(...)` on transient HTTP/network/`429`/`5xx` failures so `POST /stripe/webhook` responds
 /// with HTTP `500` and Stripe retries automatically.
@@ -4917,7 +4879,6 @@ fn build_revocation_order_record(
     order_type: &'static str,
     reason: &'static str,
     access_key_id: Option<&str>,
-    email: Option<&str>,
     customer: Option<&str>,
     subscription: Option<&str>,
     quota_gb: serde_json::Value,
@@ -4945,7 +4906,7 @@ fn build_revocation_order_record(
         "reason": reason,
         "deactivation_reason": deactivation_reason,
         "access_key_id": access_key_id,
-        "email": email,
+        "email": sanitize_extracted_email(None),
         "customer": customer,
         "subscription": subscription,
         "quota_gb": quota_gb,
@@ -5096,20 +5057,18 @@ pub fn extract_webhook_order_record_with_cfg(
             }
 
             let invoice_id = str_or_obj_id(inv);
-            let customer = str_or_obj_id(&inv["customer"]);
-            let raw_email = inv["customer_email"]
-                .as_str()
-                .or_else(|| inv["customer_details"]["email"].as_str());
-            let email = sanitize_extracted_email(raw_email, &all_meta_sources, Some(&inv["lines"]));
-            if customer.is_none() && email.is_none() {
-                return Err("renewal invoice missing both customer and customer_email");
-            }
-
+            let customer = str_or_obj_id(&inv["customer"]).filter(|c| !c.contains('@'));
             let access_key_id_owned = non_empty_field(&all_meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
                 .map(normalize_access_key_id)
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.is_empty() && !s.contains('@'));
             let access_key_id = access_key_id_owned.as_deref();
+            if customer.is_none() && access_key_id.is_none() {
+                return Err(
+                    "renewal invoice missing non-email tenant identifier (customer or access_key_id)",
+                );
+            }
+            let email = sanitize_extracted_email(None);
             let (quota_gb, monthly_quota_gb) =
                 resolve_renewal_invoice_quotas(inv, primary_line, cfg);
 
@@ -5192,7 +5151,7 @@ pub fn extract_webhook_order_record_with_cfg(
             let access_key_id_owned = non_empty_field(&meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
                 .map(normalize_access_key_id)
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.is_empty() && !s.contains('@'));
             let access_key_id = access_key_id_owned.as_deref();
             if is_topup
                 && let Some(ak) = access_key_id
@@ -5203,14 +5162,8 @@ pub fn extract_webhook_order_record_with_cfg(
             let customer = str_or_obj_id(&d["customer"])
                 .or_else(|| str_or_obj_id(&ch["customer"]))
                 .or_else(|| str_or_obj_id(&pi["customer"]))
-                .or_else(|| str_or_obj_id(&ch_inv["customer"]));
-            let raw_email = ch["billing_details"]["email"]
-                .as_str()
-                .or_else(|| ch["receipt_email"].as_str())
-                .or_else(|| ch_inv["customer_email"].as_str())
-                .or_else(|| d["customer_email"].as_str())
-                .or_else(|| d["email"].as_str());
-            let email = sanitize_extracted_email(raw_email, &meta_sources, Some(&ch_inv["lines"]));
+                .or_else(|| str_or_obj_id(&ch_inv["customer"]))
+                .filter(|c| !c.contains('@'));
             let subscription = str_or_obj_id(&d["subscription"])
                 .or_else(|| str_or_obj_id(&ch_inv["subscription"]))
                 .or_else(|| {
@@ -5226,9 +5179,9 @@ pub fn extract_webhook_order_record_with_cfg(
                 if access_key_id.is_none() && customer.is_none() {
                     return Err("disputed topup charge missing access_key_id and customer");
                 }
-            } else if customer.is_none() && access_key_id.is_none() && email.is_none() {
+            } else if customer.is_none() && access_key_id.is_none() && target_session_id.is_none() {
                 return Err(
-                    "dispute webhook missing tenant identifier (customer, access_key_id, or email)",
+                    "dispute webhook missing non-email tenant identifier (customer, access_key_id, or target_session_id)",
                 );
             }
 
@@ -5250,7 +5203,6 @@ pub fn extract_webhook_order_record_with_cfg(
                 out_order_type,
                 "dispute_created",
                 access_key_id,
-                email,
                 customer,
                 subscription,
                 quota_gb,
@@ -5352,7 +5304,7 @@ pub fn extract_webhook_order_record_with_cfg(
             let access_key_id_owned = non_empty_field(&meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
                 .map(normalize_access_key_id)
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.is_empty() && !s.contains('@'));
             let access_key_id = access_key_id_owned.as_deref();
             if is_topup
                 && let Some(ak) = access_key_id
@@ -5360,21 +5312,9 @@ pub fn extract_webhook_order_record_with_cfg(
             {
                 return Err("refunded topup charge has invalid access_key_id");
             }
-            let customer =
-                str_or_obj_id(&ch["customer"]).or_else(|| str_or_obj_id(&ch_inv["customer"]));
-            let refund_meta_sources = [
-                &ch["metadata"],
-                &ch["payment_intent"]["metadata"],
-                &ch_inv["subscription_details"]["metadata"],
-                &ch_inv["parent"]["subscription_details"]["metadata"],
-                &ch_inv["metadata"],
-            ];
-            let raw_email = ch["billing_details"]["email"]
-                .as_str()
-                .or_else(|| ch["receipt_email"].as_str())
-                .or_else(|| ch_inv["customer_email"].as_str());
-            let email =
-                sanitize_extracted_email(raw_email, &refund_meta_sources, Some(&ch_inv["lines"]));
+            let customer = str_or_obj_id(&ch["customer"])
+                .or_else(|| str_or_obj_id(&ch_inv["customer"]))
+                .filter(|c| !c.contains('@'));
             let subscription = str_or_obj_id(&ch["subscription"])
                 .or_else(|| str_or_obj_id(&ch_inv["subscription"]))
                 .or_else(|| {
@@ -5390,8 +5330,8 @@ pub fn extract_webhook_order_record_with_cfg(
                 if access_key_id.is_none() && customer.is_none() {
                     return Err("refunded topup charge missing access_key_id and customer");
                 }
-            } else if customer.is_none() && access_key_id.is_none() && email.is_none() {
-                return Err("refunded charge missing tenant identifier");
+            } else if customer.is_none() && access_key_id.is_none() && target_session_id.is_none() {
+                return Err("refunded charge missing non-email tenant identifier");
             }
 
             let (out_order_type, quota_gb) = if is_topup {
@@ -5408,7 +5348,6 @@ pub fn extract_webhook_order_record_with_cfg(
                 out_order_type,
                 "charge_refunded",
                 access_key_id,
-                email,
                 customer,
                 subscription,
                 quota_gb,
@@ -5467,29 +5406,20 @@ pub fn extract_webhook_order_record_with_cfg(
             let Some(subscription_id) = str_or_obj_id(sub) else {
                 return Err("deleted subscription missing id");
             };
-            let customer = str_or_obj_id(&sub["customer"]);
-            let access_key_id = sub["metadata"]["access_key_id"]
+            let customer = str_or_obj_id(&sub["customer"]).filter(|c| !c.contains('@'));
+            let access_key_id_owned = sub["metadata"]["access_key_id"]
                 .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let sub_meta_sources = [
-                &sub["metadata"],
-                &sub["latest_invoice"]["metadata"],
-                &sub["latest_invoice"]["subscription_details"]["metadata"],
-                &sub["latest_invoice"]["parent"]["subscription_details"]["metadata"],
-            ];
-            let raw_email = sub["customer_email"]
-                .as_str()
-                .or_else(|| sub["metadata"]["email"].as_str());
-            let email = sanitize_extracted_email(raw_email, &sub_meta_sources, Some(&sub["items"]));
-            if customer.is_none() && access_key_id.is_none() && email.is_none() {
-                return Err("deleted subscription missing tenant identifier");
-            }
+                .map(normalize_access_key_id)
+                .filter(|s| !s.is_empty() && !s.contains('@'));
+            let access_key_id = access_key_id_owned.as_deref();
             let target_invoice_id = str_or_obj_id(&sub["latest_invoice"]);
             let target_session_id = sub["metadata"]["session_id"]
                 .as_str()
                 .map(str::trim)
                 .filter(|id| is_valid_checkout_session_id(id));
+            if customer.is_none() && access_key_id.is_none() && target_session_id.is_none() {
+                return Err("deleted subscription missing non-email tenant identifier");
+            }
 
             let rec = build_revocation_order_record(
                 event_id,
@@ -5497,7 +5427,6 @@ pub fn extract_webhook_order_record_with_cfg(
                 "deactivate",
                 "subscription_deleted",
                 access_key_id,
-                email,
                 customer,
                 Some(subscription_id),
                 serde_json::Value::Null,
@@ -5572,18 +5501,16 @@ pub fn extract_webhook_order_record_with_cfg(
             let subscription = str_or_obj_id(&inv["subscription"])
                 .or_else(|| str_or_obj_id(&inv["parent"]["subscription_details"]["subscription"]))
                 .or_else(|| primary_line.and_then(|line| str_or_obj_id(&line["subscription"])));
-            let customer = str_or_obj_id(&inv["customer"]);
-            let raw_email = inv["customer_email"]
-                .as_str()
-                .or_else(|| inv["customer_details"]["email"].as_str());
-            let email = sanitize_extracted_email(raw_email, &all_meta_sources, Some(&inv["lines"]));
+            let customer = str_or_obj_id(&inv["customer"]).filter(|c| !c.contains('@'));
             let access_key_id_owned = non_empty_field(&all_meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
                 .map(normalize_access_key_id)
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.is_empty() && !s.contains('@'));
             let access_key_id = access_key_id_owned.as_deref();
-            if customer.is_none() && access_key_id.is_none() && email.is_none() {
-                return Err("failed renewal invoice missing both customer and customer_email");
+            if customer.is_none() && access_key_id.is_none() {
+                return Err(
+                    "failed renewal invoice missing non-email tenant identifier (customer or access_key_id)",
+                );
             }
             let attempt_count = inv["attempt_count"].as_u64().unwrap_or(1);
             let charge_id = str_or_obj_id(&inv["charge"]);
@@ -5595,7 +5522,6 @@ pub fn extract_webhook_order_record_with_cfg(
                 "deactivate",
                 "invoice_payment_failed",
                 access_key_id,
-                email,
                 customer,
                 subscription,
                 serde_json::Value::Null,
@@ -5789,6 +5715,7 @@ mod tests {
         assert_eq!(eid, "evt_paid_1");
         assert_eq!(rec["order_type"], "subscription");
         assert_eq!(rec["session_id"], "cs_paid_1");
+        assert!(rec["email"].is_null());
 
         // 3. Year-1 `invoice.paid` with `billing_reason: "subscription_create"` is ignored (handled by checkout.session.completed)
         let yr1_inv = serde_json::json!({
@@ -5836,7 +5763,7 @@ mod tests {
         assert_eq!(r_rec["order_type"], "renewal");
         assert_eq!(r_rec["invoice_id"], "in_yr2_cycle");
         assert_eq!(r_rec["customer"], "cus_1");
-        assert_eq!(r_rec["email"], "alice@example.com");
+        assert!(r_rec["email"].is_null());
         assert_eq!(r_rec["quota_gb"], "200");
         assert_eq!(r_rec["monthly_quota_gb"], "25");
     }
@@ -6047,7 +5974,7 @@ mod tests {
         });
         assert!(extract_webhook_order_record_with_cfg(&test_in_live_ev, Some(&live_cfg)).is_err());
 
-        // Shared `normalize_checkout_session_record` normalizes expanded `customer`/`subscription` objects & `customer_email` fallback
+        // Shared `normalize_checkout_session_record` normalizes expanded `customer`/`subscription` objects & discards `customer_email`
         let norm = normalize_checkout_session_record(&serde_json::json!({
             "id": "cs_live_norm_1234567890123456",
             "mode": "subscription",
@@ -6059,7 +5986,7 @@ mod tests {
         .unwrap();
         assert_eq!(norm["customer"], "cus_expanded_1");
         assert_eq!(norm["subscription"], "sub_expanded_1");
-        assert_eq!(norm["email"], "fallback@example.com");
+        assert!(norm["email"].is_null());
         assert_eq!(norm["quota_gb"], "100");
         assert_eq!(norm["monthly_quota_gb"], "8.4");
 
@@ -6290,7 +6217,7 @@ mod tests {
         assert_eq!(dp_rec["reason"], "dispute_created");
         assert_eq!(dp_rec["revocation_id"], "dispute:dp_sub_1");
         assert_eq!(dp_rec["customer"], "cus_fraud_1");
-        assert_eq!(dp_rec["email"], "thief@example.com");
+        assert!(dp_rec["email"].is_null());
         assert_eq!(dp_rec["subscription"], "sub_fraud_1");
         assert_eq!(dp_rec["charge_id"], "ch_sub_1");
         assert_eq!(dp_rec["target_invoice_id"], "in_sub_1");
@@ -6546,6 +6473,7 @@ mod tests {
             inv_fail_rec["revocation_id"],
             "invoice_failed:in_yr2_failed_1:attempt_2"
         );
+        assert!(inv_fail_rec["email"].is_null());
     }
 
     #[test]
@@ -8362,7 +8290,7 @@ mod tests {
             );
         }
 
-        // Standard non-anonymous email continues to extract normally:
+        // Standard non-anonymous checkouts also unconditionally discard email (`"email": null`):
         let normal_cs = serde_json::json!({
             "id": "evt_std_cs",
             "type": "checkout.session.completed",
@@ -8378,7 +8306,12 @@ mod tests {
         let (_, std_rec) = extract_webhook_order_record_with_cfg(&normal_cs, Some(&test_cfg))
             .unwrap()
             .unwrap();
-        assert_eq!(std_rec["email"], "alice@example.com");
+        assert!(std_rec["email"].is_null());
+        assert!(
+            !serde_json::to_string(&std_rec)
+                .unwrap()
+                .contains("alice@example.com")
+        );
 
         srv.abort();
     }
@@ -9174,5 +9107,505 @@ mod tests {
         assert!(g.pair_lookup_ip_buckets.is_empty());
         assert!(g.pair_seal_ip_buckets.is_empty());
         assert!(g.pair_consume_ip_buckets.is_empty());
+    }
+
+    #[test]
+    fn discards_customer_emails_across_all_checkout_and_webhook_normalizers() {
+        assert!(sanitize_extracted_email(Some("alice@example.com")).is_none());
+        assert!(
+            sanitize_extracted_email(Some(
+                "anon-0123456789abcdef0123456789abcdef@no-email.s3nomi.net"
+            ))
+            .is_none()
+        );
+
+        let mut live_cfg = cfg();
+        live_cfg.price_id = Some("price_annual_live".into());
+        live_cfg.topup_price_id = Some("price_topup_live".into());
+
+        // 1. Both standard (`anonymous=false`) and anonymous (`anonymous=true`) checkout session
+        //    normalizations unconditionally serialize `"email": null` and leak zero email strings.
+        for (tag, anon_flag, cs_email) in [
+            ("std_sub", None, "std-buyer@example.com"),
+            (
+                "anon_sub",
+                Some("1"),
+                "anon-deadbeef0123456789abcdef01234567@no-email.s3nomi.net",
+            ),
+        ] {
+            let mut meta = serde_json::json!({
+                "order_type": "subscription",
+                "price_id": "price_annual_live",
+                "email": "meta-email@example.com",
+            });
+            if let Some(flag) = anon_flag {
+                meta["anonymous"] = serde_json::json!(flag);
+            }
+            let session_obj = serde_json::json!({
+                "id": format!("cs_live_{tag}_0123456789abcdef"),
+                "object": "checkout.session",
+                "livemode": true,
+                "mode": "subscription",
+                "payment_status": "paid",
+                "customer": format!("cus_{tag}"),
+                "subscription": format!("sub_{tag}"),
+                "customer_email": cs_email,
+                "customer_details": { "email": "details-buyer@example.com" },
+                "metadata": meta,
+            });
+            let norm = normalize_checkout_session_order_record_with_cfg(
+                &format!("evt_norm_{tag}"),
+                &session_obj,
+                None,
+                Some(&live_cfg),
+            )
+            .unwrap();
+            assert!(norm["email"].is_null(), "expected null email for {tag}");
+            let serialized = serde_json::to_string(&norm).unwrap();
+            assert!(
+                !serialized.contains('@'),
+                "email leaked in {tag}: {serialized}"
+            );
+        }
+
+        // Top-up standard & anonymous checkout sessions also emit `"email": null`.
+        for (tag, anon_flag) in [("std_topup", None), ("anon_topup", Some("1"))] {
+            let mut meta = serde_json::json!({
+                "order_type": "topup",
+                "access_key_id": "AKIA1234567890ABCDEF",
+                "quota_gb": "10",
+                "price_id": "price_topup_live",
+                "email": "topup-meta@example.com",
+            });
+            if let Some(flag) = anon_flag {
+                meta["anonymous"] = serde_json::json!(flag);
+            }
+            let topup_session = serde_json::json!({
+                "id": format!("cs_live_{tag}_0123456789abcdef"),
+                "object": "checkout.session",
+                "livemode": true,
+                "mode": "payment",
+                "payment_status": "paid",
+                "customer": format!("cus_{tag}"),
+                "customer_email": "topup-buyer@example.com",
+                "customer_details": { "email": "topup-details@example.com" },
+                "metadata": meta,
+            });
+            let norm = normalize_checkout_session_record(&topup_session).unwrap();
+            assert!(norm["email"].is_null(), "expected null email for {tag}");
+            let serialized = serde_json::to_string(&norm).unwrap();
+            assert!(
+                !serialized.contains('@'),
+                "email leaked in {tag}: {serialized}"
+            );
+        }
+
+        // 2. All 6 Stripe webhook event families unconditionally emit `"email": null` and never retain
+        //    `customer_details.email`, `customer_email`, `billing_details.email`, `receipt_email`, or `metadata.email`.
+        let webhook_events = [
+            serde_json::json!({
+                "id": "evt_zero_email_cs_comp",
+                "type": "checkout.session.completed",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "cs_live_zero_comp_12345678901234",
+                    "mode": "subscription",
+                    "payment_status": "paid",
+                    "customer": "cus_ze_1",
+                    "subscription": "sub_ze_1",
+                    "customer_email": "comp-top@example.com",
+                    "customer_details": { "email": "comp-details@example.com" },
+                    "metadata": { "order_type": "subscription", "price_id": "price_annual_live", "email": "comp-meta@example.com" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_zero_email_cs_async",
+                "type": "checkout.session.async_payment_succeeded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "cs_live_zero_async_1234567890123",
+                    "mode": "subscription",
+                    "payment_status": "paid",
+                    "customer": "cus_ze_2",
+                    "subscription": "sub_ze_2",
+                    "customer_email": "async-top@example.com",
+                    "customer_details": { "email": "async-details@example.com" },
+                    "metadata": { "order_type": "subscription", "price_id": "price_annual_live", "email": "async-meta@example.com" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_zero_email_inv_paid",
+                "type": "invoice.paid",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "in_ze_paid_1",
+                    "status": "paid",
+                    "paid": true,
+                    "billing_reason": "subscription_cycle",
+                    "customer": "cus_ze_3",
+                    "subscription": "sub_ze_3",
+                    "customer_email": "inv-paid@example.com",
+                    "customer_details": { "email": "inv-paid-details@example.com" },
+                    "metadata": { "order_type": "subscription", "email": "inv-paid-meta@example.com" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_zero_email_inv_succ",
+                "type": "invoice.payment_succeeded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "in_ze_succ_1",
+                    "status": "paid",
+                    "paid": true,
+                    "billing_reason": "subscription_cycle",
+                    "customer": "cus_ze_4",
+                    "subscription": "sub_ze_4",
+                    "customer_email": "inv-succ@example.com",
+                    "customer_details": { "email": "inv-succ-details@example.com" },
+                    "metadata": { "order_type": "subscription", "email": "inv-succ-meta@example.com" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_zero_email_inv_fail",
+                "type": "invoice.payment_failed",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "in_ze_fail_1",
+                    "status": "open",
+                    "paid": false,
+                    "billing_reason": "subscription_cycle",
+                    "customer": "cus_ze_5",
+                    "subscription": "sub_ze_5",
+                    "customer_email": "inv-fail@example.com",
+                    "customer_details": { "email": "inv-fail-details@example.com" },
+                    "metadata": { "order_type": "subscription", "email": "inv-fail-meta@example.com" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_zero_email_dp_sub",
+                "type": "charge.dispute.created",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "dp_ze_sub_1",
+                    "email": "dp-obj@example.com",
+                    "customer_email": "dp-cust@example.com",
+                    "metadata": { "order_type": "subscription", "email": "dp-meta@example.com" },
+                    "charge": {
+                        "id": "ch_ze_dp_1",
+                        "customer": "cus_ze_6",
+                        "receipt_email": "dp-receipt@example.com",
+                        "billing_details": { "email": "dp-billing@example.com" },
+                        "invoice": {
+                            "id": "in_ze_dp_1",
+                            "customer_email": "dp-inv@example.com",
+                            "subscription": "sub_ze_6"
+                        }
+                    }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_zero_email_dp_topup",
+                "type": "charge.dispute.created",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "dp_ze_topup_1",
+                    "charge": {
+                        "id": "ch_ze_dp_topup_1",
+                        "receipt_email": "dp-topup-receipt@example.com",
+                        "billing_details": { "email": "dp-topup-billing@example.com" },
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIA1234567890ABCDEF",
+                            "quota_gb": "10",
+                            "price_id": "price_topup_live",
+                            "email": "dp-topup-meta@example.com"
+                        }
+                    }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_zero_email_ref_sub",
+                "type": "charge.refunded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "ch_ze_ref_1",
+                    "refunded": true,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
+                    "customer": "cus_ze_7",
+                    "invoice": "in_ze_ref_1",
+                    "receipt_email": "ref-receipt@example.com",
+                    "billing_details": { "email": "ref-billing@example.com" },
+                    "metadata": { "order_type": "subscription", "email": "ref-meta@example.com" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_zero_email_ref_topup",
+                "type": "charge.refunded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "ch_ze_ref_topup_1",
+                    "refunded": true,
+                    "amount": 1000,
+                    "amount_refunded": 1000,
+                    "receipt_email": "ref-topup-receipt@example.com",
+                    "billing_details": { "email": "ref-topup-billing@example.com" },
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIA1234567890ABCDEF",
+                        "quota_gb": "10",
+                        "price_id": "price_topup_live",
+                        "email": "ref-topup-meta@example.com"
+                    }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_zero_email_sub_del",
+                "type": "customer.subscription.deleted",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "sub_ze_8",
+                    "status": "canceled",
+                    "customer": "cus_ze_8",
+                    "customer_email": "sub-del@example.com",
+                    "metadata": { "order_type": "subscription", "email": "sub-del-meta@example.com" }
+                }}
+            }),
+        ];
+
+        for ev in webhook_events {
+            let (_, rec) = extract_webhook_order_record_with_cfg(&ev, Some(&live_cfg))
+                .expect("valid webhook with non-email identifier")
+                .expect("expected normalized order/revocation record");
+            assert!(
+                rec["email"].is_null(),
+                "email must be null for {} ({})",
+                ev["type"],
+                ev["id"]
+            );
+            let serialized = serde_json::to_string(&rec).unwrap();
+            assert!(
+                !serialized.contains('@'),
+                "serialized record for {} ({}) leaked email PII: {serialized}",
+                ev["type"],
+                ev["id"]
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_webhook_records_lacking_non_email_tenant_or_payment_identifiers() {
+        let mut live_cfg = cfg();
+        live_cfg.price_id = Some("price_annual_live".into());
+        live_cfg.topup_price_id = Some("price_topup_live".into());
+
+        let invalid_email_only_events = [
+            // Checkout session without valid `cs_...` `session_id`
+            serde_json::json!({
+                "id": "evt_bad_cs_no_id",
+                "type": "checkout.session.completed",
+                "livemode": true,
+                "data": { "object": {
+                    "mode": "subscription",
+                    "payment_status": "paid",
+                    "customer_email": "cs@example.com",
+                    "customer_details": { "email": "cs2@example.com" },
+                    "metadata": { "order_type": "subscription", "email": "cs3@example.com" }
+                }}
+            }),
+            // Top-up checkout session without `access_key_id`
+            serde_json::json!({
+                "id": "evt_bad_cs_topup_no_ak",
+                "type": "checkout.session.async_payment_succeeded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "cs_live_no_ak_1234567890123456",
+                    "mode": "payment",
+                    "payment_status": "paid",
+                    "customer_email": "topup@example.com",
+                    "customer_details": { "email": "topup2@example.com" },
+                    "metadata": { "order_type": "topup", "price_id": "price_topup_live", "email": "topup3@example.com" }
+                }}
+            }),
+            // Renewal invoices with email-only customer identification
+            serde_json::json!({
+                "id": "evt_bad_inv_paid_email_only",
+                "type": "invoice.paid",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "in_email_only_1",
+                    "status": "paid",
+                    "paid": true,
+                    "billing_reason": "subscription_cycle",
+                    "subscription": "sub_email_only_1",
+                    "customer_email": "renew@example.com",
+                    "customer_details": { "email": "renew2@example.com" },
+                    "metadata": { "order_type": "subscription", "email": "renew3@example.com" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_bad_inv_succ_email_only",
+                "type": "invoice.payment_succeeded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "in_email_only_2",
+                    "status": "paid",
+                    "paid": true,
+                    "billing_reason": "subscription_cycle",
+                    "subscription": "sub_email_only_2",
+                    "customer": "spoofed@example.com",
+                    "customer_email": "renew-succ@example.com"
+                }}
+            }),
+            // Renewal failure invoice with email-only customer identification
+            serde_json::json!({
+                "id": "evt_bad_inv_fail_email_only",
+                "type": "invoice.payment_failed",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "in_fail_email_only_1",
+                    "status": "open",
+                    "paid": false,
+                    "billing_reason": "subscription_cycle",
+                    "subscription": "sub_fail_email_only_1",
+                    "customer_email": "fail@example.com",
+                    "customer_details": { "email": "fail2@example.com" },
+                    "metadata": { "order_type": "subscription", "email": "fail3@example.com" }
+                }}
+            }),
+            // Subscription dispute with email-only identification
+            serde_json::json!({
+                "id": "evt_bad_dp_sub_email_only",
+                "type": "charge.dispute.created",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "dp_email_only_1",
+                    "email": "dp1@example.com",
+                    "customer_email": "dp2@example.com",
+                    "metadata": { "order_type": "subscription", "email": "dp3@example.com" },
+                    "charge": {
+                        "id": "ch_dp_email_only_1",
+                        "receipt_email": "dp4@example.com",
+                        "billing_details": { "email": "dp5@example.com" },
+                        "invoice": {
+                            "id": "in_dp_email_only_1",
+                            "customer_email": "dp6@example.com",
+                            "subscription": "sub_dp_email_only_1"
+                        }
+                    }
+                }}
+            }),
+            // Top-up dispute with email-only identification
+            serde_json::json!({
+                "id": "evt_bad_dp_topup_email_only",
+                "type": "charge.dispute.created",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "dp_topup_email_only_1",
+                    "charge": {
+                        "id": "ch_dp_topup_email_only_1",
+                        "receipt_email": "dp-top@example.com",
+                        "billing_details": { "email": "dp-top2@example.com" },
+                        "metadata": { "order_type": "topup", "price_id": "price_topup_live", "email": "dp-top3@example.com" }
+                    }
+                }}
+            }),
+            // Subscription refund with email-only identification
+            serde_json::json!({
+                "id": "evt_bad_ref_sub_email_only",
+                "type": "charge.refunded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "ch_ref_email_only_1",
+                    "refunded": true,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
+                    "invoice": "in_ref_email_only_1",
+                    "receipt_email": "ref1@example.com",
+                    "billing_details": { "email": "ref2@example.com" },
+                    "metadata": { "order_type": "subscription", "email": "ref3@example.com" }
+                }}
+            }),
+            // Top-up refund with email-only identification
+            serde_json::json!({
+                "id": "evt_bad_ref_topup_email_only",
+                "type": "charge.refunded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "ch_ref_topup_email_only_1",
+                    "refunded": true,
+                    "amount": 1000,
+                    "amount_refunded": 1000,
+                    "receipt_email": "ref-top1@example.com",
+                    "billing_details": { "email": "ref-top2@example.com" },
+                    "metadata": { "order_type": "topup", "price_id": "price_topup_live", "email": "ref-top3@example.com" }
+                }}
+            }),
+            // Subscription deletion with email-only identification
+            serde_json::json!({
+                "id": "evt_bad_sub_del_email_only",
+                "type": "customer.subscription.deleted",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "sub_del_email_only_1",
+                    "status": "canceled",
+                    "customer_email": "subdel1@example.com",
+                    "metadata": { "order_type": "subscription", "email": "subdel2@example.com" }
+                }}
+            }),
+        ];
+
+        for ev in invalid_email_only_events {
+            assert!(
+                extract_webhook_order_record_with_cfg(&ev, Some(&live_cfg)).is_err(),
+                "email-only webhook {} ({}) must be rejected",
+                ev["type"],
+                ev["id"]
+            );
+        }
+
+        // Non-email fallback identifiers (`access_key_id` on invoices/deletions and `target_session_id`
+        // `cs_...` on revocations) succeed with `"email": null`.
+        let ak_renewal = serde_json::json!({
+            "id": "evt_ak_renewal",
+            "type": "invoice.paid",
+            "livemode": true,
+            "data": { "object": {
+                "id": "in_ak_renew_1",
+                "status": "paid",
+                "paid": true,
+                "billing_reason": "subscription_cycle",
+                "subscription": "sub_ak_renew_1",
+                "customer_email": "ignored@example.com",
+                "metadata": { "order_type": "subscription", "access_key_id": "akia1234567890abcdef" }
+            }}
+        });
+        let (_, ak_rec) = extract_webhook_order_record_with_cfg(&ak_renewal, Some(&live_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(ak_rec["access_key_id"], "AKIA1234567890ABCDEF");
+        assert!(ak_rec["email"].is_null());
+
+        let tsid_dispute = serde_json::json!({
+            "id": "evt_tsid_dispute",
+            "type": "charge.dispute.created",
+            "livemode": true,
+            "data": { "object": {
+                "id": "dp_tsid_1",
+                "charge": {
+                    "id": "ch_tsid_1",
+                    "billing_details": { "email": "ignored@example.com" },
+                    "metadata": { "order_type": "subscription", "session_id": "cs_live_target_session_0123456789" }
+                }
+            }}
+        });
+        let (_, tsid_rec) = extract_webhook_order_record_with_cfg(&tsid_dispute, Some(&live_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            tsid_rec["target_session_id"],
+            "cs_live_target_session_0123456789"
+        );
+        assert!(tsid_rec["email"].is_null());
     }
 }

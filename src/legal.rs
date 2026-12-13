@@ -1533,7 +1533,8 @@ mod tests {
         assert!(priv_html.contains("Example Storage Co"));
         assert!(priv_html.contains("Seattle, WA"));
         assert!(priv_html.contains("mailto:legal@s3nomi.net"));
-        assert!(priv_html.contains("em2:"));
+        assert!(!priv_html.contains("em2:"));
+        assert!(!priv_html.contains("em1:"));
         assert!(priv_html.contains("pr1:"));
         assert!(priv_html.contains("24 hours"));
         assert!(priv_html.contains("30 days"));
@@ -1632,6 +1633,9 @@ mod tests {
         assert!(html.contains("806/2011"));
         assert!(html.contains("1061/2026"));
         assert!(html.contains("S3G\\x01"));
+        assert!(!html.contains("em2:"));
+        assert!(!html.contains("em1:"));
+        assert!(html.contains("pr1:"));
         assert!(!html.contains("file://"));
         assert!(!html.contains("s3nomi.com"));
         assert!(!html.contains("s3nomi.io"));

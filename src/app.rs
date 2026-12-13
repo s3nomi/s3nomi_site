@@ -8690,7 +8690,9 @@ mod tests {
         assert!(home_html.contains("151"));
         assert!(home_html.contains("/run/s3nomi-fastspool"));
         assert!(home_html.contains("15m–6h"));
-        assert!(home_html.contains("em2:"));
+        assert!(home_html.contains("100% zero-email"));
+        assert!(home_html.contains("pr1:"));
+        assert!(!home_html.contains("em2:"));
         assert!(home_html.contains("3-way keyless onboarding"));
         assert!(home_html.contains("SLOT4-SAS4-PIN4"));
         assert!(home_html.contains("K7M4-9R2W-T8X3"));
@@ -8731,7 +8733,9 @@ mod tests {
         assert!(pr_html.contains("$100/year"));
         assert!(pr_html.contains("~$8.33/month, billed annually — zero automatic overage fees."));
         assert!(pr_html.contains("/run/s3nomi-fastspool"));
-        assert!(pr_html.contains("em2:"));
+        assert!(pr_html.contains("100% zero-email"));
+        assert!(pr_html.contains("pr1:"));
+        assert!(!pr_html.contains("em2:"));
         assert!(pr_html.contains("3-way keyless onboarding"));
         assert!(pr_html.contains("3 local vault postures"));
         assert!(pr_html.contains("OS Keychain"));
@@ -8752,7 +8756,8 @@ mod tests {
         assert!(mission_html.contains("150+"));
         assert!(mission_html.contains("151"));
         assert!(mission_html.contains("age1pq1"));
-        assert!(mission_html.contains("em2:"));
+        assert!(mission_html.contains("100% zero-email"));
+        assert!(!mission_html.contains("em2:"));
         assert!(mission_html.contains("pr1:"));
         assert!(mission_html.contains("3-way keyless onboarding"));
         assert!(mission_html.contains("SLOT4-SAS4-PIN4"));
@@ -8792,7 +8797,8 @@ mod tests {
         assert!(faq_html.contains("150+"));
         assert!(faq_html.contains("151"));
         assert!(faq_html.contains("age1pq1"));
-        assert!(faq_html.contains("em2:"));
+        assert!(faq_html.contains("100% zero-email"));
+        assert!(!faq_html.contains("em2:"));
         assert!(faq_html.contains("pr1:"));
         assert!(faq_html.contains("3-way keyless onboarding"));
         assert!(faq_html.contains("SLOT4-SAS4-PIN4"));
@@ -9424,7 +9430,12 @@ mod tests {
             assert!(
                 html.contains("name=\"anonymous\"")
                     && html.contains("value=\"1\"")
-                    && html.contains("Anonymous Zero-Email Account (Do Not Collect Email)"),
+                    && html.contains(
+                        "Skip Stripe Receipt Email Too (Anonymous @no-email.s3nomi.net Checkout)"
+                    )
+                    && html.contains(
+                        "S3nomi never receives, stores, hashes, or emails customer addresses on any checkout."
+                    ),
                 "{path} must render accessible anonymous zero-email checkbox inside CheckoutForm"
             );
         }

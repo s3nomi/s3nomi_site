@@ -9287,6 +9287,12 @@ mod server {
             assert_eq!(queued_lines.len(), 1);
             assert_eq!(queued_lines[0]["order_type"], "renewal");
             assert_eq!(queued_lines[0]["invoice_id"], "in_yr2_821");
+            assert!(queued_lines[0]["email"].is_null());
+            assert!(
+                !std::fs::read_to_string(&orders_path)
+                    .unwrap()
+                    .contains("sub821@example.com")
+            );
 
             // 3. Unknown `cs_*` session ID returns `"status": "not_found"` (NOT infinite `"pending"` spinner!)
             //    with `Referrer-Policy: no-referrer`, `Pragma: no-cache`, and `Cache-Control: no-store`!
@@ -9709,7 +9715,12 @@ mod server {
             .unwrap();
             assert_eq!(queued_line["customer"], "cus_minted_live_1");
             assert_eq!(queued_line["subscription"], "sub_minted_live_1");
-            assert_eq!(queued_line["email"], "minted@example.com");
+            assert!(queued_line["email"].is_null());
+            assert!(
+                !std::fs::read_to_string(&orders_path)
+                    .unwrap()
+                    .contains("minted@example.com")
+            );
 
             // 5. Stripe 503 outage on a minted session returns HTTP `503 Service Unavailable` (`temporarily_unavailable`
             //    with `<meta http-equiv="refresh" content="5">` on `/welcome`) instead of `"not_found"`!
@@ -10764,6 +10775,12 @@ mod server {
             assert_eq!(queued[0]["reason"], "dispute_created");
             assert_eq!(queued[0]["customer"], "cus_fraud_victim_99");
             assert_eq!(queued[0]["subscription"], "sub_fraud_99");
+            assert!(queued[0]["email"].is_null());
+            assert!(
+                !std::fs::read_to_string(&orders_path)
+                    .unwrap()
+                    .contains("fraud99@example.com")
+            );
 
             // Fraudster trying to claim `cs_fraud_99` gets `410 Gone` (`expired`), and `/api/order-status` reports `"failed"`!
             let claim_denied = client
@@ -14709,6 +14726,8 @@ mod server {
                     "check_and_record_tenant_rotation",
                     "\"m\":\"claim\",\"pm\"",
                     "\"m\":\"claim\"|\"conn\"|\"rotate\",\"pm\"",
+                    "em2:",
+                    "em1:",
                 ] {
                     assert!(
                         !content.contains(stale),
@@ -14783,10 +14802,15 @@ mod server {
                 "SPECIFICATION.md",
             ] {
                 let body = doc(name);
-                for needle in ["em2:", "pr1:", "S3G\\x01"] {
+                for needle in ["pr1:", "S3G\\x01"] {
                     assert!(body.contains(needle), "{name} must document `{needle}`");
                 }
             }
+            assert!(
+                doc("SETUP.md").contains("no-email.s3nomi.net")
+                    && doc("SETUP.md").contains("MX 0 ."),
+                "SETUP.md must document RFC 7505 null-MX (`MX 0 .`) hygiene for no-email.s3nomi.net"
+            );
             for needle in [
                 "anon-",
                 "LapsedNaturalExpiry",
@@ -20790,6 +20814,307 @@ mod server {
             assert_eq!(cap_store.active_len(), 0);
 
             admin_srv.abort();
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn checkouts_webhooks_and_all_six_locales_enforce_zero_email_infrastructure() {
+            use axum::routing::post;
+            use std::sync::Mutex;
+
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("s3nomi_site_zero_email_e2e_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let posted_checkout_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let posted_bodies_srv = posted_checkout_bodies.clone();
+            let session_seq = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/v1/checkout/sessions",
+                    post(move |body: Bytes| {
+                        let cap = posted_bodies_srv.clone();
+                        let seq = session_seq.clone();
+                        async move {
+                            let s = String::from_utf8_lossy(&body).into_owned();
+                            cap.lock().unwrap().push(s);
+                            let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let sid = format!("cs_test_zero_email_session_{n:04}");
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "url": format!("https://checkout.stripe.com/c/pay/{sid}"),
+                                })),
+                            )
+                        }
+                    }),
+                );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", None).await;
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_test_zero_email_key"));
+            st.stripe.webhook_secret = Some(stripe::shared_secret("whsec_zero_email_secret"));
+            st.stripe.site_url = "https://s3nomi.net".into();
+
+            let site_router = build_app_router(st.clone());
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(site_listener, site_router).await;
+            });
+
+            let client = test_reqwest_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // 1. Standard checkout (`anonymous` omitted) vs Anonymous checkout (`anonymous=1`):
+            //    Standard omits `customer_email` so Stripe collects its own receipt email on `checkout.stripe.com`,
+            //    whereas `anonymous=1` sends `customer_email=anon-<32hex>%40no-email.s3nomi.net`.
+            for (body_form, expect_discard_addr) in [
+                ("confirm_immediate_provisioning=1", false),
+                ("confirm_immediate_provisioning=1&anonymous=1", true),
+            ] {
+                let r = client
+                    .post(format!("http://{site_addr}/checkout"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(body_form)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::OK);
+                let _ = r.text().await.unwrap();
+                let last_posted = posted_checkout_bodies
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .cloned()
+                    .unwrap();
+                if expect_discard_addr {
+                    assert!(
+                        last_posted.contains("customer_email=anon-")
+                            && last_posted.contains("%40no-email.s3nomi.net"),
+                        "anonymous=1 checkout must pass anon-<hex>@no-email.s3nomi.net to Stripe: {last_posted}"
+                    );
+                } else {
+                    assert!(
+                        !last_posted.contains("customer_email="),
+                        "standard checkout must let Stripe collect receipt email solely on checkout.stripe.com: {last_posted}"
+                    );
+                }
+            }
+
+            // 2. All 6 Stripe webhook event families carrying rich email PII must append `"email": null`
+            //    and leak zero email substrings anywhere in `orders.jsonl`.
+            let now = orders::current_unix_secs() as i64;
+            let webhook_events = [
+                serde_json::json!({
+                    "id": "evt_ze_sub_1",
+                    "type": "checkout.session.completed",
+                    "data": {
+                        "object": {
+                            "id": "cs_test_ze_sub_0001",
+                            "mode": "subscription",
+                            "payment_status": "paid",
+                            "customer": "cus_ze_0001",
+                            "subscription": "sub_ze_0001",
+                            "customer_email": "alice.standard@example.com",
+                            "customer_details": {
+                                "email": "alice.details@example.com",
+                                "address": { "country": "US" }
+                            },
+                            "metadata": {
+                                "order_type": "subscription",
+                                "email": "alice.meta@example.com"
+                            }
+                        }
+                    }
+                }),
+                serde_json::json!({
+                    "id": "evt_ze_async_2",
+                    "type": "checkout.session.async_payment_succeeded",
+                    "data": {
+                        "object": {
+                            "id": "cs_test_ze_topup_0002",
+                            "mode": "payment",
+                            "payment_status": "paid",
+                            "customer": "cus_ze_0001",
+                            "customer_email": "bob.topup@example.com",
+                            "customer_details": {
+                                "email": "bob.details@example.com",
+                                "address": { "country": "US" }
+                            },
+                            "metadata": {
+                                "order_type": "topup",
+                                "access_key_id": "AKIAZEROEMAILTEST001",
+                                "quota_gb": "20",
+                                "secret_authenticated": "1",
+                                "email": "bob.meta@example.com"
+                            }
+                        }
+                    }
+                }),
+                serde_json::json!({
+                    "id": "evt_ze_renew_3",
+                    "type": "invoice.paid",
+                    "data": {
+                        "object": {
+                            "id": "in_ze_renew_0003",
+                            "status": "paid",
+                            "paid": true,
+                            "billing_reason": "subscription_cycle",
+                            "customer": "cus_ze_0001",
+                            "customer_email": "carol.renewal@example.com",
+                            "receipt_email": "carol.receipt@example.com",
+                            "subscription": "sub_ze_0001"
+                        }
+                    }
+                }),
+                serde_json::json!({
+                    "id": "evt_ze_invfail_4",
+                    "type": "invoice.payment_failed",
+                    "data": {
+                        "object": {
+                            "id": "in_ze_fail_0004",
+                            "status": "open",
+                            "paid": false,
+                            "attempted": true,
+                            "next_payment_attempt": null,
+                            "billing_reason": "subscription_cycle",
+                            "customer": "cus_ze_0001",
+                            "customer_email": "dave.failed@example.com",
+                            "subscription": "sub_ze_0001"
+                        }
+                    }
+                }),
+                serde_json::json!({
+                    "id": "evt_ze_dispute_5",
+                    "type": "charge.dispute.created",
+                    "data": {
+                        "object": {
+                            "id": "dp_ze_0005",
+                            "charge": {
+                                "id": "ch_ze_0005",
+                                "customer": "cus_ze_0005",
+                                "receipt_email": "eve.dispute@example.com",
+                                "billing_details": { "email": "eve.billing@example.com" },
+                                "metadata": {
+                                    "order_type": "subscription",
+                                    "email": "eve.meta@example.com"
+                                }
+                            }
+                        }
+                    }
+                }),
+                serde_json::json!({
+                    "id": "evt_ze_refund_6",
+                    "type": "charge.refunded",
+                    "data": {
+                        "object": {
+                            "id": "ch_ze_0006",
+                            "amount": 1000,
+                            "amount_refunded": 1000,
+                            "refunded": true,
+                            "customer": "cus_ze_0006",
+                            "receipt_email": "frank.refund@example.com",
+                            "billing_details": { "email": "frank.billing@example.com" },
+                            "metadata": {
+                                "order_type": "topup",
+                                "access_key_id": "AKIAZEROEMAILTEST006",
+                                "quota_gb": "10",
+                                "checkout_session_id": "cs_test_ze_topup_0006",
+                                "email": "frank.meta@example.com"
+                            }
+                        }
+                    }
+                }),
+                serde_json::json!({
+                    "id": "evt_ze_subdel_7",
+                    "type": "customer.subscription.deleted",
+                    "data": {
+                        "object": {
+                            "id": "sub_ze_0007",
+                            "status": "canceled",
+                            "customer": "cus_ze_0007",
+                            "metadata": {
+                                "email": "grace.subdel@example.com"
+                            }
+                        }
+                    }
+                }),
+            ];
+
+            for ev in &webhook_events {
+                let raw = serde_json::to_vec(ev).unwrap();
+                let sig = sign_webhook("whsec_zero_email_secret", now, &raw);
+                let resp = client
+                    .post(format!("http://{site_addr}/stripe/webhook"))
+                    .header("stripe-signature", sig)
+                    .header("content-type", "application/json")
+                    .body(raw)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            }
+
+            let raw_orders = std::fs::read_to_string(&orders_path).unwrap();
+            assert!(
+                !raw_orders.contains("@example.com"),
+                "orders.jsonl must contain zero customer email substrings: {raw_orders}"
+            );
+            let parsed_orders: Vec<serde_json::Value> = raw_orders
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(parsed_orders.len(), webhook_events.len());
+            for rec in &parsed_orders {
+                assert!(
+                    rec.get("email").is_some_and(serde_json::Value::is_null),
+                    "every orders.jsonl record must serialize `\"email\": null`: {rec}"
+                );
+            }
+
+            // 3. All 6 locales render updated zero-email `/pricing`, `/privacy`, and `/law-enforcement`
+            //    copy with zero remaining `em2:` or `em1:` claims.
+            for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
+                for route in ["/pricing", "/privacy", "/law-enforcement"] {
+                    let resp = client
+                        .get(format!("http://{site_addr}{prefix}{route}"))
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+                    let html = resp.text().await.unwrap();
+                    assert!(
+                        !html.contains("em2:") && !html.contains("em1:"),
+                        "{prefix}{route} must not render retired em2:/em1: claims"
+                    );
+                    if route == "/pricing" {
+                        assert!(
+                            html.contains("@no-email.s3nomi.net") && html.contains("Stripe"),
+                            "{prefix}{route} must render updated Stripe receipt vs @no-email.s3nomi.net checkbox copy"
+                        );
+                    } else {
+                        assert!(
+                            html.contains("pr1:"),
+                            "{prefix}{route} must document pr1: payment-reference blind digests"
+                        );
+                    }
+                }
+            }
+
+            stripe_srv.abort();
             site_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }

@@ -193,7 +193,7 @@ const EN_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. The Service",
     s1_p: "S3nomi is an S3-compatible gateway that accepts your already-encrypted data, stages it briefly in volatile RAM or local encrypted spool containers on our bare-metal servers, and commits it to the decentralized Autonomi peer-to-peer network. You can reach the gateway through standard S3 tools and SDKs, `s3nomi-cli`, or the S3nomi app (`s3nomi_app`).",
     h2_2: "2. Accounts, territorial scope & waiver",
-    c2_1: "Access requires an access key ID (`AKIA...`) and one-time secret access key issued to you upon claim after purchase, or an anonymous zero-email account (`email: null`) provisioned via a pre-checkout Claim Ticket.",
+    c2_1: "Access requires an access key ID (`AKIA...`) and one-time secret access key issued to you upon claim after purchase—all accounts are 100% zero-email (`email: null`) and backed by a pre-checkout Claim Ticket.",
     c2_2: "Keep your credentials confidential. Activity using your credentials is treated as yours. Do not share or resell them.",
     c2_3_before_link: "If you suspect your S3 credentials were exposed, rotate them immediately via ",
     c2_3_link_label: "Credential Rotation",
@@ -211,7 +211,7 @@ const EN_TERMS: TermsCopy = TermsCopy {
     h2_4: "4. Subscription, fees, top-ups & quotas",
     c4_1_before_link: "The annual plan costs $100.00 USD/year (~$8.33/month, billed annually with zero automatic overage fees) and includes 100 GiB/year of storage, paced at 8.4 GiB/month (resetting every 30-day cycle from your subscription start date). Active subscribers may purchase optional one-time storage top-ups at $10.00 USD per +10 GiB (`1` to `10` packs per order, i.e., `+10 GiB` to `+100 GiB`), applying directly to your current month's allowance and annual cap and carrying over unused balance across subsequent months until exhausted or the end of your current annual term. We give at least 30 days' advance notice before any subscription price change takes effect at your next renewal via this page (`/terms`), ",
     c4_1_link_label: "/pricing#manage-account",
-    c4_1_after_link: ", in-band `x-s3nomi-pending-notices` gateway response headers (for zero-email `email: null` accounts), and email if provided.",
+    c4_1_after_link: ", and in-band `x-s3nomi-pending-notices` gateway response headers (since S3nomi holds and sends zero subscriber email addresses).",
     c4_2_before_link: "Payments are processed by Stripe. We never see or store your full card details. The annual subscription renews automatically each year (every 365 days) until you cancel via the ",
     c4_2_link_label: "Subscription & Billing Portal",
     c4_2_after_link: "; access continues until the end of the term you have paid for.",
@@ -267,7 +267,7 @@ const EN_TERMS: TermsCopy = TermsCopy {
     h2_12: "12. Changes and contact",
     s12_before_link: "We may update these Terms by posting the new version on this page (`/terms`), surfacing notice banners on ",
     s12_link_label: "/pricing#manage-account",
-    s12_after_link: ", emitting in-band `x-s3nomi-pending-notices` gateway headers (for zero-email accounts), or emailing you if you provided an address. Continued use more than thirty (30) days after notice means you accept the update.",
+    s12_after_link: ", and emitting in-band `x-s3nomi-pending-notices` gateway response headers (since S3nomi holds and sends zero subscriber emails). Continued use more than thirty (30) days after notice means you accept the update.",
 };
 
 const ES_TERMS: TermsCopy = TermsCopy {
@@ -302,7 +302,7 @@ const ES_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. El Servicio",
     s1_p: "S3nomi es una pasarela compatible con S3 que recibe sus datos ya cifrados, los almacena brevemente de forma temporal en RAM volátil o contenedores cifrados locales de almacenamiento temporal en nuestros servidores dedicados (`bare-metal`) y los confirma en la red descentralizada entre pares Autonomi. Puede acceder a la pasarela mediante herramientas y SDK estándar de S3, `s3nomi-cli` o la aplicación S3nomi (`s3nomi_app`).",
     h2_2: "2. Cuentas, alcance territorial y renuncia",
-    c2_1: "El acceso requiere un ID de clave de acceso (`AKIA...`) y una clave secreta de acceso de un solo uso emitida al reclamarla tras la compra, o una cuenta anónima sin correo electrónico (`email: null`) aprovisionada mediante un Ticket de Reclamo previo al pago.",
+    c2_1: "El acceso requiere un ID de clave de acceso (`AKIA...`) y una clave secreta de acceso de un solo uso emitida al reclamarla tras la compra—todas las cuentas son 100% sin correo electrónico (`email: null`) y están respaldadas por un Ticket de Reclamo previo al pago.",
     c2_2: "Mantenga la confidencialidad de sus credenciales. Toda actividad realizada con sus credenciales se considera suya. No las comparta ni las revenda.",
     c2_3_before_link: "Si sospecha que sus credenciales S3 quedaron expuestas, rótelas de inmediato en ",
     c2_3_link_label: "Rotación de credenciales",
@@ -320,7 +320,7 @@ const ES_TERMS: TermsCopy = TermsCopy {
     h2_4: "4. Suscripción, tarifas, recargas y cuotas",
     c4_1_before_link: "El plan anual cuesta $100.00 USD/año (~$8.33/mes, facturado anualmente sin cargos automáticos por excedente) e incluye 100 GiB/año de almacenamiento, dosificados a 8.4 GiB/mes (con reinicio cada ciclo de 30 días desde la fecha de inicio de su suscripción). Los suscriptores activos pueden comprar recargas opcionales únicas de almacenamiento a $10.00 USD por cada +10 GiB (`1` a `10` paquetes por pedido, es decir, de `+10 GiB` a `+100 GiB`), aplicándose directamente a la asignación de su mes actual y al tope anual, y acumulando el saldo no utilizado en los meses siguientes hasta agotarse o finalizar su período anual vigente. Notificaremos con al menos 30 días de anticipación cualquier cambio de precio antes de que entre en vigor en su próxima renovación a través de esta página (`/terms`), ",
     c4_1_link_label: "/pricing#manage-account",
-    c4_1_after_link: ", encabezados de respuesta en banda `x-s3nomi-pending-notices` de la pasarela (para cuentas sin correo `email: null`) y correo electrónico si proporcionó uno.",
+    c4_1_after_link: ", y encabezados de respuesta en banda `x-s3nomi-pending-notices` de la pasarela (ya que S3nomi no conserva ni envía correos electrónicos de suscriptores).",
     c4_2_before_link: "Los pagos son procesados por Stripe. Nunca vemos ni almacenamos los datos completos de su tarjeta. La suscripción anual se renueva automáticamente cada año (cada 365 días) hasta que la cancele mediante el ",
     c4_2_link_label: "Portal de Suscripción y Facturación",
     c4_2_after_link: "; el acceso continúa hasta el final del período ya pagado.",
@@ -376,7 +376,7 @@ const ES_TERMS: TermsCopy = TermsCopy {
     h2_12: "12. Cambios y contacto",
     s12_before_link: "Podemos actualizar estos Términos publicando la nueva versión en esta página (`/terms`), mostrando avisos en ",
     s12_link_label: "/pricing#manage-account",
-    s12_after_link: ", emitiendo encabezados en banda `x-s3nomi-pending-notices` de la pasarela (para cuentas sin correo electrónico) o escribiéndole si proporcionó un correo. El uso continuado más de treinta (30) días después del aviso implica su aceptación de la actualización.",
+    s12_after_link: ", y emitiendo encabezados en banda `x-s3nomi-pending-notices` de la pasarela (ya que S3nomi no conserva ni envía correos de suscriptores). El uso continuado más de treinta (30) días después del aviso implica su aceptación de la actualización.",
 };
 
 const AR_TERMS: TermsCopy = TermsCopy {
@@ -405,7 +405,7 @@ const AR_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. الخدمة",
     s1_p: "S3nomi بوابة متوافقة مع S3 تستقبل بياناتك المشفّرة مسبقًا، وتحتفظ بها مؤقتًا لفترة وجيزة في ذاكرة RAM المتطايرة أو حاويات تخزين مؤقت مشفّرة محليًا على خوادمنا المخصصة (`bare-metal`)، ثم تثبّتها على شبكة Autonomi اللامركزية للند للند. يمكنك الوصول إلى البوابة عبر أدوات وحزم تطوير S3 القياسية أو `s3nomi-cli` أو تطبيق S3nomi (`s3nomi_app`).",
     h2_2: "2. الحسابات والنطاق الإقليمي والتنازل",
-    c2_1: "يتطلب الوصول معرّف مفتاح وصول (`AKIA...`) ومفتاح وصول سري يُعرض لمرة واحدة عند المطالبة بعد الشراء، أو حسابًا مجهولًا دون بريد إلكتروني (`email: null`) يُنشأ عبر تذكرة مطالبة قبل الدفع.",
+    c2_1: "يتطلب الوصول معرّف مفتاح وصول (`AKIA...`) ومفتاح وصول سري يُعرض لمرة واحدة عند المطالبة بعد الشراء—جميع الحسابات خالية من البريد الإلكتروني بنسبة 100% (`email: null`) ومدعومة بتذكرة مطالبة قبل الدفع.",
     c2_2: "حافظ على سرية بيانات اعتمادك. يُعامل أي نشاط باستخدام بيانات اعتمادك على أنه صادر منك. يُمنع مشاركتها أو إعادة بيعها.",
     c2_3_before_link: "إذا اشتبهت في انكشاف بيانات اعتماد S3 الخاصة بك، فقم بتدويرها فورًا عبر ",
     c2_3_link_label: "تدوير بيانات الاعتماد",
@@ -423,7 +423,7 @@ const AR_TERMS: TermsCopy = TermsCopy {
     h2_4: "4. الاشتراك والرسوم والإضافات والحصص",
     c4_1_before_link: "تبلغ تكلفة الخطة السنوية $100.00 USD/سنة (نحو $8.33/شهر، تُدفع سنويًا دون أي رسوم تجاوز تلقائية) وتشمل `100 GiB/year` من التخزين بوتيرة `8.4 GiB/month` (تتجدد كل دورة من 30 يومًا من تاريخ بدء اشتراكك). يحق للمشتركين النشطين شراء إضافات تخزين اختيارية لمرة واحدة بسعر $10.00 USD لكل `+10 GiB` (من `1` إلى `10` حزم لكل طلب، أي من `+10 GiB` إلى `+100 GiB`)، وتُضاف مباشرة إلى رصيد شهرك الحالي وسقفك السنوي، مع ترحيل الرصيد غير المستخدم عبر الأشهر اللاحقة حتى نفاده أو انتهاء فترتك السنوية الحالية. نُخطرك قبل 30 يومًا على الأقل من سريان أي تعديل في سعر الاشتراك عند تجديدك التالي عبر هذه الصفحة (`/terms`)، و",
     c4_1_link_label: "/pricing#manage-account",
-    c4_1_after_link: "، وترويسات استجابة البوابة المضمّنة `x-s3nomi-pending-notices` (للحسابات الخالية من البريد `email: null`)، وعبر البريد الإلكتروني إذا قمت بتقديمه.",
+    c4_1_after_link: "، وترويسات استجابة البوابة المضمّنة `x-s3nomi-pending-notices` (لأن S3nomi لا تحتفظ بأي عناوين بريد إلكتروني للمشتركين ولا ترسلها).",
     c4_2_before_link: "تُعالج المدفوعات عبر Stripe. لا نطلع أبدًا على بيانات بطاقتك الكاملة ولا نخزّنها. يتجدد الاشتراك السنوي تلقائيًا كل عام (كل 365 يومًا) حتى تقوم بإلغائه عبر ",
     c4_2_link_label: "بوابة الاشتراك والفوترة",
     c4_2_after_link: "؛ ويستمر الوصول حتى نهاية الفترة المدفوعة.",
@@ -479,7 +479,7 @@ const AR_TERMS: TermsCopy = TermsCopy {
     h2_12: "12. التعديلات وبيانات الاتصال",
     s12_before_link: "قد نقوم بتحديث هذه الشروط عبر نشر النسخة الجديدة على هذه الصفحة (`/terms`)، وإظهار إشعارات في ",
     s12_link_label: "/pricing#manage-account",
-    s12_after_link: "، وإصدار ترويسات `x-s3nomi-pending-notices` المضمّنة في البوابة (للحسابات الخالية من البريد الإلكتروني)، أو مراسلتك بالبريد الإلكتروني إذا قدمت عنوانًا. ويعني استمرار استخدامك لأكثر من ثلاثين (30) يومًا بعد الإخطار موافقتك على التحديث.",
+    s12_after_link: "، وإصدار ترويسات `x-s3nomi-pending-notices` المضمّنة في البوابة (لأن S3nomi لا تحتفظ بأي بريد للمشتركين ولا ترسله). ويعني استمرار استخدامك لأكثر من ثلاثين (30) يومًا بعد الإخطار موافقتك على التحديث.",
 };
 
 const ZH_TERMS: TermsCopy = TermsCopy {
@@ -508,7 +508,7 @@ const ZH_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. 服务内容",
     s1_p: "S3nomi 是一个兼容 S3 的网关：它接收您已加密的数据，在我们裸金属服务器上的易失性内存或本地加密暂存容器中短暂暂存，并将其提交至去中心化的 Autonomi 点对点网络。您可通过标准 S3 工具和 SDK、`s3nomi-cli` 或 S3nomi 应用（`s3nomi_app`）访问该网关。",
     h2_2: "2. 账户、地域适用范围与放弃权",
-    c2_1: "访问服务需要购买后认领时签发的访问密钥 ID（`AKIA...`）及一次性秘密访问密钥，或通过结账前认领凭据创建的无邮箱匿名账户（`email: null`）。",
+    c2_1: "访问服务需要购买后认领时签发的访问密钥 ID（`AKIA...`）及一次性秘密访问密钥——所有账户均为 100% 零邮箱账户（`email: null`），并由结账前认领票据提供保障。",
     c2_2: "请妥善保管您的凭据。使用您凭据进行的一切活动均视为您本人行为。请勿分享或转售凭据。",
     c2_3_before_link: "如怀疑您的 S3 凭据已泄露，请立即前往",
     c2_3_link_label: "密钥轮换",
@@ -526,7 +526,7 @@ const ZH_TERMS: TermsCopy = TermsCopy {
     h2_4: "4. 订阅、费用、扩容包与配额",
     c4_1_before_link: "年度方案费用为 $100.00 USD/年（约合 $8.33/月，按年计费且无自动超额费用），包含 `100 GiB/year` 存储空间，按 `8.4 GiB/month` 配速发放（自订阅起始日起每 30 天周期重置）。活跃订阅用户可购买可选的一次性存储扩容包，价格为 $10.00 USD 每 `+10 GiB`（每笔订单 `1` 至 `10` 包，即 `+10 GiB` 至 `+100 GiB`），直接计入当月额度与年度上限，未用余额可结转至后续月份，直至用尽或当前年度周期结束。任何订阅价格变更在您的下次续订生效前，我们将至少提前 30 天通过本页面（`/terms`）、",
     c4_1_link_label: "/pricing#manage-account",
-    c4_1_after_link: "、带内网关响应头 `x-s3nomi-pending-notices`（针对无邮箱 `email: null` 账户）以及您提供的电子邮件（如有）进行通知。",
+    c4_1_after_link: "，以及带内网关响应头 `x-s3nomi-pending-notices`（因为 S3nomi 不保存也不发送任何订阅者电子邮件）进行通知。",
     c4_2_before_link: "付款由 Stripe 处理。我们绝不查看或存储您的完整银行卡信息。年度订阅每年（每 365 天）自动续订，直至您通过",
     c4_2_link_label: "订阅与账单门户",
     c4_2_after_link: "取消；访问权限将持续至已付款周期结束。",
@@ -582,7 +582,7 @@ const ZH_TERMS: TermsCopy = TermsCopy {
     h2_12: "12. 条款变更与联系方式",
     s12_before_link: "我们可能通过在本页面（`/terms`）发布新版本、在",
     s12_link_label: "/pricing#manage-account",
-    s12_after_link: "显示通知横幅、发出带内网关响应头 `x-s3nomi-pending-notices`（针对无邮箱账户）或在您提供邮箱时向您发送邮件来更新本条款。在通知发出超过三十 (30) 天后继续使用本服务，即视为您接受更新。",
+    s12_after_link: "显示通知横幅，以及发出带内网关响应头 `x-s3nomi-pending-notices`（因为 S3nomi 不保存也不发送任何订阅者邮箱）来更新本条款。在通知发出超过三十 (30) 天后继续使用本服务，即视为您接受更新。",
 };
 
 const RU_TERMS: TermsCopy = TermsCopy {
@@ -626,7 +626,7 @@ const RU_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. Сервис",
     s1_p: "S3nomi — это S3-совместимый шлюз, который принимает уже зашифрованные на вашей стороне данные, кратковременно размещает их в энергозависимой оперативной памяти или локальных зашифрованных спул-контейнерах на наших выделенных серверах (`bare-metal`) и фиксирует их в децентрализованной одноранговой сети Autonomi. Вы можете обращаться к шлюзу через стандартные инструменты и SDK для S3, `s3nomi-cli` или приложение S3nomi (`s3nomi_app`).",
     h2_2: "2. Учётные записи, территориальные пределы и отказ от права на отзыв",
-    c2_1: "Доступ требует идентификатор ключа доступа (`AKIA...`) и одноразовый секретный ключ доступа, выдаваемый при получении после оплаты, либо анонимную учётную запись без электронной почты (`email: null`), созданную через предварительный талон получения до оплаты.",
+    c2_1: "Доступ требует идентификатор ключа доступа (`AKIA...`) и одноразовый секретный ключ доступа, выдаваемый при получении после оплаты — все учётные записи на 100% не используют электронную почту (`email: null`) и защищены предварительным талоном получения до оплаты.",
     c2_2: "Храните учётные данные в тайне. Любые действия с использованием ваших учётных данных считаются совершёнными вами. Не передавайте и не перепродавайте их.",
     c2_3_before_link: "Если вы подозреваете компрометацию своих учётных данных S3, немедленно выполните их ротацию через раздел ",
     c2_3_link_label: "Ротация ключей",
@@ -644,7 +644,7 @@ const RU_TERMS: TermsCopy = TermsCopy {
     h2_4: "4. Подписка, тарифы, пакеты расширения и квоты",
     c4_1_before_link: "Годовой план стоит $100.00 USD/год (~$8.33/месяц, с ежегодным списанием без автоматических доплат за перерасход) и включает `100 GiB/year` хранилища с распределением `8.4 GiB/month` (сброс каждые 30 дней с даты начала подписки). Активные подписчики могут приобретать разовые пакеты расширения по $10.00 USD за `+10 GiB` (от `1` до `10` пакетов в заказе, т.е. от `+10 GiB` до `+100 GiB`), которые применяются непосредственно к текущему месячному лимиту и годовому потолку, с переносом неизрасходованного остатка на следующие месяцы до исчерпания или окончания текущего годового срока. Мы уведомляем минимум за 30 дней до вступления в силу изменения цены при следующем продлении через эту страницу (`/terms`), ",
     c4_1_link_label: "/pricing#manage-account",
-    c4_1_after_link: ", внутриполосные заголовки шлюза `x-s3nomi-pending-notices` (для учётных записей без почты `email: null`) и электронную почту, если вы её указали.",
+    c4_1_after_link: ", а также внутриполосные заголовки шлюза `x-s3nomi-pending-notices` (поскольку S3nomi не хранит и не отправляет адреса электронной почты подписчиков).",
     c4_2_before_link: "Платежи обрабатываются через Stripe. Мы никогда не видим и не храним полные данные вашей карты. Годовая подписка продлевается автоматически каждый год (каждые 365 дней), пока вы не отмените её через ",
     c4_2_link_label: "Портал подписки и биллинга",
     c4_2_after_link: "; доступ сохраняется до конца оплаченного периода.",
@@ -700,7 +700,7 @@ const RU_TERMS: TermsCopy = TermsCopy {
     h2_12: "12. Изменения и контакты",
     s12_before_link: "Мы можем обновлять настоящие Условия, размещая новую редакцию на этой странице (`/terms`), отображая уведомления в ",
     s12_link_label: "/pricing#manage-account",
-    s12_after_link: ", передавая внутриполосные заголовки шлюза `x-s3nomi-pending-notices` (для учётных записей без почты) или направляя письмо, если вы указали адрес. Продолжение использования Сервиса спустя более тридцати (30) дней после уведомления означает согласие с обновлением.",
+    s12_after_link: ", а также передавая внутриполосные заголовки шлюза `x-s3nomi-pending-notices` (поскольку S3nomi не хранит и не отправляет письма подписчикам). Продолжение использования Сервиса спустя более тридцати (30) дней после уведомления означает согласие с обновлением.",
 };
 
 const HI_TERMS: TermsCopy = TermsCopy {
@@ -729,7 +729,7 @@ const HI_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. सेवा",
     s1_p: "S3nomi एक S3-संगत गेटवे है जो आपके पहले से एन्क्रिप्ट किए गए डेटा को स्वीकार करता है, उसे हमारे बेयर-मेटल सर्वरों पर अस्थिर RAM या स्थानीय एन्क्रिप्टेड स्पूल कंटेनरों में संक्षेप में अस्थायी रूप से रखता है, और विकेंद्रीकृत Autonomi पीयर-टू-पीयर नेटवर्क पर दर्ज करता है। आप मानक S3 टूल और SDK, `s3nomi-cli`, या S3nomi ऐप (`s3nomi_app`) के माध्यम से गेटवे तक पहुँच सकते हैं।",
     h2_2: "2. खाते, क्षेत्रीय दायरा और छूट",
-    c2_1: "पहुँच के लिए खरीद के बाद क्लेम करने पर जारी एक एक्सेस की ID (`AKIA...`) और वन-टाइम सीक्रेट एक्सेस की, या प्री-चेकआउट क्लेम टिकट के माध्यम से प्रावधानित बिना ईमेल वाले गुमनाम खाते (`email: null`) की आवश्यकता होती है।",
+    c2_1: "पहुँच के लिए खरीद के बाद क्लेम करने पर जारी एक एक्सेस की ID (`AKIA...`) और वन-टाइम सीक्रेट एक्सेस की आवश्यक होती है—सभी खाते 100% शून्य-ईमेल (`email: null`) होते हैं और प्री-चेकआउट क्लेम टिकट द्वारा समर्थित होते हैं।",
     c2_2: "अपने क्रेडेंशियल गोपनीय रखें। आपके क्रेडेंशियल का उपयोग करके की गई गतिविधि आपकी मानी जाती है। इन्हें साझा न करें और न ही पुनः बेचें।",
     c2_3_before_link: "यदि आपको संदेह है कि आपके S3 क्रेडेंशियल उजागर हो गए हैं, तो उन्हें तुरंत ",
     c2_3_link_label: "क्रेडेंशियल रोटेशन",
@@ -747,7 +747,7 @@ const HI_TERMS: TermsCopy = TermsCopy {
     h2_4: "4. सदस्यता, शुल्क, टॉप-अप और कोटा",
     c4_1_before_link: "वार्षिक योजना की कीमत $100.00 USD/वर्ष (लगभग $8.33/माह, शून्य स्वचालित ओवरएज शुल्क के साथ वार्षिक बिलिंग) है और इसमें `100 GiB/year` स्टोरेज शामिल है, जो `8.4 GiB/month` की दर से व्यवस्थित है (आपकी सदस्यता आरंभ तिथि से हर 30-दिन चक्र पर रीसेट)। सक्रिय ग्राहक $10.00 USD प्रति `+10 GiB` की दर से वैकल्पिक एक-बार स्टोरेज टॉप-अप खरीद सकते हैं (प्रति ऑर्डर `1` से `10` पैक, अर्थात् `+10 GiB` से `+100 GiB`), जो सीधे आपके वर्तमान माह की सीमा और वार्षिक कैप पर लागू होते हैं तथा उपयोग न किया गया शेष अगले महीनों में तब तक आगे बढ़ता है जब तक वह समाप्त न हो जाए या आपकी वर्तमान वार्षिक अवधि समाप्त न हो जाए। अगले नवीनीकरण पर किसी भी सदस्यता मूल्य परिवर्तन के लागू होने से कम से कम 30 दिन पहले हम इस पृष्ठ (`/terms`), ",
     c4_1_link_label: "/pricing#manage-account",
-    c4_1_after_link: ", इन-बैंड `x-s3nomi-pending-notices` गेटवे रिस्पॉन्स हेडर (शून्य-ईमेल `email: null` खातों के लिए), और यदि आपने ईमेल दिया है तो ईमेल द्वारा सूचना देते हैं।",
+    c4_1_after_link: ", और इन-बैंड `x-s3nomi-pending-notices` गेटवे रिस्पॉन्स हेडर के माध्यम से सूचना देते हैं (क्योंकि S3nomi कोई ग्राहक ईमेल पता नहीं रखती और न ही ईमेल भेजती है)।",
     c4_2_before_link: "भुगतान Stripe द्वारा संसाधित किए जाते हैं। हम कभी भी आपके कार्ड का पूरा विवरण नहीं देखते या संग्रहीत नहीं करते। वार्षिक सदस्यता हर वर्ष (हर 365 दिन में) स्वचालित रूप से नवीनीकृत होती है जब तक कि आप ",
     c4_2_link_label: "सदस्यता एवं बिलिंग पोर्टल",
     c4_2_after_link: " के माध्यम से रद्द न करें; भुगतान की गई अवधि के अंत तक पहुँच जारी रहती है।",
@@ -803,7 +803,7 @@ const HI_TERMS: TermsCopy = TermsCopy {
     h2_12: "12. परिवर्तन और संपर्क",
     s12_before_link: "हम इस पृष्ठ (`/terms`) पर नया संस्करण प्रकाशित करके, ",
     s12_link_label: "/pricing#manage-account",
-    s12_after_link: " पर सूचना बैनर दिखाकर, इन-बैंड `x-s3nomi-pending-notices` गेटवे हेडर (शून्य-ईमेल खातों के लिए) उत्सर्जित करके, या यदि आपने ईमेल पता दिया है तो ईमेल भेजकर इन शर्तों को अद्यतन कर सकते हैं। सूचना के तीस (30) दिनों से अधिक समय बाद भी निरंतर उपयोग का अर्थ है कि आप अद्यतन स्वीकार करते हैं।",
+    s12_after_link: " पर सूचना बैनर दिखाकर, और इन-बैंड `x-s3nomi-pending-notices` गेटवे हेडर उत्सर्जित करके (क्योंकि S3nomi शून्य ग्राहक ईमेल रखती व भेजती है) इन शर्तों को अद्यतन कर सकते हैं। सूचना के तीस (30) दिनों से अधिक समय बाद भी निरंतर उपयोग का अर्थ है कि आप अद्यतन स्वीकार करते हैं।",
 };
 
 pub const fn terms_copy(locale: SiteLocale) -> &'static TermsCopy {
@@ -887,12 +887,12 @@ pub struct PrivacyCopy {
 
 const EN_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "Privacy Policy — S3nomi",
-    meta_description: "Privacy Policy for S3nomi: anonymous zero-email accounts, em2:/pr1: blind indexes, 32 MiB zero-IP RAM logs, ephemeral keyed-BLAKE3 rate limits, zero S3G\\x01 guardian custody, and HEL1/P2P OpSec disclosure.",
+    meta_description: "Privacy Policy for S3nomi: 100% zero-email infrastructure (email: null, pr1: payment-reference blind digests, Stripe-only receipt PII), 32 MiB zero-IP RAM logs, ephemeral keyed-BLAKE3 rate limits, zero S3G\\x01 guardian custody, and HEL1/P2P OpSec disclosure.",
     h1: "Privacy Policy",
     last_updated_prefix: "Last updated: ",
     updated_date: "December 12, 2026",
     intro_before_company: "Short version: S3nomi is operated by ",
-    intro_after_company: ". Your files are encrypted before they reach us, zero-email accounts store no email at all, operational logs run in zero-IP RAM `tmpfs`, and we never hold your Vault Keys or Family Guardian shares.",
+    intro_after_company: ". Your files are encrypted before they reach us, S3nomi ingests, stores, hashes, and sends 0 subscriber email addresses (`email: null` on 100% of orders), operational logs run in zero-IP RAM `tmpfs`, and we never hold your Vault Keys or Family Guardian shares.",
     toc_aria_label: "On this page",
     toc_items: [
         ("collect", "1. Minimal billing & blind-indexed records"),
@@ -916,8 +916,8 @@ const EN_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. Minimal billing & blind-indexed records",
     s1_bullets: [
         (
-            "Zero-email anonymous accounts (`email: null`): ",
-            "At checkout you may select an Anonymous Zero-Email Account so no buyer email is collected or stored by S3nomi. If you voluntarily provide an email address at Stripe Checkout, it is blind-indexed using `em2:` (`Argon2id` + keyed `BLAKE3`) rather than stored in plaintext in hot order sidecars.",
+            "100% zero-email infrastructure (`email: null` on all orders): ",
+            "S3nomi ingests, stores, hashes, and sends `0` subscriber email addresses across every checkout and webhook (`\"email\": null` on `100%` of order records). Cardholder and receipt email PII resides exclusively with Stripe: leaving the skip-Stripe-email box unchecked lets Stripe collect an email on `checkout.stripe.com` solely for Stripe's own payment receipts and invoices (immediately discarded by `s3nomi_site`), whereas checking it passes an encrypted discard address (`@no-email.s3nomi.net`) so Stripe collects no email either.",
         ),
         (
             "Blind-indexed payment & sidecar retention (`pr1:`): ",
@@ -971,12 +971,12 @@ const EN_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const ES_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "Política de Privacidad — S3nomi",
-    meta_description: "Política de Privacidad de S3nomi: cuentas anónimas sin correo electrónico, índices ciegos em2:/pr1:, registros en RAM de 32 MiB sin IP, límites de tasa con BLAKE3 con clave efímera, cero custodia de guardianes S3G\\x01 y divulgación OpSec de HEL1/P2P.",
+    meta_description: "Política de Privacidad de S3nomi: infraestructura 100% sin correo electrónico (email: null, índices ciegos pr1: de pago, PII de recibos solo en Stripe), registros en RAM de 32 MiB sin IP, límites de tasa con BLAKE3 con clave efímera, cero custodia de guardianes S3G\\x01 y divulgación OpSec de HEL1/P2P.",
     h1: "Política de Privacidad",
     last_updated_prefix: "Última actualización: ",
     updated_date: "12 de diciembre de 2026",
     intro_before_company: "Versión corta: S3nomi es operado por ",
-    intro_after_company: ". Sus archivos se cifran antes de llegar a nosotros, las cuentas sin correo electrónico no almacenan ningún correo, los registros operativos funcionan en `tmpfs` de RAM sin IP y nunca poseemos sus Claves de Bóveda ni los fragmentos de Guardianes Familiares.",
+    intro_after_company: ". Sus archivos se cifran antes de llegar a nosotros, S3nomi no ingiere, almacena, aplica hash ni envía ningún correo de suscriptores (`email: null` en el 100% de los pedidos), los registros operativos funcionan en `tmpfs` de RAM sin IP y nunca poseemos sus Claves de Bóveda ni los fragmentos de Guardianes Familiares.",
     toc_aria_label: "En esta página",
     toc_items: [
         (
@@ -1006,8 +1006,8 @@ const ES_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. Facturación mínima y registros con índice ciego",
     s1_bullets: [
         (
-            "Cuentas anónimas sin correo electrónico (`email: null`): ",
-            "Al momento de pagar puede elegir una Cuenta Anónima Sin Correo Electrónico para que S3nomi no recopile ni almacene ningún correo del comprador. Si proporciona voluntariamente un correo electrónico en Stripe Checkout, se indexa de forma ciega usando `em2:` (`Argon2id` + `BLAKE3` con clave) en lugar de almacenarse en texto plano en los archivos auxiliares de pedidos activos.",
+            "Infraestructura 100% sin correo electrónico (`email: null` en todos los pedidos): ",
+            "S3nomi ingiere, almacena, aplica hash y envía `0` direcciones de correo electrónico de suscriptores en cualquier compra o webhook (`\"email\": null` en el `100%` de los registros de pedidos). Los datos personales de titular de tarjeta y correo de recibo residen exclusivamente en Stripe: dejar sin marcar la casilla para omitir el correo de Stripe permite a Stripe recopilar un correo en `checkout.stripe.com` únicamente para sus propios recibos y facturas de pago (descartado de inmediato por `s3nomi_site`), mientras que marcarla pasa una dirección descartable cifrada (`@no-email.s3nomi.net`) para que Stripe tampoco recopile ningún correo.",
         ),
         (
             "Retención auxiliar y de pagos con índice ciego (`pr1:`): ",
@@ -1061,12 +1061,12 @@ const ES_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const AR_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "سياسة الخصوصية — S3nomi",
-    meta_description: "سياسة الخصوصية لـ S3nomi: حسابات مجهولة دون بريد إلكتروني، فهارس عمياء em2:/pr1:، سجلات RAM بسعة 32 MiB دون عناوين IP، حدود معدل بـ BLAKE3 بمفتاح مؤقت، انعدام الوصاية على أوصياء S3G\\x01، وإفصاح OpSec لشبكة HEL1/P2P.",
+    meta_description: "سياسة الخصوصية لـ S3nomi: بنية خالية من البريد الإلكتروني بنسبة 100% (email: null، فهارس عمياء pr1: للمدفوعات، بيانات الإيصالات لدى Stripe فقط)، سجلات RAM بسعة 32 MiB دون عناوين IP، حدود معدل بـ BLAKE3 بمفتاح مؤقت، انعدام الوصاية على أوصياء S3G\\x01، وإفصاح OpSec لشبكة HEL1/P2P.",
     h1: "سياسة الخصوصية",
     last_updated_prefix: "آخر تحديث: ",
     updated_date: "12 ديسمبر 2026",
     intro_before_company: "الملخص: تدير ",
-    intro_after_company: " خدمة S3nomi. تُشفَّر ملفاتك قبل وصولها إلينا، ولا تخزّن الحسابات الخالية من البريد الإلكتروني أي بريد إطلاقًا، وتعمل السجلات التشغيلية داخل ذاكرة RAM `tmpfs` دون عناوين IP، ولا نحتفظ أبدًا بمفاتيح الخزنة الخاصة بك أو حصص الأوصياء العائليين.",
+    intro_after_company: " خدمة S3nomi. تُشفَّر ملفاتك قبل وصولها إلينا، ولا تستقبل S3nomi أو تخزّن أو تجزّئ أو ترسل أي عنوان بريد إلكتروني للمشتركين (`email: null` في 100% من الطلبات)، وتعمل السجلات التشغيلية داخل ذاكرة RAM `tmpfs` دون عناوين IP، ولا نحتفظ أبدًا بمفاتيح الخزنة الخاصة بك أو حصص الأوصياء العائليين.",
     toc_aria_label: "محتويات هذه الصفحة",
     toc_items: [
         ("collect", "1. الحد الأدنى للفوترة والسجلات المفهرسة عميًا"),
@@ -1090,8 +1090,8 @@ const AR_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. الحد الأدنى للفوترة والسجلات المفهرسة عميًا",
     s1_bullets: [
         (
-            "حسابات مجهولة دون بريد إلكتروني (`email: null`): ",
-            "عند الدفع يمكنك اختيار «حساب مجهول دون بريد إلكتروني» بحيث لا تجمع S3nomi ولا تخزّن أي بريد إلكتروني للمشتري. وإذا قدمت بريدًا إلكترونيًا طوعًا في Stripe Checkout، يُفهرس عميًا باستخدام `em2:` (`Argon2id` + `BLAKE3` بمفتاح) بدلًا من تخزينه نصيًا في الملفات الجانبية النشطة للطلبات.",
+            "بنية خالية من البريد الإلكتروني بنسبة 100% (`email: null` في جميع الطلبات): ",
+            "تستقبل S3nomi وتخزّن وتجزّئ وترسل `0` عنوان بريد إلكتروني للمشتركين عبر كل عملية دفع وwebhook (`\"email\": null` في `100%` من سجلات الطلبات). وتبقى بيانات حامل البطاقة وبريد الإيصالات حصرًا لدى Stripe: ترك مربع تخطي بريد Stripe غير محدد يسمح لـ Stripe بجمع بريد إلكتروني على `checkout.stripe.com` حصرًا لإيصالات الدفع وفواتير Stripe الخاصة بها (وتُسقطه `s3nomi_site` فورًا)، بينما يمرّر تحديده عنوان إهمال مشفّرًا (`@no-email.s3nomi.net`) حتى لا تجمع Stripe أي بريد أيضًا.",
         ),
         (
             "الاحتفاظ بالملفات الجانبية للمدفوعات المفهرسة عميًا (`pr1:`): ",
@@ -1145,12 +1145,12 @@ const AR_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const ZH_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "隐私政策 — S3nomi",
-    meta_description: "S3nomi 隐私政策：零邮箱匿名账户、em2:/pr1: 盲索引、32 MiB 零 IP 内存日志、临时密钥 BLAKE3 限流、零 S3G\\x01 守护者托管以及 HEL1/P2P 运维安全披露。",
+    meta_description: "S3nomi 隐私政策：100% 零邮箱基础设施（email: null、pr1: 支付盲索引、收据 PII 仅存于 Stripe）、32 MiB 零 IP 内存日志、临时密钥 BLAKE3 限流、零 S3G\\x01 守护者托管以及 HEL1/P2P 运维安全披露。",
     h1: "隐私政策",
     last_updated_prefix: "最后更新：",
     updated_date: "2026年12月12日",
     intro_before_company: "简明说明：S3nomi 由 ",
-    intro_after_company: " 运营。您的文件在到达我们之前已加密，零邮箱账户根本不存储任何邮箱，运维日志运行在零 IP 的内存 `tmpfs` 中，且我们绝不持有您的保险库密钥或家庭守护者分片。",
+    intro_after_company: " 运营。您的文件在到达我们之前已加密，S3nomi 不接收、不存储、不哈希也不发送任何订阅者邮箱（100% 的订单均为 `email: null`），运维日志运行在零 IP 的内存 `tmpfs` 中，且我们绝不持有您的保险库密钥或家庭守护者分片。",
     toc_aria_label: "本页目录",
     toc_items: [
         ("collect", "1. 极简计费与盲索引记录"),
@@ -1165,8 +1165,8 @@ const ZH_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. 极简计费与盲索引记录",
     s1_bullets: [
         (
-            "零邮箱匿名账户（`email: null`）：",
-            "在结账时您可以选择“零邮箱匿名账户”，从而使 S3nomi 不收集也不存储任何购买者邮箱。若您在 Stripe Checkout 自愿提供电子邮箱，系统会使用 `em2:`（`Argon2id` + 密钥 `BLAKE3`）对其进行盲索引，而非在活跃订单附属文件中以明文存储。",
+            "100% 零邮箱基础设施（所有订单均为 `email: null`）：",
+            "S3nomi 在每次结账与 webhook 中接收、存储、哈希并发送 `0` 个订阅者电子邮箱（`100%` 订单记录均为 `\"email\": null`）。持卡人与收据邮箱信息完全由 Stripe 保管：不勾选跳过 Stripe 邮箱选项将仅允许 Stripe 在 `checkout.stripe.com` 收集邮箱用于 Stripe 自身的付款收据和发票（`s3nomi_site` 会立即丢弃）；勾选则会传入加密丢弃地址（`@no-email.s3nomi.net`），使 Stripe 也不收集任何邮箱。",
         ),
         (
             "盲索引支付与附属文件保留期（`pr1:`）：",
@@ -1220,12 +1220,12 @@ const ZH_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const RU_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "Политика конфиденциальности — S3nomi",
-    meta_description: "Политика конфиденциальности S3nomi: анонимные учётные записи без электронной почты, слепые индексы em2:/pr1:, журналы 32 MiB в RAM без IP, эфемерное ограничение скорости на ключевом BLAKE3, нулевое хранение семейных хранителей S3G\\x01 и раскрытие OpSec для HEL1/P2P.",
+    meta_description: "Политика конфиденциальности S3nomi: 100% безпочтовая инфраструктура (email: null, слепые индексы платежей pr1:, данные чеков только у Stripe), журналы 32 MiB в RAM без IP, эфемерное ограничение скорости на ключевом BLAKE3, нулевое хранение семейных хранителей S3G\\x01 и раскрытие OpSec для HEL1/P2P.",
     h1: "Политика конфиденциальности",
     last_updated_prefix: "Последнее обновление: ",
     updated_date: "12 декабря 2026 г.",
     intro_before_company: "Кратко: оператором S3nomi является ",
-    intro_after_company: ". Ваши файлы шифруются до попадания к нам, учётные записи без электронной почты вообще не хранят почту, операционные журналы работают в `tmpfs` в RAM без записи IP, а мы никогда не храним ваши ключи хранилища (`Vault Key`) или доли семейных хранителей.",
+    intro_after_company: ". Ваши файлы шифруются до попадания к нам, S3nomi не получает, не хранит, не хеширует и не отправляет ни одного email подписчика (`email: null` в 100% заказов), операционные журналы работают в `tmpfs` в RAM без записи IP, а мы никогда не храним ваши ключи хранилища (`Vault Key`) или доли семейных хранителей.",
     toc_aria_label: "На этой странице",
     toc_items: [
         (
@@ -1258,8 +1258,8 @@ const RU_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. Минимальный биллинг и слепо индексируемые записи",
     s1_bullets: [
         (
-            "Анонимные учётные записи без электронной почты (`email: null`): ",
-            "При оформлении заказа вы можете выбрать анонимную учётную запись без электронной почты, чтобы S3nomi не собирала и не хранила адрес покупателя. Если вы добровольно укажете адрес электронной почты в Stripe Checkout, он слепо индексируется с помощью `em2:` (`Argon2id` + ключевой `BLAKE3`) вместо хранения в открытом виде в активных служебных файлах заказов.",
+            "100% безпочтовая инфраструктура (`email: null` во всех заказах): ",
+            "S3nomi получает, хранит, хеширует и отправляет `0` адресов электронной почты подписчиков при любых платежах и webhook-уведомлениях (`\"email\": null` в `100%` записей заказов). Данные держателя карты и email для чеков хранятся исключительно в Stripe: снятый флажок пропуска почты Stripe позволяет Stripe собрать email на `checkout.stripe.com` исключительно для собственных чеков и счетов Stripe (и немедленно отбрасывается `s3nomi_site`), а установка флажка передаёт зашифрованный одноразовый адрес (`@no-email.s3nomi.net`), чтобы даже Stripe не собирал почту.",
         ),
         (
             "Слепо индексируемые платежи и срок хранения служебных файлов (`pr1:`): ",
@@ -1313,12 +1313,12 @@ const RU_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const HI_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "गोपनीयता नीति — S3nomi",
-    meta_description: "S3nomi की गोपनीयता नीति: शून्य-ईमेल गुमनाम खाते, em2:/pr1: ब्लाइंड इंडेक्स, 32 MiB शून्य-IP RAM लॉग, अल्पकालिक कीड-BLAKE3 दर सीमाएँ, शून्य S3G\\x01 गार्जियन अभिरक्षा, और HEL1/P2P OpSec प्रकटीकरण।",
+    meta_description: "S3nomi की गोपनीयता नीति: 100% शून्य-ईमेल बुनियादी ढाँचा (email: null, pr1: भुगतान-संदर्भ ब्लाइंड इंडेक्स, रसीद PII केवल Stripe के पास), 32 MiB शून्य-IP RAM लॉग, अल्पकालिक कीड-BLAKE3 दर सीमाएँ, शून्य S3G\\x01 गार्जियन अभिरक्षा, और HEL1/P2P OpSec प्रकटीकरण।",
     h1: "गोपनीयता नीति",
     last_updated_prefix: "अंतिम अद्यतन: ",
     updated_date: "12 दिसंबर 2026",
     intro_before_company: "संक्षिप्त रूप: S3nomi का संचालन ",
-    intro_after_company: " द्वारा किया जाता है। आपकी फ़ाइलें हम तक पहुँचने से पहले एन्क्रिप्ट हो जाती हैं, शून्य-ईमेल खातों में कोई भी ईमेल संग्रहीत नहीं होता है, परिचालन लॉग शून्य-IP RAM `tmpfs` में चलते हैं, और हम कभी भी आपकी वॉल्ट की या फैमिली गार्जियन शेयर नहीं रखते हैं।",
+    intro_after_company: " द्वारा किया जाता है। आपकी फ़ाइलें हम तक पहुँचने से पहले एन्क्रिप्ट हो जाती हैं, S3nomi कोई ग्राहक ईमेल पता प्राप्त, संग्रहीत, हैश या ईमेल नहीं करती है (100% ऑर्डरों पर `email: null`), परिचालन लॉग शून्य-IP RAM `tmpfs` में चलते हैं, और हम कभी भी आपकी वॉल्ट की या फैमिली गार्जियन शेयर नहीं रखते हैं।",
     toc_aria_label: "इस पृष्ठ पर",
     toc_items: [
         ("collect", "1. न्यूनतम बिलिंग और ब्लाइंड-इंडेक्स्ड रिकॉर्ड"),
@@ -1336,8 +1336,8 @@ const HI_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. न्यूनतम बिलिंग और ब्लाइंड-इंडेक्स्ड रिकॉर्ड",
     s1_bullets: [
         (
-            "शून्य-ईमेल गुमनाम खाते (`email: null`): ",
-            "चेकआउट के समय आप एक गुमनाम शून्य-ईमेल खाता चुन सकते हैं ताकि S3nomi द्वारा खरीदार का कोई ईमेल एकत्र या संग्रहीत न किया जाए। यदि आप स्वेच्छा से Stripe Checkout में ईमेल पता देते हैं, तो इसे सक्रिय ऑर्डर साइडकार में सादे पाठ के रूप में रखने के बजाय `em2:` (`Argon2id` + कीड `BLAKE3`) का उपयोग करके ब्लाइंड-इंडेक्स किया जाता है।",
+            "100% शून्य-ईमेल बुनियादी ढाँचा (सभी ऑर्डरों पर `email: null`): ",
+            "S3nomi प्रत्येक चेकआउट और वेबहुक पर `0` ग्राहक ईमेल पते प्राप्त, संग्रहीत, हैश और ईमेल करती है (`100%` ऑर्डर रिकॉर्ड पर `\"email\": null`)। कार्डधारक और रसीद ईमेल PII केवल Stripe के पास रहता है: Stripe ईमेल छोड़ें बॉक्स को अनचेक छोड़ने से Stripe केवल अपनी भुगतान रसीदों और चालानों के लिए `checkout.stripe.com` पर ईमेल एकत्र कर सकती है (जिसे `s3nomi_site` तुरंत हटा देता है), जबकि इसे चुनने पर एक एन्क्रिप्टेड डिस्कार्ड पता (`@no-email.s3nomi.net`) भेजा जाता है ताकि Stripe भी कोई ईमेल एकत्र न करे।",
         ),
         (
             "ब्लाइंड-इंडेक्स्ड भुगतान और साइडकार प्रतिधारण (`pr1:`): ",
@@ -1540,7 +1540,7 @@ const EN_LAW_ENFORCEMENT: LawEnforcementCopy = LawEnforcementCopy {
         ),
     ],
     h2_2: "2. Mandatory exact selectors & negative certificates",
-    s2_p: "Every legal demand or preservation request must specify an exact account selector: `tenant_id` (`cus_...`), `access_key` (`AKIA...`), `bucket` (`sn-...` or exact bucket name), `em2:` (`Argon2id` + keyed-`BLAKE3` email blind digest), or `pr1:` (keyed-`BLAKE3` payment-reference blind digest). Wildcard, IP-address, date-range, and bulk searches are technically unsupported and cannot be executed. Where an exact selector yields `0` matching records, S3nomi issues a deterministic, SHA-256-manifested Negative Search Certificate.",
+    s2_p: "Every legal demand or preservation request must specify an exact account selector: `tenant_id` (`cus_...`), `access_key` (`AKIA...`), `bucket` (`sn-...` or exact bucket name), or `pr1:` / `payment_ref` (`cs_...` / `in_...` / `pr1:...` keyed-`BLAKE3` payment-reference blind digest)—never an email address or email hash, because S3nomi ingests, stores, and hashes `0` customer email addresses (cardholder and receipt email PII resides exclusively with Stripe). Wildcard, IP-address, date-range, and bulk searches are technically unsupported and cannot be executed. Where an exact selector yields `0` matching records, S3nomi issues a deterministic, SHA-256-manifested Negative Search Certificate.",
     h2_3: "3. US 18 U.S.C. § 2703 production matrix & § 2703(f) holds",
     s3_intro: "Production for United States governmental demands follows the three-tier Stored Communications Act (`18 U.S.C. § 2703`) matrix strictly scoped to the verified exact selector:",
     sca_caption: "18 U.S.C. § 2703 Statutory Production Matrix",
@@ -1651,7 +1651,7 @@ const ES_LAW_ENFORCEMENT: LawEnforcementCopy = LawEnforcementCopy {
         ),
     ],
     h2_2: "2. Selectores exactos obligatorios y certificados negativos",
-    s2_p: "Todo requerimiento legal o solicitud de preservación debe especificar un selector exacto de cuenta: `tenant_id` (`cus_...`), `access_key` (`AKIA...`), `bucket` (`sn-...` o nombre exacto del bucket), `em2:` (resumen ciego de correo con `Argon2id` + `BLAKE3` con clave) o `pr1:` (resumen ciego de referencia de pago con `BLAKE3` con clave). Las búsquedas con comodines, por dirección IP, por rango de fechas o masivas no son compatibles técnicamente y no pueden ejecutarse. Cuando un selector exacto arroja `0` registros coincidentes, S3nomi emite un Certificado Negativo de Búsqueda determinista con manifiesto SHA-256.",
+    s2_p: "Todo requerimiento legal o solicitud de preservación debe especificar un selector exacto de cuenta: `tenant_id` (`cus_...`), `access_key` (`AKIA...`), `bucket` (`sn-...` o nombre exacto del bucket), o `pr1:` / `payment_ref` (`cs_...` / `in_...` / `pr1:...` resumen ciego de referencia de pago con `BLAKE3` con clave)—nunca una dirección o hash de correo electrónico, porque S3nomi ingiere, almacena y aplica hash a `0` correos de clientes (los datos de titular y recibo residen exclusivamente en Stripe). Las búsquedas con comodines, por dirección IP, por rango de fechas o masivas no son compatibles técnicamente y no pueden ejecutarse. Cuando un selector exacto arroja `0` registros coincidentes, S3nomi emite un Certificado Negativo de Búsqueda determinista con manifiesto SHA-256.",
     h2_3: "3. Matriz de producción 18 U.S.C. § 2703 y retenciones § 2703(f)",
     s3_intro: "La producción ante requerimientos gubernamentales de los Estados Unidos sigue la matriz de tres niveles de la Ley de Comunicaciones Almacenadas (`18 U.S.C. § 2703`), estrictamente acotada al selector exacto verificado:",
     sca_caption: "Matriz Legal de Producción 18 U.S.C. § 2703",
@@ -1756,7 +1756,7 @@ const AR_LAW_ENFORCEMENT: LawEnforcementCopy = LawEnforcementCopy {
         ),
     ],
     h2_2: "2. المحدّدات الدقيقة الإلزامية وشهادات البحث السلبية",
-    s2_p: "يجب أن يحدد كل طلب قانوني أو طلب حفظ محدّد حساب دقيقًا: `tenant_id` (`cus_...`)، أو `access_key` (`AKIA...`)، أو `bucket` (`sn-...` أو اسم الحاوية الدقيق)، أو `em2:` (الخلاصة العمياء للبريد الإلكتروني عبر `Argon2id` + `BLAKE3` بمفتاح)، أو `pr1:` (الخلاصة العمياء لمرجع الدفع عبر `BLAKE3` بمفتاح). أما عمليات البحث بأحرف البدل أو بعناوين IP أو بنطاقات التواريخ أو البحث الشامل فهي غير مدعومة تقنيًا ولا يمكن تنفيذها. وحيثما يُسفر المحدّد الدقيق عن `0` سجلات مطابقة، تُصدر S3nomi شهادة بحث سلبية حتمية موثقة بتجزئة SHA-256.",
+    s2_p: "يجب أن يحدد كل طلب قانوني أو طلب حفظ محدّد حساب دقيقًا: `tenant_id` (`cus_...`)، أو `access_key` (`AKIA...`)، أو `bucket` (`sn-...` أو اسم الحاوية الدقيق)، أو `pr1:` / `payment_ref` (`cs_...` / `in_...` / `pr1:...` الخلاصة العمياء لمرجع الدفع عبر `BLAKE3` بمفتاح)—ولا يُستخدم أبدًا عنوان بريد إلكتروني أو تجزئة بريد إلكتروني لأن S3nomi تستقبل وتخزّن وتجزّئ `0` عنوان بريد إلكتروني للعملاء (تبقى بيانات حامل البطاقة وبريد الإيصالات حصرًا لدى Stripe). أما عمليات البحث بأحرف البدل أو بعناوين IP أو بنطاقات التواريخ أو البحث الشامل فهي غير مدعومة تقنيًا ولا يمكن تنفيذها. وحيثما يُسفر المحدّد الدقيق عن `0` سجلات مطابقة، تُصدر S3nomi شهادة بحث سلبية حتمية موثقة بتجزئة SHA-256.",
     h2_3: "3. مصفوفة التقديم الأمريكية 18 U.S.C. § 2703 وأوامر الحفظ § 2703(f)",
     s3_intro: "يتبع تقديم السجلات استجابةً للطلبات الحكومية الأمريكية مصفوفة قانون الاتصالات المخزنة (`18 U.S.C. § 2703`) ثلاثية المستويات والمقيّدة حصرًا بالمحدّد الدقيق المتحقق منه:",
     sca_caption: "مصفوفة التقديم القانونية وفق 18 U.S.C. § 2703",
@@ -1846,7 +1846,7 @@ const ZH_LAW_ENFORCEMENT: LawEnforcementCopy = LawEnforcementCopy {
         ),
     ],
     h2_2: "2. 强制精确选择器与零结果证明",
-    s2_p: "每项法律要求或保全请求必须指明一个精确账户选择器：`tenant_id`（`cus_...`）、`access_key`（`AKIA...`）、`bucket`（`sn-...` 或精确存储桶名称）、`em2:`（`Argon2id` + 密钥 `BLAKE3` 邮箱盲摘要）或 `pr1:`（密钥 `BLAKE3` 支付参考盲摘要）。技术上不支持也无法执行通配符、IP 地址、日期范围及批量检索。当精确选择器匹配到 `0` 条记录时，S3nomi 将签发一份确定性的、附带 SHA-256 清单的零结果检索证明（Negative Search Certificate）。",
+    s2_p: "每项法律要求或保全请求必须指明一个精确账户选择器：`tenant_id`（`cus_...`）、`access_key`（`AKIA...`）、`bucket`（`sn-...` 或精确存储桶名称）或 `pr1:` / `payment_ref`（`cs_...` / `in_...` / `pr1:...` 密钥 `BLAKE3` 支付参考盲摘要）——绝不支持邮箱地址或邮箱哈希，因为 S3nomi 接收、存储并哈希 `0` 个客户邮箱地址（持卡人与收据邮箱信息完全由 Stripe 保管）。技术上不支持也无法执行通配符、IP 地址、日期范围及批量检索。当精确选择器匹配到 `0` 条记录时，S3nomi 将签发一份确定性的、附带 SHA-256 清单的零结果检索证明（Negative Search Certificate）。",
     h2_3: "3. 美国 18 U.S.C. § 2703 调取矩阵与 § 2703(f) 保全",
     s3_intro: "针对美国政府部门要求的调取遵循《存储通信法案》（`18 U.S.C. § 2703`）三层矩阵，并严格限定在经核验的精确选择器范围内：",
     sca_caption: "18 U.S.C. § 2703 法定调取矩阵",
@@ -1957,7 +1957,7 @@ const RU_LAW_ENFORCEMENT: LawEnforcementCopy = LawEnforcementCopy {
         ),
     ],
     h2_2: "2. Обязательные точные селекторы и отрицательные сертификаты",
-    s2_p: "Каждый законный запрос или требование о сохранении должен указывать точный селектор учётной записи: `tenant_id` (`cus_...`), `access_key` (`AKIA...`), `bucket` (`sn-...` или точное имя бакета), `em2:` (слепой дайджест почты `Argon2id` + ключевой `BLAKE3`) или `pr1:` (слепой дайджест платёжной ссылки на ключевом `BLAKE3`). Поиск по шаблону, IP-адресу, диапазону дат и массовый поиск технически не поддерживаются и не могут быть выполнены. Если по точному селектору найдено `0` записей, S3nomi выдаёт детерминированный Отрицательный сертификат поиска с SHA-256-манифестом.",
+    s2_p: "Каждый законный запрос или требование о сохранении должен указывать точный селектор учётной записи: `tenant_id` (`cus_...`), `access_key` (`AKIA...`), `bucket` (`sn-...` или точное имя бакета) либо `pr1:` / `payment_ref` (`cs_...` / `in_...` / `pr1:...` слепой дайджест платёжной ссылки на ключевом `BLAKE3`) — но никогда не адрес или хеш электронной почты, поскольку S3nomi получает, хранит и хеширует `0` email-адресов клиентов (данные держателя карты и email для чеков хранятся исключительно в Stripe). Поиск по шаблону, IP-адресу, диапазону дат и массовый поиск технически не поддерживаются и не могут быть выполнены. Если по точному селектору найдено `0` записей, S3nomi выдаёт детерминированный Отрицательный сертификат поиска с SHA-256-манифестом.",
     h2_3: "3. Матрица выдачи США 18 U.S.C. § 2703 и удержания § 2703(f)",
     s3_intro: "Выдача данных по запросам государственных органов США следует трёхуровневой матрице Закона о хранимых коммуникациях (`18 U.S.C. § 2703`), строго ограниченной проверенным точным селектором:",
     sca_caption: "Законодательная матрица выдачи 18 U.S.C. § 2703",
@@ -2053,7 +2053,7 @@ const HI_LAW_ENFORCEMENT: LawEnforcementCopy = LawEnforcementCopy {
         ),
     ],
     h2_2: "2. अनिवार्य सटीक चयनकर्ता और नकारात्मक प्रमाणपत्र",
-    s2_p: "प्रत्येक विधिक माँग या संरक्षण अनुरोध में एक सटीक खाता चयनकर्ता निर्दिष्ट होना अनिवार्य है: `tenant_id` (`cus_...`), `access_key` (`AKIA...`), `bucket` (`sn-...` या सटीक बकेट नाम), `em2:` (`Argon2id` + कीड-`BLAKE3` ईमेल ब्लाइंड डाइजेस्ट), या `pr1:` (कीड-`BLAKE3` भुगतान-संदर्भ ब्लाइंड डाइजेस्ट)। वाइल्डकार्ड, IP-पता, तिथि-सीमा और थोक खोजें तकनीकी रूप से असमर्थित हैं और निष्पादित नहीं की जा सकतीं। जहाँ किसी सटीक चयनकर्ता से `0` मिलान रिकॉर्ड मिलते हैं, वहाँ S3nomi एक निर्धारक, SHA-256-मैनिफ़ेस्ट युक्त नकारात्मक खोज प्रमाणपत्र (Negative Search Certificate) जारी करती है।",
+    s2_p: "प्रत्येक विधिक माँग या संरक्षण अनुरोध में एक सटीक खाता चयनकर्ता निर्दिष्ट होना अनिवार्य है: `tenant_id` (`cus_...`), `access_key` (`AKIA...`), `bucket` (`sn-...` या सटीक बकेट नाम), या `pr1:` / `payment_ref` (`cs_...` / `in_...` / `pr1:...` कीड-`BLAKE3` भुगतान-संदर्भ ब्लाइंड डाइजेस्ट)—कभी भी कोई ईमेल पता या ईमेल हैश नहीं, क्योंकि S3nomi `0` ग्राहक ईमेल पते प्राप्त, संग्रहीत और हैश करती है (कार्डधारक और रसीद ईमेल PII केवल Stripe के पास रहता है)। वाइल्डकार्ड, IP-पता, तिथि-सीमा और थोक खोजें तकनीकी रूप से असमर्थित हैं और निष्पादित नहीं की जा सकतीं। जहाँ किसी सटीक चयनकर्ता से `0` मिलान रिकॉर्ड मिलते हैं, वहाँ S3nomi एक निर्धारक, SHA-256-मैनिफ़ेस्ट युक्त नकारात्मक खोज प्रमाणपत्र (Negative Search Certificate) जारी करती है।",
     h2_3: "3. अमेरिकी 18 U.S.C. § 2703 प्रस्तुति मैट्रिक्स और § 2703(f) होल्ड",
     s3_intro: "संयुक्त राज्य अमेरिका की सरकारी माँगों के लिए प्रस्तुति सत्यापित सटीक चयनकर्ता तक सख्ती से सीमित तीन-स्तरीय स्टोर्ड कम्युनिकेशंस एक्ट (`18 U.S.C. § 2703`) मैट्रिक्स का पालन करती है:",
     sca_caption: "18 U.S.C. § 2703 वैधानिक प्रस्तुति मैट्रिक्स",

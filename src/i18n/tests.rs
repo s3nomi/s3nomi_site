@@ -1162,3 +1162,130 @@ async fn ssr_six_locale_meta_switcher_aria_and_legal_precedence_callout() {
         );
     }
 }
+
+#[test]
+fn all_six_locales_enforce_zero_email_copy_and_retire_em2_email_index_claims() {
+    let em2_needle = concat!("em", "2:");
+    let em1_needle = concat!("em", "1:");
+
+    for (name, src) in [
+        ("mod.rs", include_str!("mod.rs")),
+        ("chrome.rs", include_str!("chrome.rs")),
+        ("home.rs", include_str!("home.rs")),
+        ("pricing.rs", include_str!("pricing.rs")),
+        ("welcome.rs", include_str!("welcome.rs")),
+        ("download.rs", include_str!("download.rs")),
+        ("docs.rs", include_str!("docs.rs")),
+        ("mission.rs", include_str!("mission.rs")),
+        ("faq.rs", include_str!("faq.rs")),
+        ("legal.rs", include_str!("legal.rs")),
+        ("tests.rs", include_str!("tests.rs")),
+    ] {
+        assert!(
+            !src.contains(em2_needle),
+            "{name} must not contain retired `{em2_needle}` email-index claims"
+        );
+        assert!(
+            !src.contains(em1_needle),
+            "{name} must not contain retired `{em1_needle}` email-index claims"
+        );
+    }
+
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+
+        let p = pricing::pricing_copy(loc);
+        assert!(
+            !p.anonymous_checkbox_label.trim().is_empty(),
+            "[{code}] anonymous_checkbox_label must not be empty"
+        );
+        assert!(
+            !p.anonymous_checkbox_hint.trim().is_empty(),
+            "[{code}] anonymous_checkbox_hint must not be empty"
+        );
+        assert!(
+            p.anonymous_checkbox_label.contains("Stripe"),
+            "[{code}] anonymous_checkbox_label must reference Stripe"
+        );
+        assert!(
+            p.anonymous_checkbox_label.contains("@no-email.s3nomi.net"),
+            "[{code}] anonymous_checkbox_label must reference @no-email.s3nomi.net"
+        );
+        assert!(
+            p.anonymous_checkbox_hint.contains("Stripe"),
+            "[{code}] anonymous_checkbox_hint must reference Stripe"
+        );
+        assert!(
+            p.anonymous_checkbox_hint.contains("@no-email.s3nomi.net"),
+            "[{code}] anonymous_checkbox_hint must reference @no-email.s3nomi.net"
+        );
+        assert!(
+            p.anonymous_checkbox_hint.contains("checkout.stripe.com"),
+            "[{code}] anonymous_checkbox_hint must reference checkout.stripe.com"
+        );
+        assert!(
+            p.annual_ticks_before_app
+                .iter()
+                .any(|t| t.contains("pr1:") && t.contains("email: null")),
+            "[{code}] pricing annual_ticks_before_app must reference email: null and pr1:"
+        );
+
+        let priv_copy = legal::privacy_copy(loc);
+        assert!(
+            priv_copy.meta_description.contains("pr1:")
+                && !priv_copy.meta_description.contains(em2_needle)
+                && !priv_copy.meta_description.contains(em1_needle),
+            "[{code}] privacy meta_description must retain pr1: and retire {em2_needle}/{em1_needle}"
+        );
+        assert!(
+            priv_copy.s1_bullets[0].1.contains("@no-email.s3nomi.net")
+                && priv_copy.s1_bullets[0].1.contains("checkout.stripe.com")
+                && !priv_copy.s1_bullets[0].1.contains(em2_needle),
+            "[{code}] privacy s1_bullets[0] must explain Stripe-only receipt PII vs @no-email.s3nomi.net"
+        );
+        assert!(
+            priv_copy.s1_bullets[1].1.contains("pr1:")
+                && !priv_copy.s1_bullets[1].1.contains(em2_needle),
+            "[{code}] privacy s1_bullets[1] must retain pr1: without {em2_needle}"
+        );
+
+        let le_copy = legal::law_enforcement_copy(loc);
+        assert!(
+            le_copy.s2_p.contains("pr1:")
+                && le_copy.s2_p.contains("tenant_id")
+                && le_copy.s2_p.contains("access_key")
+                && le_copy.s2_p.contains("bucket")
+                && !le_copy.s2_p.contains(em2_needle)
+                && !le_copy.s2_p.contains(em1_needle),
+            "[{code}] law_enforcement s2_p must retain pr1: selector and retire {em2_needle}/{em1_needle}"
+        );
+
+        let terms_copy = legal::terms_copy(loc);
+        assert!(
+            !terms_copy.c4_1_after_link.contains("email if provided")
+                && !terms_copy.s12_after_link.contains("emailing you"),
+            "[{code}] terms must not claim S3nomi emails subscribers"
+        );
+
+        let h = home::home_copy(loc);
+        assert!(
+            h.feature_cards
+                .iter()
+                .any(|(_, body)| body.contains("pr1:") && !body.contains(em2_needle)),
+            "[{code}] home feature_cards must reference pr1: without {em2_needle}"
+        );
+
+        let m = mission::mission_copy(loc);
+        assert!(
+            m.s1_gateway_bullet.contains("pr1:") && !m.s1_gateway_bullet.contains(em2_needle),
+            "[{code}] mission s1_gateway_bullet must retain pr1: without {em2_needle}"
+        );
+
+        let f = faq::faq_copy(loc);
+        assert!(
+            f.q5_visibility_before_privacy.contains("pr1:")
+                && !f.q5_visibility_before_privacy.contains(em2_needle),
+            "[{code}] faq q5 must retain pr1: without {em2_needle}"
+        );
+    }
+}
