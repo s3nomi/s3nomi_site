@@ -867,13 +867,13 @@ pub fn Download() -> impl IntoView {
         <section class="hero">
             <div class="wrap">
                 <p class="eyebrow">
-                    {format!("s3nomi_app v{ver} · Pure-Rust Zero-Knowledge Core · Zero Telemetry")}
+                    {format!("s3nomi_app v{ver} · Open-Source Pure-Rust Core (MIT OR Apache-2.0) · Zero Telemetry")}
                 </p>
                 <h1>"Download the S3nomi app—or launch the "<em>"Web Vault"</em>"."</h1>
                 <p class="lead">
                     "Encrypt files on your device before a single byte touches the network. Available natively \
                      for Linux, macOS, Windows, Android, and iOS, or instantly in your browser via WebAssembly \
-                     with 6 WCAG 2.1 AAA contrast presets and the built-in DRM Code Vault."
+                     with 6 WCAG 2.1 AAA contrast presets and direct Out-of-Band Autonomi P2P downloads."
                 </p>
                 <div class="cta-row">
                     <a
@@ -1451,5 +1451,9 @@ mod tests {
         assert!(html.contains("id=\"platforms\""));
         assert!(html.contains("id=\"verify\""));
         assert!(html.contains("id=\"setup\""));
+        assert!(html.contains("MIT OR Apache-2.0"));
+        assert!(!html.contains("Code Vault"));
+        assert!(!html.contains("DRM"));
+        assert!(!html.contains("2,000"));
     }
 }

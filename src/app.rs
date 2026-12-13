@@ -918,7 +918,7 @@ fn Home() -> impl IntoView {
                         <li>{format!("{MONTHLY_QUOTA_GB} GB/month ({QUOTA_GB} GB/year) storage quota")}</li>
                         <li>{format!("${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GB top-ups whenever you need more")}</li>
                         <li>"Full S3 API with versioning, multipart & zero-cost CopyObject"</li>
-                        <li>"Desktop, mobile & web app with built-in Code Vault"</li>
+                        <li>"Open-source desktop, mobile & web app (MIT OR Apache-2.0)"</li>
                         <li>"Decentralized disaster recovery from the network"</li>
                         <li>"Funds our 7-layer Lean 4 & seL4 MCS verification stack"</li>
                     </ul>
@@ -1002,16 +1002,17 @@ fn Home() -> impl IntoView {
                 <article class="panel">
                     <h3>"2. The S3nomi app"</h3>
                     <p>
-                        "A cross-platform Flutter + Rust client for Linux, macOS, Windows, Web, Android, \
-                         and iOS. It derives 256-bit keys from your passphrase and "<code>"Tenant ID"</code>
-                        " via 64 MiB Argon2id v0x13 ("<code>"s3nomi-v3-argon2id-tenant-salt"</code>
+                        "An open-source ("<code>"MIT OR Apache-2.0"</code>") cross-platform Flutter + Rust \
+                         client for Linux, macOS, Windows, Web, Android, and iOS. It derives 256-bit keys \
+                         from your passphrase and "<code>"Tenant ID"</code>" via 64 MiB Argon2id v0x13 ("
+                        <code>"s3nomi-v3-argon2id-tenant-salt"</code>
                         ") and per-object keyed BLAKE3 subkeys, encrypts in-place with 8 MiB STREAM \
                          ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
                         "), and runs recursive folder transfers on background isolates."
                     </p>
                     <p class="fine">
-                        "Switch between fast spooled uploads and synchronous Autonomi commits, and \
-                         inspect the gateway's source code inside the built-in pixel-streaming DRM Code Vault."
+                        "Switch between fast spooled uploads and synchronous Autonomi commits, or \
+                         stream downloads directly from Autonomi P2P nodes."
                     </p>
                     {
                         let web_url = crate::download::active_app_release_config().web_app_url;
@@ -1040,8 +1041,9 @@ fn Home() -> impl IntoView {
                     "We intend to direct net proceeds toward "<code>"bigger_picture"</code>" and a \
                      clean-rewrite Autonomi node ("<code>"ant-node-sel4"</code>") on the seL4 MCS \
                      microkernel—governed by a 7-layer Lean 4.33.0, Sireum HAMR, Verus, and Vermilion \
-                     verification pipeline with mechanical anti-reward-hacking gates—and to open-source \
-                     the "<code>"s3nomi"</code>" gateway at 2,000 subscribers."
+                     verification pipeline with mechanical anti-reward-hacking gates—while keeping the "
+                    <code>"s3nomi"</code>" gateway and "<code>"s3nomi_app"</code>" client open-source under "
+                    <code>"MIT OR Apache-2.0"</code>"."
                 </p>
                 <A href="/mission" {..} class="btn btn-ghost">"Read the mission"</A>
             </div>
@@ -1124,7 +1126,7 @@ fn Pricing() -> impl IntoView {
                     <li>"SigV4, presigned URL, API key, or Bearer token authentication"</li>
                     <li>
                         <A href="/download">"S3nomi app"</A>
-                        " for Linux, macOS, Windows, Web, Android & iOS (with Code Vault)"
+                        " for Linux, macOS, Windows, Web, Android & iOS (open-source MIT OR Apache-2.0)"
                     </li>
                     <li>"Per-account isolation, token-bucket rate limiting & decentralized DR chain"</li>
                 </ul>
@@ -1260,7 +1262,9 @@ fn MissionGatewayAndClientSection() -> impl IntoView {
             <h2>"1. The gateway ("<code>"s3nomi"</code>") and client ("<code>"s3nomi_app"</code>") today"</h2>
             <p>
                 "Before asking anyone to fund long-term verification research, we built a \
-                 production-grade S3-to-Autonomi storage stack that stands on its own:"
+                 production-grade S3-to-Autonomi storage stack (permissively dual-licensed under "
+                <code>"MIT OR Apache-2.0"</code>" across both "<code>"s3nomi"</code>" and "
+                <code>"s3nomi_app"</code>") that stands on its own:"
             </p>
             <ul class="ticks">
                 <li>
@@ -1298,7 +1302,8 @@ fn MissionGatewayAndClientSection() -> impl IntoView {
                          subkeys, then streamed straight from disk to S3 without copying file bytes through \
                          the Dart VM heap. It ships with 6 WCAG 2.1 AAA contrast presets (≥ 7.0:1 up to \
                          21.0:1), verified 2.0× dynamic text scaling, background-isolate recursive folder \
-                         transfers, and a pixel-streaming DRM Code Vault ("
+                         transfers, and direct Out-of-Band Autonomi P2P downloads under "
+                        <code>"MIT OR Apache-2.0"</code>" ("
                         <A href="/download">"download or launch Web Vault"</A>")."
                     </span>
                 </li>
@@ -1632,7 +1637,7 @@ fn MissionFormalVerificationStatus() -> impl IntoView {
 fn MissionFundingAndNetworkSection() -> impl IntoView {
     view! {
         <>
-            <h2>"5. Growing the Autonomi network (and our 2,000-subscriber open-source goal)"</h2>
+            <h2>"5. Growing the Autonomi network & open-source stack"</h2>
             <p>
                 "Every S3nomi subscription also puts real, sustained demand onto the Autonomi \
                  network. Because the S3nomi gateway batches smaller encrypted uploads (≤ 18 MB) into \
@@ -1643,12 +1648,10 @@ fn MissionFundingAndNetworkSection() -> impl IntoView {
                  network protocol's quadratic pricing curve based on supply and demand, not set by S3nomi)."
             </p>
             <p>
-                "Today, subscribers can inspect all 42 "<code>"s3nomi"</code>" gateway source, test, \
-                 and benchmark files directly inside "<code>"s3nomi_app"</code>"'s built-in Code Vault. \
-                 Once S3nomi reaches "<strong>"2,000 active paying subscribers"</strong>", we intend \
-                 to release the full "<code>"s3nomi"</code>" gateway server source code under a \
-                 permissive open-source license ("<code>"MIT OR Apache-2.0"</code>") so anyone can \
-                 self-host the entire stack alongside the verified seL4 node."
+                "Both the "<code>"s3nomi"</code>" gateway server and the "<code>"s3nomi_app"</code>
+                " client are permissively dual-licensed under "<code>"MIT OR Apache-2.0"</code>
+                " so subscribers and independent auditors can inspect, verify, and self-host the \
+                 entire storage stack alongside "<code>"bigger_picture"</code>"."
             </p>
 
             <h2>"How the funding works"</h2>
@@ -1671,7 +1674,7 @@ fn Mission() -> impl IntoView {
     view! {
         <PageMeta
             title="Mission — S3nomi"
-            description="How S3nomi subscriptions fund bigger_picture and ant-node-sel4: our 7-layer Lean 4 and seL4 MCS formal verification stack and 2,000-subscriber open-source goal."
+            description="How S3nomi subscriptions fund bigger_picture and ant-node-sel4: our 7-layer Lean 4 and seL4 MCS formal verification stack and MIT OR Apache-2.0 open-source storage stack."
             canonical_path="/mission"
         />
         <section class="wrap section narrow prose">
@@ -1930,9 +1933,10 @@ fn Faq() -> impl IntoView {
                     <p>
                         "To running the service and paying Autonomi network storage commitments, and, \
                          as we intend, to developing our formally verified seL4 MCS Autonomi node ("
-                        <code>"bigger_picture"</code>" and "<code>"ant-node-sel4"</code>") and \
-                         open-sourcing the "<code>"s3nomi"</code>" gateway at 2,000 subscribers. \
-                         Read the "<A href="/mission">"mission"</A>"."
+                        <code>"bigger_picture"</code>" and "<code>"ant-node-sel4"</code>") while \
+                         keeping the "<code>"s3nomi"</code>" gateway and "<code>"s3nomi_app"</code>
+                        " client open-source under "<code>"MIT OR Apache-2.0"</code>". Read the "
+                        <A href="/mission">"mission"</A>"."
                     </p>
                 </details>
             </div>
@@ -6430,6 +6434,10 @@ mod tests {
         assert!(home_html.contains("s3nomi-v3-argon2id-tenant-salt"));
         assert!(home_html.contains("id=\"main\""));
         assert!(home_html.contains("id=\"how\""));
+        assert!(home_html.contains("MIT OR Apache-2.0"));
+        assert!(!home_html.contains("Code Vault"));
+        assert!(!home_html.contains("DRM"));
+        assert!(!home_html.contains("2,000"));
 
         // 2. Pricing (`/pricing`, `?error=1&ref=...`, malicious `ref` filtering, and `?topup_error=invalid_key`)
         let (pr_status, pr_html) =
@@ -6441,6 +6449,10 @@ mod tests {
         assert!(pr_html.contains("action=\"/checkout\""));
         assert!(pr_html.contains("action=\"/checkout/topup\""));
         assert!(!pr_html.contains("role=\"alert\""));
+        assert!(pr_html.contains("MIT OR Apache-2.0"));
+        assert!(!pr_html.contains("Code Vault"));
+        assert!(!pr_html.contains("DRM"));
+        assert!(!pr_html.contains("2,000"));
 
         let (_, pr_err_html) = render_ssr_for_test(
             "/pricing?error=1&ref=a1b2c3d4",
@@ -6511,7 +6523,11 @@ mod tests {
         assert!(!mission_html.contains("2.46–2.49"));
         assert!(!mission_html.contains("consumed-payment anti-replay ring"));
         assert!(!mission_html.contains("5 MiB to 512 KiB"));
-        assert!(mission_html.contains("2,000 active paying subscribers"));
+        assert!(mission_html.contains("MIT OR Apache-2.0"));
+        assert!(mission_html.contains("Growing the Autonomi network &amp; open-source stack"));
+        assert!(!mission_html.contains("Code Vault"));
+        assert!(!mission_html.contains("DRM"));
+        assert!(!mission_html.contains("2,000"));
 
         let (faq_status, faq_html) =
             render_ssr_for_test("/faq", legal.clone(), "https://s3nomi.net").await;
@@ -6521,6 +6537,10 @@ mod tests {
         assert!(faq_html.contains("Frequently asked questions"));
         assert!(faq_html.contains("up to 240s default wait"));
         assert!(faq_html.contains("clones its DataMap at only the 32 KiB metadata floor"));
+        assert!(faq_html.contains("MIT OR Apache-2.0"));
+        assert!(!faq_html.contains("Code Vault"));
+        assert!(!faq_html.contains("DRM"));
+        assert!(!faq_html.contains("2,000"));
 
         // 4. Fallback `NotFound` (`404`) sets HTTP 404 + `noindex, nofollow` and omits canonical/og:url
         let (nf_status, nf_html) =

@@ -830,14 +830,13 @@ fn TermsNetworkFundingLiability() -> impl IntoView {
             <p>
                 "We intend to direct net proceeds from subscriptions and top-ups, after payment \
                  processing, Autonomi network storage commitments, hosting, and operating costs, to \
-                 development of the "<code>"bigger_picture"</code>" formal verification workspace \
-                 and the clean-rewrite "<code>"ant-node-sel4"</code>" project, and we intend to \
-                 open-source the "<code>"s3nomi"</code>" gateway server once the Service reaches \
-                 2,000 active paying subscribers. While the gateway remains source-available inside \
-                 the S3nomi app's built-in Code Vault prior to that milestone, you agree not to \
-                 redistribute or exfiltrate proprietary code from the Code Vault. These statements \
-                 describe our intent and are not a donation, investment, or binding promise of \
-                 timelines, and payments are not tax-deductible."
+                 formal verification engineering in the "<code>"bigger_picture"</code>
+                " workspace and the clean-rewrite "<code>"ant-node-sel4"</code>
+                " project (while the "<code>"s3nomi"</code>" gateway server and "
+                <code>"s3nomi_app"</code>" client are licensed under "<code>"MIT OR Apache-2.0"</code>
+                "). Subscriptions and top-ups are commercial storage purchases; these statements \
+                 describe our intent and are not a donation, investment, security, or binding promise \
+                 of timelines, and payments are not tax-deductible."
             </p>
 
             <h2 id="liability">"7. Liability and warranties"</h2>
@@ -1734,6 +1733,10 @@ mod tests {
         assert!(!terms_html.contains("file://"));
         assert!(!terms_html.contains("s3nomi.com"));
         assert!(!terms_html.contains("s3nomi.io"));
+        assert!(terms_html.contains("MIT OR Apache-2.0"));
+        assert!(!terms_html.contains("Code Vault"));
+        assert!(!terms_html.contains("DRM"));
+        assert!(!terms_html.contains("2,000"));
 
         let checked_terms_anchors = assert_all_toc_anchors_resolve(&terms_html, "/terms");
         assert_eq!(
