@@ -1,0 +1,86 @@
+# S3nomi Site (`s3nomi_site`) — Production Launch Runbook & Release Verification
+
+Operational release-verification and go-live runbook for **`s3nomi_site`** (`https://s3nomi.net`). Execute this runbook on every production deployment alongside `../s3nomi/LAUNCH.md`.
+
+---
+
+## 1. Build, Dual-Target Lint & Supply-Chain Audit Gate
+
+Run all 7 verification gates locally before staging release artifacts (matching `.github/workflows/ci.yml`'s automated format, dual-target `clippy`/`check`, static-asset/`README.md` link check, `cargo test --features ssr`, and `--release` startup-validation gates, plus the local pre-release `cargo audit --deny warnings` advisory gate):
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --features ssr -- -D warnings
+cargo check --lib --target wasm32-unknown-unknown --no-default-features --features hydrate
+cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
+cargo test --features ssr
+cargo test --release --test startup_validation --features ssr
+cargo audit --deny warnings
+```
+
+Confirm `cargo audit --deny warnings` reports zero advisories (verifying `rustls` / `rustls-post-quantum` is patched past `RUSTSEC-2026-0349` and `curve25519-dalek` `4.1.3` is patched via `patches/curve25519-dalek` past `RUSTSEC-2026-0620`) and that `public/` contains strictly `favicon.svg` and `robots.txt`.
+
+---
+
+## 2. Stripe Live Mode Configuration Verification
+
+1. **Live Products & Prices in Stripe Dashboard:**
+   - **Annual Plan (`$100.00 USD / year`, `~$8.33/mo`):** Recurring annual price with metadata `order_type=subscription`, `quota_gb=100`, `monthly_quota_gb=8.4` (`100 GiB/year`, `8.4 GiB/30-day cycle`, `1 GiB = 1,073,741,824 bytes`) -> configure `STRIPE_PRICE_ID=price_...`.
+   - **Storage Top-Up (`$10.00 USD` one-time):** One-time price with metadata `order_type=topup`, `quota_gb=10` (`10 GiB` pack, `1..=10` packs per checkout) -> configure `STRIPE_TOPUP_PRICE_ID=price_...`.
+   - **Zero-Email Anonymous Checkout & Non-EEA Exclusion:** Confirm Stripe Checkout allows optional/anonymous checkout (`anon-<32hex>@no-email.s3nomi.net` + Pre-Checkout Claim Ticket) and preserves non-EEA multi-currency payments (US, UK, CH, UA, CA, etc.) while `s3nomi_site` enforces the two-layer 30-country EEA exclusion (`EEA_EXCLUDED_COUNTRIES`, `confirm_immediate_provisioning=1`, and automatic `s3nomi_eea_excluded` refunds with anti-clawback).
+2. **Customer Billing Portal Configuration:**
+   - Confirm cancellation at period end, payment-method updates, and invoice/VAT receipt downloads are enabled in Stripe Billing Portal -> optionally configure `STRIPE_PORTAL_CONFIG_ID=bpc_...` and `STRIPE_PORTAL_LOGIN_URL=https://billing.stripe.com/p/login/...`.
+3. **Live Webhook Endpoint (`https://s3nomi.net/stripe/webhook`):**
+   - Confirm subscription to all 8 handled webhook event types:
+     1. `checkout.session.completed`
+     2. `checkout.session.async_payment_succeeded`
+     3. `checkout.session.async_payment_failed`
+     4. `invoice.paid` (and/or `invoice.payment_succeeded`)
+     5. `invoice.payment_failed`
+     6. `charge.dispute.created`
+     7. `charge.refunded`
+     8. `customer.subscription.deleted`
+   - Configure `STRIPE_WEBHOOK_SECRET=whsec_...` (verified distinct from staging `whsec_staging_void_vm_secret_key_0123456789`).
+4. **Restricted Live API Key (`STRIPE_SECRET_KEY=rk_live_...` or `sk_live_...`):**
+   - Grant least-privilege permissions: Checkout Sessions (`write`), Billing Portal Sessions (`write`), Refunds (`write`, for automatic `s3nomi_eea_excluded` refunds), and Charges/Invoices (`read`, required for unexpanded `charge.dispute.created` metadata hydration).
+
+---
+
+## 3. Release Artifact, Blind-Index & Legal Metadata Pinning
+
+Verify `/etc/s3nomi/s3nomi_site.env` (`0600`) and `/etc/s3nomi/blind_index.key` (`0400`/`0440`) on the target host:
+1. **Canonical `s3nomi.net` Origins & Mandatory Release SHA-256 Digests:**
+   - `LEPTOS_ENV="PROD"`
+   - `SITE_URL="https://s3nomi.net"`
+   - `S3NOMI_PUBLIC_ENDPOINT="https://s3.s3nomi.net"`
+   - `S3NOMI_WEB_APP_URL="https://app.s3nomi.net"`
+   - `S3NOMI_RELEASES_BASE_URL="https://releases.s3nomi.net/v<MAJOR.MINOR.PATCH>"`
+   - `S3NOMI_APP_VERSION="<MAJOR.MINOR.PATCH>"`
+   - **Mandatory in `PROD`:** `S3NOMI_SHA256_LINUX`, `S3NOMI_SHA256_MACOS`, `S3NOMI_SHA256_WINDOWS`, and `S3NOMI_SHA256_ANDROID` (plus optional `S3NOMI_SHA256_CLI`), matching `SHA256SUMS` and the 2-of-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + Autonomi `ML-DSA-65` `Pointer` served on `releases.s3nomi.net`.
+2. **Sidecar & Blind-Index Alignment:**
+   - `S3NOMI_ADMIN_URL` (`http://127.0.0.1:8080` or WireGuard `http://100.64.0.2:8080`), `S3NOMI_ADMIN_TOKEN`, and `S3NOMI_BLIND_INDEX_KEY_FILE="/etc/s3nomi/blind_index.key"` (mandatory non-default 64-hex key in `PROD`) match `s3nomi` and `s3nomi_provisioner`.
+   - `S3NOMI_ALLOW_DEV` and `LEPTOS_WATCH` are completely unset.
+3. **Legal Entity Configuration:**
+   - `LEGAL_COMPANY_NAME="s3nomi LLC"`, `LEGAL_COMPANY_ADDRESS="Bremerton, WA"`, `LEGAL_GOVERNING_STATE="the State of Washington"`, `LEGAL_CONTACT_EMAIL="info@s3nomi.net"`.
+
+---
+
+## 4. Live Go-Live Smoke Drill
+
+1. **TLS 1.3 (`X25519MLKEM768`), Localized Routes, Health & Outermost Security Headers Probe:**
+   ```bash
+   curl -fsSI http://127.0.0.1:3000/healthz
+   curl -fsSI https://s3nomi.net/healthz
+   curl -fsSI https://s3nomi.net/pricing
+   curl -fsSI https://s3nomi.net/ar/pricing
+   curl -fsSI https://s3nomi.net/law-enforcement
+   curl -fsSI https://s3nomi.net/welcome
+   ```
+   Confirm `HTTP/2 200`, TLS 1.3 `X25519MLKEM768` key exchange, `strict-transport-security`, `content-security-policy` (with per-request `'nonce-...'`), `cross-origin-opener-policy: same-origin`, `cross-origin-resource-policy: same-origin`, and `cache-control: no-store` + `referrer-policy: no-referrer` + `x-robots-tag: noindex` on `/welcome`.
+2. **Keyless High-Assurance Onboarding, `SLOT4-SAS4-PIN4` Hybrid-PQ Pairing & One-Time Burn Drill:**
+   - Complete a live `$100` checkout (or 100%-off launch promo `"no_payment_required"` session, confirming the `confirm_immediate_provisioning=1` waiver gate) -> verify `/welcome?session_id=cs_live_...` transitions to ready with an opaque `sn-<16-char-base32>` default bucket without burning `secret_key` across passive reloads.
+   - Click **Reveal One-Time Secret Key** (`POST /welcome/claim-secret`) -> verify client-side WASM mints the 256-bit `vk` (`"m": "claim"`, `"pm": "siv"`), renders `[ Show Pairing QR Code ]` (`21:1` `#000000`/`#ffffff` single-`<path>` inline SVG QR `s3nomi://claim/v1#...`), offers `s3nomi-recovery-kit.s3nomi-kit` + 24-word BIP-39 phrase (`<ol class="bip39-list" dir="ltr" lang="en">`), and pairs cleanly with `https://app.s3nomi.net` via a **12-character `SLOT4-SAS4-PIN4` code (`K7M4-9R2W-T8X3`)** over `/api/pair/{init,lookup,seal,consume}` (confirming second `/api/pair/consume` and second `/welcome/claim-secret` both return `410 Gone`).
+3. **Secretless Top-Up, Account Status, Billing Portal & Cooldown-Protected Rotation Drill:**
+   - Validate secretless `$10 / 10 GiB` top-up session creation on `/pricing#topup` with the minted `AKIA...` key (confirming `cus_*` isolation and `/welcome` metadata redaction).
+   - Inspect live usage meters & UTC dates via `POST /account/status`, open Stripe Billing Portal from `/pricing#manage-billing` (verifying unknown `AKIA` vs wrong secret returns uniform `401`), and verify `s3nomi-cli audit-web https://app.s3nomi.net`.
+   - Rotate S3 credentials from `/pricing#rotate-keys` (`"m": "rotate"`, confirming `vk` is omitted and `"bkt": ""` when blank, old `AKIA...` is immediately rejected by `https://s3.s3nomi.net`, and an immediate second rotation attempt within `300s` returns `429 Too Many Requests` + `Retry-After`).

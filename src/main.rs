@@ -14499,6 +14499,543 @@ mod server {
             assert!(!readme.contains("age -pq"));
         }
 
+        const FOURTEEN_DOC_SUITE: [(&str, &str); 14] = [
+            ("ACCESSIBILITY.md", include_str!("../ACCESSIBILITY.md")),
+            ("AGENTS.md", include_str!("../AGENTS.md")),
+            ("COMPLIANCE.md", include_str!("../COMPLIANCE.md")),
+            ("CONTRIBUTING.md", include_str!("../CONTRIBUTING.md")),
+            ("LAUNCH.md", include_str!("../LAUNCH.md")),
+            ("LAW_ENFORCEMENT.md", include_str!("../LAW_ENFORCEMENT.md")),
+            ("PRIVACY.md", include_str!("../PRIVACY.md")),
+            ("README.md", include_str!("../README.md")),
+            ("SCALING.md", include_str!("../SCALING.md")),
+            ("SECURITY.md", include_str!("../SECURITY.md")),
+            ("SETUP.md", include_str!("../SETUP.md")),
+            ("SPECIFICATION.md", include_str!("../SPECIFICATION.md")),
+            (
+                "TERMS_OF_SERVICE.md",
+                include_str!("../TERMS_OF_SERVICE.md"),
+            ),
+            ("THREAT_MODEL.md", include_str!("../THREAT_MODEL.md")),
+        ];
+
+        fn markdown_heading_slug(raw_title: &str) -> String {
+            // Strict GitHub GFM `github-slugger` behavior: lowercase, keep alphanumeric / `_` /
+            // spaces / `-`, and convert each space to `-` without collapsing double spaces from
+            // stripped punctuation (e.g. `foo & bar` -> `foo--bar`).
+            raw_title
+                .trim()
+                .to_lowercase()
+                .chars()
+                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == ' ' || *c == '-')
+                .map(|c| if c == ' ' { '-' } else { c })
+                .collect()
+        }
+
+        fn extract_markdown_heading_slugs(md: &str) -> std::collections::HashSet<String> {
+            let mut slugs = std::collections::HashSet::new();
+            let mut counts: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            let mut in_fence = false;
+            for line in md.lines() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("```") {
+                    in_fence = !in_fence;
+                    continue;
+                }
+                if in_fence {
+                    continue;
+                }
+                let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+                if (1..=6).contains(&hashes) {
+                    let rest = &trimmed[hashes..];
+                    if rest.starts_with(' ') || rest.starts_with('\t') {
+                        let base = markdown_heading_slug(rest);
+                        if !base.is_empty() {
+                            let seen = counts.entry(base.clone()).or_insert(0);
+                            let slug = if *seen == 0 {
+                                base
+                            } else {
+                                format!("{base}-{}", *seen)
+                            };
+                            *seen += 1;
+                            slugs.insert(slug);
+                        }
+                    }
+                }
+            }
+            slugs
+        }
+
+        fn extract_markdown_links(md: &str) -> Vec<(String, String)> {
+            let mut links = Vec::new();
+            let mut in_fence = false;
+            for line in md.lines() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("```") {
+                    in_fence = !in_fence;
+                    continue;
+                }
+                if in_fence {
+                    continue;
+                }
+                let bytes = line.as_bytes();
+                let mut i = 0usize;
+                let mut in_inline_code = false;
+                while i < bytes.len() {
+                    if bytes[i] == b'`' {
+                        in_inline_code = !in_inline_code;
+                        i += 1;
+                        continue;
+                    }
+                    if in_inline_code || bytes[i] != b'[' {
+                        i += 1;
+                        continue;
+                    }
+                    if let Some(close_bracket_rel) = line[i + 1..].find(']') {
+                        let label_end = i + 1 + close_bracket_rel;
+                        if line[label_end + 1..].starts_with('(')
+                            && let Some(close_paren_rel) = line[label_end + 2..].find(')')
+                        {
+                            let label = &line[i + 1..label_end];
+                            let target = &line[label_end + 2..label_end + 2 + close_paren_rel];
+                            if !label.contains('\n') && !target.contains('\n') {
+                                links.push((label.to_string(), target.trim().to_string()));
+                            }
+                            i = label_end + 2 + close_paren_rel + 1;
+                            continue;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            links
+        }
+
+        #[test]
+        fn fourteen_doc_suite_all_files_exist_and_resolve_internal_links_and_anchors() {
+            let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let mut heading_map: std::collections::HashMap<
+                &str,
+                std::collections::HashSet<String>,
+            > = std::collections::HashMap::new();
+
+            for (name, content) in FOURTEEN_DOC_SUITE {
+                assert!(
+                    !content.trim().is_empty(),
+                    "{name} must exist and be non-empty"
+                );
+                assert!(
+                    root.join(name).is_file(),
+                    "{name} must exist on disk at repo root"
+                );
+                heading_map.insert(name, extract_markdown_heading_slugs(content));
+            }
+
+            for (name, content) in FOURTEEN_DOC_SUITE {
+                let own_headings = heading_map.get(name).expect("doc heading set");
+                for (label, target) in extract_markdown_links(content) {
+                    if target.starts_with("http://")
+                        || target.starts_with("https://")
+                        || target.starts_with("mailto:")
+                    {
+                        continue;
+                    }
+                    if let Some(anchor) = target.strip_prefix('#') {
+                        assert!(
+                            own_headings.contains(anchor),
+                            "{name} has broken local anchor link [{label}]({target})"
+                        );
+                    } else {
+                        let (rel_path, opt_anchor) = match target.split_once('#') {
+                            Some((p, a)) => (p, Some(a)),
+                            None => (target.as_str(), None),
+                        };
+                        assert!(
+                            !rel_path.is_empty(),
+                            "{name} has empty relative link target [{label}]({target})"
+                        );
+                        let resolved = root.join(rel_path);
+                        assert!(
+                            resolved.exists(),
+                            "{name} has broken relative link [{label}]({target})"
+                        );
+                        if let Some(anchor) = opt_anchor {
+                            let target_headings = heading_map.get(rel_path).unwrap_or_else(|| {
+                                panic!("{name} links to unknown doc anchor [{label}]({target})")
+                            });
+                            assert!(
+                                target_headings.contains(anchor),
+                                "{name} has broken cross-doc anchor [{label}]({target})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn fourteen_doc_suite_rejects_stale_pricing_domains_and_legacy_pairing_terms() {
+            for (name, content) in FOURTEEN_DOC_SUITE {
+                for stale in [
+                    "$89",
+                    "$7.42",
+                    "8.4 GB",
+                    "100 GB",
+                    "10 GB",
+                    "s3nomi.com",
+                    "s3nomi.io",
+                    "Code Vault",
+                    "s3nomi-cus-",
+                    "age -pq",
+                    "K7M4P-9R2WT",
+                    "slot5-sas5",
+                    "s3nomi-pair-sas-v2",
+                    "s3nomi-pair-xwing-seal-v2",
+                    "10-character",
+                    "10-Character",
+                    "404 sub-bucket",
+                    "sub-bucket",
+                    "20–30",
+                    "20-30",
+                    "STANDALONE_ZERO_JS_HTML_CSP",
+                    "s3nomi-connection.s3nomi-kit",
+                    "PairingRendezvousRegistry",
+                    "extract_client_rate_key",
+                    "DeactivationReason::",
+                    "stripe::http_client",
+                    "SHA256SUMS.asc",
+                    "curve25519-dalek >= 5.1.0",
+                    "check_and_record_tenant_rotation",
+                    "\"m\":\"claim\",\"pm\"",
+                    "\"m\":\"claim\"|\"conn\"|\"rotate\",\"pm\"",
+                ] {
+                    assert!(
+                        !content.contains(stale),
+                        "{name} must not contain stale regression string `{stale}`"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn fourteen_doc_suite_documents_current_pricing_pairing_i18n_and_accessibility_contracts() {
+            let doc = |target: &str| -> &'static str {
+                FOURTEEN_DOC_SUITE
+                    .iter()
+                    .find(|(name, _)| *name == target)
+                    .map(|(_, body)| *body)
+                    .expect("doc present")
+            };
+
+            for name in [
+                "SPECIFICATION.md",
+                "SECURITY.md",
+                "THREAT_MODEL.md",
+                "ACCESSIBILITY.md",
+                "README.md",
+                "AGENTS.md",
+            ] {
+                let body = doc(name);
+                assert!(
+                    body.contains("SLOT4-SAS4-PIN4") && body.contains("K7M4-9R2W-T8X3"),
+                    "{name} must document 12-Character SLOT4-SAS4-PIN4 (K7M4-9R2W-T8X3)"
+                );
+            }
+
+            for name in ["SPECIFICATION.md", "SECURITY.md", "AGENTS.md"] {
+                let body = doc(name);
+                for needle in [
+                    "s3nomi-pair-sas-v3",
+                    "s3nomi-pair-xwing-seal-v3",
+                    "S3P\\x03",
+                    "guardian_share",
+                    "S3G\\x01",
+                    "16,384",
+                    "8,192",
+                ] {
+                    assert!(
+                        body.contains(needle),
+                        "{name} must document updated pairing relay parameter `{needle}`"
+                    );
+                }
+            }
+
+            for name in [
+                "TERMS_OF_SERVICE.md",
+                "LAUNCH.md",
+                "README.md",
+                "SPECIFICATION.md",
+            ] {
+                let body = doc(name);
+                for needle in ["$100", "100 GiB", "8.4 GiB", "10 GiB"] {
+                    assert!(
+                        body.contains(needle),
+                        "{name} must document current pricing/quota `{needle}`"
+                    );
+                }
+            }
+
+            for name in [
+                "PRIVACY.md",
+                "LAW_ENFORCEMENT.md",
+                "TERMS_OF_SERVICE.md",
+                "SPECIFICATION.md",
+            ] {
+                let body = doc(name);
+                for needle in ["em2:", "pr1:", "S3G\\x01"] {
+                    assert!(body.contains(needle), "{name} must document `{needle}`");
+                }
+            }
+            for needle in [
+                "anon-",
+                "LapsedNaturalExpiry",
+                "PaymentRevoked",
+                "17 U.S.C. § 512(c)",
+                "17 U.S.C. § 512(g)(3)",
+                "MIT OR Apache-2.0",
+            ] {
+                assert!(
+                    doc("TERMS_OF_SERVICE.md").contains(needle),
+                    "TERMS_OF_SERVICE.md must document `{needle}`"
+                );
+            }
+            assert!(doc("PRIVACY.md").contains("anon-"));
+            assert!(doc("LAW_ENFORCEMENT.md").contains("HEL1"));
+
+            for name in [
+                "ACCESSIBILITY.md",
+                "SPECIFICATION.md",
+                "CONTRIBUTING.md",
+                "COMPLIANCE.md",
+                "README.md",
+                "AGENTS.md",
+            ] {
+                let body = doc(name);
+                for locale_code in ["`en`", "`es`", "`ar`", "`zh`", "`ru`", "`hi`"] {
+                    assert!(
+                        body.contains(locale_code),
+                        "{name} must document 6-locale parity including {locale_code}"
+                    );
+                }
+            }
+
+            let a11y = doc("ACCESSIBILITY.md");
+            for needle in [
+                "#s3nomi-route-announcer",
+                "#welcome-status-announcer",
+                ".visually-hidden",
+                "bip39-list",
+                "SecretKeyToggleButton",
+                "2.75rem",
+                "44px",
+                "tabindex=\"0\" role=\"region\"",
+            ] {
+                assert!(
+                    a11y.contains(needle),
+                    "ACCESSIBILITY.md must document WCAG 2.1 AAA hardening `{needle}`"
+                );
+            }
+
+            for name in ["SPECIFICATION.md", "SECURITY.md"] {
+                let body = doc(name);
+                for needle in [
+                    "ZERO_JS_STANDALONE_CSP",
+                    "verify_pair_or_json_rotate_origin",
+                    "verify_pair_lookup_origin",
+                    "stripe::build_pq_rustls_client_config",
+                ] {
+                    assert!(
+                        body.contains(needle),
+                        "{name} must document exact security symbol `{needle}`"
+                    );
+                }
+            }
+
+            let spec = doc("SPECIFICATION.md");
+            for needle in [
+                "s3nomi-connection-kit.s3nomi-kit",
+                "QueueRetentionPolicy",
+                "fnv1a64",
+                "FileIdentity",
+                "extract_canonical_client_ip",
+            ] {
+                assert!(
+                    spec.contains(needle),
+                    "SPECIFICATION.md must document exact implementation contract `{needle}`"
+                );
+            }
+
+            for name in ["PRIVACY.md", "AGENTS.md"] {
+                assert!(
+                    doc(name).contains("PairingRelayStore"),
+                    "{name} must reference PairingRelayStore"
+                );
+            }
+        }
+
+        #[test]
+        fn fourteen_doc_suite_enforces_complete_runtime_env_var_parity() {
+            const ALL_RUNTIME_ENV_VARS: &[&str] = &[
+                "LEPTOS_ENV",
+                "S3NOMI_ALLOW_DEV",
+                "S3NOMI_DEVNET",
+                "LEPTOS_OUTPUT_NAME",
+                "LEPTOS_SITE_ADDR",
+                "LEPTOS_SITE_ROOT",
+                "LEPTOS_SITE_PKG_DIR",
+                "LEPTOS_RELOAD_PORT",
+                "LEPTOS_RELOAD_EXTERNAL_PORT",
+                "LEPTOS_RELOAD_WS_PROTOCOL",
+                "LEPTOS_WATCH",
+                "LEPTOS_NOT_FOUND_PATH",
+                "LEPTOS_HASH_FILES",
+                "LEPTOS_HASH_FILE_NAME",
+                "SERVER_FN_PREFIX",
+                "DISABLE_SERVER_FN_HASH",
+                "SERVER_FN_MOD_PATH",
+                "SITE_URL",
+                "STRIPE_SECRET_KEY",
+                "STRIPE_WEBHOOK_SECRET",
+                "STRIPE_API_BASE",
+                "STRIPE_PRICE_ID",
+                "STRIPE_TOPUP_PRICE_ID",
+                "STRIPE_PORTAL_CONFIG_ID",
+                "STRIPE_PORTAL_LOGIN_URL",
+                "S3NOMI_ADMIN_URL",
+                "S3NOMI_BIND",
+                "S3NOMI_ADMIN_TOKEN",
+                "S3NOMI_METRICS_TOKEN",
+                "S3NOMI_BLIND_INDEX_KEY",
+                "S3NOMI_BLIND_INDEX_KEY_FILE",
+                "S3NOMI_PUBLIC_ENDPOINT",
+                "S3NOMI_WEB_APP_URL",
+                "S3NOMI_RELEASES_BASE_URL",
+                "S3NOMI_APP_VERSION",
+                "S3NOMI_IOS_APP_URL",
+                "S3NOMI_SHA256_LINUX",
+                "S3NOMI_SHA256_MACOS",
+                "S3NOMI_SHA256_WINDOWS",
+                "S3NOMI_SHA256_ANDROID",
+                "S3NOMI_SHA256_CLI",
+                "LEGAL_COMPANY_NAME",
+                "LEGAL_COMPANY_ADDRESS",
+                "LEGAL_GOVERNING_STATE",
+                "LEGAL_CONTACT_EMAIL",
+                "LEGAL_ALLOW_EXTERNAL_EMAIL_DOMAIN",
+                "ORDERS_FILE",
+                "S3NOMI_SECRET_TTL_SECS",
+                "RUST_LOG",
+            ];
+            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 49);
+
+            let doc = |target: &str| -> &'static str {
+                FOURTEEN_DOC_SUITE
+                    .iter()
+                    .find(|(name, _)| *name == target)
+                    .map(|(_, body)| *body)
+                    .expect("doc present")
+            };
+
+            let readme = doc("README.md");
+            let (_, env_table_section) = readme
+                .split_once("## 3. Environment Variables Reference")
+                .expect("README.md §3 Environment Variables Reference");
+            let env_table = env_table_section
+                .split("## 4.")
+                .next()
+                .expect("README.md §3 table body");
+
+            for var in ALL_RUNTIME_ENV_VARS {
+                assert!(
+                    env_table.contains(&format!("| `{var}` |")),
+                    "README.md §3 Environment Variables Reference must document `{var}`"
+                );
+            }
+            let table_var_rows = env_table
+                .lines()
+                .filter(|line| line.trim_start().starts_with("| `"))
+                .count();
+            assert_eq!(
+                table_var_rows,
+                ALL_RUNTIME_ENV_VARS.len(),
+                "README.md §3 row count ({table_var_rows}) must match ALL_RUNTIME_ENV_VARS ({})",
+                ALL_RUNTIME_ENV_VARS.len()
+            );
+
+            for deploy_doc in ["SETUP.md", "LAUNCH.md"] {
+                let body = doc(deploy_doc);
+                for prod_var in [
+                    "LEPTOS_ENV",
+                    "SITE_URL",
+                    "STRIPE_SECRET_KEY",
+                    "STRIPE_WEBHOOK_SECRET",
+                    "S3NOMI_ADMIN_URL",
+                    "S3NOMI_ADMIN_TOKEN",
+                    "S3NOMI_BLIND_INDEX_KEY_FILE",
+                    "S3NOMI_PUBLIC_ENDPOINT",
+                    "S3NOMI_WEB_APP_URL",
+                    "S3NOMI_RELEASES_BASE_URL",
+                    "S3NOMI_APP_VERSION",
+                    "S3NOMI_SHA256_LINUX",
+                    "S3NOMI_SHA256_MACOS",
+                    "S3NOMI_SHA256_WINDOWS",
+                    "S3NOMI_SHA256_ANDROID",
+                    "LEGAL_COMPANY_NAME",
+                    "LEGAL_COMPANY_ADDRESS",
+                    "LEGAL_GOVERNING_STATE",
+                    "LEGAL_CONTACT_EMAIL",
+                ] {
+                    assert!(
+                        body.contains(prod_var),
+                        "{deploy_doc} must document production env var `{prod_var}`"
+                    );
+                }
+            }
+
+            const ALLOWED_EXTERNAL_OR_WILDCARD_PREFIX_TOKENS: &[&str] = &[
+                "S3NOMI_SERVER_KEY",
+                "S3NOMI_SHA256_",
+                "S3NOMI_BUCKET",
+                "S3NOMI_TENANT_ID",
+            ];
+            for (name, content) in FOURTEEN_DOC_SUITE {
+                let bytes = content.as_bytes();
+                let mut idx = 0;
+                while idx < bytes.len() {
+                    if bytes[idx].is_ascii_uppercase()
+                        && (idx == 0
+                            || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_'))
+                    {
+                        let start = idx;
+                        while idx < bytes.len()
+                            && (bytes[idx].is_ascii_uppercase()
+                                || bytes[idx].is_ascii_digit()
+                                || bytes[idx] == b'_')
+                        {
+                            idx += 1;
+                        }
+                        let token = &content[start..idx];
+                        let is_tracked_prefix = token.starts_with("LEPTOS_")
+                            || token.starts_with("STRIPE_")
+                            || token.starts_with("LEGAL_")
+                            || token.starts_with("SERVER_FN_")
+                            || token.starts_with("DISABLE_SERVER_FN_")
+                            || token.starts_with("S3NOMI_");
+                        if is_tracked_prefix {
+                            assert!(
+                                ALL_RUNTIME_ENV_VARS.contains(&token)
+                                    || ALLOWED_EXTERNAL_OR_WILDCARD_PREFIX_TOKENS.contains(&token),
+                                "{name} references undocumented env var token `{token}` missing from README.md §3"
+                            );
+                        }
+                    } else {
+                        idx += 1;
+                    }
+                }
+            }
+        }
+
         #[test]
         fn gitignore_ignores_root_sidecar_patterns_while_tracking_cargo_lock_6_6() {
             let gitignore = include_str!("../.gitignore");
