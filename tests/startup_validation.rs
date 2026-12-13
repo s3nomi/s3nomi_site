@@ -465,6 +465,22 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
             "S3NOMI_BLIND_INDEX_KEY",
             "1111111111111111111111111111111111111111111111111111111111111111",
         )
+        .env(
+            "S3NOMI_SHA256_LINUX",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        )
+        .env(
+            "S3NOMI_SHA256_MACOS",
+            "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3",
+        )
+        .env(
+            "S3NOMI_SHA256_WINDOWS",
+            "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c",
+        )
+        .env(
+            "S3NOMI_SHA256_ANDROID",
+            "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
+        )
         .env("ORDERS_FILE", &orders_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -593,6 +609,22 @@ async fn prod_requires_explicit_non_default_blind_index_key_and_dev_rejects_malf
         ("STRIPE_WEBHOOK_SECRET", "whsec_prod_boot_test_secret_12345"),
         ("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345"),
         ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        (
+            "S3NOMI_SHA256_LINUX",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "S3NOMI_SHA256_MACOS",
+            "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3",
+        ),
+        (
+            "S3NOMI_SHA256_WINDOWS",
+            "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c",
+        ),
+        (
+            "S3NOMI_SHA256_ANDROID",
+            "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
+        ),
         ("ORDERS_FILE", &orders_path),
     ])
     .await;
@@ -612,6 +644,22 @@ async fn prod_requires_explicit_non_default_blind_index_key_and_dev_rejects_malf
             ("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345"),
             ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
             ("S3NOMI_BLIND_INDEX_KEY", bad_key),
+            (
+                "S3NOMI_SHA256_LINUX",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                "S3NOMI_SHA256_MACOS",
+                "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3",
+            ),
+            (
+                "S3NOMI_SHA256_WINDOWS",
+                "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c",
+            ),
+            (
+                "S3NOMI_SHA256_ANDROID",
+                "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
+            ),
             ("ORDERS_FILE", &orders_path),
         ])
         .await;
@@ -658,6 +706,84 @@ async fn prod_requires_explicit_non_default_blind_index_key_and_dev_rejects_malf
         assert_eq!(code_sym_dev, Some(1), "output:\n{out_sym_dev}");
         assert!(out_sym_dev.contains("symlink"), "output:\n{out_sym_dev}");
     }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn prod_requires_all_four_platform_sha256_digests_and_rejects_malformed_cli_digest_6_15() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("s3nomi_site_sha256_boot_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+    let all_four = [
+        (
+            "S3NOMI_SHA256_LINUX",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "S3NOMI_SHA256_MACOS",
+            "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3",
+        ),
+        (
+            "S3NOMI_SHA256_WINDOWS",
+            "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c",
+        ),
+        (
+            "S3NOMI_SHA256_ANDROID",
+            "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
+        ),
+    ];
+
+    // 1. Omitting ANY single `S3NOMI_SHA256_{LINUX,MACOS,WINDOWS,ANDROID}` exits with code 1 in PROD.
+    for omit_var in all_four.iter().map(|(k, _)| *k) {
+        let mut envs: Vec<(&str, &str)> = vec![
+            ("LEPTOS_ENV", "PROD"),
+            ("SITE_URL", "https://s3nomi.net"),
+            ("STRIPE_SECRET_KEY", "sk_live_prod_boot_test_key_12345"),
+            ("STRIPE_WEBHOOK_SECRET", "whsec_prod_boot_test_secret_12345"),
+            ("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345"),
+            ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+            (
+                "S3NOMI_BLIND_INDEX_KEY",
+                "1111111111111111111111111111111111111111111111111111111111111111",
+            ),
+            ("ORDERS_FILE", &orders_path),
+        ];
+        for (k, v) in &all_four {
+            if *k != omit_var {
+                envs.push((k, v));
+            }
+        }
+        let (code, out) = run_expecting_startup_exit(&envs).await;
+        assert_eq!(code, Some(1), "omit={omit_var}\n{out}");
+        assert!(out.contains(omit_var), "omit={omit_var}\n{out}");
+    }
+
+    // 2. Malformed/dummy `S3NOMI_SHA256_CLI` exits with code 1 in PROD (even when all 4 platform digests are valid).
+    let mut bad_cli_envs: Vec<(&str, &str)> = vec![
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.net"),
+        ("STRIPE_SECRET_KEY", "sk_live_prod_boot_test_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_prod_boot_test_secret_12345"),
+        ("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345"),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        (
+            "S3NOMI_BLIND_INDEX_KEY",
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        (
+            "S3NOMI_SHA256_CLI",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ),
+        ("ORDERS_FILE", &orders_path),
+    ];
+    bad_cli_envs.extend(all_four);
+    let (code_bad_cli, out_bad_cli) = run_expecting_startup_exit(&bad_cli_envs).await;
+    assert_eq!(code_bad_cli, Some(1), "{out_bad_cli}");
+    assert!(out_bad_cli.contains("S3NOMI_SHA256_CLI"), "{out_bad_cli}");
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

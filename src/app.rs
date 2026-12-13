@@ -105,20 +105,26 @@ fn NoIndexPageMeta(title: &'static str, description: &'static str) -> impl IntoV
     }
 }
 
-/// Emits SSR-to-WASM configuration `<meta>` tags as a single grouped view node so `<head>` stays
-/// strictly below `tachys`'s 16-child tuple limit (preventing `view!` from auto-boxing `<MetaTags />`
-/// into `AnyView`, which breaks `SsrMode::Async` `<Suspense>` stream flushing on `/welcome`).
+/// Emits legal and public-origin SSR-to-WASM hydration `<meta>` tags (`<= 5` children).
 #[component]
-fn HydrationConfigMetas() -> impl IntoView {
+fn HydrationLegalMetas() -> impl IntoView {
     let legal = crate::legal::active_legal_config();
     let site_origin = crate::legal::active_site_origin();
-    let app_rel = crate::download::active_app_release_config();
     view! {
         <meta name=crate::legal::META_LEGAL_COMPANY content=legal.company_name />
         <meta name=crate::legal::META_LEGAL_ADDRESS content=legal.company_address />
         <meta name=crate::legal::META_LEGAL_STATE content=legal.governing_state />
         <meta name=crate::legal::META_LEGAL_EMAIL content=legal.contact_email />
         <meta name=crate::legal::META_SITE_URL content=site_origin />
+    }
+}
+
+/// Emits app-release URL, version, and pinned SHA-256 SSR-to-WASM hydration `<meta>` tags
+/// (`<= 10` children) so every `view!` stays strictly below `tachys`'s 16-child tuple limit.
+#[component]
+fn HydrationAppReleaseMetas() -> impl IntoView {
+    let app_rel = crate::download::active_app_release_config();
+    view! {
         <meta name=crate::download::META_WEB_APP_URL content=app_rel.web_app_url />
         <meta name=crate::download::META_RELEASES_URL content=app_rel.releases_base_url />
         <meta name=crate::download::META_APP_VERSION content=app_rel.app_version />
@@ -146,6 +152,21 @@ fn HydrationConfigMetas() -> impl IntoView {
             name=crate::download::META_SHA256_ANDROID
             content=app_rel.sha256_android.unwrap_or_default()
         />
+        <meta
+            name=crate::download::META_SHA256_CLI
+            content=app_rel.sha256_cli.unwrap_or_default()
+        />
+    }
+}
+
+/// Emits SSR-to-WASM configuration `<meta>` tags split across two sub-components (`<= 10` children
+/// each) so `<head>` stays strictly below `tachys`'s 16-child tuple limit (preventing `view!` from
+/// auto-boxing `<MetaTags />` into `AnyView`, which breaks `SsrMode::Async` `<Suspense>` flushing).
+#[component]
+fn HydrationConfigMetas() -> impl IntoView {
+    view! {
+        <HydrationLegalMetas />
+        <HydrationAppReleaseMetas />
     }
 }
 
@@ -1739,6 +1760,164 @@ pub const NOJS_POLL_BACKOFF_SECS: &[u64] = &[3, 4, 6, 8, 12, 15, 15];
 pub const MAX_AUTO_POLL_ELAPSED_SECS: u64 = 60;
 
 const WIRE_CLAIM_SEP: char = '\x1f';
+const WIRE_NOTICE_SEP: char = '\x1e';
+const WIRE_NOTICE_FIELD_SEP: char = '\x1d';
+
+/// Canonicalizes `../s3nomi` `DeactivationReason` variants (`LapsedNaturalExpiry`,
+/// `PaymentRevoked`, `SuspendedAbuse`) across both snake_case and PascalCase forms.
+pub fn canonicalize_deactivation_reason(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "lapsednaturalexpiry" | "lapsed_natural_expiry" | "lapsed-natural-expiry" => {
+            Some("LapsedNaturalExpiry".to_string())
+        }
+        "paymentrevoked" | "payment_revoked" | "payment-revoked" => {
+            Some("PaymentRevoked".to_string())
+        }
+        "suspendedabuse" | "suspended_abuse" | "suspended-abuse" => {
+            Some("SuspendedAbuse".to_string())
+        }
+        _ => {
+            let safe: String = trimmed
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(64)
+                .collect();
+            let s = safe.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_owned())
+            }
+        }
+    }
+}
+
+/// Formats a millisecond Unix timestamp deterministically in pure Rust (`YYYY-MM-DD HH:MM:SS UTC`).
+pub fn format_unix_ms_utc(ms: i64) -> Option<String> {
+    // Bound to 1970-01-01T00:00:00Z ..= 9999-12-31T23:59:59.999Z
+    if !(0..=253_402_300_799_999).contains(&ms) {
+        return None;
+    }
+    let total_secs = ms.div_euclid(1000);
+    let days = total_secs.div_euclid(86_400);
+    let sod = total_secs.rem_euclid(86_400);
+    let hour = sod / 3_600;
+    let minute = (sod % 3_600) / 60;
+    let second = sod % 60;
+
+    // Howard Hinnant's civil-from-days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+
+    Some(format!(
+        "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC"
+    ))
+}
+
+/// Formats a byte count cleanly in IEC `GiB` or `MiB` units for human-readable status meters.
+pub fn format_iec_amount(bytes: i64, force_mib: bool) -> String {
+    let clamped = bytes.max(0) as f64;
+    if force_mib || (bytes > 0 && bytes < 1_073_741_824) {
+        let mib = clamped / (1024.0 * 1024.0);
+        format!("{mib:.1} MiB")
+    } else {
+        let gib = clamped / (1024.0 * 1024.0 * 1024.0);
+        format!("{gib:.1} GiB")
+    }
+}
+
+/// Formats a paired `"<used> of <max> <unit_label> used"` readout accompanying a `<meter>` (`6.17.1`).
+pub fn format_iec_meter_readout(used: i64, max: i64, unit_label: &str) -> String {
+    let force_mib = max > 0 && max < 1_073_741_824;
+    let used_str = format_iec_amount(used, force_mib);
+    let max_str = format_iec_amount(max, force_mib);
+    format!("{used_str} of {max_str} {unit_label} used")
+}
+
+/// Computes HTML5 `<meter>` attributes `(min, max, value, high_threshold)` clamped safely.
+pub fn meter_bounds(used: i64, max: i64) -> (i64, i64, i64, i64) {
+    let safe_max = max.max(1);
+    let clamped_val = used.clamp(0, safe_max);
+    let high = ((safe_max as i128 * 4) / 5).max(1).min(safe_max as i128) as i64;
+    (0, safe_max, clamped_val, high)
+}
+
+/// Non-secret statutory / DMCA / policy notice attached to an account (`../s3nomi` `14.4`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountNoticeView {
+    pub notice_id: String,
+    pub created_at_ms: i64,
+    pub created_at_utc: Option<String>,
+    pub kind: String,
+    pub share_id: Option<String>,
+    pub bucket: Option<String>,
+    pub reason_code: Option<String>,
+    pub restore_eligible_after_ms: Option<i64>,
+    pub restore_eligible_after_utc: Option<String>,
+    pub acknowledged: bool,
+}
+
+/// Non-secret live account state returned by `POST /account/status` (`6.15.2`).
+/// Never contains `AWS_SECRET_ACCESS_KEY`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountStatusSnapshot {
+    pub tenant_id: String,
+    pub access_key: String,
+    pub bucket: Option<String>,
+    pub is_active: bool,
+    pub deactivation_reason: Option<String>,
+    pub subscription_expires_at_ms: Option<i64>,
+    pub subscription_expires_at_utc: Option<String>,
+    pub next_monthly_reset_at_ms: Option<i64>,
+    pub next_monthly_reset_at_utc: Option<String>,
+    pub monthly_quota_bytes: i64,
+    pub yearly_quota_bytes: i64,
+    pub monthly_used_bytes: Option<i64>,
+    pub yearly_used_bytes: Option<i64>,
+    pub total_uploaded_bytes: Option<i64>,
+    pub max_bandwidth_bytes: Option<i64>,
+    pub total_egress_bytes: Option<i64>,
+    pub max_egress_bytes: Option<i64>,
+    pub manifest_rescue_bytes_used: Option<i64>,
+    pub manifest_rescue_reserve_bytes: i64,
+    pub notices: Vec<AccountNoticeView>,
+}
+
+pub fn is_dmca_notice(notice: &AccountNoticeView) -> bool {
+    notice.kind.to_ascii_lowercase().contains("dmca")
+        || notice.reason_code.as_deref().is_some_and(|r| {
+            let rl = r.to_ascii_lowercase();
+            rl.contains("dmca") || rl.contains("512")
+        })
+}
+
+pub fn is_lapsed_natural_expiry(snapshot: &AccountStatusSnapshot) -> bool {
+    !snapshot.is_active && snapshot.deactivation_reason.as_deref() == Some("LapsedNaturalExpiry")
+}
+
+pub fn account_status_label(snapshot: &AccountStatusSnapshot) -> &'static str {
+    if snapshot.is_active {
+        return "Active";
+    }
+    match snapshot.deactivation_reason.as_deref() {
+        Some("LapsedNaturalExpiry") => "Inactive — Lapsed (Natural Expiry)",
+        Some("PaymentRevoked") => "Inactive — Payment Revoked (Chargeback / Refund)",
+        Some("SuspendedAbuse") => "Inactive — Suspended (Policy / DMCA Enforcement)",
+        _ => "Inactive",
+    }
+}
 
 /// Quotes `val` as a strict POSIX single-quoted literal (`'...'`), escaping embedded single quotes
 /// as `'\''` and stripping `\r`, `\n`, and `\0` so bash/POSIX shells never expand `$`, `` ` ``,
@@ -2128,6 +2307,84 @@ export function s3nomi_rotate_key_json(accessKeyId, secretAccessKey, confirmRota
   });
 }
 
+export function s3nomi_clear_input_by_id(id) {
+  if (typeof document === 'undefined' || !id) return;
+  const el = document.getElementById(id);
+  if (el && 'value' in el) el.value = '';
+}
+
+export function s3nomi_account_status_json(accessKeyId, secretAccessKey, onDone) {
+  const SEP = '\\x1f';
+  const NSEP = '\\x1e';
+  const FSEP = '\\x1d';
+  const clean = (v) => String(v == null ? '' : v).split(SEP).join('').split(NSEP).join('').split(FSEP).join('');
+  const optNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.trunc(v)) : '');
+  fetch('/account/status', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-S3nomi-Claim': '1'
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    body: JSON.stringify({
+      access_key_id: accessKeyId,
+      secret_access_key: secretAccessKey,
+      format: 'json'
+    })
+  }).then(async (resp) => {
+    const hdrRetry = resp.headers.get('retry-after') || '';
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    const retryVal = hdrRetry || (data && data.retry_after_secs != null ? String(data.retry_after_secs) : '0');
+    const rawNotices = Array.isArray(data && data.notices) ? data.notices.slice(0, 64) : [];
+    const noticesWire = rawNotices.map((n) => [
+      clean(n && n.notice_id),
+      optNum(n && n.created_at_ms),
+      clean(n && n.created_at_utc),
+      clean(n && n.kind),
+      clean(n && n.share_id),
+      clean(n && n.bucket),
+      clean(n && n.reason_code),
+      optNum(n && n.restore_eligible_after_ms),
+      clean(n && n.restore_eligible_after_utc),
+      n && n.acknowledged ? '1' : '0'
+    ].join(FSEP)).join(NSEP);
+    const out = [
+      String(resp.status),
+      clean(data && data.status),
+      clean(retryVal),
+      clean(data && data.tenant_id),
+      clean(data && data.access_key),
+      clean(data && data.bucket),
+      data && data.is_active ? '1' : '0',
+      clean(data && data.deactivation_reason),
+      optNum(data && data.subscription_expires_at_ms),
+      clean(data && data.subscription_expires_at_utc),
+      optNum(data && data.next_monthly_reset_at_ms),
+      clean(data && data.next_monthly_reset_at_utc),
+      optNum(data && data.monthly_quota_bytes),
+      optNum(data && data.yearly_quota_bytes),
+      optNum(data && data.monthly_used_bytes),
+      optNum(data && data.yearly_used_bytes),
+      optNum(data && data.total_uploaded_bytes),
+      optNum(data && data.max_bandwidth_bytes),
+      optNum(data && data.total_egress_bytes),
+      optNum(data && data.max_egress_bytes),
+      optNum(data && data.manifest_rescue_bytes_used),
+      optNum(data && data.manifest_rescue_reserve_bytes),
+      noticesWire
+    ].join(SEP);
+    onDone(out);
+  }).catch(() => {
+    onDone('0\\x1fnetwork_error\\x1f0');
+  });
+}
+
 const s3nomiPageshowMap = new Map();
 let s3nomiPageshowSeq = 0;
 
@@ -2291,6 +2548,12 @@ extern "C" {
         access_key_id: &str,
         secret_access_key: &str,
         confirm_rotate: bool,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_clear_input_by_id(id: &str);
+    fn s3nomi_account_status_json(
+        access_key_id: &str,
+        secret_access_key: &str,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
     );
 }
@@ -2682,8 +2945,825 @@ fn RotatedCredentialsReveal(
     .into_any()
 }
 
-/// Self-service Stripe Billing Portal launcher (`POST /billing-portal`) and S3 key rotation
-/// panel (`POST /account/rotate-key`) rendered on `/pricing#manage-account`.
+/// Parsed outcome of an in-place hydrated `POST /account/status` (`format=json`) call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WireAccountStatusOutcome {
+    Snapshot(Box<AccountStatusSnapshot>),
+    ActionError(String),
+}
+
+fn opt_non_empty(s: Option<&str>) -> Option<String> {
+    s.map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn opt_i64(s: Option<&str>) -> Option<i64> {
+    s.map(str::trim)
+        .filter(|v| !v.is_empty())
+        .and_then(|v| v.parse::<i64>().ok())
+}
+
+/// Parses the `\x1f`-delimited response from `s3nomi_account_status_json` without requiring
+/// `serde_json` in the WASM bundle.
+pub fn parse_wire_account_status_response(raw: &str) -> WireAccountStatusOutcome {
+    let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
+    let http_status: u16 = parts
+        .first()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let json_status = parts.get(1).copied().unwrap_or("").trim();
+    let retry_after: u64 = parts
+        .get(2)
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+
+    if http_status == 200 && json_status == "ok" {
+        let ak = parts.get(4).copied().unwrap_or("").trim();
+        if !ak.is_empty() {
+            let sub_ms = opt_i64(parts.get(8).copied());
+            let sub_utc = opt_non_empty(parts.get(9).copied())
+                .or_else(|| sub_ms.and_then(format_unix_ms_utc));
+            let reset_ms = opt_i64(parts.get(10).copied());
+            let reset_utc = opt_non_empty(parts.get(11).copied())
+                .or_else(|| reset_ms.and_then(format_unix_ms_utc));
+            let yearly_quota_bytes = opt_i64(parts.get(13).copied()).unwrap_or(0).max(0);
+            let total_uploaded_bytes = opt_i64(parts.get(16).copied()).map(|v| v.max(0));
+            let max_bandwidth_bytes = opt_i64(parts.get(17).copied())
+                .map(|v| v.max(0))
+                .or_else(|| total_uploaded_bytes.and_then(|_| yearly_quota_bytes.checked_mul(3)));
+            let total_egress_bytes = opt_i64(parts.get(18).copied()).map(|v| v.max(0));
+            let max_egress_bytes = opt_i64(parts.get(19).copied())
+                .map(|v| v.max(0))
+                .or_else(|| total_egress_bytes.and_then(|_| yearly_quota_bytes.checked_mul(10)));
+
+            let notices_raw = parts.get(22).copied().unwrap_or("").trim();
+            let mut notices = Vec::new();
+            if !notices_raw.is_empty() {
+                for rec in notices_raw.split(WIRE_NOTICE_SEP).take(64) {
+                    if rec.is_empty() {
+                        continue;
+                    }
+                    let nf: Vec<&str> = rec.split(WIRE_NOTICE_FIELD_SEP).collect();
+                    let created_ms = opt_i64(nf.get(1).copied()).unwrap_or(0);
+                    let created_utc = opt_non_empty(nf.get(2).copied())
+                        .or_else(|| format_unix_ms_utc(created_ms));
+                    let restore_ms = opt_i64(nf.get(7).copied());
+                    let restore_utc = opt_non_empty(nf.get(8).copied())
+                        .or_else(|| restore_ms.and_then(format_unix_ms_utc));
+                    notices.push(AccountNoticeView {
+                        notice_id: nf.first().copied().unwrap_or("").trim().to_owned(),
+                        created_at_ms: created_ms,
+                        created_at_utc: created_utc,
+                        kind: nf
+                            .get(3)
+                            .copied()
+                            .unwrap_or("account_notice")
+                            .trim()
+                            .to_owned(),
+                        share_id: opt_non_empty(nf.get(4).copied()),
+                        bucket: opt_non_empty(nf.get(5).copied()),
+                        reason_code: opt_non_empty(nf.get(6).copied()),
+                        restore_eligible_after_ms: restore_ms,
+                        restore_eligible_after_utc: restore_utc,
+                        acknowledged: nf.get(9).copied().is_some_and(|v| v.trim() == "1"),
+                    });
+                }
+            }
+
+            return WireAccountStatusOutcome::Snapshot(Box::new(AccountStatusSnapshot {
+                tenant_id: parts.get(3).copied().unwrap_or("").trim().to_owned(),
+                access_key: ak.to_owned(),
+                bucket: opt_non_empty(parts.get(5).copied()),
+                is_active: parts.get(6).copied().is_some_and(|v| v.trim() == "1"),
+                deactivation_reason: parts
+                    .get(7)
+                    .copied()
+                    .and_then(canonicalize_deactivation_reason),
+                subscription_expires_at_ms: sub_ms,
+                subscription_expires_at_utc: sub_utc,
+                next_monthly_reset_at_ms: reset_ms,
+                next_monthly_reset_at_utc: reset_utc,
+                monthly_quota_bytes: opt_i64(parts.get(12).copied()).unwrap_or(0).max(0),
+                yearly_quota_bytes,
+                monthly_used_bytes: opt_i64(parts.get(14).copied()).map(|v| v.max(0)),
+                yearly_used_bytes: opt_i64(parts.get(15).copied()).map(|v| v.max(0)),
+                total_uploaded_bytes,
+                max_bandwidth_bytes,
+                total_egress_bytes,
+                max_egress_bytes,
+                manifest_rescue_bytes_used: opt_i64(parts.get(20).copied()).map(|v| v.max(0)),
+                manifest_rescue_reserve_bytes: opt_i64(parts.get(21).copied())
+                    .filter(|&v| v > 0)
+                    .unwrap_or(67_108_864),
+                notices,
+            }));
+        }
+    }
+
+    let msg = match (http_status, json_status) {
+        (400 | 401, _) | (_, "invalid_credentials") => {
+            "Could not verify those S3 credentials. Both your AWS_ACCESS_KEY_ID and matching AWS_SECRET_ACCESS_KEY are required."
+                .to_string()
+        }
+        (403, _) | (_, "csrf_rejected") => {
+            "Same-origin security check failed. Please reload this page directly on S3nomi and try again."
+                .to_string()
+        }
+        (429, _) | (_, "rate_limited") => {
+            let secs = retry_after.max(1);
+            format!(
+                "Too many account status attempts. Please wait {secs} seconds and try again."
+            )
+        }
+        (0, _) | (_, "network_error") => {
+            "Network connection interrupted while checking account status. Please try again."
+                .to_string()
+        }
+        _ => {
+            "Account status lookup is temporarily unavailable. Please try again shortly."
+                .to_string()
+        }
+    };
+    WireAccountStatusOutcome::ActionError(msg)
+}
+
+#[component]
+fn AccountStatusSummarySection(
+    snapshot: AccountStatusSnapshot,
+    hydrated: RwSignal<bool>,
+) -> impl IntoView {
+    let status_text = account_status_label(&snapshot);
+    let ak_display = snapshot.access_key.clone();
+    let ak_copy = Zeroizing::new(snapshot.access_key.clone());
+    let tid_opt = (!snapshot.tenant_id.is_empty()).then(|| snapshot.tenant_id.clone());
+    let bkt_opt = snapshot.bucket.clone();
+    let expires_text = snapshot
+        .subscription_expires_at_utc
+        .clone()
+        .unwrap_or_else(|| "Not reported".to_string());
+    let reset_text = snapshot
+        .next_monthly_reset_at_utc
+        .clone()
+        .unwrap_or_else(|| "Not reported".to_string());
+
+    view! {
+        <div>
+            <h3>"Account Summary"</h3>
+            <dl class="creds-grid">
+                <dt>"Account Status"</dt>
+                <dd><strong>{status_text}</strong></dd>
+                <dt>"AWS_ACCESS_KEY_ID"</dt>
+                <dd>
+                    <span class="cred-dd-row">
+                        <code>{ak_display}</code>
+                        <CopyButton
+                            value=ak_copy
+                            aria_label="Copy AWS_ACCESS_KEY_ID"
+                            hydrated=hydrated
+                        />
+                    </span>
+                </dd>
+                {tid_opt.map(|tid| {
+                    let tid_copy = Zeroizing::new(tid.clone());
+                    view! {
+                        <dt>"Tenant ID (v3 Vault Salt)"</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code>{tid}</code>
+                                <CopyButton
+                                    value=tid_copy
+                                    aria_label="Copy Tenant ID"
+                                    hydrated=hydrated
+                                />
+                            </span>
+                        </dd>
+                    }
+                })}
+                {bkt_opt.map(|bkt| {
+                    let bkt_copy = Zeroizing::new(bkt.clone());
+                    view! {
+                        <dt>"Default Bucket"</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code>{bkt}</code>
+                                <CopyButton
+                                    value=bkt_copy
+                                    aria_label="Copy Default Bucket"
+                                    hydrated=hydrated
+                                />
+                            </span>
+                        </dd>
+                    }
+                })}
+                <dt>"Subscription Expires (UTC)"</dt>
+                <dd><code>{expires_text}</code></dd>
+                <dt>"Next Monthly Quota Reset (UTC)"</dt>
+                <dd><code>{reset_text}</code></dd>
+            </dl>
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn AccountStatusRescueSection(snapshot: AccountStatusSnapshot) -> impl IntoView {
+    if snapshot.is_active {
+        return ().into_any();
+    }
+    let reason = snapshot.deactivation_reason.as_deref().unwrap_or("");
+    let bucket_or_placeholder = snapshot
+        .bucket
+        .clone()
+        .unwrap_or_else(|| "YOUR_BUCKET".to_string());
+    let rescue_cmd = format!(
+        "printf 'x-api-key: %s:%s\\n' \"$AWS_ACCESS_KEY_ID\" \"$AWS_SECRET_ACCESS_KEY\" | \\\n  curl -fsS -H @- 'https://s3.s3nomi.net/_s3nomi/manifest/{bucket_or_placeholder}' > s3nomi-manifest.json"
+    );
+
+    match reason {
+        "LapsedNaturalExpiry" => view! {
+            <div
+                class="creds-card status-rescue-card"
+                role="region"
+                aria-label="64 MiB Sovereign Manifest Rescue Instructions"
+            >
+                <h3>"64 MiB Read-Only Manifest Rescue Available (LapsedNaturalExpiry)"</h3>
+                <p>
+                    "Your subscription expired naturally ("<code>"LapsedNaturalExpiry"</code>
+                    "). New uploads and general "<code>"GetObject"</code>
+                    " downloads are paused, but unlike "<code>"PaymentRevoked"</code>
+                    " (chargebacks/refunds) or "<code>"SuspendedAbuse"</code>
+                    ", your account retains a protected "<strong>"64 MiB/month"</strong>
+                    " read-only "<code>"GET /_s3nomi/manifest/{bucket}"</code>
+                    " reserve for Out-of-Band Autonomi P2P recovery:"
+                </p>
+                <pre tabindex="0" aria-label="Read-only manifest rescue export command">
+                    <code>{rescue_cmd}</code>
+                </pre>
+                <p class="fine">
+                    "Pipe credentials via stdin ("<code>"-H @"</code>
+                    "-) so your secret never appears in process lists, then open "
+                    <code>"s3nomi-manifest.json"</code>" in "
+                    <A href="/download#setup">"s3nomi_app / s3nomi-cli"</A>
+                    " or follow the "<A href="/docs#sources">"Out-of-Band P2P guide"</A>"."
+                </p>
+            </div>
+        }
+        .into_any(),
+        "PaymentRevoked" => {
+            let legal = crate::legal::active_legal_config();
+            let mailto_href = format!("mailto:{}", legal.contact_email);
+            let email_label = legal.contact_email;
+            view! {
+                <p class="alert" role="alert">
+                    "Account disabled under "<code>"PaymentRevoked"</code>
+                    " (chargeback or refund). Unlike "<code>"LapsedNaturalExpiry"</code>
+                    ", all gateway endpoints—including the 64 MiB "
+                    <code>"/_s3nomi/manifest"</code>
+                    " rescue endpoint—are blocked. Previously exported local "
+                    <code>".s3nomi-manifest.v3"</code>
+                    " snapshots still work directly against Autonomi; email "
+                    <a href=mailto_href>{email_label}</a>" for billing resolution."
+                </p>
+            }
+            .into_any()
+        }
+        "SuspendedAbuse" => view! {
+            <p class="alert" role="alert">
+                "Account terminated under "<code>"SuspendedAbuse"</code>
+                " (Acceptable Use or 3-strike DMCA repeat-infringer enforcement). Unlike "
+                <code>"LapsedNaturalExpiry"</code>
+                ", all gateway endpoints—including the 64 MiB "
+                <code>"/_s3nomi/manifest"</code>" rescue endpoint—are blocked."
+            </p>
+        }
+        .into_any(),
+        _ => view! {
+            <p class="alert" role="alert">
+                "This account is currently inactive. Sovereign 64 MiB read-only "
+                <code>"/_s3nomi/manifest"</code>
+                " gateway rescue is preserved exclusively for "
+                <code>"LapsedNaturalExpiry"</code>
+                " expirations (not "<code>"PaymentRevoked"</code>" or "
+                <code>"SuspendedAbuse"</code>")."
+            </p>
+        }
+        .into_any(),
+    }
+}
+
+#[component]
+fn AccountStatusMeterRow(
+    id_slug: &'static str,
+    label: &'static str,
+    used: Option<i64>,
+    max: i64,
+    unit_label: &'static str,
+    fallback_note: String,
+) -> impl IntoView {
+    let label_id = format!("status-meter-lbl-{id_slug}");
+    let meter_id = format!("status-meter-{id_slug}");
+    view! {
+        <dt id=label_id.clone()>{label}</dt>
+        <dd>
+            {match used {
+                Some(u) => {
+                    let (min_v, max_v, val_v, high_v) = meter_bounds(u, max);
+                    let readout = format_iec_meter_readout(u, max, unit_label);
+                    view! {
+                        <div class="status-meter-wrap">
+                            <meter
+                                id=meter_id
+                                class="status-meter"
+                                min=min_v
+                                max=max_v
+                                low=0
+                                high=high_v
+                                optimum=0
+                                value=val_v
+                                aria-labelledby=label_id
+                            ></meter>
+                            <span class="meter-readout">{readout}</span>
+                        </div>
+                    }
+                    .into_any()
+                }
+                None => view! {
+                    <span>{fallback_note}</span>
+                }
+                .into_any(),
+            }}
+        </dd>
+    }
+    .into_any()
+}
+
+#[component]
+fn AccountStatusMetersSection(snapshot: AccountStatusSnapshot) -> impl IntoView {
+    let monthly_fallback = format!(
+        "{} monthly storage allowance (usage counter not reported)",
+        format_iec_amount(snapshot.monthly_quota_bytes, false)
+    );
+    let yearly_fallback = format!(
+        "{} annual storage allowance (usage counter not reported)",
+        format_iec_amount(snapshot.yearly_quota_bytes, false)
+    );
+    let ingress_cap = snapshot
+        .max_bandwidth_bytes
+        .or_else(|| snapshot.yearly_quota_bytes.checked_mul(3))
+        .unwrap_or(0);
+    let ingress_fallback = format!(
+        "{} annual ingress cap (3× annual quota; counter not reported)",
+        format_iec_amount(ingress_cap, false)
+    );
+    let egress_cap = snapshot
+        .max_egress_bytes
+        .or_else(|| snapshot.yearly_quota_bytes.checked_mul(10))
+        .unwrap_or(0);
+    let egress_fallback = format!(
+        "{} annual egress cap (10× annual quota; counter not reported)",
+        format_iec_amount(egress_cap, false)
+    );
+    let rescue_fallback = format!(
+        "{} protected monthly read-only /_s3nomi/manifest reserve (counter not reported)",
+        format_iec_amount(snapshot.manifest_rescue_reserve_bytes, true)
+    );
+
+    view! {
+        <div>
+            <h3>"Storage, Bandwidth & Manifest Rescue Quotas"</h3>
+            <dl class="creds-grid">
+                <AccountStatusMeterRow
+                    id_slug="monthly"
+                    label="Monthly Storage"
+                    used=snapshot.monthly_used_bytes
+                    max=snapshot.monthly_quota_bytes
+                    unit_label="monthly storage"
+                    fallback_note=monthly_fallback
+                />
+                <AccountStatusMeterRow
+                    id_slug="annual"
+                    label="Annual Storage"
+                    used=snapshot.yearly_used_bytes
+                    max=snapshot.yearly_quota_bytes
+                    unit_label="annual storage"
+                    fallback_note=yearly_fallback
+                />
+                <AccountStatusMeterRow
+                    id_slug="ingress"
+                    label="Annual Ingress (3×)"
+                    used=snapshot.total_uploaded_bytes
+                    max=ingress_cap
+                    unit_label="annual ingress"
+                    fallback_note=ingress_fallback
+                />
+                <AccountStatusMeterRow
+                    id_slug="egress"
+                    label="Annual Egress (10×)"
+                    used=snapshot.total_egress_bytes
+                    max=egress_cap
+                    unit_label="annual egress"
+                    fallback_note=egress_fallback
+                />
+                <AccountStatusMeterRow
+                    id_slug="rescue"
+                    label="Manifest Rescue Reserve"
+                    used=snapshot.manifest_rescue_bytes_used
+                    max=snapshot.manifest_rescue_reserve_bytes
+                    unit_label="manifest rescue reserve"
+                    fallback_note=rescue_fallback
+                />
+            </dl>
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn AccountStatusNoticesSection(notices: Vec<AccountNoticeView>) -> impl IntoView {
+    let total_count = notices.len();
+    let unread_count = notices.iter().filter(|n| !n.acknowledged).count();
+
+    view! {
+        <div id="account-notices">
+            <h3>{format!("Statutory & Account Notices ({unread_count} unread / {total_count} total)")}</h3>
+            {if notices.is_empty() {
+                view! {
+                    <p class="fine">"No pending statutory or account notices."</p>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <ul class="faq">
+                        {notices.into_iter().map(|n| {
+                            let dmca = is_dmca_notice(&n);
+                            let ack_label = if n.acknowledged { "Acknowledged" } else { "Unread" };
+                            let created_str = n
+                                .created_at_utc
+                                .clone()
+                                .unwrap_or_else(|| format!("{} ms", n.created_at_ms));
+                            let restore_str = n
+                                .restore_eligible_after_utc
+                                .clone()
+                                .or_else(|| n.restore_eligible_after_ms.map(|m| format!("{m} ms")));
+                            view! {
+                                <li class="card status-notice-card">
+                                    <p>
+                                        <strong>{n.kind}</strong>" — "<code>{ack_label}</code>
+                                    </p>
+                                    <dl class="creds-grid">
+                                        {(!n.notice_id.is_empty()).then(|| view! {
+                                            <dt>"Notice ID"</dt>
+                                            <dd><code>{n.notice_id}</code></dd>
+                                        })}
+                                        <dt>"Issued (UTC)"</dt>
+                                        <dd><code>{created_str}</code></dd>
+                                        {n.bucket.map(|b| view! {
+                                            <dt>"Bucket"</dt>
+                                            <dd><code>{b}</code></dd>
+                                        })}
+                                        {n.share_id.map(|sid| view! {
+                                            <dt>"Share Link"</dt>
+                                            <dd><code>{format!("/s/{sid}")}</code></dd>
+                                        })}
+                                        {n.reason_code.map(|rc| view! {
+                                            <dt>"Reason Code"</dt>
+                                            <dd><code>{rc}</code></dd>
+                                        })}
+                                        {restore_str.map(|rs| view! {
+                                            <dt>"Restore Eligible After (UTC)"</dt>
+                                            <dd><code>{rs}</code></dd>
+                                        })}
+                                    </dl>
+                                    {dmca.then(|| view! {
+                                        <p class="alert" role="alert">
+                                            "OpSec Warning ("<code>"17 U.S.C. § 512(g)(3)"</code>
+                                            "): Submitting a DMCA counter-notification requires disclosing your full legal name, physical address, telephone number, and consent to federal judicial district court jurisdiction to the complaining party—even if this account has no email address on file. See "
+                                            <A href="/terms#dmca">"Terms §9.3"</A>"."
+                                        </p>
+                                    })}
+                                </li>
+                            }
+                        }).collect_view()}
+                    </ul>
+                }
+                .into_any()
+            }}
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn AccountStatusReadout(
+    snapshot: AccountStatusSnapshot,
+    hydrated: RwSignal<bool>,
+    on_reset: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <div id="account-status-readout">
+            <AccountStatusSummarySection snapshot=snapshot.clone() hydrated=hydrated />
+            <AccountStatusRescueSection snapshot=snapshot.clone() />
+            <AccountStatusMetersSection snapshot=snapshot.clone() />
+            <AccountStatusNoticesSection notices=snapshot.notices />
+            <div class="cta-row">
+                <button
+                    type="button"
+                    class="btn btn-ghost"
+                    on:click=move |_| on_reset.run(())
+                >
+                    "Check another key / Hide status"
+                </button>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+/// Key-authenticated read-only account status, quota/bandwidth `<meter>` readout, `LapsedNaturalExpiry`
+/// 64 MiB manifest rescue instructions, and statutory/DMCA notice panel (`POST /account/status`).
+#[component]
+fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
+    let query = use_query_map();
+    let status_query_error = move || {
+        query
+            .read()
+            .get("status_error")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let error_ref_param = move || {
+        query.read().get("ref").filter(|r| {
+            !r.is_empty() && r.len() <= 16 && r.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+    };
+
+    let status_ak = RwSignal::new(String::new());
+    let status_sk = RwSignal::new(Zeroizing::new(String::new()));
+    let status_ak_ref = NodeRef::<leptos::html::Input>::new();
+    let status_sk_ref = NodeRef::<leptos::html::Input>::new();
+    let status_in_flight = RwSignal::new(false);
+    let status_inline_error = RwSignal::new(Option::<String>::None);
+    let status_snapshot = RwSignal::new(Option::<AccountStatusSnapshot>::None);
+
+    #[cfg(feature = "hydrate")]
+    let status_cb_slot: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
+
+    #[cfg(feature = "hydrate")]
+    {
+        Effect::new(move |_| {
+            if let Some(el) = status_ak_ref.get() {
+                let dom_val = el.value();
+                if !dom_val.is_empty() && status_ak.get_untracked().is_empty() {
+                    let norm = normalize_topup_access_key_input(&dom_val);
+                    if dom_val != norm {
+                        el.set_value(&norm);
+                    }
+                    status_ak.set(norm);
+                }
+            }
+        });
+
+        on_cleanup(move || {
+            let _ = status_cb_slot.try_update_value(|slot| slot.take());
+            status_sk.update(|z| z.zeroize());
+            if let Some(el) = status_sk_ref.get_untracked() {
+                el.set_value("");
+            }
+        });
+    }
+
+    let on_status_submit = move |ev: leptos::ev::SubmitEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            ev.prevent_default();
+            if status_in_flight.get_untracked() {
+                return;
+            }
+            let ak_dom = status_ak_ref
+                .get_untracked()
+                .map(|el| el.value())
+                .unwrap_or_default();
+            let ak_raw = if !ak_dom.trim().is_empty() {
+                ak_dom
+            } else {
+                status_ak.get_untracked()
+            };
+            let ak_val = normalize_topup_access_key_input(&ak_raw);
+            status_ak.set(ak_val.clone());
+
+            let sk_dom = status_sk_ref
+                .get_untracked()
+                .map(|el| Zeroizing::new(el.value()))
+                .unwrap_or_else(|| Zeroizing::new(String::new()));
+            let sk_val = if !sk_dom.trim().is_empty() {
+                Zeroizing::new(sk_dom.trim().to_owned())
+            } else {
+                status_sk.with_untracked(|z| Zeroizing::new(z.trim().to_owned()))
+            };
+            drop(sk_dom);
+
+            status_in_flight.set(true);
+            status_inline_error.set(None);
+
+            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
+                status_in_flight.set(false);
+                match parse_wire_account_status_response(&raw) {
+                    WireAccountStatusOutcome::Snapshot(snap_box) => {
+                        status_sk.update(|z| z.zeroize());
+                        if let Some(el) = status_sk_ref.get_untracked() {
+                            el.set_value("");
+                        }
+                        s3nomi_clear_input_by_id("status-secret-access-key");
+                        status_inline_error.set(None);
+                        status_snapshot.set(Some(*snap_box));
+                    }
+                    WireAccountStatusOutcome::ActionError(msg) => {
+                        status_snapshot.set(None);
+                        status_inline_error.set(Some(msg));
+                    }
+                }
+            }) as Box<dyn FnMut(String)>);
+            s3nomi_account_status_json(&ak_val, sk_val.as_str(), &cb);
+            let _ = status_cb_slot.try_update_value(|slot| *slot = Some(cb));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (
+                &ev,
+                &status_ak,
+                &status_sk,
+                &status_ak_ref,
+                &status_sk_ref,
+                &status_in_flight,
+                &status_inline_error,
+                &status_snapshot,
+            );
+        }
+    };
+
+    let on_reset = Callback::new(move |()| {
+        status_snapshot.set(None);
+        status_inline_error.set(None);
+        status_sk.update(|z| z.zeroize());
+    });
+
+    view! {
+        <div class="price-card standalone" id="account-status">
+            <h2>"Check account status, usage & statutory notices"</h2>
+            <p>
+                "Authenticate read-only with your "<code>"AWS_ACCESS_KEY_ID"</code>" and "
+                <code>"AWS_SECRET_ACCESS_KEY"</code>
+                " to inspect live storage, ingress, egress, and 64 MiB manifest-rescue quotas, \
+                 UTC expiration and reset dates, and unread statutory or DMCA notices—even on \
+                 lapsed accounts without an email address."
+            </p>
+            {move || {
+                if let Some(msg) = status_inline_error.get() {
+                    return Some(view! {
+                        <p class="alert" role="alert">{msg}</p>
+                    }.into_any());
+                }
+                if status_snapshot.with(|opt| opt.is_some()) {
+                    return None;
+                }
+                status_query_error().map(|code| {
+                    let legal = crate::legal::active_legal_config();
+                    let mailto_href = format!("mailto:{}", legal.contact_email);
+                    let email_label = legal.contact_email;
+                    let ref_opt = error_ref_param();
+                    match code.as_str() {
+                        "invalid_credentials" => view! {
+                            <p class="alert" role="alert">
+                                "Could not verify those S3 credentials. Both your "
+                                <code>"AWS_ACCESS_KEY_ID"</code>" ("<code>"AKIA..."</code>
+                                ") and matching "<code>"AWS_SECRET_ACCESS_KEY"</code>
+                                " are required to check account status."
+                            </p>
+                        }.into_any(),
+                        "rate_limited" => view! {
+                            <p class="alert" role="alert">
+                                "Too many account status attempts from this address or key. Please wait a moment and try again."
+                            </p>
+                        }.into_any(),
+                        "invalid_request" => view! {
+                            <p class="alert" role="alert">
+                                "Duplicate or malformed parameters were rejected. Please submit this form directly."
+                            </p>
+                        }.into_any(),
+                        _ => view! {
+                            <p class="alert" role="alert">
+                                "Account status lookup is temporarily unavailable. Please try again in a moment."
+                                {ref_opt.map(|r| view! {
+                                    " If this persists, quote reference "<code>{r}</code>
+                                    " to "<a href=mailto_href>{email_label}</a>"."
+                                })}
+                            </p>
+                        }.into_any(),
+                    }
+                })
+            }}
+            {move || {
+                if let Some(snap) = status_snapshot.get() {
+                    return view! {
+                        <AccountStatusReadout
+                            snapshot=snap
+                            hydrated=hydrated
+                            on_reset=on_reset
+                        />
+                    }
+                    .into_any();
+                }
+
+                view! {
+                    <form
+                        class="checkout topup-form"
+                        method="post"
+                        action="/account/status"
+                        on:submit=on_status_submit
+                    >
+                        <input type="hidden" name="return_to" value="pricing" />
+                        <input type="hidden" name="format" value="html" />
+                        <div class="field-group">
+                            <label class="field-label" for="status-access-key-id">
+                                "Your S3 Access Key ID ("<code>"AWS_ACCESS_KEY_ID"</code>")"
+                            </label>
+                            <input
+                                id="status-access-key-id"
+                                node_ref=status_ak_ref
+                                class="text-input"
+                                type="text"
+                                name="access_key_id"
+                                required=true
+                                minlength="16"
+                                maxlength="36"
+                                pattern="[Aa][Kk][Ii][Aa][A-Za-z0-9]{12,32}"
+                                placeholder="AKIA..."
+                                autocomplete="off"
+                                spellcheck="false"
+                                on:input=move |ev| {
+                                    let norm = normalize_topup_access_key_input(&event_target_value(&ev));
+                                    #[cfg(feature = "hydrate")]
+                                    if let Some(el) = status_ak_ref.get_untracked()
+                                        && el.value() != norm
+                                    {
+                                        el.set_value(&norm);
+                                    }
+                                    status_ak.set(norm);
+                                }
+                            />
+                        </div>
+                        <div class="field-group">
+                            <label class="field-label" for="status-secret-access-key">
+                                "Your S3 Secret Access Key ("<code>"AWS_SECRET_ACCESS_KEY"</code>", read-only authentication)"
+                            </label>
+                            <input
+                                id="status-secret-access-key"
+                                node_ref=status_sk_ref
+                                class="text-input"
+                                type="password"
+                                name="secret_access_key"
+                                required=true
+                                minlength="32"
+                                maxlength="128"
+                                placeholder="40-character secret key"
+                                autocomplete="off"
+                                on:input=move |ev| {
+                                    status_sk.update(|z| {
+                                        z.zeroize();
+                                        **z = event_target_value(&ev);
+                                    });
+                                }
+                            />
+                        </div>
+                        <div class="cta-row">
+                            <button
+                                class="btn btn-ghost btn-lg"
+                                type="submit"
+                                disabled=move || status_in_flight.get()
+                                aria-busy=move || if status_in_flight.get() { "true" } else { "false" }
+                            >
+                                {move || {
+                                    if status_in_flight.get() {
+                                        "Checking Account Status…"
+                                    } else {
+                                        "Check Account Status & Notices"
+                                    }
+                                }}
+                            </button>
+                        </div>
+                    </form>
+                }
+                .into_any()
+            }}
+        </div>
+    }
+    .into_any()
+}
+
+/// Self-service account status panel (`POST /account/status`), Stripe Billing Portal launcher
+/// (`POST /billing-portal`), and S3 key rotation panel (`POST /account/rotate-key`) rendered on
+/// `/pricing#manage-account`.
 #[component]
 fn SubscriptionAndKeyManagement() -> impl IntoView {
     let query = use_query_map();
@@ -2813,6 +3893,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
 
     view! {
         <div id="manage-account">
+            <AccountStatusPanel hydrated=hydrated />
             <div class="price-card standalone" id="manage-billing">
                 <h2>"Existing subscriber? Manage billing or cancel"</h2>
                 <p>
@@ -6425,5 +7506,157 @@ mod tests {
         assert!(html_auth.contains("Annual Quota Cap"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn account_status_ui_hydration_metas_and_formatting_helpers_6_15() {
+        // 1. Deterministic UTC timestamp & IEC meter readout formatting
+        assert_eq!(
+            format_unix_ms_utc(0).as_deref(),
+            Some("1970-01-01 00:00:00 UTC")
+        );
+        assert_eq!(
+            format_unix_ms_utc(1_709_251_199_000).as_deref(),
+            Some("2024-02-29 23:59:59 UTC")
+        );
+        assert_eq!(format_unix_ms_utc(-1), None);
+        assert_eq!(
+            format_iec_meter_readout(15_247_133_900, 107_374_182_400, "annual storage"),
+            "14.2 GiB of 100.0 GiB annual storage used"
+        );
+        assert_eq!(
+            format_iec_meter_readout(2_097_152, 67_108_864, "manifest rescue reserve"),
+            "2.0 MiB of 64.0 MiB manifest rescue reserve used"
+        );
+
+        // 2. Wire parser decodes snapshot + notices and handles error codes cleanly
+        let sep = WIRE_CLAIM_SEP;
+        let nsep = WIRE_NOTICE_SEP;
+        let fsep = WIRE_NOTICE_FIELD_SEP;
+        let notice_wire = [
+            "ntc_dmca_1",
+            "1709251199000",
+            "2024-02-29 23:59:59 UTC",
+            "dmca_share_takedown",
+            "shr_abc123",
+            "sn-bkt615",
+            "dmca_512c",
+            "1710460799000",
+            "",
+            "0",
+        ]
+        .join(&fsep.to_string());
+        let ok_wire = [
+            "200",
+            "ok",
+            "0",
+            "cus_wire615",
+            "AKIAWIRE615000000001",
+            "sn-bkt615",
+            "0",
+            "lapsed_natural_expiry",
+            "1709251199000",
+            "",
+            "1711843200000",
+            "",
+            "9019431321",
+            "107374182400",
+            "1073741824",
+            "15247133900",
+            "2147483648",
+            "",
+            "3221225472",
+            "",
+            "2097152",
+            "67108864",
+            notice_wire.as_str(),
+        ]
+        .join(&sep.to_string());
+        match parse_wire_account_status_response(&ok_wire) {
+            WireAccountStatusOutcome::Snapshot(snap) => {
+                assert_eq!(snap.access_key, "AKIAWIRE615000000001");
+                assert!(!snap.is_active);
+                assert_eq!(
+                    snap.deactivation_reason.as_deref(),
+                    Some("LapsedNaturalExpiry")
+                );
+                assert_eq!(
+                    snap.subscription_expires_at_utc.as_deref(),
+                    Some("2024-02-29 23:59:59 UTC")
+                );
+                assert_eq!(snap.max_bandwidth_bytes, Some(107_374_182_400 * 3));
+                assert_eq!(snap.max_egress_bytes, Some(107_374_182_400 * 10));
+                assert_eq!(snap.notices.len(), 1);
+                assert!(is_dmca_notice(&snap.notices[0]));
+                assert!(!snap.notices[0].acknowledged);
+            }
+            other => panic!("expected Snapshot, got {other:?}"),
+        }
+        assert!(matches!(
+            parse_wire_account_status_response(&format!("401{sep}invalid_credentials{sep}0")),
+            WireAccountStatusOutcome::ActionError(ref m) if m.contains("Could not verify")
+        ));
+        assert!(matches!(
+            parse_wire_account_status_response(&format!("429{sep}rate_limited{sep}19")),
+            WireAccountStatusOutcome::ActionError(ref m) if m.contains("19 seconds")
+        ));
+        assert!(matches!(
+            parse_wire_account_status_response(&format!("0{sep}network_error{sep}0")),
+            WireAccountStatusOutcome::ActionError(ref m) if m.contains("interrupted")
+        ));
+        let _ = nsep;
+
+        // 3. `/pricing` SSR renders `#account-status` with `action="/account/status"`, `META_SHA256_CLI`,
+        //    and zero `role="alert"`, while `?status_error=*` displays exact error alerts!
+        let legal = crate::legal::LegalConfig::default();
+        let rel_with_cli = crate::download::AppReleaseConfig {
+            sha256_cli: Some(
+                "f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2".into(),
+            ),
+            ..Default::default()
+        };
+        let (_, pr_html) = render_ssr_for_test_with_release(
+            "/pricing",
+            legal.clone(),
+            rel_with_cli.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(!pr_html.contains("role=\"alert\""));
+        assert!(pr_html.contains("id=\"account-status\""));
+        assert!(pr_html.contains("action=\"/account/status\""));
+        assert!(pr_html.contains(
+            "name=\"s3nomi-sha256-cli\" content=\"f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2\""
+        ));
+
+        for (uri, snippet) in [
+            (
+                "/pricing?status_error=invalid_credentials",
+                "Could not verify those S3 credentials",
+            ),
+            (
+                "/pricing?status_error=rate_limited",
+                "Too many account status attempts",
+            ),
+            (
+                "/pricing?status_error=invalid_request",
+                "Duplicate or malformed parameters were rejected",
+            ),
+            (
+                "/pricing?status_error=unavailable&ref=abcd1234",
+                "<code>abcd1234</code>",
+            ),
+        ] {
+            let (_, err_html) = render_ssr_for_test_with_release(
+                uri,
+                legal.clone(),
+                rel_with_cli.clone(),
+                "https://s3nomi.net",
+            )
+            .await;
+            assert!(err_html.contains("role=\"alert\""), "uri={uri}");
+            assert!(err_html.contains(snippet), "uri={uri} missing {snippet}");
+        }
     }
 }

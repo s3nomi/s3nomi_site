@@ -133,13 +133,14 @@ cargo test --release --test startup_validation --features ssr
 | `S3NOMI_METRICS_TOKEN` | None | Fallback | Optional fallback bearer token used when `S3NOMI_ADMIN_TOKEN` is unset |
 | `S3NOMI_PUBLIC_ENDPOINT` | `https://s3.s3nomi.net` | Optional (`https://...`) | Default public S3 gateway endpoint URL shown on `/welcome` and `s3nomi-credentials.env` when `results.jsonl` omits `endpoint_url` |
 | `S3NOMI_WEB_APP_URL` | `https://app.s3nomi.net` | Yes (`https://...`) | Public URL of the `s3nomi_app` WebAssembly Zero-Knowledge Vault linked from `/`, `/download`, `/welcome`, and `POST /welcome/claim-secret` |
-| `S3NOMI_RELEASES_BASE_URL` | `https://releases.s3nomi.net/v1.0.0` | Yes (`https://...`) | Base URL for `s3nomi_app` platform binaries, `SHA256SUMS`, and `SHA256SUMS.asc` rendered on `/download` |
+| `S3NOMI_RELEASES_BASE_URL` | `https://releases.s3nomi.net/v1.0.0` | Yes (`https://...`) | Base URL for `s3nomi_app` / `s3nomi-cli` binaries, `SHA256SUMS`, and `release-manifest.v1.json` rendered on `/download` |
 | `S3NOMI_APP_VERSION` | `1.0.0` | Yes (`MAJOR.MINOR.PATCH`) | Semantic version string for `s3nomi_app` release artifacts (`s3nomi-app-{ver}-...`) rendered on `/download` |
 | `S3NOMI_IOS_APP_URL` | None | Optional (`https://...`) | Optional Apple App Store / TestFlight URL for the native iOS & iPadOS app on `/download` (falls back to mobile Safari Web Vault when unset) |
-| `S3NOMI_SHA256_LINUX` | None | Optional (64-char hex) | Optional pinned SHA-256 digest displayed inline on `/download` for the Linux x86_64 `.tar.gz` archive |
-| `S3NOMI_SHA256_MACOS` | None | Optional (64-char hex) | Optional pinned SHA-256 digest displayed inline on `/download` for the macOS Universal `.dmg` image |
-| `S3NOMI_SHA256_WINDOWS` | None | Optional (64-char hex) | Optional pinned SHA-256 digest displayed inline on `/download` for the Windows x86_64 `.zip` archive |
-| `S3NOMI_SHA256_ANDROID` | None | Optional (64-char hex) | Optional pinned SHA-256 digest displayed inline on `/download` for the signed Android `.apk` package |
+| `S3NOMI_SHA256_LINUX` | None | Yes (`PROD`: 64-hex) | Pinned SHA-256 digest (mandatory in `PROD`) displayed inline on `/download` for the Linux x86_64 `.tar.gz` archive |
+| `S3NOMI_SHA256_MACOS` | None | Yes (`PROD`: 64-hex) | Pinned SHA-256 digest (mandatory in `PROD`) displayed inline on `/download` for the macOS Universal `.dmg` image |
+| `S3NOMI_SHA256_WINDOWS` | None | Yes (`PROD`: 64-hex) | Pinned SHA-256 digest (mandatory in `PROD`) displayed inline on `/download` for the Windows x86_64 `.zip` archive |
+| `S3NOMI_SHA256_ANDROID` | None | Yes (`PROD`: 64-hex) | Pinned SHA-256 digest (mandatory in `PROD`) displayed inline on `/download` for the signed Android `.apk` package |
+| `S3NOMI_SHA256_CLI` | None | Optional (64-hex) | Optional pinned SHA-256 digest displayed inline on `/download` for the standalone `s3nomi-cli` Linux x86_64 `.tar.gz` verifier archive |
 | `LEGAL_COMPANY_NAME` | `s3nomi LLC` | Yes (non-empty, no placeholders) | Legal entity name rendered across `/terms`, `/privacy`, and page footers |
 | `LEGAL_COMPANY_ADDRESS` | `Bremerton, WA` | Yes (non-empty, no placeholders) | Physical/mailing address rendered on `/terms`, `/privacy`, and page footers |
 | `LEGAL_GOVERNING_STATE` | `the State of Washington` | Yes (non-empty, no placeholders) | Governing law jurisdiction rendered in `/terms` §10.1 |

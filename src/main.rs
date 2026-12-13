@@ -25,7 +25,12 @@ mod server {
     use leptos::prelude::*;
     use leptos_axum::{LeptosRoutes, file_and_error_handler_with_context, generate_route_list};
     use s3nomi_site::{
-        app::{App, format_gib, shell},
+        app::{
+            AccountNoticeView, AccountStatusSnapshot, App, account_status_label,
+            canonicalize_deactivation_reason, format_gib, format_iec_amount,
+            format_iec_meter_readout, format_unix_ms_utc, is_dmca_notice, is_lapsed_natural_expiry,
+            meter_bounds, shell,
+        },
         download::AppReleaseConfig,
         legal::LegalConfig,
         orders::{
@@ -461,6 +466,25 @@ mod server {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_valid_prod_app_release_config() -> AppReleaseConfig {
+        AppReleaseConfig {
+            sha256_linux: Some(
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            ),
+            sha256_macos: Some(
+                "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3".into(),
+            ),
+            sha256_windows: Some(
+                "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c".into(),
+            ),
+            sha256_android: Some(
+                "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730".into(),
+            ),
+            ..AppReleaseConfig::default()
+        }
+    }
+
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_startup_config(
         leptos_env: &Env,
@@ -471,13 +495,13 @@ mod server {
         ttl_resolution: orders::SecretKeyTtlResolution,
         blind_index_resolution: orders::BlindIndexKeyResolution,
     ) -> StartupValidationReport {
-        let default_app_rel = AppReleaseConfig::default();
+        let prod_app_rel = test_valid_prod_app_release_config();
         evaluate_startup_config_for_build(
             leptos_env,
             stripe_cfg,
             admin_cfg,
             legal_cfg,
-            &default_app_rel,
+            &prod_app_rel,
             raw_s3nomi_devnet,
             None,
             false,
@@ -675,6 +699,14 @@ mod server {
         ServiceUnavailable(String),
     }
 
+    #[derive(Debug)]
+    pub(crate) enum AccountStatusOutcome {
+        Ok(Box<AccountStatusSnapshot>),
+        RateLimited { retry_after_secs: u64 },
+        InvalidCredentials,
+        ServiceUnavailable(String),
+    }
+
     fn admin_http_client() -> Result<&'static reqwest::Client, String> {
         static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
         CLIENT
@@ -789,7 +821,7 @@ mod server {
             "expired_subscription" | "subscription_expired" => {
                 return KeyValidationOutcome::SubscriptionExpired;
             }
-            "account_inactive" | "tenant_deactivated" => {
+            "account_inactive" | "tenant_deactivated" | "payment_revoked" => {
                 return KeyValidationOutcome::AccountInactive;
             }
             "secret_mismatch" | "invalid_secret" => {
@@ -1043,15 +1075,273 @@ mod server {
                 | reqwest::StatusCode::UNPROCESSABLE_ENTITY
         ) {
             let mut json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            let err_code = json["error_code"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             let err_msg = json["error"].as_str().unwrap_or("").to_owned();
             orders::zeroize_json_value(&mut json);
-            if status == reqwest::StatusCode::GONE || is_inactive_account_error_msg(&err_msg) {
-                BillingAuthOutcome::AccountInactive
-            } else {
-                BillingAuthOutcome::InvalidCredentials
+            match err_code.as_str() {
+                "invalid_key" | "not_found" | "secret_mismatch" | "invalid_secret"
+                | "key_revoked" | "deactivated_key" | "key_deactivated" => {
+                    BillingAuthOutcome::InvalidCredentials
+                }
+                "expired_subscription"
+                | "subscription_expired"
+                | "payment_revoked"
+                | "account_inactive"
+                | "tenant_deactivated" => BillingAuthOutcome::AccountInactive,
+                _ if status == reqwest::StatusCode::GONE
+                    || is_inactive_account_error_msg(&err_msg) =>
+                {
+                    BillingAuthOutcome::AccountInactive
+                }
+                _ => BillingAuthOutcome::InvalidCredentials,
             }
         } else {
             BillingAuthOutcome::ServiceUnavailable(format!("admin endpoint returned HTTP {status}"))
+        }
+    }
+
+    fn sanitize_status_text(raw: &str, max_len: usize) -> String {
+        let mut out = String::new();
+        for ch in raw.trim().chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if out.len() + ch.len_utf8() > max_len {
+                break;
+            }
+            out.push(ch);
+        }
+        out.trim().to_owned()
+    }
+
+    fn opt_sanitized_status_text(val: Option<&str>, max_len: usize) -> Option<String> {
+        val.map(|s| sanitize_status_text(s, max_len))
+            .filter(|s| !s.is_empty())
+    }
+
+    fn parse_account_status_snapshot(
+        json: &serde_json::Value,
+        ak_norm: &str,
+    ) -> AccountStatusSnapshot {
+        let tenant_id =
+            opt_sanitized_status_text(json["tenant_id"].as_str(), 128).unwrap_or_default();
+        let access_key = opt_sanitized_status_text(json["access_key"].as_str(), 64)
+            .map(|s| stripe::normalize_access_key_id(&s))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| ak_norm.to_owned());
+        let bucket = opt_sanitized_status_text(json["bucket"].as_str(), 128);
+        let deactivation_reason = json["deactivation_reason"]
+            .as_str()
+            .and_then(canonicalize_deactivation_reason);
+        let is_active = json["is_active"]
+            .as_bool()
+            .unwrap_or(deactivation_reason.is_none());
+        let subscription_expires_at_ms = json["subscription_expires_at_ms"].as_i64();
+        let subscription_expires_at_utc = subscription_expires_at_ms.and_then(format_unix_ms_utc);
+        let next_monthly_reset_at_ms = json["next_monthly_reset_at_ms"].as_i64();
+        let next_monthly_reset_at_utc = next_monthly_reset_at_ms.and_then(format_unix_ms_utc);
+
+        let monthly_quota_bytes = json["monthly_quota_bytes"].as_i64().unwrap_or(0).max(0);
+        let yearly_quota_bytes = json["yearly_quota_bytes"].as_i64().unwrap_or(0).max(0);
+        let monthly_used_bytes = json
+            .get("monthly_used_bytes")
+            .and_then(serde_json::Value::as_i64)
+            .map(|v| v.max(0));
+        let yearly_used_bytes = json
+            .get("yearly_used_bytes")
+            .and_then(serde_json::Value::as_i64)
+            .map(|v| v.max(0));
+        let total_uploaded_bytes = json
+            .get("total_uploaded_bytes")
+            .and_then(serde_json::Value::as_i64)
+            .map(|v| v.max(0));
+        let max_bandwidth_bytes = json
+            .get("max_bandwidth_bytes")
+            .and_then(serde_json::Value::as_i64)
+            .map(|v| v.max(0))
+            .or_else(|| total_uploaded_bytes.and_then(|_| yearly_quota_bytes.checked_mul(3)));
+        let total_egress_bytes = json
+            .get("total_egress_bytes")
+            .or_else(|| json.get("total_downloaded_bytes"))
+            .and_then(serde_json::Value::as_i64)
+            .map(|v| v.max(0));
+        let max_egress_bytes = json
+            .get("max_egress_bytes")
+            .and_then(serde_json::Value::as_i64)
+            .map(|v| v.max(0))
+            .or_else(|| total_egress_bytes.and_then(|_| yearly_quota_bytes.checked_mul(10)));
+        let manifest_rescue_bytes_used = json
+            .get("manifest_rescue_bytes_used")
+            .and_then(serde_json::Value::as_i64)
+            .map(|v| v.max(0));
+        let manifest_rescue_reserve_bytes = json
+            .get("manifest_rescue_reserve_bytes")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|&v| v > 0)
+            .unwrap_or(67_108_864);
+
+        let raw_notices = json
+            .get("pending_notices")
+            .or_else(|| json.get("notices"))
+            .and_then(serde_json::Value::as_array);
+        let mut notices = Vec::new();
+        if let Some(arr) = raw_notices {
+            for item in arr.iter().take(64) {
+                let created_at_ms = item["created_at_ms"].as_i64().unwrap_or(0);
+                let restore_eligible_after_ms = item["restore_eligible_after_ms"].as_i64();
+                notices.push(AccountNoticeView {
+                    notice_id: opt_sanitized_status_text(
+                        item["notice_id"].as_str().or_else(|| item["id"].as_str()),
+                        128,
+                    )
+                    .unwrap_or_default(),
+                    created_at_ms,
+                    created_at_utc: format_unix_ms_utc(created_at_ms),
+                    kind: opt_sanitized_status_text(item["kind"].as_str(), 64)
+                        .unwrap_or_else(|| "account_notice".to_string()),
+                    share_id: opt_sanitized_status_text(item["share_id"].as_str(), 128),
+                    bucket: opt_sanitized_status_text(item["bucket"].as_str(), 128),
+                    reason_code: opt_sanitized_status_text(item["reason_code"].as_str(), 128),
+                    restore_eligible_after_ms,
+                    restore_eligible_after_utc: restore_eligible_after_ms
+                        .and_then(format_unix_ms_utc),
+                    acknowledged: item["acknowledged"].as_bool().unwrap_or(false),
+                });
+            }
+        }
+
+        AccountStatusSnapshot {
+            tenant_id,
+            access_key,
+            bucket,
+            is_active,
+            deactivation_reason,
+            subscription_expires_at_ms,
+            subscription_expires_at_utc,
+            next_monthly_reset_at_ms,
+            next_monthly_reset_at_utc,
+            monthly_quota_bytes,
+            yearly_quota_bytes,
+            monthly_used_bytes,
+            yearly_used_bytes,
+            total_uploaded_bytes,
+            max_bandwidth_bytes,
+            total_egress_bytes,
+            max_egress_bytes,
+            manifest_rescue_bytes_used,
+            manifest_rescue_reserve_bytes,
+            notices,
+        }
+    }
+
+    /// Queries local `s3nomi` (`/_s3nomi/admin/onboard` `"validate_key"` with `"allow_inactive": true`)
+    /// for non-secret read-only account status, quota counters, deactivation reason, and notices (`6.15.2`).
+    ///
+    /// Uniformly maps `400`/`404`/`410`/`422` to `AccountStatusOutcome::InvalidCredentials` so
+    /// wrong-secret probes against active, lapsed, revoked, and nonexistent `AKIA...` keys remain
+    /// 100% indistinguishable, maps `429` to `RateLimited`, and maps `401`/`403`/`5xx` (admin token
+    /// or upstream failures) to `ServiceUnavailable`.
+    pub(crate) async fn fetch_account_status_from_s3nomi(
+        admin: &AdminAuthConfig,
+        access_key_id: &str,
+        secret_access_key: &str,
+    ) -> AccountStatusOutcome {
+        let ak = stripe::normalize_access_key_id(access_key_id);
+        let sk = secret_access_key.trim();
+        if !stripe::is_valid_access_key_id(&ak) || !stripe::is_valid_secret_access_key(sk) {
+            return AccountStatusOutcome::InvalidCredentials;
+        }
+        let token = match admin.validated_bearer_token() {
+            Ok(t) => t,
+            Err(reason) => return AccountStatusOutcome::ServiceUnavailable(reason),
+        };
+        let endpoint = match admin.normalized_local_endpoint() {
+            Ok(ep) => ep,
+            Err(reason) => return AccountStatusOutcome::ServiceUnavailable(reason),
+        };
+        let mut payload = serde_json::json!({
+            "order_type": "validate_key",
+            "access_key": ak,
+            "secret_key": sk,
+            "allow_inactive": true,
+        });
+        let body_str = match serde_json::to_string(&payload) {
+            Ok(s) => Zeroizing::new(s),
+            Err(e) => {
+                orders::zeroize_json_value(&mut payload);
+                return AccountStatusOutcome::ServiceUnavailable(e.to_string());
+            }
+        };
+        orders::zeroize_json_value(&mut payload);
+
+        let client = match admin_http_client() {
+            Ok(c) => c,
+            Err(e) => return AccountStatusOutcome::ServiceUnavailable(e),
+        };
+        let resp = match client
+            .post(&endpoint)
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(reqwest::Body::from(Bytes::from_owner(body_str)))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return AccountStatusOutcome::ServiceUnavailable(format!(
+                    "admin account status request failed: {}",
+                    e.without_url()
+                ));
+            }
+        };
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::OK {
+            match resp.json::<serde_json::Value>().await {
+                Ok(mut json) => {
+                    let is_ok = json["status"].as_str() == Some("ok");
+                    if !is_ok {
+                        orders::zeroize_json_value(&mut json);
+                        return AccountStatusOutcome::ServiceUnavailable(
+                            "unexpected JSON payload from /_s3nomi/admin/onboard".into(),
+                        );
+                    }
+                    let snapshot = parse_account_status_snapshot(&json, &ak);
+                    orders::zeroize_json_value(&mut json);
+                    AccountStatusOutcome::Ok(Box::new(snapshot))
+                }
+                Err(e) => AccountStatusOutcome::ServiceUnavailable(format!(
+                    "malformed JSON from /_s3nomi/admin/onboard: {}",
+                    e.without_url()
+                )),
+            }
+        } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let header_retry = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok());
+            let mut json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            let json_retry = json.get("retry_after_secs").and_then(|v| v.as_u64());
+            orders::zeroize_json_value(&mut json);
+            let retry_after_secs = header_retry.or(json_retry).unwrap_or(60).clamp(1, 3600);
+            AccountStatusOutcome::RateLimited { retry_after_secs }
+        } else if matches!(
+            status,
+            reqwest::StatusCode::BAD_REQUEST
+                | reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::GONE
+                | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            AccountStatusOutcome::InvalidCredentials
+        } else {
+            AccountStatusOutcome::ServiceUnavailable(format!(
+                "admin endpoint returned HTTP {status}"
+            ))
         }
     }
 
@@ -4477,6 +4767,607 @@ mod server {
         }
     }
 
+    fn render_account_status_meter_row_html(
+        id_slug: &str,
+        label: &str,
+        used: Option<i64>,
+        max: i64,
+        unit_label: &str,
+        fallback_note: &str,
+    ) -> String {
+        let lbl_esc = escape_html_zeroizing(label);
+        let fallback_esc = escape_html_zeroizing(fallback_note);
+        match used {
+            Some(u) => {
+                let (min_v, max_v, val_v, high_v) = meter_bounds(u, max);
+                let readout = format_iec_meter_readout(u, max, unit_label);
+                let readout_esc = escape_html_zeroizing(&readout);
+                format!(
+                    "<dt id=\"status-meter-lbl-{id_slug}\">{}</dt>\
+                     <dd><div class=\"status-meter-wrap\">\
+                     <meter id=\"status-meter-{id_slug}\" class=\"status-meter\" min=\"{min_v}\" max=\"{max_v}\" low=\"0\" high=\"{high_v}\" optimum=\"0\" value=\"{val_v}\" aria-labelledby=\"status-meter-lbl-{id_slug}\"></meter>\
+                     <span class=\"meter-readout\">{}</span>\
+                     </div></dd>",
+                    lbl_esc.as_str(),
+                    readout_esc.as_str(),
+                )
+            }
+            None => format!(
+                "<dt id=\"status-meter-lbl-{id_slug}\">{}</dt><dd><span>{}</span></dd>",
+                lbl_esc.as_str(),
+                fallback_esc.as_str(),
+            ),
+        }
+    }
+
+    fn render_account_status_response(
+        snapshot: &AccountStatusSnapshot,
+        output_mode: &str,
+        return_page: &str,
+        legal: &LegalConfig,
+    ) -> Response {
+        let mut resp = if output_mode == "json" {
+            let notices_json: Vec<serde_json::Value> = snapshot
+                .notices
+                .iter()
+                .map(|n| {
+                    serde_json::json!({
+                        "notice_id": n.notice_id,
+                        "created_at_ms": n.created_at_ms,
+                        "created_at_utc": n.created_at_utc,
+                        "kind": n.kind,
+                        "share_id": n.share_id,
+                        "bucket": n.bucket,
+                        "reason_code": n.reason_code,
+                        "restore_eligible_after_ms": n.restore_eligible_after_ms,
+                        "restore_eligible_after_utc": n.restore_eligible_after_utc,
+                        "acknowledged": n.acknowledged,
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({
+                "status": "ok",
+                "tenant_id": snapshot.tenant_id,
+                "access_key": snapshot.access_key,
+                "bucket": snapshot.bucket,
+                "is_active": snapshot.is_active,
+                "deactivation_reason": snapshot.deactivation_reason,
+                "subscription_expires_at_ms": snapshot.subscription_expires_at_ms,
+                "subscription_expires_at_utc": snapshot.subscription_expires_at_utc,
+                "next_monthly_reset_at_ms": snapshot.next_monthly_reset_at_ms,
+                "next_monthly_reset_at_utc": snapshot.next_monthly_reset_at_utc,
+                "monthly_quota_bytes": snapshot.monthly_quota_bytes,
+                "yearly_quota_bytes": snapshot.yearly_quota_bytes,
+                "monthly_used_bytes": snapshot.monthly_used_bytes,
+                "yearly_used_bytes": snapshot.yearly_used_bytes,
+                "total_uploaded_bytes": snapshot.total_uploaded_bytes,
+                "max_bandwidth_bytes": snapshot.max_bandwidth_bytes,
+                "total_egress_bytes": snapshot.total_egress_bytes,
+                "max_egress_bytes": snapshot.max_egress_bytes,
+                "manifest_rescue_bytes_used": snapshot.manifest_rescue_bytes_used,
+                "manifest_rescue_reserve_bytes": snapshot.manifest_rescue_reserve_bytes,
+                "notices": notices_json,
+            });
+            let body = Zeroizing::new(serde_json::to_vec(&payload).unwrap_or_default());
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(Body::from(Bytes::from_owner(body)))
+                .unwrap()
+        } else {
+            let status_label_esc = escape_html_zeroizing(account_status_label(snapshot));
+            let ak_esc = escape_html_zeroizing(&snapshot.access_key);
+            let tid_row = if snapshot.tenant_id.is_empty() {
+                String::new()
+            } else {
+                let tid_esc = escape_html_zeroizing(&snapshot.tenant_id);
+                format!(
+                    "<dt>Tenant ID (v3 Vault Salt)</dt><dd><code>{}</code></dd>",
+                    tid_esc.as_str()
+                )
+            };
+            let bkt_row = match snapshot.bucket.as_deref() {
+                Some(b) => {
+                    let b_esc = escape_html_zeroizing(b);
+                    format!(
+                        "<dt>Default Bucket</dt><dd><code>{}</code></dd>",
+                        b_esc.as_str()
+                    )
+                }
+                None => String::new(),
+            };
+            let expires_esc = escape_html_zeroizing(
+                snapshot
+                    .subscription_expires_at_utc
+                    .as_deref()
+                    .unwrap_or("Not reported"),
+            );
+            let reset_esc = escape_html_zeroizing(
+                snapshot
+                    .next_monthly_reset_at_utc
+                    .as_deref()
+                    .unwrap_or("Not reported"),
+            );
+
+            let safe_legal = legal.sanitized_for_render();
+            let contact_esc = escape_html_zeroizing(&safe_legal.contact_email);
+            let rescue_html = if snapshot.is_active {
+                String::new()
+            } else if is_lapsed_natural_expiry(snapshot) {
+                let bkt_raw = snapshot.bucket.as_deref().unwrap_or("YOUR_BUCKET");
+                let bkt_cmd_esc = escape_html_zeroizing(bkt_raw);
+                format!(
+                    "<div class=\"creds-card status-rescue-card\" role=\"region\" aria-label=\"64 MiB Sovereign Manifest Rescue Instructions\">\
+                         <h2>64 MiB Read-Only Manifest Rescue Available (LapsedNaturalExpiry)</h2>\
+                         <p>Your subscription expired naturally (<code>LapsedNaturalExpiry</code>). New uploads and general <code>GetObject</code> downloads are paused, but unlike <code>PaymentRevoked</code> (chargebacks/refunds) or <code>SuspendedAbuse</code>, your account retains a protected <strong>64 MiB/month</strong> read-only <code>GET /_s3nomi/manifest/{{bucket}}</code> reserve for Out-of-Band Autonomi P2P recovery:</p>\
+                         <pre tabindex=\"0\" aria-label=\"Read-only manifest rescue export command\"><code>printf 'x-api-key: %s:%s\\n' \"$AWS_ACCESS_KEY_ID\" \"$AWS_SECRET_ACCESS_KEY\" | \\\n  curl -fsS -H @- 'https://s3.s3nomi.net/_s3nomi/manifest/{}' &gt; s3nomi-manifest.json</code></pre>\
+                         <p class=\"fine\">Pipe credentials via stdin (<code>-H @-</code>) so your secret never appears in process lists, then open <code>s3nomi-manifest.json</code> in <a href=\"/download#setup\">s3nomi_app / s3nomi-cli</a> or follow the <a href=\"/docs#sources\">Out-of-Band P2P guide</a>.</p>\
+                     </div>",
+                    bkt_cmd_esc.as_str(),
+                )
+            } else if snapshot.deactivation_reason.as_deref() == Some("PaymentRevoked") {
+                format!(
+                    "<p class=\"alert\" role=\"alert\">Account disabled under <code>PaymentRevoked</code> (chargeback or refund). Unlike <code>LapsedNaturalExpiry</code>, all gateway endpoints—including the 64 MiB <code>/_s3nomi/manifest</code> rescue endpoint—are blocked. Previously exported local <code>.s3nomi-manifest.v3</code> snapshots still work directly against Autonomi; email <a href=\"mailto:{}\">{}</a> for billing resolution.</p>",
+                    contact_esc.as_str(),
+                    contact_esc.as_str(),
+                )
+            } else if snapshot.deactivation_reason.as_deref() == Some("SuspendedAbuse") {
+                "<p class=\"alert\" role=\"alert\">Account terminated under <code>SuspendedAbuse</code> (Acceptable Use or 3-strike DMCA repeat-infringer enforcement). Unlike <code>LapsedNaturalExpiry</code>, all gateway endpoints—including the 64 MiB <code>/_s3nomi/manifest</code> rescue endpoint—are blocked.</p>".to_string()
+            } else {
+                "<p class=\"alert\" role=\"alert\">This account is currently inactive. Sovereign 64 MiB read-only <code>/_s3nomi/manifest</code> gateway rescue is preserved exclusively for <code>LapsedNaturalExpiry</code> expirations (not <code>PaymentRevoked</code> or <code>SuspendedAbuse</code>).</p>".to_string()
+            };
+
+            let ingress_cap = snapshot
+                .max_bandwidth_bytes
+                .or_else(|| snapshot.yearly_quota_bytes.checked_mul(3))
+                .unwrap_or(0);
+            let egress_cap = snapshot
+                .max_egress_bytes
+                .or_else(|| snapshot.yearly_quota_bytes.checked_mul(10))
+                .unwrap_or(0);
+            let meters_html = format!(
+                "{}{}{}{}{}",
+                render_account_status_meter_row_html(
+                    "monthly",
+                    "Monthly Storage",
+                    snapshot.monthly_used_bytes,
+                    snapshot.monthly_quota_bytes,
+                    "monthly storage",
+                    &format!(
+                        "{} monthly storage allowance (usage counter not reported)",
+                        format_iec_amount(snapshot.monthly_quota_bytes, false)
+                    ),
+                ),
+                render_account_status_meter_row_html(
+                    "annual",
+                    "Annual Storage",
+                    snapshot.yearly_used_bytes,
+                    snapshot.yearly_quota_bytes,
+                    "annual storage",
+                    &format!(
+                        "{} annual storage allowance (usage counter not reported)",
+                        format_iec_amount(snapshot.yearly_quota_bytes, false)
+                    ),
+                ),
+                render_account_status_meter_row_html(
+                    "ingress",
+                    "Annual Ingress (3×)",
+                    snapshot.total_uploaded_bytes,
+                    ingress_cap,
+                    "annual ingress",
+                    &format!(
+                        "{} annual ingress cap (3× annual quota; counter not reported)",
+                        format_iec_amount(ingress_cap, false)
+                    ),
+                ),
+                render_account_status_meter_row_html(
+                    "egress",
+                    "Annual Egress (10×)",
+                    snapshot.total_egress_bytes,
+                    egress_cap,
+                    "annual egress",
+                    &format!(
+                        "{} annual egress cap (10× annual quota; counter not reported)",
+                        format_iec_amount(egress_cap, false)
+                    ),
+                ),
+                render_account_status_meter_row_html(
+                    "rescue",
+                    "Manifest Rescue Reserve",
+                    snapshot.manifest_rescue_bytes_used,
+                    snapshot.manifest_rescue_reserve_bytes,
+                    "manifest rescue reserve",
+                    &format!(
+                        "{} protected monthly read-only /_s3nomi/manifest reserve (counter not reported)",
+                        format_iec_amount(snapshot.manifest_rescue_reserve_bytes, true)
+                    ),
+                ),
+            );
+
+            let total_notices = snapshot.notices.len();
+            let unread_notices = snapshot.notices.iter().filter(|n| !n.acknowledged).count();
+            let notices_html = if snapshot.notices.is_empty() {
+                "<p class=\"fine\">No pending statutory or account notices.</p>".to_string()
+            } else {
+                let mut items = String::from("<ul class=\"faq\">");
+                for n in &snapshot.notices {
+                    let kind_esc = escape_html_zeroizing(&n.kind);
+                    let ack_label = if n.acknowledged {
+                        "Acknowledged"
+                    } else {
+                        "Unread"
+                    };
+                    let nid_row = if n.notice_id.is_empty() {
+                        String::new()
+                    } else {
+                        let nid_esc = escape_html_zeroizing(&n.notice_id);
+                        format!(
+                            "<dt>Notice ID</dt><dd><code>{}</code></dd>",
+                            nid_esc.as_str()
+                        )
+                    };
+                    let created_fallback = format!("{} ms", n.created_at_ms);
+                    let created_esc = escape_html_zeroizing(
+                        n.created_at_utc.as_deref().unwrap_or(&created_fallback),
+                    );
+                    let bkt_n_row = match n.bucket.as_deref() {
+                        Some(b) => {
+                            let b_esc = escape_html_zeroizing(b);
+                            format!("<dt>Bucket</dt><dd><code>{}</code></dd>", b_esc.as_str())
+                        }
+                        None => String::new(),
+                    };
+                    let share_row = match n.share_id.as_deref() {
+                        Some(s) => {
+                            let s_esc = escape_html_zeroizing(s);
+                            format!(
+                                "<dt>Share Link</dt><dd><code>/s/{}</code></dd>",
+                                s_esc.as_str()
+                            )
+                        }
+                        None => String::new(),
+                    };
+                    let reason_row = match n.reason_code.as_deref() {
+                        Some(rc) => {
+                            let rc_esc = escape_html_zeroizing(rc);
+                            format!(
+                                "<dt>Reason Code</dt><dd><code>{}</code></dd>",
+                                rc_esc.as_str()
+                            )
+                        }
+                        None => String::new(),
+                    };
+                    let restore_row = match n.restore_eligible_after_ms {
+                        Some(ms) => {
+                            let fallback = format!("{ms} ms");
+                            let r_esc = escape_html_zeroizing(
+                                n.restore_eligible_after_utc.as_deref().unwrap_or(&fallback),
+                            );
+                            format!(
+                                "<dt>Restore Eligible After (UTC)</dt><dd><code>{}</code></dd>",
+                                r_esc.as_str()
+                            )
+                        }
+                        None => String::new(),
+                    };
+                    let dmca_warn = if is_dmca_notice(n) {
+                        "<p class=\"alert\" role=\"alert\">OpSec Warning (<code>17 U.S.C. § 512(g)(3)</code>): Submitting a DMCA counter-notification requires disclosing your full legal name, physical address, telephone number, and consent to federal judicial district court jurisdiction to the complaining party—even if this account has no email address on file. See <a href=\"/terms#dmca\">Terms §9.3</a>.</p>"
+                    } else {
+                        ""
+                    };
+                    items.push_str(&format!(
+                        "<li class=\"card status-notice-card\">\
+                             <p><strong>{}</strong> — <code>{ack_label}</code></p>\
+                             <dl class=\"creds-grid\">{nid_row}<dt>Issued (UTC)</dt><dd><code>{}</code></dd>{bkt_n_row}{share_row}{reason_row}{restore_row}</dl>\
+                             {dmca_warn}\
+                         </li>",
+                        kind_esc.as_str(),
+                        created_esc.as_str(),
+                    ));
+                }
+                items.push_str("</ul>");
+                items
+            };
+
+            let return_href_esc = escape_html_zeroizing(&format!("{return_page}#account-status"));
+            let inner = format!(
+                "<h1>Your S3nomi Account Status</h1>\
+                 <div class=\"creds-card\">\
+                     <h2>Account Summary</h2>\
+                     <dl class=\"creds-grid\">\
+                         <dt>Account Status</dt><dd><strong>{}</strong></dd>\
+                         <dt>AWS_ACCESS_KEY_ID</dt><dd><code>{}</code></dd>\
+                         {tid_row}{bkt_row}\
+                         <dt>Subscription Expires (UTC)</dt><dd><code>{}</code></dd>\
+                         <dt>Next Monthly Quota Reset (UTC)</dt><dd><code>{}</code></dd>\
+                     </dl>\
+                 </div>\
+                 {rescue_html}\
+                 <div class=\"creds-card\">\
+                     <h2>Storage, Bandwidth &amp; Manifest Rescue Quotas</h2>\
+                     <dl class=\"creds-grid\">{meters_html}</dl>\
+                 </div>\
+                 <div class=\"creds-card\" id=\"account-notices\">\
+                     <h2>Statutory &amp; Account Notices ({unread_notices} unread / {total_notices} total)</h2>\
+                     {notices_html}\
+                 </div>\
+                 <p><a class=\"btn btn-primary\" href=\"{}\">Return to Account Management</a></p>",
+                status_label_esc.as_str(),
+                ak_esc.as_str(),
+                expires_esc.as_str(),
+                reset_esc.as_str(),
+                return_href_esc.as_str(),
+            );
+            let full_page = build_standalone_welcome_page_with_nav_mode_zeroizing(
+                "Your S3nomi Account Status — S3nomi",
+                &inner,
+                legal,
+                false,
+            );
+            let mut r = Response::builder()
+                .status(StatusCode::OK)
+                .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                .body(Body::from(Bytes::from_owner(full_page)))
+                .unwrap();
+            r.extensions_mut().insert(StandaloneZeroJsHtml);
+            r
+        };
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    /// Handles `POST /account/status`: verifies same-origin CSRF, `account_mgmt` rate-limit +
+    /// shared per-`AKIA` brute-force backoff, and `(access_key_id, secret_access_key)` via local
+    /// `s3nomi` `validate_key` (`allow_inactive: true`), returning non-secret live account status,
+    /// quota/bandwidth meters, `LapsedNaturalExpiry` 64 MiB manifest rescue instructions, and
+    /// statutory/DMCA notices (`6.15.2`).
+    pub(crate) async fn account_status(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
+            let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+        let is_json_body = req
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("application/json");
+        let prefers_json = prefers_json_response(req.headers());
+
+        if !verify_same_origin_post_ext(
+            req.headers(),
+            &st.stripe.site_url,
+            st.is_production(),
+            true,
+        ) {
+            return render_checkout_guard_error_with_return(
+                StatusCode::FORBIDDEN,
+                "csrf_rejected",
+                None,
+                "Cross-Origin Account Status Request Blocked",
+                "For security, S3 account status lookups must be submitted directly from the S3nomi website.",
+                prefers_json,
+                &st.legal,
+                "/pricing#account-status",
+            );
+        }
+
+        let client_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_account_mgmt_pre_body(&client_key) {
+            return render_checkout_guard_error_with_return(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Account Status Attempts",
+                &format!(
+                    "Too many credential checks from this address. Please wait {retry_secs} seconds and try again."
+                ),
+                prefers_json,
+                &st.legal,
+                "/pricing#account-status",
+            );
+        }
+
+        let (_parts, raw_body) = req.into_parts();
+        let body = match read_bounded_body_with_timeout(
+            raw_body,
+            MAX_CHECKOUT_FORM_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                let mut resp = code.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+        };
+
+        let (ak_norm, mut sk, fmt_owned, return_page, has_dup_hpp) = if is_json_body {
+            match serde_json::from_slice::<serde_json::Value>(&body) {
+                Ok(mut j) => {
+                    let ak =
+                        stripe::normalize_access_key_id(j["access_key_id"].as_str().unwrap_or(""));
+                    let sk_z =
+                        Zeroizing::new(j["secret_access_key"].as_str().unwrap_or("").to_owned());
+                    let fmt = j["format"]
+                        .as_str()
+                        .unwrap_or("json")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let ret = resolve_account_return_base_page(j["return_to"].as_str());
+                    orders::zeroize_json_value(&mut j);
+                    (ak, sk_z, fmt, ret, false)
+                }
+                Err(_) => (
+                    String::new(),
+                    Zeroizing::new(String::new()),
+                    "json".to_string(),
+                    "/pricing",
+                    false,
+                ),
+            }
+        } else {
+            let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
+            let ak_res = parse_unique_form_field_zeroizing(&form_str, "access_key_id");
+            let sk_res = parse_unique_form_field_zeroizing(&form_str, "secret_access_key");
+            let fmt_res = parse_unique_form_field_zeroizing(&form_str, "format");
+            let ret_res = parse_unique_form_field_zeroizing(&form_str, "return_to");
+            form_str.zeroize();
+
+            let ret = resolve_account_return_base_page(
+                ret_res
+                    .as_ref()
+                    .ok()
+                    .and_then(|o| o.as_ref())
+                    .map(|z| z.as_str()),
+            );
+            let fmt = fmt_res
+                .as_ref()
+                .ok()
+                .and_then(|o| o.as_ref())
+                .map(|z| z.as_str().trim().to_ascii_lowercase())
+                .unwrap_or_default();
+
+            match (ak_res, sk_res, fmt_res, ret_res) {
+                (Ok(ak_opt), Ok(sk_opt), Ok(_), Ok(_)) => (
+                    ak_opt
+                        .map(|z| stripe::normalize_access_key_id(z.as_str()))
+                        .unwrap_or_default(),
+                    sk_opt.unwrap_or_else(|| Zeroizing::new(String::new())),
+                    fmt,
+                    ret,
+                    false,
+                ),
+                _ => (String::new(), Zeroizing::new(String::new()), fmt, ret, true),
+            }
+        };
+
+        let output_mode = match fmt_owned.as_str() {
+            "json" => "json",
+            "html" => "html",
+            _ if prefers_json => "json",
+            _ => "html",
+        };
+        let is_json_out = output_mode == "json";
+        let status_return_href = format!("{return_page}#account-status");
+
+        if has_dup_hpp {
+            sk.zeroize();
+            return render_checkout_guard_error_with_return(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                None,
+                "Invalid Account Status Request",
+                "Duplicate or malformed form parameters were submitted.",
+                is_json_out,
+                &st.legal,
+                &status_return_href,
+            );
+        }
+
+        let ak_valid = stripe::is_valid_access_key_id(&ak_norm);
+        let sk_valid = stripe::is_valid_secret_access_key(sk.as_str());
+        if !ak_valid || !sk_valid {
+            sk.zeroize();
+            return reject_account_mgmt_invalid_credentials(
+                &st.rate_limiter,
+                &client_key,
+                ak_valid.then_some(&ak_norm),
+                is_json_out,
+                return_page,
+                "status_error",
+                "account-status",
+            );
+        }
+
+        if let Err(retry_secs) = st.rate_limiter.check_account_status_target(&ak_norm) {
+            sk.zeroize();
+            return render_checkout_guard_error_with_return(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Account Status Attempts",
+                &format!(
+                    "Too many credential checks for this key. Please wait {retry_secs} seconds and try again."
+                ),
+                is_json_out,
+                &st.legal,
+                &status_return_href,
+            );
+        }
+
+        let outcome = fetch_account_status_from_s3nomi(&st.admin, &ak_norm, sk.as_str()).await;
+        sk.zeroize();
+
+        match outcome {
+            AccountStatusOutcome::Ok(snapshot) => {
+                st.rate_limiter
+                    .record_account_mgmt_valid_credentials(&client_key, &ak_norm);
+                render_account_status_response(&snapshot, output_mode, return_page, &st.legal)
+            }
+            AccountStatusOutcome::RateLimited { retry_after_secs } => {
+                let mut resp = if is_json_out {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        axum::Json(serde_json::json!({
+                            "status": "rate_limited",
+                            "retry_after_secs": retry_after_secs,
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!(
+                        "{return_page}?status_error=rate_limited#account-status"
+                    ))
+                    .into_response()
+                };
+                if let Ok(hv) = HeaderValue::from_str(&retry_after_secs.max(1).to_string()) {
+                    resp.headers_mut()
+                        .insert(axum::http::header::RETRY_AFTER, hv);
+                }
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                resp
+            }
+            AccountStatusOutcome::InvalidCredentials => reject_account_mgmt_invalid_credentials(
+                &st.rate_limiter,
+                &client_key,
+                Some(&ak_norm),
+                is_json_out,
+                return_page,
+                "status_error",
+                "account-status",
+            ),
+            AccountStatusOutcome::ServiceUnavailable(reason) => {
+                let reference = error_ref();
+                tracing::error!(
+                    error_ref = %reference,
+                    "account status lookup unavailable (failing closed): {reason}"
+                );
+                let mut resp = if is_json_out {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({
+                            "status": "service_unavailable",
+                            "ref": reference,
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!(
+                        "{return_page}?status_error=unavailable&ref={reference}#account-status"
+                    ))
+                    .into_response()
+                };
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                resp
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_claim_error_response_ext(
         status_code: StatusCode,
@@ -5106,6 +5997,7 @@ mod server {
             .route("/checkout/claim-ticket", post(checkout_claim_ticket))
             .route("/checkout/topup", post(checkout_topup))
             .route("/billing-portal", post(billing_portal))
+            .route("/account/status", post(account_status))
             .route("/account/rotate-key", post(rotate_account_key))
             .route("/welcome/claim-secret", post(claim_welcome_secret))
             .route("/welcome/", get(redirect_welcome_trailing_slash))
@@ -5728,6 +6620,10 @@ mod server {
     mod tests {
         use super::*;
         use hmac::{Hmac, Mac};
+        use s3nomi_site::download::{
+            CODEBERG_RELEASES_MIRROR_URL, RELEASE_AUTONOMI_POINTER_WITNESS,
+            RELEASE_ROOT_COMPOSITE_FINGERPRINT,
+        };
         use sha2::Sha256;
 
         fn test_reqwest_builder() -> reqwest::ClientBuilder {
@@ -9266,7 +10162,13 @@ mod server {
             assert!(dl_html.contains("s3nomi-app-1.0.0-macos-universal.dmg"));
             assert!(dl_html.contains("s3nomi-app-1.0.0-windows-x86_64.zip"));
             assert!(dl_html.contains("s3nomi-app-1.0.0-android-universal.apk"));
-            assert!(dl_html.contains("SHA256SUMS.asc"));
+            assert!(dl_html.contains("release-manifest.v1.json"));
+            assert!(!dl_html.contains("SHA256SUMS.asc"));
+            assert!(dl_html.contains(RELEASE_ROOT_COMPOSITE_FINGERPRINT));
+            assert!(dl_html.contains(RELEASE_AUTONOMI_POINTER_WITNESS));
+            assert!(dl_html.contains(CODEBERG_RELEASES_MIRROR_URL));
+            assert!(dl_html.contains("s3nomi-cli self-verify"));
+            assert!(dl_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
             assert!(dl_html.contains("s3nomi-v3-argon2id-tenant-salt"));
 
             let results_path = format!("{orders_path}.results.jsonl");
@@ -10831,6 +11733,7 @@ mod server {
                 "S3NOMI_SHA256_MACOS",
                 "S3NOMI_SHA256_WINDOWS",
                 "S3NOMI_SHA256_ANDROID",
+                "S3NOMI_SHA256_CLI",
                 "LEGAL_COMPANY_NAME",
                 "LEGAL_COMPANY_ADDRESS",
                 "LEGAL_GOVERNING_STATE",
@@ -13812,6 +14715,808 @@ mod server {
 
             admin_srv.abort();
             stripe_srv.abort();
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn prod_startup_requires_platform_sha256s_and_5_16_validate_key_error_code_parity() {
+            // 1. `evaluate_startup_config_for_build` rejects missing `S3NOMI_SHA256_*` in PROD
+            //    while keeping `S3NOMI_SHA256_CLI` optional.
+            let valid_stripe = StripeConfig {
+                secret_key: Some(stripe::shared_secret("sk_live_prod_615_key")),
+                webhook_secret: Some(stripe::shared_secret("whsec_prod_615_secret")),
+                site_url: "https://s3nomi.net".into(),
+                api_base: "https://api.stripe.com".into(),
+                price_id: None,
+                topup_price_id: None,
+                portal_config_id: None,
+                orders_path: "data/orders.jsonl".into(),
+            };
+            let valid_admin = AdminAuthConfig {
+                admin_url: "http://127.0.0.1:8080".into(),
+                admin_token: Some(Zeroizing::new("live_admin_tok_615".into())),
+                admin_token_error: None,
+            };
+            let valid_legal = LegalConfig::default();
+
+            let missing_sha_report = evaluate_startup_config_for_build(
+                &Env::PROD,
+                &valid_stripe,
+                &valid_admin,
+                &valid_legal,
+                &AppReleaseConfig::default(),
+                Some("false"),
+                None,
+                true,
+                orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                orders::BlindIndexKeyResolution::for_key([0x11; 32]),
+            );
+            assert!(missing_sha_report.effective_production);
+            assert_eq!(missing_sha_report.problems.len(), 4);
+            for var in [
+                "S3NOMI_SHA256_LINUX",
+                "S3NOMI_SHA256_MACOS",
+                "S3NOMI_SHA256_WINDOWS",
+                "S3NOMI_SHA256_ANDROID",
+            ] {
+                assert!(
+                    missing_sha_report.problems.iter().any(|p| p.contains(var)),
+                    "missing {var} in {:?}",
+                    missing_sha_report.problems
+                );
+            }
+
+            let ok_prod_report = evaluate_startup_config_for_build(
+                &Env::PROD,
+                &valid_stripe,
+                &valid_admin,
+                &valid_legal,
+                &test_valid_prod_app_release_config(),
+                Some("false"),
+                None,
+                true,
+                orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                orders::BlindIndexKeyResolution::for_key([0x11; 32]),
+            );
+            assert!(
+                ok_prod_report.problems.is_empty(),
+                "expected valid PROD report with 4 platform SHA-256s and None CLI: {:?}",
+                ok_prod_report.problems
+            );
+
+            // 2. `5.16` `classify_topup_validation_error` maps all 6 structured `../s3nomi` `14.2`
+            //    `error_code`s 1-for-1 (and keeps legacy `error` message fallbacks when absent).
+            assert_eq!(
+                classify_topup_validation_error(
+                    reqwest::StatusCode::NOT_FOUND,
+                    "invalid_key",
+                    "Tenant account deactivated",
+                    true
+                ),
+                KeyValidationOutcome::InvalidKey
+            );
+            assert_eq!(
+                classify_topup_validation_error(
+                    reqwest::StatusCode::BAD_REQUEST,
+                    "secret_mismatch",
+                    "deactivated or wrong secret",
+                    true
+                ),
+                KeyValidationOutcome::SecretMismatch
+            );
+            assert_eq!(
+                classify_topup_validation_error(
+                    reqwest::StatusCode::GONE,
+                    "expired_subscription",
+                    "expired",
+                    true
+                ),
+                KeyValidationOutcome::SubscriptionExpired
+            );
+            assert_eq!(
+                classify_topup_validation_error(
+                    reqwest::StatusCode::BAD_REQUEST,
+                    "payment_revoked",
+                    "API key revoked due to payment dispute",
+                    true
+                ),
+                KeyValidationOutcome::AccountInactive
+            );
+            assert_eq!(
+                classify_topup_validation_error(
+                    reqwest::StatusCode::BAD_REQUEST,
+                    "key_revoked",
+                    "Tenant account is deactivated",
+                    true
+                ),
+                KeyValidationOutcome::KeyDeactivated
+            );
+            assert_eq!(
+                classify_topup_validation_error(
+                    reqwest::StatusCode::GONE,
+                    "account_inactive",
+                    "suspended",
+                    true
+                ),
+                KeyValidationOutcome::AccountInactive
+            );
+            assert_eq!(
+                classify_topup_validation_error(
+                    reqwest::StatusCode::BAD_REQUEST,
+                    "",
+                    "API key has been revoked",
+                    false
+                ),
+                KeyValidationOutcome::KeyDeactivated
+            );
+
+            // 3. `5.16` `authenticate_account_against_s3nomi` inspects `error_code` BEFORE `error` text
+            //    so `"key_revoked"` / `"secret_mismatch"` / `"invalid_key"` ALWAYS return
+            //    `BillingAuthOutcome::InvalidCredentials` even when `err_msg` mentions `"deactivated"`!
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(
+                        |axum::Json(req): axum::Json<serde_json::Value>| async move {
+                            let ak = req["access_key"].as_str().unwrap_or("");
+                            match ak {
+                                "AKIA516REVOKED000001" => (
+                                    StatusCode::GONE,
+                                    axum::Json(serde_json::json!({
+                                        "error_code": "key_revoked",
+                                        "error": "Key deactivated or subscription has expired"
+                                    })),
+                                ),
+                                "AKIA516SECRETMISM002" => (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error_code": "secret_mismatch",
+                                        "error": "Tenant deactivated notice"
+                                    })),
+                                ),
+                                "AKIA516INVALIDKEY003" => (
+                                    StatusCode::NOT_FOUND,
+                                    axum::Json(serde_json::json!({
+                                        "error_code": "invalid_key",
+                                        "error": "Tenant deactivated notice"
+                                    })),
+                                ),
+                                "AKIA516PAYREVOKED004" => (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error_code": "payment_revoked",
+                                        "error": "Payment chargeback"
+                                    })),
+                                ),
+                                "AKIA516EXPIRED000005" => (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error_code": "expired_subscription",
+                                        "error": "Subscription expired"
+                                    })),
+                                ),
+                                "AKIA516INACTIVE00006" => (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error_code": "account_inactive",
+                                        "error": "Account inactive"
+                                    })),
+                                ),
+                                _ => (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({ "error": "Unknown" })),
+                                ),
+                            }
+                        },
+                    ),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let cfg = AdminAuthConfig {
+                admin_url: format!("http://{admin_addr}"),
+                admin_token: Some(Zeroizing::new("tok_5_16".into())),
+                admin_token_error: None,
+            };
+            let valid_sk = "VALID_TEST_SECRET_VALUE_0123456789ABCDEF";
+            for ak in [
+                "AKIA516REVOKED000001",
+                "AKIA516SECRETMISM002",
+                "AKIA516INVALIDKEY003",
+            ] {
+                assert_eq!(
+                    authenticate_account_against_s3nomi(&cfg, ak, valid_sk, false).await,
+                    BillingAuthOutcome::InvalidCredentials,
+                    "ak={ak} must return InvalidCredentials via error_code precedence"
+                );
+            }
+            for ak in [
+                "AKIA516PAYREVOKED004",
+                "AKIA516EXPIRED000005",
+                "AKIA516INACTIVE00006",
+            ] {
+                assert_eq!(
+                    authenticate_account_against_s3nomi(&cfg, ak, valid_sk, false).await,
+                    BillingAuthOutcome::AccountInactive,
+                    "ak={ak} must return AccountInactive via error_code"
+                );
+            }
+            admin_srv.abort();
+        }
+
+        #[tokio::test]
+        async fn account_status_6_15_enforces_csrf_anti_oracle_no_store_meters_rescue_and_notices()
+        {
+            use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+
+            let upstream_status = Arc::new(AtomicU16::new(200));
+            let admin_calls = Arc::new(AtomicUsize::new(0));
+            let us_srv = upstream_status.clone();
+            let ac_srv = admin_calls.clone();
+
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                        let us = us_srv.clone();
+                        let ac = ac_srv.clone();
+                        async move {
+                            ac.fetch_add(1, Ordering::SeqCst);
+                            let forced = us.load(Ordering::SeqCst);
+                            if forced == 429 {
+                                let mut hdrs = HeaderMap::new();
+                                hdrs.insert(
+                                    axum::http::header::RETRY_AFTER,
+                                    HeaderValue::from_static("45"),
+                                );
+                                return (
+                                    StatusCode::TOO_MANY_REQUESTS,
+                                    hdrs,
+                                    axum::Json(serde_json::json!({
+                                        "error": "upstream rate limit",
+                                        "retry_after_secs": 45
+                                    })),
+                                );
+                            }
+                            if forced != 200 {
+                                let code = StatusCode::from_u16(forced)
+                                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                                return (
+                                    code,
+                                    HeaderMap::new(),
+                                    axum::Json(serde_json::json!({
+                                        "error": format!("forced status {forced}")
+                                    })),
+                                );
+                            }
+                            let ot = req["order_type"].as_str().unwrap_or("");
+                            let ak = req["access_key"].as_str().unwrap_or("");
+                            let sk = req["secret_key"].as_str().unwrap_or("");
+                            let allow_inactive = req["allow_inactive"].as_bool().unwrap_or(false);
+                            if ot != "validate_key" || !allow_inactive {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    HeaderMap::new(),
+                                    axum::Json(serde_json::json!({ "error": "expected validate_key allow_inactive=true" })),
+                                );
+                            }
+
+                            match (ak, sk) {
+                                ("AKIASTATUSACTIVE0001", "ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK") => (
+                                    StatusCode::OK,
+                                    HeaderMap::new(),
+                                    axum::Json(serde_json::json!({
+                                        "status": "ok",
+                                        "order_type": "validate_key",
+                                        "tenant_id": "cus_active_615",
+                                        "access_key": "AKIASTATUSACTIVE0001",
+                                        "bucket": "sn-active-615",
+                                        "is_active": true,
+                                        "subscription_expires_at_ms": 1_800_000_000_000_i64,
+                                        "next_monthly_reset_at_ms": 1_769_904_000_000_i64,
+                                        "monthly_quota_bytes": 9_019_431_321_i64,
+                                        "yearly_quota_bytes": 107_374_182_400_i64,
+                                        "monthly_used_bytes": 2_147_483_648_i64,
+                                        "yearly_used_bytes": 15_247_133_900_i64,
+                                        "total_uploaded_bytes": 21_474_836_480_i64,
+                                        "total_downloaded_bytes": 32_212_254_720_i64,
+                                        "manifest_rescue_bytes_used": 1_048_576_i64,
+                                        "pending_notices": []
+                                    })),
+                                ),
+                                ("AKIASTATUSLAPSED0002", "LAPSED_STATUS_SECRET_0123456789ABCDEFGHIJK") => (
+                                    StatusCode::OK,
+                                    HeaderMap::new(),
+                                    axum::Json(serde_json::json!({
+                                        "status": "ok",
+                                        "order_type": "validate_key",
+                                        "tenant_id": "cus_lapsed_615",
+                                        "access_key": "AKIASTATUSLAPSED0002",
+                                        "bucket": "sn-lapsed-615",
+                                        "is_active": false,
+                                        "deactivation_reason": "lapsed_natural_expiry",
+                                        "subscription_expires_at_ms": 1_709_251_199_000_i64,
+                                        "next_monthly_reset_at_ms": 1_711_843_200_000_i64,
+                                        "monthly_quota_bytes": 9_019_431_321_i64,
+                                        "yearly_quota_bytes": 107_374_182_400_i64,
+                                        "monthly_used_bytes": 1_073_741_824_i64,
+                                        "yearly_used_bytes": 53_687_091_200_i64,
+                                        "total_uploaded_bytes": 53_687_091_200_i64,
+                                        "total_egress_bytes": 10_737_418_240_i64,
+                                        "manifest_rescue_bytes_used": 2_097_152_i64,
+                                        "manifest_rescue_reserve_bytes": 67_108_864_i64,
+                                        "notices": [{
+                                            "notice_id": "ntc_<script>615</script>",
+                                            "created_at_ms": 1_709_251_199_000_i64,
+                                            "kind": "dmca_share_takedown",
+                                            "share_id": "shr_615_dmca",
+                                            "bucket": "sn-lapsed-615",
+                                            "reason_code": "dmca_512c",
+                                            "restore_eligible_after_ms": 1_710_460_799_000_i64,
+                                            "acknowledged": false
+                                        }]
+                                    })),
+                                ),
+                                ("AKIASTATUSREVOKED003", "PAYREV_STATUS_SECRET_0123456789ABCDEFGHIJK") => (
+                                    StatusCode::OK,
+                                    HeaderMap::new(),
+                                    axum::Json(serde_json::json!({
+                                        "status": "ok",
+                                        "tenant_id": "cus_payrev_615",
+                                        "access_key": "AKIASTATUSREVOKED003",
+                                        "bucket": "sn-payrev-615",
+                                        "is_active": false,
+                                        "deactivation_reason": "PaymentRevoked",
+                                        "monthly_quota_bytes": 9_019_431_321_i64,
+                                        "yearly_quota_bytes": 107_374_182_400_i64,
+                                    })),
+                                ),
+                                ("AKIASTATUSSUSPEND004", "SUSPAB_STATUS_SECRET_0123456789ABCDEFGHIJK") => (
+                                    StatusCode::OK,
+                                    HeaderMap::new(),
+                                    axum::Json(serde_json::json!({
+                                        "status": "ok",
+                                        "tenant_id": "cus_susp_615",
+                                        "access_key": "AKIASTATUSSUSPEND004",
+                                        "bucket": "sn-susp-615",
+                                        "is_active": false,
+                                        "deactivation_reason": "SuspendedAbuse",
+                                        "monthly_quota_bytes": 9_019_431_321_i64,
+                                        "yearly_quota_bytes": 107_374_182_400_i64,
+                                    })),
+                                ),
+                                _ => (
+                                    StatusCode::BAD_REQUEST,
+                                    HeaderMap::new(),
+                                    axum::Json(serde_json::json!({
+                                        "error_code": "secret_mismatch",
+                                        "error": "Invalid credentials"
+                                    })),
+                                ),
+                            }
+                        }
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("s3nomi_site_6_15_status_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_615"),
+            )
+            .await;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.rate_limiter =
+                stripe::EndpointRateLimiter::with_limits(stripe::EndpointRateLimits {
+                    account_mgmt_per_key_burst: 10.0,
+                    ..Default::default()
+                });
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let site_srv = tokio::spawn({
+                let r = build_app_router(st.clone());
+                async move {
+                    let _ = axum::serve(listener, r).await;
+                }
+            });
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // 1. CSRF rejection (`403` + `no-store` + `no-referrer`)
+            let csrf_resp = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://evil.example")
+                .header("sec-fetch-site", "cross-site")
+                .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(csrf_resp.status(), reqwest::StatusCode::FORBIDDEN);
+            assert_eq!(
+                csrf_resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            assert!(
+                csrf_resp
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            assert!(
+                csrf_resp
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("href=\"/pricing#account-status\"")
+            );
+
+            // 2. Local validation rejects malformed AK/SK before contacting `s3nomi`
+            let local_rej = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.10")
+                .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(local_rej.status(), reqwest::StatusCode::UNAUTHORIZED);
+            assert_eq!(admin_calls.load(Ordering::SeqCst), 0);
+
+            // Cross-endpoint per-AKIA backoff blocks immediate rotation guess from a different IP
+            let cross_rot_429 = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.11")
+                .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=WRONG_SECRET_0123456789ABCDEFGHIJKLMNOP&confirm_rotate=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                cross_rot_429.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS
+            );
+            st.rate_limiter
+                .record_account_mgmt_valid_credentials("198.51.100.10", "AKIASTATUSACTIVE0001");
+
+            // 3. Anti-oracle: `400`, `404`, `410`, `422` from `validate_key` map uniformly to
+            //    byte-identical `401 {"status":"invalid_credentials"}` (and `303` in form mode),
+            //    `401`/`403`/`500` map to `503` `service_unavailable` with zero credential backoff,
+            //    and upstream `429` maps to `429` `rate_limited` with `Retry-After` & zero backoff!
+            let mut oracle_json_bodies = Vec::new();
+            for (idx, code) in [400u16, 404, 410, 422].into_iter().enumerate() {
+                upstream_status.store(code, Ordering::SeqCst);
+                let ak = format!("AKIAORACLE61500000{idx:02}");
+                let r = client
+                    .post(format!("http://{site_addr}/account/status"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-s3nomi-claim", "1")
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json")
+                    .header("x-real-ip", format!("198.51.100.{}", 30 + idx))
+                    .body(
+                        serde_json::json!({
+                            "access_key_id": ak,
+                            "secret_access_key": "WRONG_SECRET_VALUE_0123456789ABCDEFGHIJ",
+                            "format": "json"
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::UNAUTHORIZED, "code={code}");
+                oracle_json_bodies.push(r.bytes().await.unwrap().to_vec());
+
+                let rf = client
+                    .post(format!("http://{site_addr}/account/status"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", format!("198.51.100.{}", 40 + idx))
+                    .body(format!(
+                        "access_key_id=AKIAORACLE615F000{idx:02}&secret_access_key=WRONG_SECRET_VALUE_0123456789ABCDEFGHIJ"
+                    ))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(rf.status(), reqwest::StatusCode::SEE_OTHER, "code={code}");
+                assert_eq!(
+                    rf.headers().get("location").unwrap(),
+                    "/pricing?status_error=invalid_credentials#account-status"
+                );
+            }
+            for b in &oracle_json_bodies {
+                assert_eq!(b, &oracle_json_bodies[0]);
+            }
+
+            // `401`, `403`, and `500` map to `503 service_unavailable` with zero credential backoff!
+            for (idx, code) in [401u16, 403, 500].into_iter().enumerate() {
+                upstream_status.store(code, Ordering::SeqCst);
+                let r503 = client
+                    .post(format!("http://{site_addr}/account/status"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("accept", "application/json")
+                    .header("x-real-ip", format!("198.51.100.{}", 60 + idx))
+                    .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK&format=json")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    r503.status(),
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    "upstream code={code} must return 503"
+                );
+                let j503: serde_json::Value = r503.json().await.unwrap();
+                assert_eq!(j503["status"], "service_unavailable");
+            }
+
+            // Upstream `429` maps to `429 rate_limited` (JSON & form `return_to=faq`) with `Retry-After: 45`
+            // and ZERO invalid-credential backoff!
+            upstream_status.store(429, Ordering::SeqCst);
+            let r429_json = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.65")
+                .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r429_json.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(r429_json.headers().get("retry-after").unwrap(), "45");
+            let j429: serde_json::Value = r429_json.json().await.unwrap();
+            assert_eq!(j429["status"], "rate_limited");
+            assert_eq!(j429["retry_after_secs"], 45);
+
+            let r429_form = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.66")
+                .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK&return_to=faq&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r429_form.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(r429_form.headers().get("retry-after").unwrap(), "45");
+            assert_eq!(
+                r429_form.headers().get("location").unwrap(),
+                "/faq?status_error=rate_limited#account-status"
+            );
+            upstream_status.store(200, Ordering::SeqCst);
+
+            // Prove `401`/`403`/`500`/`429` left zero credential backoff: immediate valid call on SAME IP `198.51.100.60` succeeds!
+            let post_transient_ok = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.60")
+                .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK&format=json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                post_transient_ok.status(),
+                reqwest::StatusCode::OK,
+                "upstream 401/403/500/429 must never record credential backoff"
+            );
+
+            // 3b. Duplicate HPP form parameters are rejected cleanly (`400 invalid_request`) without
+            //     poisoning `AKIASTATUSACTIVE0001` backoff, and `return_to=faq` propagates on errors
+            //     and target `429`!
+            let dup_json = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.67")
+                .body("access_key_id=AKIASTATUSACTIVE0001&access_key_id=AKIAOTHER61500000001&secret_access_key=ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dup_json.status(), reqwest::StatusCode::BAD_REQUEST);
+            let dup_j: serde_json::Value = dup_json.json().await.unwrap();
+            assert_eq!(dup_j["status"], "invalid_request");
+
+            let dup_form = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.68")
+                .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=A&secret_access_key=B&return_to=faq")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dup_form.status(), reqwest::StatusCode::BAD_REQUEST);
+            assert!(
+                dup_form
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("href=\"/faq#account-status\"")
+            );
+
+            // Confirm duplicate HPP above did NOT trigger per-AKIA backoff, then trigger target backoff
+            // on `AKIASTATUSACTIVE0001` with `return_to=faq` and verify `/faq#account-status` return href!
+            let faq_bad = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.69")
+                .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=WRONG_SECRET_VALUE_0123456789ABCDEFGHIJ&return_to=faq")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(faq_bad.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                faq_bad.headers().get("location").unwrap(),
+                "/faq?status_error=invalid_credentials#account-status"
+            );
+            let faq_target_429 = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.73")
+                .body("access_key_id=AKIASTATUSACTIVE0001&secret_access_key=ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK&return_to=faq&format=html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                faq_target_429.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS
+            );
+            assert!(
+                faq_target_429
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("href=\"/faq#account-status\"")
+            );
+            st.rate_limiter
+                .record_account_mgmt_valid_credentials("198.51.100.69", "AKIASTATUSACTIVE0001");
+
+            // 4. Active account JSON mode: non-secret snapshot, computed 3x/10x limits, `total_downloaded_bytes` alias,
+            //    zero `secret_access_key` echo!
+            let active_sk = "ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK";
+            let active_json_resp = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.70")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "akiastatusactive0001",
+                        "secret_access_key": active_sk,
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(active_json_resp.status(), reqwest::StatusCode::OK);
+            assert!(
+                active_json_resp
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            let active_body = active_json_resp.text().await.unwrap();
+            assert!(!active_body.contains(active_sk));
+            let active_json: serde_json::Value = serde_json::from_str(&active_body).unwrap();
+            assert_eq!(active_json["status"], "ok");
+            assert_eq!(active_json["access_key"], "AKIASTATUSACTIVE0001");
+            assert_eq!(active_json["is_active"], true);
+            assert_eq!(active_json["max_bandwidth_bytes"], 107_374_182_400_i64 * 3);
+            assert_eq!(active_json["max_egress_bytes"], 107_374_182_400_i64 * 10);
+            assert_eq!(active_json["manifest_rescue_reserve_bytes"], 67_108_864);
+
+            // 5. `LapsedNaturalExpiry` Zero-JS `StandaloneZeroJsHtml`: enforces `script-src 'none'`,
+            //    renders `<meter>` + `<dl>` GiB/MiB readouts, UTC dates, 64 MiB `/_s3nomi/manifest`
+            //    rescue instructions, escaped DMCA notice + `17 U.S.C. § 512(g)(3)` warning, and ZERO secret!
+            let lapsed_sk = "LAPSED_STATUS_SECRET_0123456789ABCDEFGHIJK";
+            let lapsed_html_resp = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.71")
+                .body(format!(
+                    "access_key_id=AKIASTATUSLAPSED0002&secret_access_key={lapsed_sk}&format=html"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(lapsed_html_resp.status(), reqwest::StatusCode::OK);
+            let lapsed_csp = lapsed_html_resp
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(lapsed_csp.contains("script-src 'none'"));
+            assert!(lapsed_csp.contains("form-action 'self'"));
+            assert_eq!(
+                lapsed_html_resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            let lapsed_html = lapsed_html_resp.text().await.unwrap();
+            assert!(!lapsed_html.contains(lapsed_sk));
+            assert!(!lapsed_html.contains("ntc_<script>615</script>"));
+            assert!(lapsed_html.contains("ntc_&lt;script&gt;615&lt;/script&gt;"));
+            assert!(lapsed_html.contains("<meter"));
+            assert!(lapsed_html.contains("50.0 GiB of 100.0 GiB annual storage used"));
+            assert!(lapsed_html.contains("2.0 MiB of 64.0 MiB manifest rescue reserve used"));
+            assert!(lapsed_html.contains("2024-02-29 23:59:59 UTC"));
+            assert!(lapsed_html.contains("LapsedNaturalExpiry"));
+            assert!(lapsed_html.contains("https://s3.s3nomi.net/_s3nomi/manifest/sn-lapsed-615"));
+            assert!(lapsed_html.contains("17 U.S.C. § 512(g)(3)"));
+            assert!(lapsed_html.contains("/s/shr_615_dmca"));
+
+            // 6. `PaymentRevoked` and `SuspendedAbuse` HTML outputs explicitly block gateway manifest rescue
+            for (ak, sk, expected_reason) in [
+                (
+                    "AKIASTATUSREVOKED003",
+                    "PAYREV_STATUS_SECRET_0123456789ABCDEFGHIJK",
+                    "PaymentRevoked",
+                ),
+                (
+                    "AKIASTATUSSUSPEND004",
+                    "SUSPAB_STATUS_SECRET_0123456789ABCDEFGHIJK",
+                    "SuspendedAbuse",
+                ),
+            ] {
+                let r = client
+                    .post(format!("http://{site_addr}/account/status"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", "198.51.100.72")
+                    .body(format!(
+                        "access_key_id={ak}&secret_access_key={sk}&format=html"
+                    ))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::OK);
+                let h = r.text().await.unwrap();
+                assert!(!h.contains(sk));
+                assert!(h.contains(expected_reason));
+                assert!(!h.contains("64 MiB Read-Only Manifest Rescue Available"));
+            }
+
+            admin_srv.abort();
             site_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }

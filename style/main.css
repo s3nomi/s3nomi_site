@@ -204,6 +204,15 @@ select.text-input { font-family: inherit; cursor: pointer; }
   padding: 1.5rem; margin: 1.5rem 0;
 }
 .creds-card h3 { margin-top: 1.5rem; }
+.status-rescue-card { border: 2px solid var(--accent); margin-block: 1.25rem; }
+.status-notice-card { list-style: none; padding: 1.1rem 1.25rem; }
+.status-meter-wrap { display: grid; gap: 0.35rem; max-width: 100%; }
+meter.status-meter {
+  width: 100%; max-width: 24rem; height: 1rem;
+  border: 1px solid var(--ui-border); border-radius: 999px;
+  background: var(--surface-2); accent-color: var(--accent);
+}
+.meter-readout { font-size: 0.95rem; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .creds-grid {
   display: grid; grid-template-columns: max-content 1fr;
   gap: 0.6rem 1.25rem; margin: 1rem 0 1.25rem; align-items: baseline;
@@ -273,6 +282,8 @@ details p:last-child { margin-bottom: 1rem; }
   .text-input { border-color: FieldText; }
   .ticks li::before { background: CanvasText; forced-color-adjust: none; }
   .card, .panel, .price-card, .creds-card, .toc, details, .checkout-waiver-box, .eligibility-note { border: 1px solid CanvasText; }
+  .status-rescue-card, .status-notice-card, meter.status-meter { border: 1px solid CanvasText; }
+  meter.status-meter { forced-color-adjust: auto; }
   .docs th, .docs td, .legal th, .legal td { border-color: CanvasText; }
 }
 

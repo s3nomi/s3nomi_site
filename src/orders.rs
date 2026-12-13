@@ -4000,12 +4000,13 @@ fn extract_metadata_from_disk_val(
         }
     };
     let raw_bucket = disk_val["bucket"].as_str().map(str::trim).unwrap_or("");
-    // Defense-in-depth (`5.16`): `s3nomi`'s `admin_onboard_handler` (`is_topup`) currently omits `"bucket"`,
-    // causing `s3nomi-onboard` to fall back to `sanitize_default_bucket_name(&access_key)` (`"akia..."`).
-    // Suppress that synthetic pseudo-bucket so `/api/order-status` never reports an access key as a bucket name.
+    // Defense-in-depth (`5.16`): `s3nomi`'s `admin_onboard_handler` (`is_topup`) previously omitted `"bucket"`,
+    // causing `s3nomi-onboard` to fall back to `sanitize_default_bucket_name(&access_key)` (`"akia..."` or
+    // `"s3nomi-akia..."`). Suppress both synthetic pseudo-buckets so `/api/order-status` never reports an access key as a bucket name.
     let bucket = if order_type.eq_ignore_ascii_case("topup")
         && !access_key.is_empty()
-        && raw_bucket.eq_ignore_ascii_case(&access_key)
+        && (raw_bucket.eq_ignore_ascii_case(&access_key)
+            || raw_bucket.eq_ignore_ascii_case(&format!("s3nomi-{access_key}")))
     {
         String::new()
     } else {
@@ -11634,6 +11635,50 @@ mod tests {
         assert_eq!(direct_redacted.bucket, "");
         assert_eq!(direct_redacted.monthly_quota_bytes, 0);
         assert_eq!(direct_redacted.yearly_quota_bytes, 0);
+
+        // 5. `5.16` suppresses both `"akia..."` and `"s3nomi-akia..."` synthetic pseudo-buckets on `"topup"` records
+        //    while preserving real `"sn-..."` / `"s3nomi-cus-..."` bucket names.
+        for pseudo in [
+            "akia516pseudo1234567",
+            "s3nomi-akia516pseudo1234567",
+            "S3NOMI-AKIA516PSEUDO1234567",
+        ] {
+            let suppressed = extract_metadata_from_disk_val(
+                &serde_json::json!({
+                    "event_id": "evt_5_16_pseudo",
+                    "session_id": "cs_live_5_16_pseudo_0001",
+                    "order_type": "topup",
+                    "secret_authenticated": true,
+                    "tenant_id": "cus_516",
+                    "bucket": pseudo,
+                    "access_key": "AKIA516PSEUDO1234567",
+                    "quota_gb": 10,
+                }),
+                false,
+                true,
+                false,
+            );
+            assert_eq!(
+                suppressed.bucket, "",
+                "pseudo-bucket {pseudo:?} must be suppressed on topup"
+            );
+        }
+        let real_bkt = extract_metadata_from_disk_val(
+            &serde_json::json!({
+                "event_id": "evt_5_16_real",
+                "session_id": "cs_live_5_16_real_0001",
+                "order_type": "topup",
+                "secret_authenticated": true,
+                "tenant_id": "cus_516",
+                "bucket": "sn-realbucket516",
+                "access_key": "AKIA516PSEUDO1234567",
+                "quota_gb": 10,
+            }),
+            false,
+            true,
+            false,
+        );
+        assert_eq!(real_bkt.bucket, "sn-realbucket516");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

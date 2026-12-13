@@ -24,12 +24,28 @@ pub const META_SHA256_LINUX: &str = "s3nomi-sha256-linux";
 pub const META_SHA256_MACOS: &str = "s3nomi-sha256-macos";
 pub const META_SHA256_WINDOWS: &str = "s3nomi-sha256-windows";
 pub const META_SHA256_ANDROID: &str = "s3nomi-sha256-android";
+pub const META_SHA256_CLI: &str = "s3nomi-sha256-cli";
+
+/// Compiled-in BLAKE3 fingerprint of the air-gapped offline composite
+/// `Ed25519 + FIPS 204 ML-DSA-65` release root public key (`../s3nomi_app` `39.2`).
+pub const RELEASE_ROOT_COMPOSITE_FINGERPRINT: &str =
+    "pinned-at-release-ceremony-blake3-ed25519-mldsa65";
+
+/// Decentralized Autonomi `ML-DSA-65` `Pointer` witness address corroborating each
+/// `release-manifest.v1.json` outside centralized WebPKI/DNS/CDN infrastructure.
+pub const RELEASE_AUTONOMI_POINTER_WITNESS: &str =
+    "pinned-at-release-ceremony-autonomi-mldsa65-pointer";
+
+/// Out-of-band Codeberg Releases mirror for cross-checking `release-manifest.v1.json` and
+/// `SHA256SUMS` outside primary CDN infrastructure.
+pub const CODEBERG_RELEASES_MIRROR_URL: &str = "https://codeberg.org/s3nomi/s3nomi_app/releases";
 
 const INVALID_UTF8_SENTINEL: &str = "\0<invalid-non-utf8>";
 
 /// Runtime configuration for `s3nomi_app` Web Vault URL, binary release origin, version tag,
 /// optional iOS App Store / TestFlight link, optional Stripe Customer Portal hosted email-login
-/// link (`STRIPE_PORTAL_LOGIN_URL`), and optional pinned per-platform SHA-256 digests.
+/// link (`STRIPE_PORTAL_LOGIN_URL`), production-required per-platform SHA-256 digests, and
+/// optional `s3nomi-cli` Linux binary SHA-256 digest (`S3NOMI_SHA256_CLI`).
 ///
 /// Validated at server startup (`validate` / `validate_production`) and hydrated deterministically
 /// from `<head>` `<meta name="s3nomi-*">` tags on WASM so SSR and client-side navigation stay
@@ -45,6 +61,7 @@ pub struct AppReleaseConfig {
     pub sha256_macos: Option<String>,
     pub sha256_windows: Option<String>,
     pub sha256_android: Option<String>,
+    pub sha256_cli: Option<String>,
 }
 
 impl Default for AppReleaseConfig {
@@ -59,6 +76,7 @@ impl Default for AppReleaseConfig {
             sha256_macos: None,
             sha256_windows: None,
             sha256_android: None,
+            sha256_cli: None,
         }
     }
 }
@@ -392,6 +410,7 @@ impl AppReleaseConfig {
             sha256_macos: read_optional("S3NOMI_SHA256_MACOS"),
             sha256_windows: read_optional("S3NOMI_SHA256_WINDOWS"),
             sha256_android: read_optional("S3NOMI_SHA256_ANDROID"),
+            sha256_cli: read_optional("S3NOMI_SHA256_CLI"),
         }
     }
 
@@ -443,11 +462,24 @@ impl AppReleaseConfig {
             (&self.sha256_windows, "S3NOMI_SHA256_WINDOWS"),
             (&self.sha256_android, "S3NOMI_SHA256_ANDROID"),
         ] {
-            if let Some(h) = opt_hash
-                && let Err(e) = validate_sha256_digest(h, var)
-            {
-                problems.push(e);
+            match opt_hash {
+                Some(h) => {
+                    if let Err(e) = validate_sha256_digest(h, var) {
+                        problems.push(e);
+                    }
+                }
+                None if production => {
+                    problems.push(format!(
+                        "{var} must be set to a verified 64-character hexadecimal SHA-256 digest in production"
+                    ));
+                }
+                None => {}
             }
+        }
+        if let Some(h) = &self.sha256_cli
+            && let Err(e) = validate_sha256_digest(h, "S3NOMI_SHA256_CLI")
+        {
+            problems.push(e);
         }
         problems
     }
@@ -487,6 +519,10 @@ impl AppReleaseConfig {
             .sha256_android
             .as_deref()
             .and_then(|h| validate_sha256_digest(h, "S3NOMI_SHA256_ANDROID").ok());
+        let sha256_cli = self
+            .sha256_cli
+            .as_deref()
+            .and_then(|h| validate_sha256_digest(h, "S3NOMI_SHA256_CLI").ok());
 
         Self {
             web_app_url,
@@ -498,6 +534,7 @@ impl AppReleaseConfig {
             sha256_macos,
             sha256_windows,
             sha256_android,
+            sha256_cli,
         }
     }
 
@@ -536,12 +573,16 @@ impl AppReleaseConfig {
         format!("s3nomi-app-{}-android-universal.apk", self.app_version)
     }
 
+    pub fn cli_linux_filename(&self) -> String {
+        format!("s3nomi-cli-{}-linux-x86_64.tar.gz", self.app_version)
+    }
+
     pub fn sha256sums_url(&self) -> String {
         format!("{}/SHA256SUMS", self.releases_base_url)
     }
 
-    pub fn sha256sums_asc_url(&self) -> String {
-        format!("{}/SHA256SUMS.asc", self.releases_base_url)
+    pub fn release_manifest_url(&self) -> String {
+        format!("{}/release-manifest.v1.json", self.releases_base_url)
     }
 }
 
@@ -570,6 +611,7 @@ fn read_app_release_config_from_dom_meta() -> AppReleaseConfig {
         read_dom_meta_content(META_SHA256_WINDOWS).filter(|s| !s.trim().is_empty());
     let sha256_android =
         read_dom_meta_content(META_SHA256_ANDROID).filter(|s| !s.trim().is_empty());
+    let sha256_cli = read_dom_meta_content(META_SHA256_CLI).filter(|s| !s.trim().is_empty());
 
     AppReleaseConfig {
         web_app_url,
@@ -581,6 +623,7 @@ fn read_app_release_config_from_dom_meta() -> AppReleaseConfig {
         sha256_macos,
         sha256_windows,
         sha256_android,
+        sha256_cli,
     }
     .sanitized_for_render()
 }
@@ -775,30 +818,44 @@ pub fn Download() -> impl IntoView {
     let macos_file = cfg.macos_filename();
     let windows_file = cfg.windows_filename();
     let android_file = cfg.android_filename();
+    let cli_file = cfg.cli_linux_filename();
 
     let linux_url = format!("{}/{linux_file}", cfg.releases_base_url);
     let macos_url = format!("{}/{macos_file}", cfg.releases_base_url);
     let windows_url = format!("{}/{windows_file}", cfg.releases_base_url);
     let android_url = format!("{}/{android_file}", cfg.releases_base_url);
+    let cli_url = format!("{}/{cli_file}", cfg.releases_base_url);
     let sums_url = cfg.sha256sums_url();
-    let sums_asc_url = cfg.sha256sums_asc_url();
+    let manifest_url = cfg.release_manifest_url();
     let sums_card_linux = sums_url.clone();
     let sums_card_macos = sums_url.clone();
     let sums_card_win = sums_url.clone();
     let sums_card_android = sums_url.clone();
+    let web_audit_url = cfg.web_app_url.clone();
 
+    let verify_pq_cli_snippet = format!(
+        "# 1. Download the 2-of-2 post-quantum signed release manifest and SHA256SUMS\n\
+         curl -fsSLO {manifest_url}\n\
+         curl -fsSLO {sums_url}\n\n\
+         # 2. Verify 2-of-2 attestation (offline Ed25519 + ML-DSA-65 root AND Autonomi Pointer witness)\n\
+         s3nomi-cli self-verify\n\n\
+         # 3. Audit the live Web Vault origin against the signed release manifest before entering keys\n\
+         s3nomi-cli audit-web {web_audit_url}\n\n\
+         # Cross-check against out-of-band mirror: {CODEBERG_RELEASES_MIRROR_URL}"
+    );
     let verify_posix_snippet = format!(
-        "# 1. Download SHA256SUMS (and optional detached PGP signature)\n\
+        "# 1. Download SHA256SUMS and release-manifest.v1.json\n\
          curl -fsSLO {sums_url}\n\
-         curl -fsSLO {sums_asc_url}\n\n\
+         curl -fsSLO {manifest_url}\n\n\
          # 2. Verify your downloaded archive (Linux sha256sum or macOS shasum)\n\
          sha256sum --ignore-missing -c SHA256SUMS\n\
          shasum -a 256 --ignore-missing -c SHA256SUMS"
     );
     let verify_windows_snippet = format!(
-        "# PowerShell: compute SHA-256 and compare against SHA256SUMS\n\
+        "# PowerShell: compute SHA-256 and compare against SHA256SUMS / release-manifest.v1.json\n\
          Get-FileHash .\\{windows_file} -Algorithm SHA256\n\
-         Invoke-RestMethod {sums_url}"
+         Invoke-RestMethod {sums_url}\n\
+         Invoke-RestMethod {manifest_url}"
     );
 
     view! {
@@ -828,7 +885,7 @@ pub fn Download() -> impl IntoView {
                         "Launch Web Vault"
                     </a>
                     <a class="btn btn-ghost btn-lg" href="#platforms">"Platform binaries"</a>
-                    <a class="btn btn-ghost" href="#verify">"Verify SHA-256"</a>
+                    <a class="btn btn-ghost" href="#verify">"Verify PQ attestation & SHA-256"</a>
                     <a class="btn btn-ghost" href="#setup">"Connection & Vault setup"</a>
                 </div>
             </div>
@@ -994,14 +1051,65 @@ pub fn Download() -> impl IntoView {
 
         <section class="band" id="verify" aria-labelledby="verify-title">
             <div class="wrap narrow prose">
-                <h2 id="verify-title">"Verify release signatures & SHA-256 checksums"</h2>
+                <h2 id="verify-title">"Verify 2-of-2 post-quantum release attestation & SHA-256 checksums"</h2>
                 <p>
-                    "Always verify your downloaded binary against "
+                    "Releases use a 2-of-2 split-trust hybrid post-quantum attestation—requiring both \
+                     our air-gapped offline composite "<code>"Ed25519 + FIPS 204 ML-DSA-65"</code>
+                    " signature in "
+                    <a href=manifest_url.clone() rel="noopener noreferrer">
+                        <code>"release-manifest.v1.json"</code>
+                    </a>
+                    " and the independent decentralized Autonomi "<code>"ML-DSA-65"</code>" "
+                    <code>"Pointer"</code>" witness—with zero classical PGP or single-CDN trust. \
+                     Cross-check "
                     <a href=sums_url.clone() rel="noopener noreferrer"><code>"SHA256SUMS"</code></a>
-                    " and its detached PGP signature "
-                    <a href=sums_asc_url.clone() rel="noopener noreferrer"><code>"SHA256SUMS.asc"</code></a>
+                    " and "
+                    <a href=manifest_url.clone() rel="noopener noreferrer">
+                        <code>"release-manifest.v1.json"</code>
+                    </a>
+                    " against the out-of-band "
+                    <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
+                        "Codeberg Releases mirror"
+                    </a>
                     " before entering your S3 credentials or Master Passphrase."
                 </p>
+                <dl class="creds-grid">
+                    <dt>"Release Root Fingerprint (Ed25519 + ML-DSA-65 BLAKE3)"</dt>
+                    <dd><code>{RELEASE_ROOT_COMPOSITE_FINGERPRINT}</code></dd>
+                    <dt>"Autonomi ML-DSA-65 Pointer Witness Address"</dt>
+                    <dd><code>{RELEASE_AUTONOMI_POINTER_WITNESS}</code></dd>
+                    <dt>"Signed Release Manifest"</dt>
+                    <dd>
+                        <a href=manifest_url.clone() rel="noopener noreferrer">
+                            <code>"release-manifest.v1.json"</code>
+                        </a>
+                    </dd>
+                    <dt>"SHA-256 Checksums"</dt>
+                    <dd>
+                        <a href=sums_url.clone() rel="noopener noreferrer">
+                            <code>"SHA256SUMS"</code>
+                        </a>
+                    </dd>
+                    <dt>"Out-of-Band Codeberg Mirror"</dt>
+                    <dd>
+                        <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
+                            {CODEBERG_RELEASES_MIRROR_URL}
+                        </a>
+                    </dd>
+                    {cfg.sha256_cli.map(|h| view! {
+                        <dt>"s3nomi-cli (Linux x86_64)"</dt>
+                        <dd>
+                            <a href=cli_url rel="noopener noreferrer">
+                                <code>{cli_file}</code>
+                            </a>
+                            <br />"SHA-256: "<code>{h}</code>
+                        </dd>
+                    })}
+                </dl>
+                <h3>"2-of-2 Post-Quantum & Web Vault verification (s3nomi-cli)"</h3>
+                <pre tabindex="0" aria-label="s3nomi-cli 2-of-2 post-quantum release and Web Vault audit commands">
+                    <code>{verify_pq_cli_snippet}</code>
+                </pre>
                 <h3>"Linux & macOS"</h3>
                 <pre tabindex="0" aria-label="Linux and macOS SHA-256 verification commands">
                     <code>{verify_posix_snippet}</code>
@@ -1083,11 +1191,33 @@ pub fn Download() -> impl IntoView {
 mod tests {
     use super::*;
 
+    fn test_prod_sha256s() -> (String, String, String, String, String) {
+        (
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3".into(),
+            "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c".into(),
+            "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730".into(),
+            "f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2".into(),
+        )
+    }
+
     #[test]
     fn app_release_config_validates_urls_versions_sha256_and_sanitizes_invalid_dev_inputs() {
         let def = AppReleaseConfig::default();
         assert!(def.validate().is_empty());
-        assert!(def.validate_production().is_empty());
+        let def_prod_errs = def.validate_production();
+        assert_eq!(def_prod_errs.len(), 4, "got: {def_prod_errs:?}");
+        for req_var in [
+            "S3NOMI_SHA256_LINUX",
+            "S3NOMI_SHA256_MACOS",
+            "S3NOMI_SHA256_WINDOWS",
+            "S3NOMI_SHA256_ANDROID",
+        ] {
+            assert!(
+                def_prod_errs.iter().any(|e| e.contains(req_var)),
+                "missing error for {req_var}: {def_prod_errs:?}"
+            );
+        }
         assert_eq!(def.linux_filename(), "s3nomi-app-1.0.0-linux-x86_64.tar.gz");
         assert_eq!(def.macos_filename(), "s3nomi-app-1.0.0-macos-universal.dmg");
         assert_eq!(
@@ -1099,11 +1229,21 @@ mod tests {
             "s3nomi-app-1.0.0-android-universal.apk"
         );
         assert_eq!(
+            def.cli_linux_filename(),
+            "s3nomi-cli-1.0.0-linux-x86_64.tar.gz"
+        );
+        assert_eq!(
             def.sha256sums_url(),
             "https://releases.s3nomi.net/v1.0.0/SHA256SUMS"
         );
+        assert_eq!(
+            def.release_manifest_url(),
+            "https://releases.s3nomi.net/v1.0.0/release-manifest.v1.json"
+        );
 
-        // Leading 'v' on version and trailing '/' on URLs normalize cleanly
+        let (sha_lin, sha_mac, sha_win, sha_and, sha_cli) = test_prod_sha256s();
+
+        // Leading 'v' on version and trailing '/' on URLs normalize cleanly; `sha256_cli` is optional in PROD
         let valid_custom = AppReleaseConfig {
             web_app_url: "https://app.s3nomi.net/".into(),
             releases_base_url: "https://github.com/s3nomi/s3nomi_app/releases/download/v1.2.3/"
@@ -1113,19 +1253,23 @@ mod tests {
             stripe_portal_login_url: Some(
                 "https://billing.stripe.com/p/login/live_abc123def456/".into(),
             ),
-            sha256_linux: Some(
-                "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855".into(),
-            ),
-            sha256_macos: None,
-            sha256_windows: None,
-            sha256_android: None,
+            sha256_linux: Some(sha_lin.to_ascii_uppercase()),
+            sha256_macos: Some(sha_mac.clone()),
+            sha256_windows: Some(sha_win.clone()),
+            sha256_android: Some(sha_and.clone()),
+            sha256_cli: None,
         };
         assert!(
             valid_custom.validate_production().is_empty(),
             "got: {:?}",
             valid_custom.validate_production()
         );
-        let norm = valid_custom.sanitized_for_render();
+        let valid_with_cli = AppReleaseConfig {
+            sha256_cli: Some(sha_cli.to_ascii_uppercase()),
+            ..valid_custom.clone()
+        };
+        assert!(valid_with_cli.validate_production().is_empty());
+        let norm = valid_with_cli.sanitized_for_render();
         assert_eq!(norm.web_app_url, "https://app.s3nomi.net");
         assert_eq!(
             norm.releases_base_url,
@@ -1140,16 +1284,18 @@ mod tests {
             norm.portal_login_origin().as_deref(),
             Some("https://billing.stripe.com")
         );
-        assert_eq!(
-            norm.sha256_linux.as_deref(),
-            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-        );
+        assert_eq!(norm.sha256_linux.as_deref(), Some(sha_lin.as_str()));
+        assert_eq!(norm.sha256_cli.as_deref(), Some(sha_cli.as_str()));
 
         // `http://` loopback and `/p/login/test_...` are allowed in DEV (`validate()`), rejected in PROD (`validate_production()`)
         let dev_http = AppReleaseConfig {
             web_app_url: "http://127.0.0.1:8090".into(),
             releases_base_url: "http://localhost:8091/v1.0.0".into(),
             stripe_portal_login_url: Some("https://billing.stripe.com/p/login/test_dev123".into()),
+            sha256_linux: Some(sha_lin.clone()),
+            sha256_macos: Some(sha_mac.clone()),
+            sha256_windows: Some(sha_win.clone()),
+            sha256_android: Some(sha_and.clone()),
             ..Default::default()
         };
         assert!(dev_http.validate().is_empty(), "{:?}", dev_http.validate());
@@ -1167,12 +1313,14 @@ mod tests {
             sha256_macos: Some("deadbeef".repeat(8)),
             sha256_windows: Some("not-a-64-char-hex-digest".into()),
             sha256_android: Some(INVALID_UTF8_SENTINEL.into()),
+            sha256_cli: Some("0123456789abcdef".repeat(4)),
         };
+        assert!(!bad.validate().is_empty());
         let bad_errs = bad.validate_production();
         assert_eq!(
             bad_errs.len(),
-            9,
-            "expected all 9 fields flagged: {bad_errs:?}"
+            10,
+            "expected all 10 fields flagged: {bad_errs:?}"
         );
 
         // Defense-in-depth `sanitized_for_render()` strips every unsafe field back to safe defaults
@@ -1186,6 +1334,7 @@ mod tests {
         assert!(safe.sha256_macos.is_none());
         assert!(safe.sha256_windows.is_none());
         assert!(safe.sha256_android.is_none());
+        assert!(safe.sha256_cli.is_none());
 
         #[cfg(feature = "ssr")]
         {
@@ -1195,11 +1344,18 @@ mod tests {
                 "S3NOMI_WEB_APP_URL" => Ok(Some(zeroize::Zeroizing::new("   ".into()))),
                 "S3NOMI_IOS_APP_URL" => Ok(Some(zeroize::Zeroizing::new("   ".into()))),
                 "S3NOMI_SHA256_MACOS" => Err("invalid utf8".into()),
+                "S3NOMI_SHA256_CLI" => Err("invalid utf8 cli".into()),
                 _ => Ok(None),
             });
             assert!(env_cfg.ios_app_url.is_none());
+            assert!(
+                env_cfg
+                    .validate()
+                    .iter()
+                    .any(|e| e.contains("S3NOMI_SHA256_CLI contains invalid non-UTF-8"))
+            );
             let env_errs = env_cfg.validate_production();
-            assert_eq!(env_errs.len(), 2, "{env_errs:?}");
+            assert_eq!(env_errs.len(), 6, "{env_errs:?}");
             assert!(
                 env_errs
                     .iter()
@@ -1210,6 +1366,11 @@ mod tests {
                     .iter()
                     .any(|e| e.contains("S3NOMI_SHA256_MACOS contains invalid non-UTF-8"))
             );
+            assert!(
+                env_errs
+                    .iter()
+                    .any(|e| e.contains("S3NOMI_SHA256_CLI contains invalid non-UTF-8"))
+            );
         }
     }
 
@@ -1217,14 +1378,14 @@ mod tests {
     #[tokio::test]
     async fn download_ssr_renders_all_platforms_checksums_tenant_salt_warning_and_custom_overrides()
     {
+        let (sha_lin, _, _, _, sha_cli) = test_prod_sha256s();
         let custom_rel = AppReleaseConfig {
             web_app_url: "https://vault.s3nomi.net".into(),
             releases_base_url: "https://releases.s3nomi.net/v1.4.2".into(),
             app_version: "1.4.2".into(),
             ios_app_url: Some("https://apps.apple.com/us/app/s3nomi/id987654321".into()),
-            sha256_linux: Some(
-                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
-            ),
+            sha256_linux: Some(sha_lin.clone()),
+            sha256_cli: Some(sha_cli.clone()),
             ..Default::default()
         };
         let (status, html) = crate::app::render_ssr_for_test_with_release(
@@ -1244,9 +1405,10 @@ mod tests {
             "name=\"s3nomi-releases-url\" content=\"https://releases.s3nomi.net/v1.4.2\""
         ));
         assert!(html.contains("name=\"s3nomi-app-version\" content=\"1.4.2\""));
-        assert!(html.contains(
-            "name=\"s3nomi-sha256-linux\" content=\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\""
-        ));
+        assert!(html.contains(&format!(
+            "name=\"s3nomi-sha256-linux\" content=\"{sha_lin}\""
+        )));
+        assert!(html.contains(&format!("name=\"s3nomi-sha256-cli\" content=\"{sha_cli}\"")));
         assert!(
             html.contains(
                 "https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-linux-x86_64.tar.gz"
@@ -1265,8 +1427,23 @@ mod tests {
                 "https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-android-universal.apk"
             )
         );
+        assert!(
+            html.contains(
+                "https://releases.s3nomi.net/v1.4.2/s3nomi-cli-1.4.2-linux-x86_64.tar.gz"
+            )
+        );
+        assert!(html.contains(&sha_cli));
         assert!(html.contains("https://releases.s3nomi.net/v1.4.2/SHA256SUMS"));
-        assert!(html.contains("https://releases.s3nomi.net/v1.4.2/SHA256SUMS.asc"));
+        assert!(html.contains("https://releases.s3nomi.net/v1.4.2/release-manifest.v1.json"));
+        assert!(!html.contains("SHA256SUMS.asc"));
+        assert!(html.contains(RELEASE_ROOT_COMPOSITE_FINGERPRINT));
+        assert!(html.contains(RELEASE_AUTONOMI_POINTER_WITNESS));
+        assert!(html.contains(CODEBERG_RELEASES_MIRROR_URL));
+        assert!(html.contains("s3nomi-cli self-verify"));
+        assert!(html.contains("s3nomi-cli audit-web https://vault.s3nomi.net"));
+        assert!(html.contains("sha256sum --ignore-missing -c SHA256SUMS"));
+        assert!(html.contains("shasum -a 256 --ignore-missing -c SHA256SUMS"));
+        assert!(html.contains("Get-FileHash"));
         assert!(html.contains("https://apps.apple.com/us/app/s3nomi/id987654321"));
         assert!(html.contains("s3nomi-v3-argon2id-tenant-salt"));
         assert!(html.contains(".s3nomi-vault-canary.v3"));

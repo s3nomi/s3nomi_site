@@ -2035,9 +2035,10 @@ impl EndpointRateLimiter {
         )
     }
 
-    /// Pre-body gate for `POST /billing-portal` and `POST /account/rotate-key`: blocks callers
-    /// under exponential credential-failure backoff (either from account-mgmt or top-up probes)
-    /// and enforces the strict per-IP `5 req/min` token bucket before reading body bytes.
+    /// Pre-body gate for `POST /billing-portal`, `POST /account/rotate-key`, and
+    /// `POST /account/status`: blocks callers under exponential credential-failure backoff
+    /// (either from account-mgmt or top-up probes) and enforces the strict per-IP `5 req/min`
+    /// token bucket before reading body bytes.
     pub fn check_account_mgmt_pre_body(
         &self,
         client_key: impl IntoCanonicalClientIp,
@@ -2130,6 +2131,17 @@ impl EndpointRateLimiter {
     /// Post-form-parse gate for `POST /account/rotate-key`: enforces shared per-`AKIA` secret-failure
     /// exponential backoff and per-`AKIA` rotation rate cap (`3/min`).
     pub fn check_rotate_key_target(&self, access_key_id: &str) -> Result<(), u64> {
+        self.check_account_mgmt_key_target(access_key_id)
+    }
+
+    /// Post-form-parse gate for `POST /account/status`: shares per-`AKIA` secret-failure
+    /// exponential backoff (`topup_key_secret_backoff`) and per-`AKIA` rate cap (`3/min`) with
+    /// `/billing-portal` and `/account/rotate-key`.
+    pub fn check_account_status_target(&self, access_key_id: &str) -> Result<(), u64> {
+        self.check_account_mgmt_key_target(access_key_id)
+    }
+
+    fn check_account_mgmt_key_target(&self, access_key_id: &str) -> Result<(), u64> {
         let ak_key = access_key_id.trim().to_ascii_uppercase();
         let now = Instant::now();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -2148,10 +2160,11 @@ impl EndpointRateLimiter {
         )
     }
 
-    /// Records a credential failure on `POST /billing-portal` or `POST /account/rotate-key`,
-    /// escalating exponential backoff (`2s..=300s`) per client IP and (when `target_access_key`
-    /// is a valid `AKIA...`) in the shared `topup_key_secret_backoff` map so attackers cannot
-    /// multiply secret guesses across `/checkout/topup`, `/billing-portal`, and `/account/rotate-key`.
+    /// Records a credential failure on `POST /billing-portal`, `POST /account/rotate-key`, or
+    /// `POST /account/status`, escalating exponential backoff (`2s..=300s`) per client IP and (when
+    /// `target_access_key` is a valid `AKIA...`) in the shared `topup_key_secret_backoff` map so
+    /// attackers cannot multiply secret guesses across `/checkout/topup`, `/billing-portal`,
+    /// `/account/rotate-key`, and `/account/status`.
     pub fn record_account_mgmt_invalid_credentials(
         &self,
         client_key: impl IntoCanonicalClientIp,
