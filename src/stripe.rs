@@ -1193,6 +1193,10 @@ impl StripeLookupGuard {
         g.minted_sessions.get(sid).is_some_and(|&exp| exp > now)
     }
 
+    pub fn is_locally_minted(&self, session_id: &str) -> bool {
+        self.is_minted_session(session_id)
+    }
+
     pub fn record_negative_lookup(&self, session_id: &str, ttl: Duration) {
         let sid = session_id.trim();
         if sid.is_empty() || sid.len() > 128 || ttl.is_zero() {
@@ -2235,16 +2239,42 @@ impl EndpointRateLimiter {
     }
 }
 
-/// Creates a subscription Checkout Session ($89/year for 8.4 GB/month, 100 GB/year) and returns its hosted URL.
-pub async fn create_checkout_session(cfg: &StripeConfig) -> Result<String, String> {
+/// Creates a subscription Checkout Session ($89/year for 8.4 GB/month, 100 GB/year) and returns
+/// `(session_id, checkout_url)`.
+pub async fn create_checkout_session(cfg: &StripeConfig) -> Result<(String, String), String> {
     create_checkout_session_tracked(cfg, None).await
 }
 
-/// Creates a subscription Checkout Session and registers its minted `cs_*` ID in `guard`.
+/// Creates a subscription Checkout Session and registers its minted `cs_*` ID in `guard`,
+/// returning `(session_id, checkout_url)`.
 pub async fn create_checkout_session_tracked(
     cfg: &StripeConfig,
     guard: Option<&StripeLookupGuard>,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
+    create_checkout_session_with_options_tracked(cfg, false, guard).await
+}
+
+/// Generates a 128-bit CSPRNG encrypted discard email address (`anon-<32-hex>@no-email.s3nomi.net`)
+/// so anonymous zero-email Stripe checkouts never collect buyer email and never call
+/// `POST /v1/customers` (preventing unauthenticated orphan `cus_*` flooding).
+fn generate_anonymous_checkout_email_zeroizing() -> Result<Zeroizing<String>, String> {
+    let mut rand_bytes = Zeroizing::new([0u8; 16]);
+    getrandom::getrandom(&mut *rand_bytes)
+        .map_err(|e| format!("failed to generate CSPRNG bytes for anonymous checkout: {e}"))?;
+    let mut hex_buf = Zeroizing::new(hex::encode(*rand_bytes));
+    let email = Zeroizing::new(format!("anon-{}@no-email.s3nomi.net", hex_buf.as_str()));
+    hex_buf.zeroize();
+    Ok(email)
+}
+
+/// Creates a subscription Checkout Session (`anonymous == true` omits `customer` and passes a
+/// 128-bit CSPRNG `@no-email.s3nomi.net` discard address + `metadata[anonymous]=1`) and registers
+/// its minted `cs_*` ID in `guard`, returning `(session_id, checkout_url)`.
+pub async fn create_checkout_session_with_options_tracked(
+    cfg: &StripeConfig,
+    anonymous: bool,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<(String, String), String> {
     let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
 
     let mut form: Vec<(String, String)> = vec![
@@ -2283,6 +2313,15 @@ pub async fn create_checkout_session_tracked(
             MONTHLY_QUOTA_GB.into(),
         ),
     ];
+    let mut anon_email_opt = if anonymous {
+        let anon_email = generate_anonymous_checkout_email_zeroizing()?;
+        form.push(("customer_email".into(), anon_email.as_str().to_owned()));
+        form.push(("metadata[anonymous]".into(), "1".into()));
+        form.push(("subscription_data[metadata][anonymous]".into(), "1".into()));
+        Some(anon_email)
+    } else {
+        None
+    };
     match &cfg.price_id {
         Some(id) => {
             form.push(("line_items[0][price]".into(), id.clone()));
@@ -2307,7 +2346,14 @@ pub async fn create_checkout_session_tracked(
         }
     }
 
-    send_checkout_form(cfg, key, &form, guard).await
+    let res = send_checkout_form(cfg, key, &form, guard).await;
+    if let Some(ref mut ae) = anon_email_opt {
+        ae.zeroize();
+    }
+    for (_, val) in &mut form {
+        val.zeroize();
+    }
+    res
 }
 
 /// Normalizes a user-supplied `AWS_ACCESS_KEY_ID` by trimming whitespace and uppercasing ASCII
@@ -2498,17 +2544,19 @@ pub async fn create_topup_checkout_session_with_quantity_tracked(
         let mut with_customer = base_form.clone();
         with_customer.push(("customer".into(), cid.to_owned()));
         match send_checkout_form_inner(cfg, key, &with_customer, guard).await {
-            Ok(url) => return Ok(url),
+            Ok((_sid, url)) => return Ok(url),
             Err(CheckoutFormSubmitError::MissingStripeCustomer) => {
                 tracing::warn!(
-                    "Stripe customer '{cid}' not found during top-up checkout for {ak}; retrying checkout without customer binding"
+                    "Stripe customer not found during top-up checkout; retrying checkout without customer binding"
                 );
             }
             Err(CheckoutFormSubmitError::Other(e)) => return Err(e),
         }
     }
 
-    send_checkout_form(cfg, key, &base_form, guard).await
+    send_checkout_form(cfg, key, &base_form, guard)
+        .await
+        .map(|(_sid, url)| url)
 }
 
 /// Failure reasons returned when creating a hosted Stripe Billing Portal session (`POST /v1/billing_portal/sessions`).
@@ -2546,6 +2594,40 @@ pub(crate) fn validate_stripe_redirect_url(
         return Ok(trimmed.to_owned());
     }
     Err("stripe session response URL must use https://".into())
+}
+
+pub(crate) fn validate_stripe_checkout_url(
+    cfg: &StripeConfig,
+    raw_url: &str,
+) -> Result<String, String> {
+    let trimmed = validate_stripe_redirect_url(cfg, raw_url)?;
+    if cfg.is_live_key() && !trimmed.starts_with("https://checkout.stripe.com/") {
+        return Err(
+            "stripe checkout session URL must start with https://checkout.stripe.com/ in live mode"
+                .into(),
+        );
+    }
+    Ok(trimmed)
+}
+
+fn sanitize_stripe_error_token(raw: Option<&str>, default: &str) -> String {
+    let Some(s) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return default.to_string();
+    };
+    let clean: String = s
+        .chars()
+        .take(64)
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if clean.is_empty() {
+        default.to_string()
+    } else {
+        clean
+    }
+}
+
+pub fn format_reqwest_error_without_url(err: reqwest::Error) -> String {
+    err.without_url().to_string()
 }
 
 /// Creates a short-lived, single-use Stripe Billing Portal session (`POST /v1/billing_portal/sessions`)
@@ -2603,30 +2685,36 @@ pub async fn create_billing_portal_session(
         .send()
         .await
         .map_err(|e| {
-            BillingPortalError::Other(format!("stripe billing portal request failed: {e}"))
+            BillingPortalError::Other(format!(
+                "stripe billing portal request failed: {}",
+                format_reqwest_error_without_url(e)
+            ))
         })?;
     let status = resp.status();
     let body: serde_json::Value = resp.json().await.map_err(|e| {
-        BillingPortalError::Other(format!("bad stripe billing portal response: {e}"))
+        BillingPortalError::Other(format!(
+            "bad stripe billing portal response: {}",
+            format_reqwest_error_without_url(e)
+        ))
     })?;
     if !status.is_success() {
         if is_missing_stripe_customer_error(status, &body) {
             return Err(BillingPortalError::MissingStripeCustomer);
         }
-        let msg = body["error"]["message"]
-            .as_str()
-            .unwrap_or("unknown stripe billing portal error");
+        let err_type = sanitize_stripe_error_token(body["error"]["type"].as_str(), "api_error");
+        let err_code = sanitize_stripe_error_token(body["error"]["code"].as_str(), "unknown");
+        let msg = body["error"]["message"].as_str().unwrap_or("");
         if status == reqwest::StatusCode::BAD_REQUEST
             && msg
                 .to_ascii_lowercase()
                 .contains("configuration has not been created")
         {
-            return Err(BillingPortalError::PortalNotConfigured(format!(
-                "stripe billing portal unconfigured: {msg}"
-            )));
+            return Err(BillingPortalError::PortalNotConfigured(
+                "stripe billing portal configuration has not been created".into(),
+            ));
         }
         return Err(BillingPortalError::Other(format!(
-            "stripe billing portal error {status}: {msg}"
+            "stripe billing portal error {status} (type={err_type}, code={err_code})"
         )));
     }
     if let Some(obj) = body.get("object").and_then(serde_json::Value::as_str)
@@ -2696,7 +2784,12 @@ pub async fn fetch_checkout_session_status(
         .bearer_auth(key)
         .send()
         .await
-        .map_err(|e| format!("stripe session fetch failed: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "stripe session fetch failed: {}",
+                format_reqwest_error_without_url(e)
+            )
+        })?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {
         return Ok(CheckoutSessionLookup::NonExistent);
@@ -2704,10 +2797,12 @@ pub async fn fetch_checkout_session_status(
     if !status.is_success() {
         return Err(format!("stripe session fetch returned HTTP {status}"));
     }
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("bad stripe session response: {e}"))?;
+    let body: serde_json::Value = resp.json().await.map_err(|e| {
+        format!(
+            "bad stripe session response: {}",
+            format_reqwest_error_without_url(e)
+        )
+    })?;
     classify_checkout_session_json_with_cfg(body, Some(cfg))
 }
 
@@ -2779,7 +2874,7 @@ async fn send_checkout_form_inner(
     key: &str,
     form: &[(String, String)],
     guard: Option<&StripeLookupGuard>,
-) -> Result<String, CheckoutFormSubmitError> {
+) -> Result<(String, String), CheckoutFormSubmitError> {
     let key = key.trim();
     if !is_visible_ascii_token(key) {
         return Err(CheckoutFormSubmitError::Other(
@@ -2797,28 +2892,47 @@ async fn send_checkout_form_inner(
         .form(form)
         .send()
         .await
-        .map_err(|e| CheckoutFormSubmitError::Other(format!("stripe request failed: {e}")))?;
+        .map_err(|e| {
+            CheckoutFormSubmitError::Other(format!(
+                "stripe request failed: {}",
+                format_reqwest_error_without_url(e)
+            ))
+        })?;
     let status = resp.status();
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| CheckoutFormSubmitError::Other(format!("bad stripe response: {e}")))?;
+    let body: serde_json::Value = resp.json().await.map_err(|e| {
+        CheckoutFormSubmitError::Other(format!(
+            "bad stripe response: {}",
+            format_reqwest_error_without_url(e)
+        ))
+    })?;
     if !status.is_success() {
         if is_missing_stripe_customer_error(status, &body) {
             return Err(CheckoutFormSubmitError::MissingStripeCustomer);
         }
+        let err_type = sanitize_stripe_error_token(body["error"]["type"].as_str(), "api_error");
+        let err_code = sanitize_stripe_error_token(body["error"]["code"].as_str(), "unknown");
         return Err(CheckoutFormSubmitError::Other(format!(
-            "stripe error {status}: {}",
-            body["error"]["message"]
+            "stripe error {status} (type={err_type}, code={err_code})"
         )));
     }
-    if let (Some(g), Some(sid)) = (guard, body["id"].as_str()) {
+    let sid = body["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_checkout_session_id(cfg, id))
+        .ok_or_else(|| {
+            CheckoutFormSubmitError::Other(
+                "stripe session response missing valid cs_ session id".into(),
+            )
+        })?;
+    let raw_url = body["url"]
+        .as_str()
+        .ok_or_else(|| CheckoutFormSubmitError::Other("no url in session".into()))?;
+    let checkout_url =
+        validate_stripe_checkout_url(cfg, raw_url).map_err(CheckoutFormSubmitError::Other)?;
+    if let Some(g) = guard {
         g.record_minted_session(sid);
     }
-    body["url"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| CheckoutFormSubmitError::Other("no url in session".into()))
+    Ok((sid.to_owned(), checkout_url))
 }
 
 async fn send_checkout_form(
@@ -2826,9 +2940,9 @@ async fn send_checkout_form(
     key: &str,
     form: &[(String, String)],
     guard: Option<&StripeLookupGuard>,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     match send_checkout_form_inner(cfg, key, form, guard).await {
-        Ok(url) => Ok(url),
+        Ok(pair) => Ok(pair),
         Err(CheckoutFormSubmitError::MissingStripeCustomer) => {
             Err("stripe error: missing customer".into())
         }
@@ -3113,6 +3227,57 @@ fn resolve_topup_metadata_quota_gb(meta_sources: &[&serde_json::Value]) -> serde
     serde_json::Value::String(resolved.clamp(1, MAX_SANE_TOPUP_QUOTA_GB).to_string())
 }
 
+const ANONYMOUS_NO_EMAIL_DOMAIN_SUFFIX: &str = "@no-email.s3nomi.net";
+
+fn is_anonymous_flag_val(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        }
+        serde_json::Value::Number(n) => n.as_u64() == Some(1),
+        _ => false,
+    }
+}
+
+fn is_anonymous_meta_sources(meta_sources: &[&serde_json::Value]) -> bool {
+    meta_sources
+        .iter()
+        .any(|m| is_anonymous_flag_val(&m["anonymous"]))
+}
+
+fn is_synthetic_anonymous_email(email: &str) -> bool {
+    let trimmed = email.trim();
+    trimmed.len() >= ANONYMOUS_NO_EMAIL_DOMAIN_SUFFIX.len()
+        && trimmed
+            .get(trimmed.len() - ANONYMOUS_NO_EMAIL_DOMAIN_SUFFIX.len()..)
+            .is_some_and(|sfx| sfx.eq_ignore_ascii_case(ANONYMOUS_NO_EMAIL_DOMAIN_SUFFIX))
+}
+
+fn sanitize_extracted_email<'a>(
+    raw_email: Option<&'a str>,
+    meta_sources: &[&serde_json::Value],
+    line_items_container: Option<&serde_json::Value>,
+) -> Option<&'a str> {
+    if is_anonymous_meta_sources(meta_sources) {
+        return None;
+    }
+    if let Some(items) = line_items_container.and_then(|v| v["data"].as_array())
+        && items.iter().any(|item| {
+            is_anonymous_flag_val(&item["metadata"]["anonymous"])
+                || is_anonymous_flag_val(&item["price"]["metadata"]["anonymous"])
+                || is_anonymous_flag_val(&item["pricing"]["price_details"]["metadata"]["anonymous"])
+                || is_anonymous_flag_val(&item["plan"]["metadata"]["anonymous"])
+        })
+    {
+        return None;
+    }
+    raw_email
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && !is_synthetic_anonymous_email(e))
+}
+
 /// Validates and normalizes a Stripe Checkout Session JSON object into a `pending_provisioning` order queue record
 /// shared by both webhook ingestion and fallback Checkout Session resolution.
 pub fn normalize_checkout_session_order_record_with_cfg(
@@ -3135,11 +3300,16 @@ pub fn normalize_checkout_session_order_record_with_cfg(
         .or_else(|| s["client_reference_id"].as_str())
         .map(normalize_access_key_id)
         .filter(|v| !v.is_empty());
-    let email = s["customer_details"]["email"]
+    let session_meta_sources = [
+        &s["metadata"],
+        &s["subscription_data"]["metadata"],
+        &s["subscription"]["metadata"],
+        &s["payment_intent"]["metadata"],
+    ];
+    let raw_email = s["customer_details"]["email"]
         .as_str()
-        .or_else(|| s["customer_email"].as_str())
-        .map(str::trim)
-        .filter(|v| !v.is_empty());
+        .or_else(|| s["customer_email"].as_str());
+    let email = sanitize_extracted_email(raw_email, &session_meta_sources, Some(&s["line_items"]));
     let customer = str_or_obj_id(&s["customer"]);
     let subscription = str_or_obj_id(&s["subscription"]);
     let quota_gb = if order_type == "topup" {
@@ -3307,21 +3477,26 @@ pub async fn hydrate_dispute_webhook_charge(
         .bearer_auth(key)
         .send()
         .await
-        .map_err(|e| format!("stripe charge fetch failed for {ch_id}: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "stripe charge fetch failed: {}",
+                format_reqwest_error_without_url(e)
+            )
+        })?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {
-        tracing::warn!("disputed charge {ch_id} returned 404 Not Found from Stripe");
+        tracing::warn!("disputed charge lookup returned 404 Not Found from Stripe");
         return Ok(());
     }
     if !status.is_success() {
-        return Err(format!(
-            "stripe charge fetch for {ch_id} returned HTTP {status}"
-        ));
+        return Err(format!("stripe charge fetch returned HTTP {status}"));
     }
-    let charge_body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("bad stripe charge response for {ch_id}: {e}"))?;
+    let charge_body: serde_json::Value = resp.json().await.map_err(|e| {
+        format!(
+            "bad stripe charge response: {}",
+            format_reqwest_error_without_url(e)
+        )
+    })?;
     if let Some(obj) = event["data"]["object"].as_object_mut() {
         obj.insert("charge".to_string(), charge_body);
     }
@@ -3685,11 +3860,10 @@ pub fn extract_webhook_order_record_with_cfg(
 
             let invoice_id = str_or_obj_id(inv);
             let customer = str_or_obj_id(&inv["customer"]);
-            let email = inv["customer_email"]
+            let raw_email = inv["customer_email"]
                 .as_str()
-                .or_else(|| inv["customer_details"]["email"].as_str())
-                .map(str::trim)
-                .filter(|v| !v.is_empty());
+                .or_else(|| inv["customer_details"]["email"].as_str());
+            let email = sanitize_extracted_email(raw_email, &all_meta_sources, Some(&inv["lines"]));
             if customer.is_none() && email.is_none() {
                 return Err("renewal invoice missing both customer and customer_email");
             }
@@ -3790,14 +3964,13 @@ pub fn extract_webhook_order_record_with_cfg(
                 .or_else(|| str_or_obj_id(&ch["customer"]))
                 .or_else(|| str_or_obj_id(&pi["customer"]))
                 .or_else(|| str_or_obj_id(&ch_inv["customer"]));
-            let email = ch["billing_details"]["email"]
+            let raw_email = ch["billing_details"]["email"]
                 .as_str()
                 .or_else(|| ch["receipt_email"].as_str())
                 .or_else(|| ch_inv["customer_email"].as_str())
                 .or_else(|| d["customer_email"].as_str())
-                .or_else(|| d["email"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+                .or_else(|| d["email"].as_str());
+            let email = sanitize_extracted_email(raw_email, &meta_sources, Some(&ch_inv["lines"]));
             let subscription = str_or_obj_id(&d["subscription"])
                 .or_else(|| str_or_obj_id(&ch_inv["subscription"]))
                 .or_else(|| {
@@ -3939,12 +4112,19 @@ pub fn extract_webhook_order_record_with_cfg(
             }
             let customer =
                 str_or_obj_id(&ch["customer"]).or_else(|| str_or_obj_id(&ch_inv["customer"]));
-            let email = ch["billing_details"]["email"]
+            let refund_meta_sources = [
+                &ch["metadata"],
+                &ch["payment_intent"]["metadata"],
+                &ch_inv["subscription_details"]["metadata"],
+                &ch_inv["parent"]["subscription_details"]["metadata"],
+                &ch_inv["metadata"],
+            ];
+            let raw_email = ch["billing_details"]["email"]
                 .as_str()
                 .or_else(|| ch["receipt_email"].as_str())
-                .or_else(|| ch_inv["customer_email"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+                .or_else(|| ch_inv["customer_email"].as_str());
+            let email =
+                sanitize_extracted_email(raw_email, &refund_meta_sources, Some(&ch_inv["lines"]));
             let subscription = str_or_obj_id(&ch["subscription"])
                 .or_else(|| str_or_obj_id(&ch_inv["subscription"]))
                 .or_else(|| {
@@ -4036,11 +4216,16 @@ pub fn extract_webhook_order_record_with_cfg(
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let email = sub["customer_email"]
+            let sub_meta_sources = [
+                &sub["metadata"],
+                &sub["latest_invoice"]["metadata"],
+                &sub["latest_invoice"]["subscription_details"]["metadata"],
+                &sub["latest_invoice"]["parent"]["subscription_details"]["metadata"],
+            ];
+            let raw_email = sub["customer_email"]
                 .as_str()
-                .or_else(|| sub["metadata"]["email"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+                .or_else(|| sub["metadata"]["email"].as_str());
+            let email = sanitize_extracted_email(raw_email, &sub_meta_sources, Some(&sub["items"]));
             if customer.is_none() && access_key_id.is_none() && email.is_none() {
                 return Err("deleted subscription missing tenant identifier");
             }
@@ -4121,11 +4306,10 @@ pub fn extract_webhook_order_record_with_cfg(
                 .or_else(|| str_or_obj_id(&inv["parent"]["subscription_details"]["subscription"]))
                 .or_else(|| primary_line.and_then(|line| str_or_obj_id(&line["subscription"])));
             let customer = str_or_obj_id(&inv["customer"]);
-            let email = inv["customer_email"]
+            let raw_email = inv["customer_email"]
                 .as_str()
-                .or_else(|| inv["customer_details"]["email"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+                .or_else(|| inv["customer_details"]["email"].as_str());
+            let email = sanitize_extracted_email(raw_email, &all_meta_sources, Some(&inv["lines"]));
             let access_key_id_owned = non_empty_field(&all_meta_sources, "access_key_id")
                 .and_then(serde_json::Value::as_str)
                 .map(normalize_access_key_id)
@@ -6697,5 +6881,218 @@ mod tests {
             assert_eq!(g.tenant_rotation_cooldowns.len(), MAX_IP_BUCKETS);
             assert_eq!(g.rotated_key_cooldowns.len(), MAX_IP_BUCKETS);
         }
+    }
+
+    #[tokio::test]
+    async fn anonymous_checkout_mints_no_email_address_and_scrubs_all_webhook_events_6_1_2() {
+        use axum::{Router, routing::post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let customer_calls = Arc::new(AtomicUsize::new(0));
+        let cc_srv = customer_calls.clone();
+        let captured_forms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let cf_srv = captured_forms.clone();
+        let seq = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let app = Router::new()
+                .route(
+                    "/v1/customers",
+                    post(move || {
+                        cc_srv.fetch_add(1, Ordering::SeqCst);
+                        async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }
+                    }),
+                )
+                .route(
+                    "/v1/checkout/sessions",
+                    post(move |body: axum::body::Bytes| {
+                        let cf = cf_srv.clone();
+                        let s = seq.clone();
+                        async move {
+                            let body_str = String::from_utf8_lossy(&body).into_owned();
+                            cf.lock().unwrap().push(body_str);
+                            let idx = s.fetch_add(1, Ordering::SeqCst) + 1;
+                            let sid = format!("cs_live_anon_test_{idx:012}");
+                            axum::Json(serde_json::json!({
+                                "id": sid,
+                                "url": format!("https://checkout.stripe.com/c/pay/{sid}")
+                            }))
+                        }
+                    }),
+                );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.api_base = format!("http://{addr}");
+        let guard = StripeLookupGuard::new();
+
+        // 1. `anonymous=true` sends `customer_email=anon-<32-hex>@no-email.s3nomi.net` + anonymous metadata,
+        //    never calls `POST /v1/customers`, omits `customer`, and records `sid` in `guard`.
+        let (anon_sid, anon_url) =
+            create_checkout_session_with_options_tracked(&test_cfg, true, Some(&guard))
+                .await
+                .unwrap();
+        assert_eq!(customer_calls.load(Ordering::SeqCst), 0);
+        assert!(anon_url.starts_with("https://checkout.stripe.com/c/pay/"));
+        assert!(guard.is_locally_minted(&anon_sid));
+
+        // 2. Non-anonymous `anonymous=false` sends neither synthetic email nor `anonymous=1`.
+        let (std_sid, _) =
+            create_checkout_session_with_options_tracked(&test_cfg, false, Some(&guard))
+                .await
+                .unwrap();
+        assert_eq!(customer_calls.load(Ordering::SeqCst), 0);
+        assert!(guard.is_locally_minted(&std_sid));
+
+        let forms = captured_forms.lock().unwrap().clone();
+        assert_eq!(forms.len(), 2);
+        let parsed_anon: Vec<(String, String)> =
+            reqwest::Url::parse(&format!("http://localhost/?{}", forms[0]))
+                .unwrap()
+                .query_pairs()
+                .into_owned()
+                .collect();
+        let anon_email = parsed_anon
+            .iter()
+            .find(|(k, _)| k == "customer_email")
+            .map(|(_, v)| v.clone())
+            .expect("anonymous checkout must send synthetic customer_email");
+        let local_part = anon_email
+            .strip_prefix("anon-")
+            .and_then(|s| s.strip_suffix("@no-email.s3nomi.net"))
+            .expect("synthetic anonymous email format");
+        assert_eq!(local_part.len(), 32);
+        assert!(
+            local_part
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+        assert!(!parsed_anon.iter().any(|(k, _)| k == "customer"));
+        assert!(parsed_anon.contains(&("metadata[anonymous]".into(), "1".into())));
+        assert!(
+            parsed_anon.contains(&("subscription_data[metadata][anonymous]".into(), "1".into()))
+        );
+
+        let parsed_std: Vec<(String, String)> =
+            reqwest::Url::parse(&format!("http://localhost/?{}", forms[1]))
+                .unwrap()
+                .query_pairs()
+                .into_owned()
+                .collect();
+        assert!(!parsed_std.iter().any(|(k, _)| k == "customer_email"));
+        assert!(!parsed_std.iter().any(|(k, _)| k == "metadata[anonymous]"));
+
+        // 3. All 6 webhook/checkout normalizers scrub `email` -> `null` on `anonymous="1"` OR `@no-email.s3nomi.net`.
+        let evts = [
+            serde_json::json!({
+                "id": "evt_anon_cs",
+                "type": "checkout.session.completed",
+                "data": { "object": {
+                    "id": "cs_live_anon_evt_1",
+                    "mode": "subscription",
+                    "payment_status": "paid",
+                    "customer": "cus_anon_1",
+                    "customer_details": { "email": anon_email.to_ascii_uppercase() },
+                    "metadata": { "order_type": "subscription", "anonymous": "1" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_anon_in_paid",
+                "type": "invoice.paid",
+                "data": { "object": {
+                    "id": "in_anon_1",
+                    "customer": "cus_anon_1",
+                    "subscription": "sub_anon_1",
+                    "billing_reason": "subscription_cycle",
+                    "customer_email": "leak-attempt@example.com",
+                    "subscription_details": { "metadata": { "order_type": "subscription", "anonymous": "1" } },
+                    "lines": { "data": [{ "quantity": 1, "metadata": { "order_type": "subscription" } }] }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_anon_in_fail",
+                "type": "invoice.payment_failed",
+                "data": { "object": {
+                    "id": "in_anon_fail_1",
+                    "customer": "cus_anon_1",
+                    "subscription": "sub_anon_1",
+                    "customer_email": anon_email,
+                    "billing_reason": "subscription_cycle",
+                    "lines": { "data": [{ "metadata": { "order_type": "subscription" } }] }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_anon_sub_del",
+                "type": "customer.subscription.deleted",
+                "data": { "object": {
+                    "id": "sub_anon_1",
+                    "status": "canceled",
+                    "customer": "cus_anon_1",
+                    "customer_email": anon_email,
+                    "metadata": { "order_type": "subscription", "anonymous": "1" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_anon_refund",
+                "type": "charge.refunded",
+                "data": { "object": {
+                    "id": "ch_anon_refund_1",
+                    "refunded": true,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
+                    "customer": "cus_anon_1",
+                    "receipt_email": anon_email,
+                    "metadata": { "order_type": "subscription", "anonymous": "1" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_anon_dispute",
+                "type": "charge.dispute.created",
+                "data": { "object": {
+                    "id": "dp_anon_1",
+                    "reason": "fraudulent",
+                    "metadata": { "order_type": "subscription", "anonymous": "true" },
+                    "charge": {
+                        "id": "ch_anon_dp_1",
+                        "customer": "cus_anon_1",
+                        "billing_details": { "email": "should-be-scrubbed@example.com" },
+                        "metadata": { "order_type": "subscription", "anonymous": "1" }
+                    }
+                }}
+            }),
+        ];
+        for ev in evts {
+            let (_, rec) = extract_webhook_order_record_with_cfg(&ev, Some(&test_cfg))
+                .unwrap()
+                .expect("expected order/revocation record");
+            assert_eq!(
+                rec["email"],
+                serde_json::Value::Null,
+                "email must be scrubbed to null for {}",
+                ev["type"]
+            );
+        }
+
+        // Standard non-anonymous email continues to extract normally:
+        let normal_cs = serde_json::json!({
+            "id": "evt_std_cs",
+            "type": "checkout.session.completed",
+            "data": { "object": {
+                "id": "cs_live_std_evt_1",
+                "mode": "subscription",
+                "payment_status": "paid",
+                "customer": "cus_std_1",
+                "customer_details": { "email": "alice@example.com" },
+                "metadata": { "order_type": "subscription" }
+            }}
+        });
+        let (_, std_rec) = extract_webhook_order_record_with_cfg(&normal_cs, Some(&test_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(std_rec["email"], "alice@example.com");
+
+        srv.abort();
     }
 }

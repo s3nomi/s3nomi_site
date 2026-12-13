@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use subtle::ConstantTimeEq;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use zeroize::{Zeroize, Zeroizing};
@@ -45,6 +46,58 @@ pub const MAX_SECRET_KEY_TTL_SECS: u64 = 86_400;
 /// `checkout.session.async_payment_succeeded` webhooks) can still be claimed once over local
 /// loopback `POST /_s3nomi/admin/onboard`.
 pub const UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// Retention window (24 hours) for full non-secret metadata on claimed or revoked records in
+/// `<orders_path>.results.jsonl` before compaction shrinks them into compact tombstones (`16.4`),
+/// while burned-unclaimed stubs (`!claimed && !revoked`) remain protected for the full 30 days.
+pub const RESULTS_CLAIMED_RETENTION_SECS: u64 = 24 * 60 * 60;
+
+/// Prefix for keyed-BLAKE3 blind-indexed `payment_ref` / `session_id` tokens matching `../s3nomi/src/crypto.rs`.
+pub const PAYMENT_REF_BLIND_INDEX_PREFIX: &str = "pr1:";
+
+/// Devnet-only seed matching `../s3nomi/src/crypto.rs` (`DEFAULT_BLIND_INDEX_KEY_SEED`).
+pub const DEFAULT_BLIND_INDEX_KEY_SEED: [u8; 32] = [0x42; 32];
+
+/// Context string matching `../s3nomi/src/crypto.rs` (`DEFAULT_BLIND_INDEX_KEY_CTX`).
+pub const DEFAULT_BLIND_INDEX_KEY_CTX: &str = "s3nomi-dev-blind-index-key-v1";
+
+/// Returns the deterministic devnet fallback blind-index key matching `../s3nomi/src/crypto.rs`.
+/// MUST NEVER be accepted in production or when an explicit `S3NOMI_BLIND_INDEX_KEY[_FILE]` is set.
+pub fn default_blind_index_key() -> [u8; 32] {
+    blake3::derive_key(DEFAULT_BLIND_INDEX_KEY_CTX, &DEFAULT_BLIND_INDEX_KEY_SEED)
+}
+
+/// Validates that `s` is a canonical `pr1:<64-lowercase-hex>` blind-index token.
+pub fn is_payment_ref_blind_index_token(s: &str) -> bool {
+    s.len() == 68
+        && s.starts_with(PAYMENT_REF_BLIND_INDEX_PREFIX)
+        && s[PAYMENT_REF_BLIND_INDEX_PREFIX.len()..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Computes `pr1:<64-lowercase-hex>` matching `../s3nomi/src/crypto.rs::blind_index_payment_ref`,
+/// rejecting control chars, trimming whitespace, rejecting empty or `> 512`-byte inputs, returning
+/// existing `pr1:` tokens idempotently, and zeroizing intermediate key/hex buffers.
+pub fn blind_index_payment_ref(blind_key: &[u8; 32], raw_ref: &str) -> Option<String> {
+    if raw_ref.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let trimmed = raw_ref.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    if is_payment_ref_blind_index_token(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    let sub = Zeroizing::new(blake3::derive_key("s3nomi-blind-payment-ref-v1", blind_key));
+    let mut hash = blake3::keyed_hash(&sub, trimmed.as_bytes());
+    let mut hex_buf = Zeroizing::new(hash.to_hex().to_string());
+    hash.zeroize();
+    let out = format!("{PAYMENT_REF_BLIND_INDEX_PREFIX}{}", hex_buf.as_str());
+    hex_buf.zeroize();
+    Some(out)
+}
 
 /// Crash-safe lease duration (30 seconds) held in `results.jsonl` while an async loopback
 /// secret-recovery request to `s3nomi` is in flight.
@@ -115,7 +168,7 @@ impl Default for QueueRetentionPolicy {
             max_completed_orders_in_queue: 2_048,
             keep_completed_orders_in_queue: 512,
             max_orders_archive_bytes: 4 * 1024 * 1024,
-            results_full_metadata_retention_secs: UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS,
+            results_full_metadata_retention_secs: RESULTS_CLAIMED_RETENTION_SECS,
             max_full_results_records: 4_096,
             max_results_tombstones: 16_384,
             max_processed_lines: 16_384,
@@ -220,6 +273,32 @@ pub struct OrderQueue {
     tx: Arc<mpsc::Sender<Job>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileIdentity {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            Self {}
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct CachedSessionEntry {
     base_meta: ProvisionedOrderMetadata,
@@ -238,9 +317,82 @@ struct ResultsCacheState {
     by_session_id: HashMap<String, CachedSessionEntry>,
     earliest_unburned_secret_prov_at: Option<u64>,
     earliest_full_burned_prov_at: Option<u64>,
+    earliest_unclaimed_burned_prov_at: Option<u64>,
     full_burned_count: usize,
     tombstone_count: usize,
     has_duplicate_keys: bool,
+    backup: Option<Box<ResultsCacheState>>,
+}
+
+fn merge_cached_session_entry(acc: &mut Option<CachedSessionEntry>, entry: &CachedSessionEntry) {
+    match acc {
+        None => *acc = Some(entry.clone()),
+        Some(cur) => {
+            if !entry.is_tombstone || cur.is_tombstone {
+                cur.base_meta = entry.base_meta.clone();
+                cur.is_tombstone = entry.is_tombstone;
+                cur.is_subscription = entry.is_subscription;
+            }
+            cur.has_tenant_and_ref |= entry.has_tenant_and_ref;
+            cur.any_claimed |= entry.any_claimed;
+            cur.any_revoked |= entry.any_revoked;
+            cur.latest_prov_at = cur.latest_prov_at.max(entry.latest_prov_at);
+            if let Some(ts) = entry.latest_disk_secret_prov_at {
+                cur.latest_disk_secret_prov_at = Some(
+                    cur.latest_disk_secret_prov_at
+                        .map_or(ts, |prev| prev.max(ts)),
+                );
+            }
+            if cur.any_claimed || cur.any_revoked {
+                cur.latest_disk_secret_prov_at = None;
+            }
+        }
+    }
+}
+
+fn resolve_merged_session(
+    primary: Option<&ResultsCacheState>,
+    backup: Option<&ResultsCacheState>,
+    sid: &str,
+    blind_key: &[u8; 32],
+    ttl_secs: u64,
+    now_secs: u64,
+    allow_admin_recovery: bool,
+) -> Option<ProvisionedOrderMetadata> {
+    let tokens = SessionMatchTokens::for_session(blind_key, sid);
+    let mut matched: Option<CachedSessionEntry> = None;
+    if let Some(b) = backup {
+        b.collect_matching_entry(&tokens, &mut matched);
+    }
+    if let Some(p) = primary {
+        p.collect_matching_entry(&tokens, &mut matched);
+    }
+    let entry = matched?;
+    let has_unexpired_disk_secret = !entry.any_claimed
+        && !entry.any_revoked
+        && entry
+            .latest_disk_secret_prov_at
+            .is_some_and(|ts| now_secs.saturating_sub(ts) <= ttl_secs);
+    let recoverable_via_admin = allow_admin_recovery
+        && entry.is_subscription
+        && !entry.is_tombstone
+        && !entry.any_claimed
+        && !entry.any_revoked
+        && entry.has_tenant_and_ref
+        && now_secs.saturating_sub(entry.latest_prov_at) <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
+    let secret_claimable = entry.is_subscription
+        && !entry.is_tombstone
+        && !entry.any_claimed
+        && !entry.any_revoked
+        && (has_unexpired_disk_secret || recoverable_via_admin);
+    let secret_key_burned = !has_unexpired_disk_secret;
+    Some(ProvisionedOrderMetadata {
+        secret_claimable,
+        secret_key_burned,
+        secret_key_claimed: entry.any_claimed || entry.any_revoked,
+        revoked: entry.any_revoked,
+        ..entry.base_meta
+    })
 }
 
 impl ResultsCacheState {
@@ -248,40 +400,16 @@ impl ResultsCacheState {
         *self = Self::default();
     }
 
-    fn resolve_session(
+    fn collect_matching_entry(
         &self,
-        sid: &str,
-        ttl_secs: u64,
-        now_secs: u64,
-        allow_admin_recovery: bool,
-    ) -> Option<ProvisionedOrderMetadata> {
-        let entry = self.by_session_id.get(sid)?;
-        let has_unexpired_disk_secret = !entry.any_claimed
-            && !entry.any_revoked
-            && entry
-                .latest_disk_secret_prov_at
-                .is_some_and(|ts| now_secs.saturating_sub(ts) <= ttl_secs);
-        let recoverable_via_admin = allow_admin_recovery
-            && entry.is_subscription
-            && !entry.is_tombstone
-            && !entry.any_claimed
-            && !entry.any_revoked
-            && entry.has_tenant_and_ref
-            && now_secs.saturating_sub(entry.latest_prov_at)
-                <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
-        let secret_claimable = entry.is_subscription
-            && !entry.is_tombstone
-            && !entry.any_claimed
-            && !entry.any_revoked
-            && (has_unexpired_disk_secret || recoverable_via_admin);
-        let secret_key_burned = !has_unexpired_disk_secret;
-        Some(ProvisionedOrderMetadata {
-            secret_claimable,
-            secret_key_burned,
-            secret_key_claimed: entry.any_claimed || entry.any_revoked,
-            revoked: entry.any_revoked,
-            ..entry.base_meta.clone()
-        })
+        tokens: &SessionMatchTokens,
+        acc: &mut Option<CachedSessionEntry>,
+    ) {
+        for key in tokens.candidate_keys() {
+            if let Some(entry) = self.by_session_id.get(key) {
+                merge_cached_session_entry(acc, entry);
+            }
+        }
     }
 
     fn needs_compaction(&self, now_secs: u64, policy: &QueueRetentionPolicy) -> bool {
@@ -290,10 +418,17 @@ impl ResultsCacheState {
             || self.earliest_full_burned_prov_at.is_some_and(|ts| {
                 now_secs.saturating_sub(ts) > policy.results_full_metadata_retention_secs
             })
+            || self.earliest_unclaimed_burned_prov_at.is_some_and(|ts| {
+                now_secs.saturating_sub(ts) > UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS
+            })
     }
 }
 
 static ACTIVE_QUEUES: OnceLock<Mutex<HashMap<PathBuf, Weak<mpsc::Sender<Job>>>>> = OnceLock::new();
+
+type BlindIndexKeyMap = HashMap<PathBuf, Arc<Zeroizing<[u8; 32]>>>;
+
+static BLIND_INDEX_KEYS: OnceLock<Mutex<BlindIndexKeyMap>> = OnceLock::new();
 
 static SPAWN_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
@@ -422,6 +557,262 @@ fn set_policy_for_key(key: &Path, policy: QueueRetentionPolicy) {
     map.insert(key.to_path_buf(), policy);
 }
 
+/// Parses a 64-character hex-encoded 32-byte blind-index key from `raw_hex`, rejecting empty,
+/// malformed, all-zero `[0u8; 32]`, and insecure `default_blind_index_key()` values.
+pub fn parse_blind_index_key_hex(
+    raw_hex: &str,
+    source_name: &str,
+) -> Result<Zeroizing<[u8; 32]>, String> {
+    let trimmed = raw_hex.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "{source_name} is empty (expected 64 hexadecimal characters)"
+        ));
+    }
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "{source_name} must be exactly 64 hexadecimal characters (32 bytes)"
+        ));
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    if hex::decode_to_slice(trimmed, &mut *key).is_err() {
+        return Err(format!(
+            "{source_name} must be valid hexadecimal (64 hex characters)"
+        ));
+    }
+    if bool::from(key.ct_eq(&[0u8; 32])) {
+        return Err(format!("{source_name} must not be all-zero"));
+    }
+    let dev_default = Zeroizing::new(default_blind_index_key());
+    if bool::from(key.ct_eq(&*dev_default)) {
+        return Err(format!(
+            "{source_name} must not equal the insecure devnet default blind-index key"
+        ));
+    }
+    Ok(key)
+}
+
+/// Reads `S3NOMI_BLIND_INDEX_KEY_FILE` via `O_NOFOLLOW` non-symlink file I/O into `Zeroizing`.
+pub fn read_blind_index_key_file_zeroizing(path: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    use std::io::Read;
+    if path.chars().any(|c| c.is_control()) {
+        return Err("S3NOMI_BLIND_INDEX_KEY_FILE contains invalid control characters".into());
+    }
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("S3NOMI_BLIND_INDEX_KEY_FILE path must not be empty".into());
+    }
+    let meta = std::fs::symlink_metadata(trimmed)
+        .map_err(|e| format!("cannot stat S3NOMI_BLIND_INDEX_KEY_FILE: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("refusing to read symlinked S3NOMI_BLIND_INDEX_KEY_FILE".into());
+    }
+    if !meta.file_type().is_file() {
+        return Err("S3NOMI_BLIND_INDEX_KEY_FILE must point to a regular file".into());
+    }
+    if meta.len() > 4096 {
+        return Err("S3NOMI_BLIND_INDEX_KEY_FILE exceeds 4096 bytes".into());
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(trimmed)
+        .map_err(|e| format!("cannot open S3NOMI_BLIND_INDEX_KEY_FILE: {e}"))?;
+    let mut out = Zeroizing::new(Vec::with_capacity(128));
+    file.take(4097)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("cannot read S3NOMI_BLIND_INDEX_KEY_FILE: {e}"))?;
+    if out.len() > 4096 {
+        return Err("S3NOMI_BLIND_INDEX_KEY_FILE exceeds 4096 bytes".into());
+    }
+    Ok(out)
+}
+
+/// Resolution result for `S3NOMI_BLIND_INDEX_KEY` / `S3NOMI_BLIND_INDEX_KEY_FILE`.
+#[derive(Clone)]
+pub struct BlindIndexKeyResolution {
+    pub key: Option<Zeroizing<[u8; 32]>>,
+    pub explicit_error: Option<String>,
+    pub missing_for_prod: Option<String>,
+}
+
+impl std::fmt::Debug for BlindIndexKeyResolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlindIndexKeyResolution")
+            .field("key", &self.key.as_ref().map(|_| "[REDACTED]"))
+            .field("explicit_error", &self.explicit_error)
+            .field("missing_for_prod", &self.missing_for_prod)
+            .finish()
+    }
+}
+
+impl BlindIndexKeyResolution {
+    pub fn for_key(key: [u8; 32]) -> Self {
+        Self {
+            key: Some(Zeroizing::new(key)),
+            explicit_error: None,
+            missing_for_prod: None,
+        }
+    }
+}
+
+pub fn resolve_blind_index_key_from_env_with<F, R>(
+    mut lookup_env: F,
+    mut read_file: R,
+) -> BlindIndexKeyResolution
+where
+    F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+    R: FnMut(&str) -> Result<Zeroizing<Vec<u8>>, String>,
+{
+    let key_env = match lookup_env("S3NOMI_BLIND_INDEX_KEY") {
+        Ok(v) => v,
+        Err(e) => {
+            return BlindIndexKeyResolution {
+                key: None,
+                explicit_error: Some(e),
+                missing_for_prod: None,
+            };
+        }
+    };
+    let file_env = match lookup_env("S3NOMI_BLIND_INDEX_KEY_FILE") {
+        Ok(v) => v,
+        Err(e) => {
+            return BlindIndexKeyResolution {
+                key: None,
+                explicit_error: Some(e),
+                missing_for_prod: None,
+            };
+        }
+    };
+
+    if let Some(raw_hex) = key_env.filter(|z| !z.trim().is_empty()) {
+        return match parse_blind_index_key_hex(raw_hex.as_str(), "S3NOMI_BLIND_INDEX_KEY") {
+            Ok(key) => BlindIndexKeyResolution {
+                key: Some(key),
+                explicit_error: None,
+                missing_for_prod: None,
+            },
+            Err(e) => BlindIndexKeyResolution {
+                key: None,
+                explicit_error: Some(e),
+                missing_for_prod: None,
+            },
+        };
+    }
+
+    if let Some(file_path) = file_env.filter(|z| !z.trim().is_empty()) {
+        let raw_bytes = match read_file(file_path.trim()) {
+            Ok(b) => b,
+            Err(e) => {
+                return BlindIndexKeyResolution {
+                    key: None,
+                    explicit_error: Some(e),
+                    missing_for_prod: None,
+                };
+            }
+        };
+        let hex_res = match std::str::from_utf8(&raw_bytes) {
+            Ok(s) => {
+                let z = Zeroizing::new(s.to_owned());
+                parse_blind_index_key_hex(z.as_str(), "S3NOMI_BLIND_INDEX_KEY_FILE")
+            }
+            Err(_) => Err("S3NOMI_BLIND_INDEX_KEY_FILE contains invalid non-UTF-8 bytes".into()),
+        };
+        return match hex_res {
+            Ok(key) => BlindIndexKeyResolution {
+                key: Some(key),
+                explicit_error: None,
+                missing_for_prod: None,
+            },
+            Err(e) => BlindIndexKeyResolution {
+                key: None,
+                explicit_error: Some(e),
+                missing_for_prod: None,
+            },
+        };
+    }
+
+    BlindIndexKeyResolution {
+        key: Some(Zeroizing::new(default_blind_index_key())),
+        explicit_error: None,
+        missing_for_prod: Some(
+            "S3NOMI_BLIND_INDEX_KEY or S3NOMI_BLIND_INDEX_KEY_FILE must be set in production (64 hexadecimal characters)"
+                .into(),
+        ),
+    }
+}
+
+pub fn inspect_blind_index_key_env() -> BlindIndexKeyResolution {
+    resolve_blind_index_key_from_env_with(
+        read_utf8_env_zeroizing,
+        read_blind_index_key_file_zeroizing,
+    )
+}
+
+pub fn resolve_blind_index_key_with_mode(
+    effective_production: bool,
+) -> Result<Zeroizing<[u8; 32]>, String> {
+    let res = inspect_blind_index_key_env();
+    if let Some(err) = res.explicit_error {
+        return Err(err);
+    }
+    if effective_production && let Some(err) = res.missing_for_prod {
+        return Err(err);
+    }
+    Ok(res
+        .key
+        .unwrap_or_else(|| Zeroizing::new(default_blind_index_key())))
+}
+
+pub fn set_blind_index_key_for_path(orders_path: &str, key: [u8; 32]) {
+    let qk = canonical_queue_key(orders_path);
+    set_blind_index_key_for_canonical_key(&qk, Arc::new(Zeroizing::new(key)));
+}
+
+fn set_blind_index_key_for_canonical_key(key_path: &Path, blind_key: Arc<Zeroizing<[u8; 32]>>) {
+    let mut map = BLIND_INDEX_KEYS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if map.len() >= MAX_STATIC_PATH_REGISTRY_ENTRIES && !map.contains_key(key_path) {
+        let active_keys: HashSet<PathBuf> = ACTIVE_QUEUES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, w)| w.strong_count() > 0)
+            .map(|(k, _)| k.clone())
+            .collect();
+        map.retain(|k, _| active_keys.contains(k));
+        if map.len() >= MAX_STATIC_PATH_REGISTRY_ENTRIES {
+            map.clear();
+        }
+    }
+    map.insert(key_path.to_path_buf(), blind_key);
+}
+
+fn blind_index_key_for_path(orders_path: &str) -> Arc<Zeroizing<[u8; 32]>> {
+    let key_path = canonical_queue_key(orders_path);
+    if let Some(existing) = BLIND_INDEX_KEYS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key_path)
+        .cloned()
+    {
+        return existing;
+    }
+    let resolved = inspect_blind_index_key_env()
+        .key
+        .unwrap_or_else(|| Zeroizing::new(default_blind_index_key()));
+    Arc::new(resolved)
+}
+
 fn lock_timeout_for_lexical_path(lex_key: &Path) -> Duration {
     #[cfg(test)]
     {
@@ -536,8 +927,56 @@ fn count_subslice(haystack: &[u8], needle: &[u8]) -> usize {
         .count()
 }
 
-fn line_may_match_sid(clean: &[u8], sid: &str) -> bool {
-    contains_bytes(clean, sid.as_bytes()) || clean.contains(&b'\\')
+#[derive(Clone, Debug)]
+struct SessionMatchTokens {
+    raw: String,
+    pr1_raw: Option<String>,
+    pr1_session: Option<String>,
+}
+
+impl SessionMatchTokens {
+    fn for_session(blind_key: &[u8; 32], sid: &str) -> Self {
+        let raw = sid.trim().to_owned();
+        let pr1_raw = blind_index_payment_ref(blind_key, &raw);
+        let pr1_session = blind_index_payment_ref(blind_key, &format!("session:{raw}"));
+        Self {
+            raw,
+            pr1_raw,
+            pr1_session,
+        }
+    }
+
+    fn candidate_keys(&self) -> impl Iterator<Item = &str> {
+        [
+            Some(self.raw.as_str()),
+            self.pr1_raw.as_deref(),
+            self.pr1_session.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    fn line_may_match(&self, clean: &[u8]) -> bool {
+        clean.contains(&b'\\')
+            || self
+                .candidate_keys()
+                .any(|tok| contains_bytes(clean, tok.as_bytes()))
+    }
+
+    fn matches_token(&self, candidate: &str) -> bool {
+        let c = candidate.trim();
+        self.candidate_keys().any(|tok| tok == c)
+    }
+
+    fn matches_json_session(&self, val: &serde_json::Value) -> bool {
+        val["session_id"]
+            .as_str()
+            .is_some_and(|s| self.matches_token(s))
+    }
+}
+
+fn line_may_match_sid(clean: &[u8], tokens: &SessionMatchTokens) -> bool {
+    tokens.line_may_match(clean)
 }
 
 #[cfg(test)]
@@ -998,11 +1437,15 @@ fn sweep_results_and_awaiting_orphan_tmps_locked(orders_path: &str, force: bool)
     let dir = parent_dir_or_dot(orders_path);
     let prefixes = [
         format!("{base_name}.results.jsonl.tmp."),
+        format!("{base_name}.results.jsonl.1.tmp."),
         format!("{base_name}.awaiting.jsonl.tmp."),
         format!("{base_name}.processed.tmp."),
+        format!("{base_name}.processed.1.tmp."),
         format!("{base_name}.failed.tmp."),
         format!("{base_name}.failed.1.tmp."),
         format!("{base_name}.archive.jsonl.tmp."),
+        format!("{base_name}.1.tmp."),
+        format!("{base_name}.done.tmp."),
     ];
     let _ = wipe_and_remove_orphan_tmp_files(dir, &prefixes);
     let email_map_prefixes = [format!("{base_name}.email_map.json.tmp.")];
@@ -1646,7 +2089,29 @@ fn record_seen_markers_from_json_line(
             seen_revocations.insert_with_pinned(r, pinned_revocations);
         }
     } else if !trimmed.starts_with('{') {
-        seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
+        if let Some(s) = trimmed.strip_prefix("session:") {
+            if !s.is_empty() {
+                seen_sessions.insert_with_pinned(s.to_owned(), pinned_sessions);
+            }
+            seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
+        } else if let Some(i) = trimmed.strip_prefix("invoice:") {
+            if !i.is_empty() {
+                seen_invoices.insert_with_pinned(i.to_owned(), pinned_invoices);
+            }
+            seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
+        } else if let Some(r) = trimmed.strip_prefix("revocation:") {
+            if !r.is_empty() {
+                seen_revocations.insert_with_pinned(r.to_owned(), pinned_revocations);
+            }
+            seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
+        } else if is_payment_ref_blind_index_token(trimmed) {
+            seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
+            seen_sessions.insert_with_pinned(trimmed.to_owned(), pinned_sessions);
+            seen_invoices.insert_with_pinned(trimmed.to_owned(), pinned_invoices);
+            seen_revocations.insert_with_pinned(trimmed.to_owned(), pinned_revocations);
+        } else {
+            seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
+        }
     }
 }
 
@@ -1679,30 +2144,215 @@ struct CompletedMarkers {
     sessions: HashSet<String>,
     invoices: HashSet<String>,
     revocations: HashSet<String>,
+    blind_tokens: HashSet<String>,
 }
 
 impl CompletedMarkers {
+    fn insert_event(&mut self, blind_key: &[u8; 32], evt: String) {
+        if evt.is_empty() {
+            return;
+        }
+        if is_payment_ref_blind_index_token(&evt) {
+            self.blind_tokens.insert(evt.clone());
+        } else if let Some(p) = blind_index_payment_ref(blind_key, &evt) {
+            self.blind_tokens.insert(p);
+        }
+        self.events.insert(evt);
+    }
+
+    fn insert_session(&mut self, blind_key: &[u8; 32], sid: String) {
+        if sid.is_empty() {
+            return;
+        }
+        if is_payment_ref_blind_index_token(&sid) {
+            self.blind_tokens.insert(sid.clone());
+        } else {
+            if let Some(p) = blind_index_payment_ref(blind_key, &sid) {
+                self.blind_tokens.insert(p);
+            }
+            if let Some(p) = blind_index_payment_ref(blind_key, &format!("session:{sid}")) {
+                self.blind_tokens.insert(p);
+            }
+        }
+        self.sessions.insert(sid);
+    }
+
+    fn insert_invoice(&mut self, blind_key: &[u8; 32], inv: String) {
+        if inv.is_empty() {
+            return;
+        }
+        if is_payment_ref_blind_index_token(&inv) {
+            self.blind_tokens.insert(inv.clone());
+        } else {
+            if let Some(p) = blind_index_payment_ref(blind_key, &inv) {
+                self.blind_tokens.insert(p);
+            }
+            if let Some(p) = blind_index_payment_ref(blind_key, &format!("invoice:{inv}")) {
+                self.blind_tokens.insert(p);
+            }
+        }
+        self.invoices.insert(inv);
+    }
+
+    fn insert_revocation(&mut self, blind_key: &[u8; 32], rev: String) {
+        if rev.is_empty() {
+            return;
+        }
+        if is_payment_ref_blind_index_token(&rev) {
+            self.blind_tokens.insert(rev.clone());
+        } else {
+            if let Some(p) = blind_index_payment_ref(blind_key, &rev) {
+                self.blind_tokens.insert(p);
+            }
+            if let Some(p) = blind_index_payment_ref(blind_key, &format!("revocation:{rev}")) {
+                self.blind_tokens.insert(p);
+            }
+        }
+        self.revocations.insert(rev);
+    }
+
+    fn insert_ids(
+        &mut self,
+        blind_key: &[u8; 32],
+        evt: Option<String>,
+        sid: Option<String>,
+        inv: Option<String>,
+        rev: Option<String>,
+    ) {
+        if let Some(e) = evt {
+            self.insert_event(blind_key, e);
+        }
+        if let Some(s) = sid {
+            self.insert_session(blind_key, s);
+        }
+        if let Some(i) = inv {
+            self.insert_invoice(blind_key, i);
+        }
+        if let Some(r) = rev {
+            self.insert_revocation(blind_key, r);
+        }
+    }
+
     fn is_order_completed(
         &self,
+        blind_key: &[u8; 32],
         evt: Option<&str>,
         sid: Option<&str>,
         inv: Option<&str>,
         rev: Option<&str>,
     ) -> bool {
-        evt.is_some_and(|e| self.events.contains(e))
-            || sid.is_some_and(|s| self.sessions.contains(s))
-            || inv.is_some_and(|i| self.invoices.contains(i))
-            || rev.is_some_and(|r| self.revocations.contains(r))
+        let evt_hit = evt.is_some_and(|e| {
+            self.events.contains(e)
+                || self.blind_tokens.contains(e)
+                || blind_index_payment_ref(blind_key, e)
+                    .is_some_and(|p| self.events.contains(&p) || self.blind_tokens.contains(&p))
+        });
+        let sid_hit = sid.is_some_and(|s| {
+            self.sessions.contains(s)
+                || self.events.contains(&format!("session:{s}"))
+                || self.blind_tokens.contains(s)
+                || blind_index_payment_ref(blind_key, s).is_some_and(|p| {
+                    self.sessions.contains(&p)
+                        || self.events.contains(&p)
+                        || self.blind_tokens.contains(&p)
+                })
+                || blind_index_payment_ref(blind_key, &format!("session:{s}")).is_some_and(|p| {
+                    self.sessions.contains(&p)
+                        || self.events.contains(&p)
+                        || self.blind_tokens.contains(&p)
+                })
+        });
+        let inv_hit = inv.is_some_and(|i| {
+            self.invoices.contains(i)
+                || self.events.contains(&format!("invoice:{i}"))
+                || self.blind_tokens.contains(i)
+                || blind_index_payment_ref(blind_key, i).is_some_and(|p| {
+                    self.invoices.contains(&p)
+                        || self.events.contains(&p)
+                        || self.blind_tokens.contains(&p)
+                })
+                || blind_index_payment_ref(blind_key, &format!("invoice:{i}")).is_some_and(|p| {
+                    self.invoices.contains(&p)
+                        || self.events.contains(&p)
+                        || self.blind_tokens.contains(&p)
+                })
+        });
+        let rev_hit = rev.is_some_and(|r| {
+            self.revocations.contains(r)
+                || self.events.contains(&format!("revocation:{r}"))
+                || self.blind_tokens.contains(r)
+                || blind_index_payment_ref(blind_key, r).is_some_and(|p| {
+                    self.revocations.contains(&p)
+                        || self.events.contains(&p)
+                        || self.blind_tokens.contains(&p)
+                })
+                || blind_index_payment_ref(blind_key, &format!("revocation:{r}")).is_some_and(|p| {
+                    self.revocations.contains(&p)
+                        || self.events.contains(&p)
+                        || self.blind_tokens.contains(&p)
+                })
+        });
+        evt_hit || sid_hit || inv_hit || rev_hit
+    }
+
+    fn expand_pinned_tokens(&self, blind_key: &[u8; 32]) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for e in &self.events {
+            out.insert(e.clone());
+            if let Some(p) = blind_index_payment_ref(blind_key, e) {
+                out.insert(p);
+            }
+        }
+        for s in &self.sessions {
+            out.insert(s.clone());
+            let pref = format!("session:{s}");
+            out.insert(pref.clone());
+            if let Some(p) = blind_index_payment_ref(blind_key, s) {
+                out.insert(p);
+            }
+            if let Some(p) = blind_index_payment_ref(blind_key, &pref) {
+                out.insert(p);
+            }
+        }
+        for i in &self.invoices {
+            out.insert(i.clone());
+            let pref = format!("invoice:{i}");
+            out.insert(pref.clone());
+            if let Some(p) = blind_index_payment_ref(blind_key, i) {
+                out.insert(p);
+            }
+            if let Some(p) = blind_index_payment_ref(blind_key, &pref) {
+                out.insert(p);
+            }
+        }
+        for r in &self.revocations {
+            out.insert(r.clone());
+            let pref = format!("revocation:{r}");
+            out.insert(pref.clone());
+            if let Some(p) = blind_index_payment_ref(blind_key, r) {
+                out.insert(p);
+            }
+            if let Some(p) = blind_index_payment_ref(blind_key, &pref) {
+                out.insert(p);
+            }
+        }
+        for t in &self.blind_tokens {
+            out.insert(t.clone());
+        }
+        out
     }
 }
 
 fn load_completed_markers_from_aux_files(orders_path: &str) -> CompletedMarkers {
+    let blind_key = blind_index_key_for_path(orders_path);
     let mut done = CompletedMarkers::default();
     for candidate in [
         format!("{orders_path}.results.jsonl"),
+        format!("{orders_path}.results.jsonl.1"),
         format!("{orders_path}.failed"),
         format!("{orders_path}.failed.1"),
         format!("{orders_path}.processed"),
+        format!("{orders_path}.processed.1"),
     ] {
         let Ok(raw) = read_non_symlink_bytes_zeroizing(&candidate) else {
             continue;
@@ -1720,21 +2370,29 @@ fn load_completed_markers_from_aux_files(orders_path: &str) -> CompletedMarkers 
                 if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(trimmed) {
                     let (evt, sid, inv, rev) = extract_ids_from_json_val(&v);
                     zeroize_json_value(&mut v);
-                    if let Some(e) = evt {
-                        done.events.insert(e);
-                    }
-                    if let Some(si) = sid {
-                        done.sessions.insert(si);
-                    }
-                    if let Some(iv) = inv {
-                        done.invoices.insert(iv);
-                    }
-                    if let Some(rv) = rev {
-                        done.revocations.insert(rv);
-                    }
+                    done.insert_ids(&blind_key, evt, sid, inv, rev);
                 }
             } else if !trimmed.is_empty() {
-                done.events.insert(trimmed.to_owned());
+                if let Some(s) = trimmed.strip_prefix("session:") {
+                    if !s.is_empty() {
+                        done.insert_session(&blind_key, s.to_owned());
+                    }
+                    done.insert_event(&blind_key, trimmed.to_owned());
+                } else if let Some(i) = trimmed.strip_prefix("invoice:") {
+                    if !i.is_empty() {
+                        done.insert_invoice(&blind_key, i.to_owned());
+                    }
+                    done.insert_event(&blind_key, trimmed.to_owned());
+                } else if let Some(r) = trimmed.strip_prefix("revocation:") {
+                    if !r.is_empty() {
+                        done.insert_revocation(&blind_key, r.to_owned());
+                    }
+                    done.insert_event(&blind_key, trimmed.to_owned());
+                } else if is_payment_ref_blind_index_token(trimmed) {
+                    done.blind_tokens.insert(trimmed.to_owned());
+                } else {
+                    done.insert_event(&blind_key, trimmed.to_owned());
+                }
             }
         }
     }
@@ -1832,6 +2490,7 @@ fn compact_results_jsonl_locked(
     }
 
     let raw_lines = split_nonempty_byte_lines(&raw);
+    let blind_key = blind_index_key_for_path(orders_path);
     let mut dirty = !raw.ends_with(b"\n");
     let mut records: Vec<ParsedRes<'_>> = Vec::with_capacity(raw_lines.len());
     let mut claimed_by_key: HashMap<String, bool> = HashMap::new();
@@ -1854,10 +2513,28 @@ fn compact_results_jsonl_locked(
         let (evt, sid, inv, rev) = extract_ids_from_json_val(&val);
         let dedup_key = sid
             .as_ref()
-            .map(|s| format!("s:{s}"))
-            .or_else(|| inv.as_ref().map(|i| format!("i:{i}")))
-            .or_else(|| rev.as_ref().map(|r| format!("r:{r}")))
-            .or_else(|| evt.as_ref().map(|e| format!("e:{e}")));
+            .map(|s| {
+                let norm = blind_index_payment_ref(&blind_key, s).unwrap_or_else(|| s.clone());
+                format!("s:{norm}")
+            })
+            .or_else(|| {
+                inv.as_ref().map(|i| {
+                    let norm = blind_index_payment_ref(&blind_key, i).unwrap_or_else(|| i.clone());
+                    format!("i:{norm}")
+                })
+            })
+            .or_else(|| {
+                rev.as_ref().map(|r| {
+                    let norm = blind_index_payment_ref(&blind_key, r).unwrap_or_else(|| r.clone());
+                    format!("r:{norm}")
+                })
+            })
+            .or_else(|| {
+                evt.as_ref().map(|e| {
+                    let norm = blind_index_payment_ref(&blind_key, e).unwrap_or_else(|| e.clone());
+                    format!("e:{norm}")
+                })
+            });
 
         let prov_at = match val
             .get("provisioned_at")
@@ -1923,6 +2600,7 @@ fn compact_results_jsonl_locked(
             && now_secs.saturating_sub(prov_at) <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
         let protect_full_meta = has_secret || has_active_lease || unclaimed_recoverable_sub;
         let pinned_in_orders = active_orders.is_order_completed(
+            &blind_key,
             evt.as_deref(),
             sid.as_deref(),
             inv.as_deref(),
@@ -2066,6 +2744,7 @@ fn compact_processed_and_failed_locked(
     active_orders: &CompletedMarkers,
     policy: &QueueRetentionPolicy,
 ) -> std::io::Result<()> {
+    let blind_key = blind_index_key_for_path(orders_path);
     // 1. Compact `<orders_path>.processed` if line count exceeds `policy.max_processed_lines`
     let processed_path = format!("{orders_path}.processed");
     if let Ok(raw) = read_non_symlink_bytes_zeroizing(&processed_path) {
@@ -2086,10 +2765,11 @@ fn compact_processed_and_failed_locked(
                 }
             }
             unique_rev.reverse();
+            let pinned_tokens = active_orders.expand_pinned_tokens(&blind_key);
             let keep_tail_start = unique_rev.len().saturating_sub(policy.keep_processed_lines);
             let mut out = Vec::new();
             for (idx, id) in unique_rev.iter().enumerate() {
-                if idx >= keep_tail_start || active_orders.events.contains(id) {
+                if idx >= keep_tail_start || pinned_tokens.contains(id) {
                     out.extend_from_slice(id.as_bytes());
                     out.push(b'\n');
                 }
@@ -2124,15 +2804,29 @@ fn compact_processed_and_failed_locked(
                 let (evt, sid, inv, rev) = extract_ids_from_json_val(&v);
                 zeroize_json_value(&mut v);
                 let pinned = active_orders.is_order_completed(
+                    &blind_key,
                     evt.as_deref(),
                     sid.as_deref(),
                     inv.as_deref(),
                     rev.as_deref(),
                 );
                 let dk = sid
-                    .map(|x| format!("s:{x}"))
-                    .or_else(|| rev.map(|x| format!("r:{x}")))
-                    .or_else(|| evt.map(|x| format!("e:{x}")));
+                    .map(|x| {
+                        let norm = blind_index_payment_ref(&blind_key, &x).unwrap_or(x);
+                        format!("s:{norm}")
+                    })
+                    .or_else(|| {
+                        rev.map(|x| {
+                            let norm = blind_index_payment_ref(&blind_key, &x).unwrap_or(x);
+                            format!("r:{norm}")
+                        })
+                    })
+                    .or_else(|| {
+                        evt.map(|x| {
+                            let norm = blind_index_payment_ref(&blind_key, &x).unwrap_or(x);
+                            format!("e:{norm}")
+                        })
+                    });
                 let idx = parsed.len();
                 if let Some(ref k) = dk {
                     last_idx_by_key.insert(k.clone(), idx);
@@ -2221,6 +2915,7 @@ fn compact_awaiting_jsonl_locked(
         return Ok(false);
     }
     let done = load_completed_markers_from_aux_files(orders_path);
+    let blind_key = blind_index_key_for_path(orders_path);
     let lines = split_nonempty_byte_lines(&raw);
     let enforce_age_ttl = lines.len() > policy.max_awaiting_entries;
     let mut dirty = !raw.ends_with(b"\n");
@@ -2256,9 +2951,11 @@ fn compact_awaiting_jsonl_locked(
             continue;
         };
 
-        let is_settled = done.sessions.contains(&sid)
-            || prior_done.is_some_and(|m| m.sessions.contains(&sid))
-            || settled_or_active.is_some_and(|m| m.sessions.contains(&sid));
+        let is_settled = done.is_order_completed(&blind_key, None, Some(&sid), None, None)
+            || prior_done
+                .is_some_and(|m| m.is_order_completed(&blind_key, None, Some(&sid), None, None))
+            || settled_or_active
+                .is_some_and(|m| m.is_order_completed(&blind_key, None, Some(&sid), None, None));
         let is_expired_age = enforce_age_ttl
             && updated_at > 0
             && now_secs.saturating_sub(updated_at) > policy.awaiting_retention_secs;
@@ -2305,14 +3002,14 @@ fn compact_awaiting_jsonl_locked(
 }
 
 struct CompactedOrdersOutcome {
-    reopened_file: Option<(std::fs::File, u64)>,
+    reopened_file: Option<(std::fs::File, u64, FileIdentity)>,
     pending_pins: CompletedMarkers,
 }
 
 fn open_orders_append_file(
     orders_path: &str,
     existed_before: bool,
-) -> Result<(std::fs::File, u64), String> {
+) -> Result<(std::fs::File, u64, FileIdentity), String> {
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).write(true).append(true);
     #[cfg(unix)]
@@ -2335,11 +3032,40 @@ fn open_orders_append_file(
         sync_parent_dir(orders_path)
             .map_err(|e| format!("cannot fsync parent directory for {orders_path}: {e}"))?;
     }
-    let len = f
+    let meta = f
         .metadata()
-        .map_err(|e| format!("cannot read metadata for {orders_path}: {e}"))?
-        .len();
-    Ok((f, len))
+        .map_err(|e| format!("cannot read metadata for {orders_path}: {e}"))?;
+    Ok((f, meta.len(), FileIdentity::from_metadata(&meta)))
+}
+
+fn reopen_orders_if_replaced(
+    orders_path: &str,
+    current_id: FileIdentity,
+) -> std::io::Result<Option<(std::fs::File, u64, FileIdentity)>> {
+    let existed_before = match std::fs::symlink_metadata(orders_path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to write to symlinked orders file {orders_path}"),
+            ));
+        }
+        Ok(m) => {
+            if FileIdentity::from_metadata(&m) == current_id {
+                return Ok(None);
+            }
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    if existed_before {
+        repair_append_jsonl_file(orders_path, true)?;
+    } else {
+        ensure_parent_dirs_synced(orders_path)?;
+    }
+    let (f, len, fid) =
+        open_orders_append_file(orders_path, existed_before).map_err(std::io::Error::other)?;
+    Ok(Some((f, len, fid)))
 }
 
 /// Compacts `orders.jsonl` (never dropping unprocessed/pending orders, archiving evicted completed
@@ -2353,6 +3079,7 @@ fn compact_all_queue_files_blocking(
 ) -> Result<CompactedOrdersOutcome, String> {
     with_results_file_lock(orders_path, |cache| {
         let done = load_completed_markers_from_aux_files(orders_path);
+        let blind_key = blind_index_key_for_path(orders_path);
         let mut active_markers = CompletedMarkers::default();
         let mut pending_pins = CompletedMarkers::default();
         let mut orders_rewritten = false;
@@ -2385,6 +3112,7 @@ fn compact_all_queue_files_blocking(
                     let (evt, sid, inv, rev) = extract_ids_from_json_val(&v);
                     zeroize_json_value(&mut v);
                     let is_comp = done.is_order_completed(
+                        &blind_key,
                         evt.as_deref(),
                         sid.as_deref(),
                         inv.as_deref(),
@@ -2430,31 +3158,16 @@ fn compact_all_queue_files_blocking(
                             }
                         } else {
                             if !entry.completed {
-                                if let Some(ref e) = entry.evt {
-                                    pending_pins.events.insert(e.clone());
-                                }
-                                if let Some(ref s) = entry.sid {
-                                    pending_pins.sessions.insert(s.clone());
-                                }
-                                if let Some(ref i) = entry.inv {
-                                    pending_pins.invoices.insert(i.clone());
-                                }
-                                if let Some(ref r) = entry.rev {
-                                    pending_pins.revocations.insert(r.clone());
-                                }
+                                pending_pins.insert_ids(
+                                    &blind_key,
+                                    entry.evt.clone(),
+                                    entry.sid.clone(),
+                                    entry.inv.clone(),
+                                    entry.rev.clone(),
+                                );
                             }
-                            if let Some(e) = entry.evt {
-                                active_markers.events.insert(e);
-                            }
-                            if let Some(s) = entry.sid {
-                                active_markers.sessions.insert(s);
-                            }
-                            if let Some(i) = entry.inv {
-                                active_markers.invoices.insert(i);
-                            }
-                            if let Some(r) = entry.rev {
-                                active_markers.revocations.insert(r);
-                            }
+                            active_markers
+                                .insert_ids(&blind_key, entry.evt, entry.sid, entry.inv, entry.rev);
                             kept_buf.extend_from_slice(&entry.clean_bytes);
                             kept_buf.push(b'\n');
                         }
@@ -2474,31 +3187,16 @@ fn compact_all_queue_files_blocking(
                 } else {
                     for entry in parsed {
                         if !entry.completed {
-                            if let Some(ref e) = entry.evt {
-                                pending_pins.events.insert(e.clone());
-                            }
-                            if let Some(ref s) = entry.sid {
-                                pending_pins.sessions.insert(s.clone());
-                            }
-                            if let Some(ref i) = entry.inv {
-                                pending_pins.invoices.insert(i.clone());
-                            }
-                            if let Some(ref r) = entry.rev {
-                                pending_pins.revocations.insert(r.clone());
-                            }
+                            pending_pins.insert_ids(
+                                &blind_key,
+                                entry.evt.clone(),
+                                entry.sid.clone(),
+                                entry.inv.clone(),
+                                entry.rev.clone(),
+                            );
                         }
-                        if let Some(e) = entry.evt {
-                            active_markers.events.insert(e);
-                        }
-                        if let Some(s) = entry.sid {
-                            active_markers.sessions.insert(s);
-                        }
-                        if let Some(i) = entry.inv {
-                            active_markers.invoices.insert(i);
-                        }
-                        if let Some(r) = entry.rev {
-                            active_markers.revocations.insert(r);
-                        }
+                        active_markers
+                            .insert_ids(&blind_key, entry.evt, entry.sid, entry.inv, entry.rev);
                     }
                 }
             }
@@ -2517,9 +3215,9 @@ fn compact_all_queue_files_blocking(
         compact_processed_and_failed_locked(orders_path, &done, &active_markers, policy)?;
 
         let reopened_file = if orders_rewritten {
-            let (f, len) =
+            let (f, len, fid) =
                 open_orders_append_file(orders_path, true).map_err(std::io::Error::other)?;
-            Some((f, len))
+            Some((f, len, fid))
         } else {
             None
         };
@@ -2540,10 +3238,34 @@ impl OrderQueue {
         Self::spawn_with_policy(path, QueueRetentionPolicy::default()).await
     }
 
+    /// Opens or reuses the single writer task for `path` with explicit blind-index key and default
+    /// retention policy.
+    pub async fn spawn_with_blind_key(path: &str, blind_key: [u8; 32]) -> Result<Self, String> {
+        Self::spawn_with_policy_and_blind_key(path, QueueRetentionPolicy::default(), blind_key)
+            .await
+    }
+
     /// Opens or reuses the single writer task for `path` with explicit retention & compaction bounds.
     pub async fn spawn_with_policy(
         path: &str,
         policy: QueueRetentionPolicy,
+    ) -> Result<Self, String> {
+        let res = inspect_blind_index_key_env();
+        if let Some(err) = res.explicit_error {
+            return Err(err);
+        }
+        let blind_key = res
+            .key
+            .unwrap_or_else(|| Zeroizing::new(default_blind_index_key()));
+        Self::spawn_with_policy_and_blind_key(path, policy, *blind_key).await
+    }
+
+    /// Opens or reuses the single writer task for `path` with explicit retention policy and
+    /// blind-index key.
+    pub async fn spawn_with_policy_and_blind_key(
+        path: &str,
+        policy: QueueRetentionPolicy,
+        blind_key: [u8; 32],
     ) -> Result<Self, String> {
         let path_owned = path.to_owned();
         let path_for_setup = path_owned.clone();
@@ -2564,6 +3286,8 @@ impl OrderQueue {
         let init_lock = spawn_lock_for_key(&key);
         let _init_guard = init_lock.lock().await;
         set_policy_for_key(&key, policy);
+        let blind_key_arc = Arc::new(Zeroizing::new(blind_key));
+        set_blind_index_key_for_canonical_key(&key, Arc::clone(&blind_key_arc));
 
         {
             let mut map = ACTIVE_QUEUES
@@ -2583,6 +3307,7 @@ impl OrderQueue {
         let (
             std_file,
             initial_len,
+            initial_fid,
             mut seen,
             mut seen_sessions,
             mut seen_invoices,
@@ -2658,10 +3383,14 @@ impl OrderQueue {
             for candidate in [
                 format!("{path_for_open}.archive.1.jsonl"),
                 format!("{path_for_open}.archive.jsonl"),
+                format!("{path_for_open}.processed.1"),
                 format!("{path_for_open}.processed"),
+                format!("{results_candidate}.1"),
                 results_candidate,
                 format!("{path_for_open}.failed.1"),
                 format!("{path_for_open}.failed"),
+                format!("{path_for_open}.done"),
+                format!("{path_for_open}.1"),
                 path_for_open.clone(),
             ] {
                 if let Ok(raw) = read_non_symlink_bytes_zeroizing(&candidate) {
@@ -2690,10 +3419,11 @@ impl OrderQueue {
                 }
             }
 
-            let (f, len) = open_orders_append_file(&path_for_open, existed_before)?;
+            let (f, len, fid) = open_orders_append_file(&path_for_open, existed_before)?;
             Ok((
                 f,
                 len,
+                fid,
                 seen,
                 seen_sessions,
                 seen_invoices,
@@ -2724,8 +3454,10 @@ impl OrderQueue {
         drop(map);
 
         let writer_orders_path = path_owned;
+        let writer_blind_key = blind_key_arc;
         tokio::spawn(async move {
             let mut last_synced_len: u64 = initial_len;
+            let mut current_fid: FileIdentity = initial_fid;
             let mut needs_tail_repair = false;
             let mut appends_since_compact_check: usize = 0;
             let compact_check_interval = (policy.max_completed_orders_in_queue / 2).max(1);
@@ -2744,19 +3476,62 @@ impl OrderQueue {
                             line.push('\n');
                         }
                         let already_seen = seen.contains(&event_id)
-                            || session_id
-                                .as_deref()
-                                .is_some_and(|sid| seen_sessions.contains(sid))
-                            || invoice_id
-                                .as_deref()
-                                .is_some_and(|inv| seen_invoices.contains(inv))
-                            || revocation_id
-                                .as_deref()
-                                .is_some_and(|rev| seen_revocations.contains(rev));
+                            || blind_index_payment_ref(&writer_blind_key, &event_id)
+                                .is_some_and(|p| seen.contains(&p))
+                            || session_id.as_deref().is_some_and(|sid| {
+                                seen_sessions.contains(sid)
+                                    || blind_index_payment_ref(&writer_blind_key, sid)
+                                        .is_some_and(|p| seen_sessions.contains(&p))
+                                    || blind_index_payment_ref(
+                                        &writer_blind_key,
+                                        &format!("session:{sid}"),
+                                    )
+                                    .is_some_and(|p| seen_sessions.contains(&p))
+                            })
+                            || invoice_id.as_deref().is_some_and(|inv| {
+                                seen_invoices.contains(inv)
+                                    || blind_index_payment_ref(&writer_blind_key, inv)
+                                        .is_some_and(|p| seen_invoices.contains(&p))
+                                    || blind_index_payment_ref(
+                                        &writer_blind_key,
+                                        &format!("invoice:{inv}"),
+                                    )
+                                    .is_some_and(|p| seen_invoices.contains(&p))
+                            })
+                            || revocation_id.as_deref().is_some_and(|rev| {
+                                seen_revocations.contains(rev)
+                                    || blind_index_payment_ref(&writer_blind_key, rev)
+                                        .is_some_and(|p| seen_revocations.contains(&p))
+                                    || blind_index_payment_ref(
+                                        &writer_blind_key,
+                                        &format!("revocation:{rev}"),
+                                    )
+                                    .is_some_and(|p| seen_revocations.contains(&p))
+                            });
                         let mut should_check_compact = false;
                         let result = if already_seen {
                             Ok(())
                         } else {
+                            let p_reopen = writer_orders_path.clone();
+                            match run_queue_blocking_io(&writer_orders_path, move || {
+                                reopen_orders_if_replaced(&p_reopen, current_fid)
+                            })
+                            .await
+                            {
+                                Ok(Some((new_f, new_len, new_fid))) => {
+                                    file = tokio::fs::File::from_std(new_f);
+                                    last_synced_len = new_len;
+                                    current_fid = new_fid;
+                                    needs_tail_repair = false;
+                                }
+                                Ok(None) => {}
+                                Err(e) => {
+                                    let _ = reply.send(Err(format!(
+                                        "failed to verify/reopen orders file: {e}"
+                                    )));
+                                    continue;
+                                }
+                            }
                             if needs_tail_repair {
                                 match file.set_len(last_synced_len).await {
                                     Ok(()) => {
@@ -2848,9 +3623,10 @@ impl OrderQueue {
                                 .await
                             {
                                 pending_pins = outcome.pending_pins;
-                                if let Some((new_f, new_len)) = outcome.reopened_file {
+                                if let Some((new_f, new_len, new_fid)) = outcome.reopened_file {
                                     file = tokio::fs::File::from_std(new_f);
                                     last_synced_len = new_len;
+                                    current_fid = new_fid;
                                 }
                             }
                         }
@@ -2877,9 +3653,10 @@ impl OrderQueue {
                         {
                             Ok(outcome) => {
                                 pending_pins = outcome.pending_pins;
-                                if let Some((new_f, new_len)) = outcome.reopened_file {
+                                if let Some((new_f, new_len, new_fid)) = outcome.reopened_file {
                                     file = tokio::fs::File::from_std(new_f);
                                     last_synced_len = new_len;
+                                    current_fid = new_fid;
                                 }
                                 Ok(())
                             }
@@ -2952,10 +3729,6 @@ impl OrderQueue {
             let _ = rx.await;
         }
     }
-}
-
-fn matches_session_id(val: &serde_json::Value, sid: &str) -> bool {
-    val["session_id"].as_str().map(str::trim) == Some(sid)
 }
 
 /// Parses `quota_gb` from either a JSON integer (`100`) or numeric string (`"10"`).
@@ -3031,6 +3804,7 @@ pub enum OrderStatusResolution {
     MissingSessionId,
     InvalidSessionId,
     Provisioned(Box<ProvisionedOrderMetadata>),
+    AlreadyClaimedAndCompacted,
     Failed,
     Pending,
     AwaitingAsyncPayment,
@@ -3300,7 +4074,6 @@ fn ingest_val_into_cache_state(
     if is_tombstone {
         cache.tombstone_count += 1;
     } else if !has_secret && !has_active_lease {
-        cache.full_burned_count += 1;
         let is_sub = disk_val["order_type"]
             .as_str()
             .map(str::trim)
@@ -3308,9 +4081,16 @@ fn ingest_val_into_cache_state(
             .unwrap_or("subscription")
             .eq_ignore_ascii_case("subscription");
         if claimed || revoked || !is_sub {
+            cache.full_burned_count += 1;
             cache.earliest_full_burned_prov_at = Some(
                 cache
                     .earliest_full_burned_prov_at
+                    .map_or(prov_at, |prev| prev.min(prov_at)),
+            );
+        } else {
+            cache.earliest_unclaimed_burned_prov_at = Some(
+                cache
+                    .earliest_unclaimed_burned_prov_at
                     .map_or(prov_at, |prev| prev.min(prov_at)),
             );
         }
@@ -3319,7 +4099,7 @@ fn ingest_val_into_cache_state(
     let Some(sid) = disk_val["session_id"]
         .as_str()
         .map(str::trim)
-        .filter(|s| is_valid_checkout_session_id(s))
+        .filter(|s| is_valid_checkout_session_id(s) || is_payment_ref_blind_index_token(s))
         .map(ToOwned::to_owned)
     else {
         return;
@@ -3467,6 +4247,7 @@ fn try_index_clean_results_without_rewrite(
     if next_cache.needs_compaction(now_secs, policy) {
         return None;
     }
+    next_cache.backup = None;
     next_cache.fingerprint = Some((raw.len(), fnv1a64(raw)));
     Some(next_cache)
 }
@@ -3477,12 +4258,12 @@ enum OutLine<'a> {
 }
 
 /// Returns `true` when `clean` is guaranteed to be a clean, already-burned, `provisioned_at`-stamped
-/// JSON line that cannot match `sid`, allowing mutating passes to copy `clean` verbatim without
+/// JSON line that cannot match `tokens_opt`, allowing mutating passes to copy `clean` verbatim without
 /// `serde_json::from_str` or `serde_json::to_string`.
 fn can_bypass_json_parse_on_clean_burned_line(
     clean: &[u8],
     raw_line: &[u8],
-    sid_opt: Option<&str>,
+    tokens_opt: Option<&SessionMatchTokens>,
     is_cache_verified: bool,
 ) -> bool {
     if clean.len() != raw_line.len()
@@ -3494,7 +4275,7 @@ fn can_bypass_json_parse_on_clean_burned_line(
     {
         return false;
     }
-    if sid_opt.is_some_and(|sid| contains_bytes(clean, sid.as_bytes())) {
+    if tokens_opt.is_some_and(|t| t.line_may_match(clean)) {
         return false;
     }
     if !contains_bytes(clean, b"\"provisioned_at\":") {
@@ -3509,8 +4290,214 @@ fn can_bypass_json_parse_on_clean_burned_line(
     is_cache_verified
 }
 
-/// Fallible non-destructive inspection of `<orders_path>.results.jsonl` for `session_id`:
-/// - Returns `Ok(None)` when `results.jsonl` does not exist (`ErrorKind::NotFound`) or lacks `session_id`,
+fn reject_if_symlink(path: &str, op: &str) -> std::io::Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to {op} symlink at {path}"),
+        )),
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn build_backup_cache_read_only(
+    orders_path: &str,
+    raw: &[u8],
+    fallback_mtime: u64,
+    ttl_secs: u64,
+    now_secs: u64,
+) -> Option<ResultsCacheState> {
+    if raw.is_empty() {
+        return Some(ResultsCacheState {
+            fingerprint: Some((0, fnv1a64(b""))),
+            ..Default::default()
+        });
+    }
+    if !raw.ends_with(b"\n") {
+        return None;
+    }
+    let mut backup_cache = ResultsCacheState::default();
+    for line in split_nonempty_byte_lines(raw) {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if clean.len() != line.len() || clean.is_empty() || clean.contains(&0) {
+            return None;
+        }
+        let s = std::str::from_utf8(clean).ok()?;
+        let mut v = parse_results_json_line(orders_path, s)?;
+        let Some(prov_at) = v.get("provisioned_at").and_then(serde_json::Value::as_u64) else {
+            zeroize_json_value(&mut v);
+            return None;
+        };
+        let has_secret = v
+            .get("secret_key")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|sk| !sk.is_empty());
+        if has_secret && now_secs.saturating_sub(prov_at) > ttl_secs {
+            zeroize_json_value(&mut v);
+            return None;
+        }
+        ingest_val_into_cache_state(&mut backup_cache, &v, fallback_mtime);
+        zeroize_json_value(&mut v);
+    }
+    backup_cache.fingerprint = Some((raw.len(), fnv1a64(raw)));
+    Some(backup_cache)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn repair_and_scrub_results_file_locked(
+    orders_path: &str,
+    target_path: &str,
+    cache: &mut ResultsCacheState,
+    tokens: &SessionMatchTokens,
+    ttl_secs: u64,
+    now_secs: u64,
+    policy: &QueueRetentionPolicy,
+    compact_if_primary: bool,
+) -> std::io::Result<bool> {
+    let Some(meta) = reject_if_symlink(target_path, "read")? else {
+        cache.invalidate();
+        return Ok(false);
+    };
+    let fallback_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(now_secs);
+
+    let raw = read_non_symlink_bytes_zeroizing(target_path)?;
+    if raw.is_empty() {
+        cache.fingerprint = Some((0, fnv1a64(b"")));
+        return Ok(true);
+    }
+    let lacked_trailing_nl = !raw.ends_with(b"\n");
+    let raw_lines = split_nonempty_byte_lines(&raw);
+    if raw_lines.is_empty() {
+        if lacked_trailing_nl {
+            write_mode_0600_atomic(target_path, b"")?;
+        }
+        cache.fingerprint = Some((0, fnv1a64(b"")));
+        return Ok(true);
+    }
+
+    let is_cache_verified = cache.fingerprint == Some((raw.len(), fnv1a64(&raw)));
+    let mut dirty = lacked_trailing_nl;
+    let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
+
+    for (idx, &line) in raw_lines.iter().enumerate() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if can_bypass_json_parse_on_clean_burned_line(clean, line, Some(tokens), is_cache_verified)
+        {
+            out_lines.push(OutLine::Borrowed(clean));
+            continue;
+        }
+        let mut line_mod = clean.len() != line.len();
+        if line_mod {
+            dirty = true;
+        }
+        let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+            None
+        } else {
+            std::str::from_utf8(clean)
+                .ok()
+                .and_then(|s| parse_results_json_line(orders_path, s))
+        };
+        let Some(mut disk_val) = parsed_opt else {
+            tracing::warn!(
+                "dropping corrupt/truncated record in {target_path} (line {}, {} bytes)",
+                idx + 1,
+                line.len()
+            );
+            dirty = true;
+            continue;
+        };
+
+        let has_secret = disk_val
+            .get("secret_key")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        let prov_at = match disk_val
+            .get("provisioned_at")
+            .and_then(serde_json::Value::as_u64)
+        {
+            Some(ts) => ts,
+            None => {
+                if let Some(obj) = disk_val.as_object_mut() {
+                    obj.insert(
+                        "provisioned_at".to_string(),
+                        serde_json::Value::Number(fallback_mtime.into()),
+                    );
+                    line_mod = true;
+                    dirty = true;
+                }
+                fallback_mtime
+            }
+        };
+        if has_secret && now_secs.saturating_sub(prov_at) > ttl_secs {
+            if let Some(obj) = disk_val.as_object_mut() {
+                scrub_secret_field_in_obj(obj, false);
+            }
+            line_mod = true;
+            dirty = true;
+        }
+
+        if line_mod {
+            if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
+                out_lines.push(OutLine::Owned(ser));
+            }
+        } else {
+            out_lines.push(OutLine::Borrowed(clean));
+        }
+        zeroize_json_value(&mut disk_val);
+    }
+
+    let final_bytes: Zeroizing<Vec<u8>> = if dirty {
+        let mut buf = Zeroizing::new(Vec::with_capacity(raw.len() + 32));
+        for item in &out_lines {
+            match item {
+                OutLine::Borrowed(b) => buf.extend_from_slice(b),
+                OutLine::Owned(s) => buf.extend_from_slice(s.as_bytes()),
+            }
+            buf.push(b'\n');
+        }
+        write_mode_0600_atomic(target_path, &buf)?;
+        buf
+    } else {
+        raw
+    };
+
+    *cache = build_cache_from_clean_bytes(orders_path, &final_bytes, fallback_mtime);
+    if compact_if_primary && cache.needs_compaction(now_secs, policy) {
+        let blind_key = blind_index_key_for_path(orders_path);
+        let mut active_orders = CompletedMarkers::default();
+        if let Ok(ord_raw) = read_non_symlink_bytes_zeroizing(orders_path) {
+            for l in split_nonempty_byte_lines(&ord_raw) {
+                if let Ok(s) = std::str::from_utf8(trim_nul_and_ascii_ws_bytes(l))
+                    && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s)
+                {
+                    let (evt, si, iv, rv) = extract_ids_from_json_val(&v);
+                    zeroize_json_value(&mut v);
+                    active_orders.insert_ids(&blind_key, evt, si, iv, rv);
+                }
+            }
+        }
+        compact_results_jsonl_locked(
+            orders_path,
+            &active_orders,
+            ttl_secs,
+            now_secs,
+            policy,
+            cache,
+        )?;
+    }
+    Ok(true)
+}
+
+/// Fallible non-destructive inspection of `<orders_path>.results.jsonl` (and `<orders_path>.results.jsonl.1`)
+/// for `session_id`:
+/// - Returns `Ok(None)` when neither results file contains `session_id`,
 /// - Returns `Err(io::Error)` on symlink, permission, lock-timeout, read, or atomic-write (`ENOSPC`) errors
 ///   so `resolve_order_status` surfaces HTTP `503` (`TemporaryError`) instead of looping forever on `"pending"`,
 /// - Uses shared `LOCK_SH` + `ResultsCache` (`0` JSON parses/serializations on cache hits), upgrading to
@@ -3526,88 +4513,150 @@ pub fn try_peek_provisioned_result_with_ttl(
     if !is_valid_checkout_session_id(sid) {
         return Ok(None);
     }
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
     let results_path = format!("{orders_path}.results.jsonl");
-    match std::fs::symlink_metadata(&results_path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("refusing to read symlink at {results_path}"),
-            ));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    let results_backup_path = format!("{results_path}.1");
+    let primary_exists = reject_if_symlink(&results_path, "read")?.is_some();
+    let backup_exists = reject_if_symlink(&results_backup_path, "read")?.is_some();
+    if !primary_exists && !backup_exists {
+        return Ok(None);
     }
 
     let policy = policy_for_path(orders_path);
     enum SharedProbe {
         Hit(Option<ProvisionedOrderMetadata>),
-        CacheBuild(ResultsCacheState),
+        CacheBuild {
+            new_primary: Option<ResultsCacheState>,
+            new_backup: Option<Option<Box<ResultsCacheState>>>,
+            resolved: Option<ProvisionedOrderMetadata>,
+        },
         NeedsExclusiveWrite,
     }
 
     let probe = with_results_shared_lock(orders_path, |cache| {
-        let meta = match std::fs::symlink_metadata(&results_path) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("refusing to read symlink at {results_path}"),
-                ));
-            }
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(SharedProbe::Hit(None));
-            }
-            Err(e) => return Err(e),
-        };
+        let primary_meta = reject_if_symlink(&results_path, "read")?;
+        let backup_meta = reject_if_symlink(&results_backup_path, "read")?;
+        if primary_meta.is_none() && backup_meta.is_none() {
+            return Ok(SharedProbe::Hit(None));
+        }
         if is_orphan_tmp_sweep_due(orders_path, now_secs) {
             return Ok(SharedProbe::NeedsExclusiveWrite);
         }
-        let fallback_mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(now_secs);
 
-        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
-        let fp = (raw.len(), fnv1a64(&raw));
-        if cache.fingerprint == Some(fp) {
-            let expired_due = cache
-                .earliest_unburned_secret_prov_at
-                .is_some_and(|ts| now_secs.saturating_sub(ts) > ttl_secs);
-            if !expired_due && !cache.needs_compaction(now_secs, &policy) {
-                return Ok(SharedProbe::Hit(cache.resolve_session(
-                    sid,
+        let mut new_primary: Option<ResultsCacheState> = None;
+        let primary_present = primary_meta.is_some();
+        if let Some(meta) = primary_meta {
+            let fallback_mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(now_secs);
+            let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
+            let fp = (raw.len(), fnv1a64(&raw));
+            if cache.fingerprint == Some(fp) {
+                let expired_due = cache
+                    .earliest_unburned_secret_prov_at
+                    .is_some_and(|ts| now_secs.saturating_sub(ts) > ttl_secs);
+                if expired_due || cache.needs_compaction(now_secs, &policy) {
+                    return Ok(SharedProbe::NeedsExclusiveWrite);
+                }
+            } else {
+                let Some(built) = try_index_clean_results_without_rewrite(
+                    orders_path,
+                    &raw,
+                    fallback_mtime,
                     ttl_secs,
                     now_secs,
-                    allow_admin_recovery,
-                )));
+                    &policy,
+                    cache,
+                ) else {
+                    return Ok(SharedProbe::NeedsExclusiveWrite);
+                };
+                new_primary = Some(built);
             }
-            return Ok(SharedProbe::NeedsExclusiveWrite);
         }
 
-        match try_index_clean_results_without_rewrite(
-            orders_path,
-            &raw,
-            fallback_mtime,
+        let mut new_backup: Option<Option<Box<ResultsCacheState>>> = None;
+        let backup_present = backup_meta.is_some();
+        if let Some(b_meta) = backup_meta {
+            let b_mtime = b_meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(now_secs);
+            let b_raw = read_non_symlink_bytes_zeroizing(&results_backup_path)?;
+            let b_fp = (b_raw.len(), fnv1a64(&b_raw));
+            if let Some(b_cached) = cache
+                .backup
+                .as_deref()
+                .filter(|b| b.fingerprint == Some(b_fp))
+            {
+                let b_expired = b_cached
+                    .earliest_unburned_secret_prov_at
+                    .is_some_and(|ts| now_secs.saturating_sub(ts) > ttl_secs);
+                if b_expired {
+                    return Ok(SharedProbe::NeedsExclusiveWrite);
+                }
+            } else {
+                let Some(built_backup) =
+                    build_backup_cache_read_only(orders_path, &b_raw, b_mtime, ttl_secs, now_secs)
+                else {
+                    return Ok(SharedProbe::NeedsExclusiveWrite);
+                };
+                new_backup = Some(Some(Box::new(built_backup)));
+            }
+        } else if cache.backup.is_some() {
+            new_backup = Some(None);
+        }
+
+        let primary_state = primary_present.then(|| new_primary.as_ref().unwrap_or(cache));
+        let backup_state = backup_present
+            .then(|| match new_backup.as_ref() {
+                Some(Some(b)) => Some(b.as_ref()),
+                Some(None) => None,
+                None => cache.backup.as_deref(),
+            })
+            .flatten();
+        let resolved = resolve_merged_session(
+            primary_state,
+            backup_state,
+            sid,
+            &blind_key,
             ttl_secs,
             now_secs,
-            &policy,
-            cache,
-        ) {
-            Some(new_cache) => Ok(SharedProbe::CacheBuild(new_cache)),
-            None => Ok(SharedProbe::NeedsExclusiveWrite),
+            allow_admin_recovery,
+        );
+        if new_primary.is_none() && new_backup.is_none() {
+            Ok(SharedProbe::Hit(resolved))
+        } else {
+            Ok(SharedProbe::CacheBuild {
+                new_primary,
+                new_backup,
+                resolved,
+            })
         }
     })?;
 
     match probe {
         SharedProbe::Hit(res) => return Ok(res),
-        SharedProbe::CacheBuild(built) => {
-            let resolved = built.resolve_session(sid, ttl_secs, now_secs, allow_admin_recovery);
+        SharedProbe::CacheBuild {
+            new_primary,
+            new_backup,
+            resolved,
+        } => {
             let state_arc = results_state_for_path(orders_path);
             if let Ok(mut wg) = state_arc.try_write() {
-                *wg = built;
+                let kept_backup = wg.backup.take();
+                if let Some(p) = new_primary {
+                    *wg = p;
+                }
+                wg.backup = match new_backup {
+                    Some(b) => b,
+                    None => kept_backup,
+                };
             }
             return Ok(resolved);
         }
@@ -3615,164 +4664,45 @@ pub fn try_peek_provisioned_result_with_ttl(
     }
 
     with_results_file_lock(orders_path, |cache| {
-        let meta = match std::fs::symlink_metadata(&results_path) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("refusing to read symlink at {results_path}"),
-                ));
-            }
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                cache.invalidate();
-                return Ok(None);
-            }
-            Err(e) => return Err(e),
-        };
-        let fallback_mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(now_secs);
+        let prev_backup = cache.backup.take();
+        let primary_ok = repair_and_scrub_results_file_locked(
+            orders_path,
+            &results_path,
+            cache,
+            &tokens,
+            ttl_secs,
+            now_secs,
+            &policy,
+            true,
+        )?;
 
-        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
-        if raw.is_empty() {
-            cache.fingerprint = Some((0, fnv1a64(b"")));
-            return Ok(None);
-        }
-        let lacked_trailing_nl = !raw.ends_with(b"\n");
-        let raw_lines = split_nonempty_byte_lines(&raw);
-        if raw_lines.is_empty() {
-            if lacked_trailing_nl {
-                write_mode_0600_atomic(&results_path, b"")?;
-            }
-            cache.fingerprint = Some((0, fnv1a64(b"")));
-            return Ok(None);
-        }
-
-        let is_cache_verified = cache.fingerprint == Some((raw.len(), fnv1a64(&raw)));
-        let mut dirty = lacked_trailing_nl;
-        let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
-
-        for (idx, &line) in raw_lines.iter().enumerate() {
-            let clean = trim_nul_and_ascii_ws_bytes(line);
-            if can_bypass_json_parse_on_clean_burned_line(clean, line, Some(sid), is_cache_verified)
-            {
-                out_lines.push(OutLine::Borrowed(clean));
-                continue;
-            }
-            let mut line_mod = clean.len() != line.len();
-            if line_mod {
-                dirty = true;
-            }
-            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
-                None
-            } else {
-                std::str::from_utf8(clean)
-                    .ok()
-                    .and_then(|s| parse_results_json_line(orders_path, s))
-            };
-            let Some(mut disk_val) = parsed_opt else {
-                tracing::warn!(
-                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
-                    idx + 1,
-                    line.len()
-                );
-                dirty = true;
-                continue;
-            };
-
-            let has_secret = disk_val
-                .get("secret_key")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-            let prov_at = match disk_val
-                .get("provisioned_at")
-                .and_then(serde_json::Value::as_u64)
-            {
-                Some(ts) => ts,
-                None => {
-                    if let Some(obj) = disk_val.as_object_mut() {
-                        obj.insert(
-                            "provisioned_at".to_string(),
-                            serde_json::Value::Number(fallback_mtime.into()),
-                        );
-                        line_mod = true;
-                        dirty = true;
-                    }
-                    fallback_mtime
-                }
-            };
-            if has_secret && now_secs.saturating_sub(prov_at) > ttl_secs {
-                if let Some(obj) = disk_val.as_object_mut() {
-                    scrub_secret_field_in_obj(obj, false);
-                }
-                line_mod = true;
-                dirty = true;
-            }
-
-            if line_mod {
-                if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
-                    out_lines.push(OutLine::Owned(ser));
-                }
-            } else {
-                out_lines.push(OutLine::Borrowed(clean));
-            }
-            zeroize_json_value(&mut disk_val);
-        }
-
-        let final_bytes: Zeroizing<Vec<u8>> = if dirty {
-            let mut buf = Zeroizing::new(Vec::with_capacity(raw.len() + 32));
-            for item in &out_lines {
-                match item {
-                    OutLine::Borrowed(b) => buf.extend_from_slice(b),
-                    OutLine::Owned(s) => buf.extend_from_slice(s.as_bytes()),
-                }
-                buf.push(b'\n');
-            }
-            write_mode_0600_atomic(&results_path, &buf)?;
-            buf
+        let mut backup_cache = prev_backup.map(|b| *b).unwrap_or_default();
+        let backup_ok = repair_and_scrub_results_file_locked(
+            orders_path,
+            &results_backup_path,
+            &mut backup_cache,
+            &tokens,
+            ttl_secs,
+            now_secs,
+            &policy,
+            false,
+        )?;
+        if backup_ok {
+            cache.backup = Some(Box::new(backup_cache));
         } else {
-            raw
-        };
-
-        *cache = build_cache_from_clean_bytes(orders_path, &final_bytes, fallback_mtime);
-        if cache.needs_compaction(now_secs, &policy) {
-            let mut active_orders = CompletedMarkers::default();
-            if let Ok(ord_raw) = read_non_symlink_bytes_zeroizing(orders_path) {
-                for l in split_nonempty_byte_lines(&ord_raw) {
-                    if let Ok(s) = std::str::from_utf8(trim_nul_and_ascii_ws_bytes(l))
-                        && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s)
-                    {
-                        let (evt, si, iv, rv) = extract_ids_from_json_val(&v);
-                        zeroize_json_value(&mut v);
-                        if let Some(e) = evt {
-                            active_orders.events.insert(e);
-                        }
-                        if let Some(x) = si {
-                            active_orders.sessions.insert(x);
-                        }
-                        if let Some(x) = iv {
-                            active_orders.invoices.insert(x);
-                        }
-                        if let Some(x) = rv {
-                            active_orders.revocations.insert(x);
-                        }
-                    }
-                }
-            }
-            compact_results_jsonl_locked(
-                orders_path,
-                &active_orders,
-                ttl_secs,
-                now_secs,
-                &policy,
-                cache,
-            )?;
+            cache.backup = None;
         }
-
-        Ok(cache.resolve_session(sid, ttl_secs, now_secs, allow_admin_recovery))
+        let primary_state = primary_ok.then_some(&*cache);
+        let backup_state = backup_ok.then_some(cache.backup.as_deref()).flatten();
+        Ok(resolve_merged_session(
+            primary_state,
+            backup_state,
+            sid,
+            &blind_key,
+            ttl_secs,
+            now_secs,
+            allow_admin_recovery,
+        ))
     })
 }
 
@@ -3811,10 +4741,7 @@ pub fn peek_provisioned_result_with_ttl(
     ) {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!(
-                "failed to inspect provisioned results for {}: {e}",
-                session_id.trim()
-            );
+            tracing::error!("failed to inspect provisioned results: {e}");
             None
         }
     }
@@ -3835,347 +4762,531 @@ pub fn peek_provisioned_result(
     )
 }
 
-/// Atomically claims a provisioned subscription's `secret_key` in `<orders_path>.results.jsonl`
-/// across **all** lines matching `session_id`, copying unmodified non-matching lines verbatim without
-/// full-file JSON re-serialization.
-pub fn attempt_claim_provisioned_secret_with_ttl(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CrossFileClaimDirective {
+    EvaluateOrClaim,
+    ScrubMarkClaimed,
+    ScrubRevokedKeepUnclaimedFlag,
+    RepairAndScrubExpiredOnly,
+}
+
+#[derive(Default)]
+struct FileClaimScan {
+    matched_count: usize,
+    any_claimed: bool,
+    any_revoked: bool,
+    active_lease: bool,
+    has_claimable_secret: bool,
+    has_non_tombstone_sub: bool,
+}
+
+fn scan_results_file_for_claim(
     orders_path: &str,
-    session_id: &str,
+    target_path: &str,
+    tokens: &SessionMatchTokens,
+    ttl_secs: u64,
+    now_secs: u64,
+) -> std::io::Result<FileClaimScan> {
+    let Some(meta) = reject_if_symlink(target_path, "read")? else {
+        return Ok(FileClaimScan::default());
+    };
+    let fallback_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(now_secs);
+    let raw = read_non_symlink_bytes_zeroizing(target_path)?;
+    if raw.is_empty() {
+        return Ok(FileClaimScan::default());
+    }
+    let mut scan = FileClaimScan::default();
+    for line in split_nonempty_byte_lines(&raw) {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, tokens) {
+            continue;
+        }
+        let Ok(line_str) = std::str::from_utf8(clean) else {
+            continue;
+        };
+        let Some(mut val) = parse_results_json_line(orders_path, line_str) else {
+            continue;
+        };
+        if tokens.matches_json_session(&val) {
+            scan.matched_count += 1;
+            let claimed = val
+                .get("secret_key_claimed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let revoked = val
+                .get("revoked")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            scan.any_claimed |= claimed;
+            scan.any_revoked |= revoked;
+            if let Some(lease_ts) = val
+                .get("secret_key_claiming_at")
+                .and_then(serde_json::Value::as_u64)
+                && now_secs.saturating_sub(lease_ts) < CLAIM_IN_FLIGHT_LEASE_SECS
+            {
+                scan.active_lease = true;
+            }
+            let order_type = val["order_type"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("subscription");
+            let is_sub = order_type.eq_ignore_ascii_case("subscription");
+            let is_tombstone = val
+                .get("tombstone")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if is_sub && !is_tombstone {
+                scan.has_non_tombstone_sub = true;
+            }
+            let prov_at = val
+                .get("provisioned_at")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(fallback_mtime);
+            if is_sub
+                && !is_tombstone
+                && now_secs.saturating_sub(prov_at) <= ttl_secs
+                && val
+                    .get("secret_key")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+            {
+                scan.has_claimable_secret = true;
+            }
+        }
+        zeroize_json_value(&mut val);
+    }
+    Ok(scan)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claim_or_scrub_in_results_file_locked(
+    orders_path: &str,
+    target_path: &str,
+    mut cache_opt: Option<&mut ResultsCacheState>,
+    tokens: &SessionMatchTokens,
     ttl_secs: u64,
     now_secs: u64,
     allow_admin_recovery: bool,
-) -> SecretClaimAttempt {
-    let sid = session_id.trim();
-    if !is_valid_checkout_session_id(sid) {
-        return SecretClaimAttempt::NotFound;
-    }
-    let results_path = format!("{orders_path}.results.jsonl");
-    match std::fs::symlink_metadata(&results_path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            return SecretClaimAttempt::StorageError(format!(
-                "refusing to read symlink at {results_path}"
-            ));
+    directive: CrossFileClaimDirective,
+) -> std::io::Result<SecretClaimAttempt> {
+    let Some(meta) = reject_if_symlink(target_path, "read")? else {
+        if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.invalidate();
         }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return SecretClaimAttempt::NotFound;
-        }
-        Err(e) => {
-            return SecretClaimAttempt::StorageError(format!("cannot stat {results_path}: {e}"));
-        }
-    }
+        return Ok(SecretClaimAttempt::NotFound);
+    };
+    let fallback_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(now_secs);
 
-    match with_results_file_lock(orders_path, |cache| {
-        let meta = match std::fs::symlink_metadata(&results_path) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("refusing to read symlink at {results_path}"),
-                ));
-            }
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                cache.invalidate();
-                return Ok(SecretClaimAttempt::NotFound);
-            }
-            Err(e) => return Err(e),
-        };
-        let fallback_mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(now_secs);
-
-        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
-        if raw.is_empty() {
+    let raw = read_non_symlink_bytes_zeroizing(target_path)?;
+    if raw.is_empty() {
+        if let Some(cache) = cache_opt.as_deref_mut() {
             cache.fingerprint = Some((0, fnv1a64(b"")));
-            return Ok(SecretClaimAttempt::NotFound);
         }
-        let lacked_trailing_nl = !raw.ends_with(b"\n");
-        let raw_lines = split_nonempty_byte_lines(&raw);
-        if raw_lines.is_empty() {
-            if lacked_trailing_nl {
-                write_mode_0600_atomic(&results_path, b"")?;
-            }
+        return Ok(SecretClaimAttempt::NotFound);
+    }
+    let lacked_trailing_nl = !raw.ends_with(b"\n");
+    let raw_lines = split_nonempty_byte_lines(&raw);
+    if raw_lines.is_empty() {
+        if lacked_trailing_nl {
+            write_mode_0600_atomic(target_path, b"")?;
+        }
+        if let Some(cache) = cache_opt.as_deref_mut() {
             cache.fingerprint = Some((0, fnv1a64(b"")));
-            return Ok(SecretClaimAttempt::NotFound);
         }
+        return Ok(SecretClaimAttempt::NotFound);
+    }
 
-        let is_cache_verified = cache.fingerprint == Some((raw.len(), fnv1a64(&raw)));
-        let mut matched_indices: Vec<usize> = Vec::new();
-        let mut any_claimed = false;
-        let mut any_revoked = false;
-        let mut active_lease = false;
-        let mut claimed_secret: Option<Zeroizing<String>> = None;
+    let is_cache_verified = cache_opt
+        .as_deref()
+        .is_some_and(|c| c.fingerprint == Some((raw.len(), fnv1a64(&raw))));
+    let mut matched_indices: Vec<usize> = Vec::new();
+    let mut any_claimed = false;
+    let mut any_revoked = false;
+    let mut active_lease = false;
+    let mut claimed_secret: Option<Zeroizing<String>> = None;
 
-        // Pre-scan ONLY lines whose raw bytes can match `sid` (`O(matches)` instead of `O(N)` JSON parses!).
-        for (idx, &line) in raw_lines.iter().enumerate() {
-            let clean = trim_nul_and_ascii_ws_bytes(line);
-            if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, sid) {
-                continue;
-            }
-            if let Ok(line_str) = std::str::from_utf8(clean)
-                && let Some(mut val) = parse_results_json_line(orders_path, line_str)
-            {
-                if matches_session_id(&val, sid) {
-                    matched_indices.push(idx);
-                    if val
-                        .get("secret_key_claimed")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false)
-                    {
-                        any_claimed = true;
-                    }
-                    if val
-                        .get("revoked")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false)
-                    {
-                        any_revoked = true;
-                    }
-                    if let Some(lease_ts) = val
-                        .get("secret_key_claiming_at")
-                        .and_then(serde_json::Value::as_u64)
-                        && now_secs.saturating_sub(lease_ts) < CLAIM_IN_FLIGHT_LEASE_SECS
-                    {
-                        active_lease = true;
-                    }
-                    let prov_at = val
-                        .get("provisioned_at")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(fallback_mtime);
-                    if now_secs.saturating_sub(prov_at) <= ttl_secs
-                        && let Some(sk) = val
-                            .get("secret_key")
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|s| !s.is_empty())
-                    {
-                        claimed_secret = Some(Zeroizing::new(sk.to_owned()));
-                    }
-                }
-                zeroize_json_value(&mut val);
-            }
+    for (idx, &line) in raw_lines.iter().enumerate() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, tokens) {
+            continue;
         }
-
-        if any_claimed || any_revoked || active_lease {
-            claimed_secret = None;
-        }
-
-        let Some(&target_idx) = matched_indices.last() else {
-            drop(raw_lines);
-            drop(raw);
-            let _ = repair_results_jsonl_locked(orders_path, &results_path, cache)?;
-            return Ok(SecretClaimAttempt::NotFound);
-        };
-
-        let mut dirty = lacked_trailing_nl;
-        let mut non_target_mutated = lacked_trailing_nl;
-        let mut out_attempt: Option<SecretClaimAttempt> = None;
-        let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
-
-        for (idx, &line) in raw_lines.iter().enumerate() {
-            let clean = trim_nul_and_ascii_ws_bytes(line);
-            let is_match = matched_indices.binary_search(&idx).is_ok();
-            if !is_match
-                && can_bypass_json_parse_on_clean_burned_line(
-                    clean,
-                    line,
-                    Some(sid),
-                    is_cache_verified,
-                )
-            {
-                out_lines.push(OutLine::Borrowed(clean));
-                continue;
-            }
-
-            let mut line_mod = clean.len() != line.len();
-            if line_mod {
-                dirty = true;
-                if !is_match {
-                    non_target_mutated = true;
-                }
-            }
-            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
-                None
-            } else {
-                std::str::from_utf8(clean)
-                    .ok()
-                    .and_then(|s| parse_results_json_line(orders_path, s))
-            };
-            let Some(mut disk_val) = parsed_opt else {
-                tracing::warn!(
-                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
-                    idx + 1,
-                    line.len()
-                );
-                dirty = true;
-                non_target_mutated = true;
-                continue;
-            };
-
-            let has_secret = disk_val
-                .get("secret_key")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-            let prov_at = match disk_val
-                .get("provisioned_at")
-                .and_then(serde_json::Value::as_u64)
-            {
-                Some(ts) => ts,
-                None => {
-                    if let Some(obj) = disk_val.as_object_mut() {
-                        obj.insert(
-                            "provisioned_at".to_string(),
-                            serde_json::Value::Number(fallback_mtime.into()),
-                        );
-                        line_mod = true;
-                        dirty = true;
-                        if !is_match {
-                            non_target_mutated = true;
-                        }
-                    }
-                    fallback_mtime
-                }
-            };
-            if has_secret && now_secs.saturating_sub(prov_at) > ttl_secs {
-                if let Some(obj) = disk_val.as_object_mut() {
-                    scrub_secret_field_in_obj(obj, false);
-                }
-                line_mod = true;
-                dirty = true;
-                if !is_match {
-                    non_target_mutated = true;
-                }
-            }
-
-            if is_match {
-                let order_type = disk_val["order_type"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("subscription");
-                let is_subscription = order_type.eq_ignore_ascii_case("subscription");
-                let is_tombstone = disk_val
-                    .get("tombstone")
+        if let Ok(line_str) = std::str::from_utf8(clean)
+            && let Some(mut val) = parse_results_json_line(orders_path, line_str)
+        {
+            if tokens.matches_json_session(&val) {
+                matched_indices.push(idx);
+                if val
+                    .get("secret_key_claimed")
                     .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
+                    .unwrap_or(false)
+                {
+                    any_claimed = true;
+                }
+                if val
+                    .get("revoked")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    any_revoked = true;
+                }
+                if let Some(lease_ts) = val
+                    .get("secret_key_claiming_at")
+                    .and_then(serde_json::Value::as_u64)
+                    && now_secs.saturating_sub(lease_ts) < CLAIM_IN_FLIGHT_LEASE_SECS
+                {
+                    active_lease = true;
+                }
+                let prov_at = val
+                    .get("provisioned_at")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(fallback_mtime);
+                if now_secs.saturating_sub(prov_at) <= ttl_secs
+                    && let Some(sk) = val
+                        .get("secret_key")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.is_empty())
+                {
+                    claimed_secret = Some(Zeroizing::new(sk.to_owned()));
+                }
+            }
+            zeroize_json_value(&mut val);
+        }
+    }
 
-                if claimed_secret.is_some() && is_subscription && !is_tombstone {
-                    if let Some(obj) = disk_val.as_object_mut() {
-                        scrub_secret_field_in_obj(obj, true);
-                    }
+    if any_claimed
+        || any_revoked
+        || active_lease
+        || directive != CrossFileClaimDirective::EvaluateOrClaim
+    {
+        claimed_secret = None;
+    }
+
+    let Some(&target_idx) = matched_indices.last() else {
+        drop(raw_lines);
+        drop(raw);
+        if let Some(cache) = cache_opt {
+            let _ = repair_results_jsonl_locked(orders_path, target_path, cache)?;
+        }
+        return Ok(SecretClaimAttempt::NotFound);
+    };
+
+    let mut dirty = lacked_trailing_nl;
+    let mut non_target_mutated = lacked_trailing_nl;
+    let mut out_attempt: Option<SecretClaimAttempt> = None;
+    let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
+
+    for (idx, &line) in raw_lines.iter().enumerate() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        let is_match = matched_indices.binary_search(&idx).is_ok();
+        if !is_match
+            && can_bypass_json_parse_on_clean_burned_line(
+                clean,
+                line,
+                Some(tokens),
+                is_cache_verified,
+            )
+        {
+            out_lines.push(OutLine::Borrowed(clean));
+            continue;
+        }
+
+        let mut line_mod = clean.len() != line.len();
+        if line_mod {
+            dirty = true;
+            if !is_match {
+                non_target_mutated = true;
+            }
+        }
+        let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+            None
+        } else {
+            std::str::from_utf8(clean)
+                .ok()
+                .and_then(|s| parse_results_json_line(orders_path, s))
+        };
+        let Some(mut disk_val) = parsed_opt else {
+            tracing::warn!(
+                "dropping corrupt/truncated record in {target_path} (line {}, {} bytes)",
+                idx + 1,
+                line.len()
+            );
+            dirty = true;
+            non_target_mutated = true;
+            continue;
+        };
+
+        let has_secret = disk_val
+            .get("secret_key")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        let prov_at = match disk_val
+            .get("provisioned_at")
+            .and_then(serde_json::Value::as_u64)
+        {
+            Some(ts) => ts,
+            None => {
+                if let Some(obj) = disk_val.as_object_mut() {
+                    obj.insert(
+                        "provisioned_at".to_string(),
+                        serde_json::Value::Number(fallback_mtime.into()),
+                    );
                     line_mod = true;
                     dirty = true;
-                    if idx == target_idx
-                        && let Some(sk) = claimed_secret.take()
-                    {
-                        let metadata = extract_metadata_from_disk_val(&disk_val, false, true, true);
-                        out_attempt = Some(SecretClaimAttempt::Claimed(ClaimedCredentials {
-                            metadata,
-                            secret_key: sk,
-                        }));
+                    if !is_match {
+                        non_target_mutated = true;
                     }
-                } else if idx == target_idx {
-                    if any_revoked {
-                        if has_secret && let Some(obj) = disk_val.as_object_mut() {
+                }
+                fallback_mtime
+            }
+        };
+        if has_secret && now_secs.saturating_sub(prov_at) > ttl_secs {
+            if let Some(obj) = disk_val.as_object_mut() {
+                scrub_secret_field_in_obj(obj, false);
+            }
+            line_mod = true;
+            dirty = true;
+            if !is_match {
+                non_target_mutated = true;
+            }
+        }
+
+        if is_match {
+            match directive {
+                CrossFileClaimDirective::ScrubMarkClaimed => {
+                    let already_line_claimed = disk_val
+                        .get("secret_key_claimed")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let had_lease = disk_val.get("secret_key_claiming_at").is_some();
+                    if has_secret || !already_line_claimed || had_lease {
+                        if let Some(obj) = disk_val.as_object_mut() {
                             scrub_secret_field_in_obj(obj, true);
-                            line_mod = true;
-                            dirty = true;
                         }
+                        line_mod = true;
+                        dirty = true;
+                    }
+                    if idx == target_idx {
                         let metadata = extract_metadata_from_disk_val(&disk_val, false, true, true);
-                        out_attempt = Some(SecretClaimAttempt::Expired(metadata));
-                    } else if !is_subscription || any_claimed {
-                        if has_secret && let Some(obj) = disk_val.as_object_mut() {
-                            scrub_secret_field_in_obj(obj, any_claimed);
-                            line_mod = true;
-                            dirty = true;
-                        }
-                        let metadata =
-                            extract_metadata_from_disk_val(&disk_val, false, true, any_claimed);
                         out_attempt = Some(SecretClaimAttempt::AlreadyClaimed(metadata));
-                    } else if active_lease {
-                        out_attempt = Some(SecretClaimAttempt::ClaimInProgress);
-                    } else if is_tombstone {
-                        let metadata =
-                            extract_metadata_from_disk_val(&disk_val, false, true, false);
+                    }
+                }
+                CrossFileClaimDirective::ScrubRevokedKeepUnclaimedFlag => {
+                    let had_lease = disk_val.get("secret_key_claiming_at").is_some();
+                    if (has_secret || had_lease)
+                        && let Some(obj) = disk_val.as_object_mut()
+                    {
+                        scrub_secret_field_in_obj(obj, false);
+                        obj.remove("secret_key_claiming_at");
+                        line_mod = true;
+                        dirty = true;
+                    }
+                    if idx == target_idx {
+                        let line_claimed = disk_val
+                            .get("secret_key_claimed")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let mut metadata =
+                            extract_metadata_from_disk_val(&disk_val, false, true, line_claimed);
+                        metadata.revoked = true;
+                        metadata.secret_key_burned = true;
+                        metadata.secret_claimable = false;
                         out_attempt = Some(SecretClaimAttempt::Expired(metadata));
-                    } else {
-                        let pref_opt = payment_ref_from_disk_val(&disk_val);
-                        let has_tid = disk_val["tenant_id"]
-                            .as_str()
-                            .is_some_and(|s| !s.trim().is_empty());
-                        let within_recovery = now_secs.saturating_sub(prov_at)
-                            <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
-                        if allow_admin_recovery
-                            && has_tid
-                            && within_recovery
-                            && let Some(payment_ref) = pref_opt
+                    }
+                }
+                CrossFileClaimDirective::RepairAndScrubExpiredOnly => {
+                    if idx == target_idx {
+                        out_attempt = Some(SecretClaimAttempt::ClaimInProgress);
+                    }
+                }
+                CrossFileClaimDirective::EvaluateOrClaim => {
+                    let order_type = disk_val["order_type"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("subscription");
+                    let is_subscription = order_type.eq_ignore_ascii_case("subscription");
+                    let is_tombstone = disk_val
+                        .get("tombstone")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+
+                    if claimed_secret.is_some() && is_subscription && !is_tombstone {
+                        if let Some(obj) = disk_val.as_object_mut() {
+                            scrub_secret_field_in_obj(obj, true);
+                        }
+                        line_mod = true;
+                        dirty = true;
+                        if idx == target_idx
+                            && let Some(sk) = claimed_secret.take()
                         {
-                            if let Some(obj) = disk_val.as_object_mut() {
-                                scrub_secret_field_in_obj(obj, false);
-                                obj.insert(
-                                    "secret_key_claiming_at".to_string(),
-                                    serde_json::Value::Number(now_secs.into()),
-                                );
-                            }
-                            line_mod = true;
-                            dirty = true;
                             let metadata =
-                                extract_metadata_from_disk_val(&disk_val, false, true, false);
-                            out_attempt = Some(SecretClaimAttempt::NeedsAdminRecovery {
+                                extract_metadata_from_disk_val(&disk_val, false, true, true);
+                            out_attempt = Some(SecretClaimAttempt::Claimed(ClaimedCredentials {
                                 metadata,
-                                payment_ref,
-                            });
-                        } else {
+                                secret_key: sk,
+                            }));
+                        }
+                    } else if idx == target_idx {
+                        if any_revoked {
+                            let had_lease = disk_val.get("secret_key_claiming_at").is_some();
+                            if (has_secret || had_lease)
+                                && let Some(obj) = disk_val.as_object_mut()
+                            {
+                                scrub_secret_field_in_obj(obj, false);
+                                obj.remove("secret_key_claiming_at");
+                                line_mod = true;
+                                dirty = true;
+                            }
+                            let line_claimed = disk_val
+                                .get("secret_key_claimed")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            let mut metadata = extract_metadata_from_disk_val(
+                                &disk_val,
+                                false,
+                                true,
+                                line_claimed,
+                            );
+                            metadata.revoked = true;
+                            metadata.secret_key_burned = true;
+                            metadata.secret_claimable = false;
+                            out_attempt = Some(SecretClaimAttempt::Expired(metadata));
+                        } else if !is_subscription || any_claimed {
+                            let already_line_claimed = disk_val
+                                .get("secret_key_claimed")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            let had_lease = disk_val.get("secret_key_claiming_at").is_some();
+                            if (has_secret || (any_claimed && (!already_line_claimed || had_lease)))
+                                && let Some(obj) = disk_val.as_object_mut()
+                            {
+                                scrub_secret_field_in_obj(obj, any_claimed);
+                                line_mod = true;
+                                dirty = true;
+                            }
+                            let metadata =
+                                extract_metadata_from_disk_val(&disk_val, false, true, any_claimed);
+                            out_attempt = Some(SecretClaimAttempt::AlreadyClaimed(metadata));
+                        } else if active_lease {
+                            out_attempt = Some(SecretClaimAttempt::ClaimInProgress);
+                        } else if is_tombstone {
                             let metadata =
                                 extract_metadata_from_disk_val(&disk_val, false, true, false);
                             out_attempt = Some(SecretClaimAttempt::Expired(metadata));
+                        } else {
+                            let pref_opt = payment_ref_from_disk_val(&disk_val);
+                            let has_tid = disk_val["tenant_id"]
+                                .as_str()
+                                .is_some_and(|s| !s.trim().is_empty());
+                            let within_recovery = now_secs.saturating_sub(prov_at)
+                                <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS;
+                            if allow_admin_recovery
+                                && has_tid
+                                && within_recovery
+                                && let Some(payment_ref) = pref_opt
+                            {
+                                if let Some(obj) = disk_val.as_object_mut() {
+                                    scrub_secret_field_in_obj(obj, false);
+                                    obj.insert(
+                                        "secret_key_claiming_at".to_string(),
+                                        serde_json::Value::Number(now_secs.into()),
+                                    );
+                                }
+                                line_mod = true;
+                                dirty = true;
+                                let metadata =
+                                    extract_metadata_from_disk_val(&disk_val, false, true, false);
+                                out_attempt = Some(SecretClaimAttempt::NeedsAdminRecovery {
+                                    metadata,
+                                    payment_ref,
+                                });
+                            } else {
+                                let metadata =
+                                    extract_metadata_from_disk_val(&disk_val, false, true, false);
+                                out_attempt = Some(SecretClaimAttempt::Expired(metadata));
+                            }
                         }
+                    } else if any_claimed {
+                        let already_line_claimed = disk_val
+                            .get("secret_key_claimed")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let had_lease = disk_val.get("secret_key_claiming_at").is_some();
+                        if has_secret || !already_line_claimed || had_lease {
+                            if let Some(obj) = disk_val.as_object_mut() {
+                                scrub_secret_field_in_obj(obj, true);
+                            }
+                            line_mod = true;
+                            dirty = true;
+                        }
+                    } else if any_revoked {
+                        let had_lease = disk_val.get("secret_key_claiming_at").is_some();
+                        if (has_secret || had_lease)
+                            && let Some(obj) = disk_val.as_object_mut()
+                        {
+                            scrub_secret_field_in_obj(obj, false);
+                            obj.remove("secret_key_claiming_at");
+                            line_mod = true;
+                            dirty = true;
+                        }
+                    } else if !active_lease
+                        && allow_admin_recovery
+                        && is_subscription
+                        && !is_tombstone
+                        && now_secs.saturating_sub(prov_at) <= UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS
+                    {
+                        if let Some(obj) = disk_val.as_object_mut() {
+                            scrub_secret_field_in_obj(obj, false);
+                            obj.insert(
+                                "secret_key_claiming_at".to_string(),
+                                serde_json::Value::Number(now_secs.into()),
+                            );
+                        }
+                        line_mod = true;
+                        dirty = true;
                     }
-                } else if (any_claimed || any_revoked) && has_secret {
-                    if let Some(obj) = disk_val.as_object_mut() {
-                        scrub_secret_field_in_obj(obj, true);
-                    }
-                    line_mod = true;
-                    dirty = true;
-                } else if !any_claimed && !active_lease && allow_admin_recovery && is_subscription {
-                    if let Some(obj) = disk_val.as_object_mut() {
-                        scrub_secret_field_in_obj(obj, false);
-                        obj.insert(
-                            "secret_key_claiming_at".to_string(),
-                            serde_json::Value::Number(now_secs.into()),
-                        );
-                    }
-                    line_mod = true;
-                    dirty = true;
                 }
             }
-
-            if line_mod {
-                if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
-                    out_lines.push(OutLine::Owned(ser));
-                } else {
-                    dirty = true;
-                }
-            } else {
-                out_lines.push(OutLine::Borrowed(clean));
-            }
-            zeroize_json_value(&mut disk_val);
         }
 
-        if dirty {
-            let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
-            for item in &out_lines {
-                match item {
-                    OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
-                    OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
-                }
-                out_bytes.push(b'\n');
+        if line_mod {
+            if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
+                out_lines.push(OutLine::Owned(ser));
+            } else {
+                dirty = true;
             }
-            write_mode_0600_atomic(&results_path, &out_bytes)?;
+        } else {
+            out_lines.push(OutLine::Borrowed(clean));
+        }
+        zeroize_json_value(&mut disk_val);
+    }
+
+    if dirty {
+        let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
+        for item in &out_lines {
+            match item {
+                OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
+                OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
+            }
+            out_bytes.push(b'\n');
+        }
+        write_mode_0600_atomic(target_path, &out_bytes)?;
+        if let Some(cache) = cache_opt {
             if is_cache_verified && !non_target_mutated {
-                cache.by_session_id.remove(sid);
+                for key in tokens.candidate_keys() {
+                    cache.by_session_id.remove(key);
+                }
                 for item in &out_lines {
                     if let OutLine::Owned(s) = item
                         && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s)
@@ -4197,14 +5308,247 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
             } else {
                 *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
             }
-        } else if !is_cache_verified {
-            *cache = build_cache_from_clean_bytes(orders_path, &raw, fallback_mtime);
         }
-        Ok(out_attempt.unwrap_or(SecretClaimAttempt::NotFound))
+    } else if !is_cache_verified && let Some(cache) = cache_opt {
+        *cache = build_cache_from_clean_bytes(orders_path, &raw, fallback_mtime);
+    }
+    Ok(out_attempt.unwrap_or(SecretClaimAttempt::NotFound))
+}
+
+/// Atomically claims a provisioned subscription's `secret_key` across `<orders_path>.results.jsonl`
+/// and `<orders_path>.results.jsonl.1` for all lines matching `session_id`, copying unmodified
+/// non-matching lines verbatim without full-file JSON re-serialization.
+pub fn attempt_claim_provisioned_secret_with_ttl(
+    orders_path: &str,
+    session_id: &str,
+    ttl_secs: u64,
+    now_secs: u64,
+    allow_admin_recovery: bool,
+) -> SecretClaimAttempt {
+    let sid = session_id.trim();
+    if !is_valid_checkout_session_id(sid) {
+        return SecretClaimAttempt::NotFound;
+    }
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let results_path = format!("{orders_path}.results.jsonl");
+    let results_backup_path = format!("{results_path}.1");
+    let primary_exists = match reject_if_symlink(&results_path, "read") {
+        Ok(m) => m.is_some(),
+        Err(e) => return SecretClaimAttempt::StorageError(e.to_string()),
+    };
+    let backup_exists = match reject_if_symlink(&results_backup_path, "read") {
+        Ok(m) => m.is_some(),
+        Err(e) => return SecretClaimAttempt::StorageError(e.to_string()),
+    };
+    if !primary_exists && !backup_exists {
+        return SecretClaimAttempt::NotFound;
+    }
+
+    match with_results_file_lock(orders_path, |cache| {
+        let backup_exists_now = reject_if_symlink(&results_backup_path, "read")?.is_some();
+        let b_scan = if backup_exists_now {
+            scan_results_file_for_claim(
+                orders_path,
+                &results_backup_path,
+                &tokens,
+                ttl_secs,
+                now_secs,
+            )?
+        } else {
+            FileClaimScan::default()
+        };
+
+        if b_scan.matched_count == 0 {
+            let p_res = claim_or_scrub_in_results_file_locked(
+                orders_path,
+                &results_path,
+                Some(cache),
+                &tokens,
+                ttl_secs,
+                now_secs,
+                allow_admin_recovery,
+                CrossFileClaimDirective::EvaluateOrClaim,
+            )?;
+            if backup_exists_now {
+                let _ = claim_or_scrub_in_results_file_locked(
+                    orders_path,
+                    &results_backup_path,
+                    None,
+                    &tokens,
+                    ttl_secs,
+                    now_secs,
+                    allow_admin_recovery,
+                    CrossFileClaimDirective::RepairAndScrubExpiredOnly,
+                )?;
+            }
+            cache.backup = None;
+            return Ok(p_res);
+        }
+
+        let p_scan =
+            scan_results_file_for_claim(orders_path, &results_path, &tokens, ttl_secs, now_secs)?;
+
+        let cross_revoked = p_scan.any_revoked || b_scan.any_revoked;
+        let cross_claimed = p_scan.any_claimed || b_scan.any_claimed;
+        let cross_active_lease = p_scan.active_lease || b_scan.active_lease;
+
+        let sibling_directive_for = |winner: &SecretClaimAttempt| match winner {
+            SecretClaimAttempt::Claimed(_) | SecretClaimAttempt::AlreadyClaimed(_) => {
+                CrossFileClaimDirective::ScrubMarkClaimed
+            }
+            _ => CrossFileClaimDirective::RepairAndScrubExpiredOnly,
+        };
+
+        let out = if cross_revoked {
+            let p_res = claim_or_scrub_in_results_file_locked(
+                orders_path,
+                &results_path,
+                Some(cache),
+                &tokens,
+                ttl_secs,
+                now_secs,
+                allow_admin_recovery,
+                CrossFileClaimDirective::ScrubRevokedKeepUnclaimedFlag,
+            )?;
+            let b_res = if backup_exists_now {
+                claim_or_scrub_in_results_file_locked(
+                    orders_path,
+                    &results_backup_path,
+                    None,
+                    &tokens,
+                    ttl_secs,
+                    now_secs,
+                    allow_admin_recovery,
+                    CrossFileClaimDirective::ScrubRevokedKeepUnclaimedFlag,
+                )?
+            } else {
+                SecretClaimAttempt::NotFound
+            };
+            if !matches!(p_res, SecretClaimAttempt::NotFound) {
+                p_res
+            } else {
+                b_res
+            }
+        } else if cross_claimed {
+            let p_res = claim_or_scrub_in_results_file_locked(
+                orders_path,
+                &results_path,
+                Some(cache),
+                &tokens,
+                ttl_secs,
+                now_secs,
+                allow_admin_recovery,
+                CrossFileClaimDirective::ScrubMarkClaimed,
+            )?;
+            let b_res = if backup_exists_now {
+                claim_or_scrub_in_results_file_locked(
+                    orders_path,
+                    &results_backup_path,
+                    None,
+                    &tokens,
+                    ttl_secs,
+                    now_secs,
+                    allow_admin_recovery,
+                    CrossFileClaimDirective::ScrubMarkClaimed,
+                )?
+            } else {
+                SecretClaimAttempt::NotFound
+            };
+            if !matches!(p_res, SecretClaimAttempt::NotFound) {
+                p_res
+            } else {
+                b_res
+            }
+        } else if cross_active_lease {
+            let _ = claim_or_scrub_in_results_file_locked(
+                orders_path,
+                &results_path,
+                Some(cache),
+                &tokens,
+                ttl_secs,
+                now_secs,
+                allow_admin_recovery,
+                CrossFileClaimDirective::RepairAndScrubExpiredOnly,
+            )?;
+            if backup_exists_now {
+                let _ = claim_or_scrub_in_results_file_locked(
+                    orders_path,
+                    &results_backup_path,
+                    None,
+                    &tokens,
+                    ttl_secs,
+                    now_secs,
+                    allow_admin_recovery,
+                    CrossFileClaimDirective::RepairAndScrubExpiredOnly,
+                )?;
+            }
+            SecretClaimAttempt::ClaimInProgress
+        } else if !p_scan.has_claimable_secret
+            && (b_scan.has_claimable_secret
+                || p_scan.matched_count == 0
+                || (allow_admin_recovery
+                    && !p_scan.has_non_tombstone_sub
+                    && b_scan.has_non_tombstone_sub))
+        {
+            let b_res = if backup_exists_now {
+                claim_or_scrub_in_results_file_locked(
+                    orders_path,
+                    &results_backup_path,
+                    None,
+                    &tokens,
+                    ttl_secs,
+                    now_secs,
+                    allow_admin_recovery,
+                    CrossFileClaimDirective::EvaluateOrClaim,
+                )?
+            } else {
+                SecretClaimAttempt::NotFound
+            };
+            let sibling_dir = sibling_directive_for(&b_res);
+            let _ = claim_or_scrub_in_results_file_locked(
+                orders_path,
+                &results_path,
+                Some(cache),
+                &tokens,
+                ttl_secs,
+                now_secs,
+                allow_admin_recovery,
+                sibling_dir,
+            )?;
+            b_res
+        } else {
+            let p_res = claim_or_scrub_in_results_file_locked(
+                orders_path,
+                &results_path,
+                Some(cache),
+                &tokens,
+                ttl_secs,
+                now_secs,
+                allow_admin_recovery,
+                CrossFileClaimDirective::EvaluateOrClaim,
+            )?;
+            if backup_exists_now {
+                let sibling_dir = sibling_directive_for(&p_res);
+                let _ = claim_or_scrub_in_results_file_locked(
+                    orders_path,
+                    &results_backup_path,
+                    None,
+                    &tokens,
+                    ttl_secs,
+                    now_secs,
+                    allow_admin_recovery,
+                    sibling_dir,
+                )?;
+            }
+            p_res
+        };
+        cache.backup = None;
+        Ok(out)
     }) {
         Ok(res) => res,
         Err(e) => {
-            tracing::error!("failed to claim provisioned secret for {sid}: {e}");
+            tracing::error!("failed to claim provisioned secret: {e}");
             SecretClaimAttempt::StorageError(e.to_string())
         }
     }
@@ -4225,209 +5569,425 @@ pub fn attempt_claim_provisioned_secret(
     )
 }
 
+fn finalize_admin_secret_claim_in_file_locked(
+    orders_path: &str,
+    target_path: &str,
+    mut cache_opt: Option<&mut ResultsCacheState>,
+    tokens: &SessionMatchTokens,
+) -> std::io::Result<(bool, bool)> {
+    let Some(meta) = reject_if_symlink(target_path, "read")? else {
+        if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.invalidate();
+        }
+        return Ok((false, false));
+    };
+    let fallback_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_else(current_unix_secs);
+    let raw = read_non_symlink_bytes_zeroizing(target_path)?;
+    if raw.is_empty() {
+        if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.fingerprint = Some((0, fnv1a64(b"")));
+        }
+        return Ok((false, false));
+    }
+    let raw_lines = split_nonempty_byte_lines(&raw);
+    let mut matched_any = false;
+    let mut already_claimed = false;
+    let mut dirty = !raw.is_empty() && !raw.ends_with(b"\n");
+    let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
+
+    for (idx, line) in raw_lines.into_iter().enumerate() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if clean.len() == line.len()
+            && !clean.is_empty()
+            && !clean.contains(&0)
+            && !line_may_match_sid(clean, tokens)
+            && std::str::from_utf8(clean).is_ok()
+        {
+            out_lines.push(OutLine::Borrowed(clean));
+            continue;
+        }
+        let mut line_mod = clean.len() != line.len();
+        if line_mod {
+            dirty = true;
+        }
+        let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+            None
+        } else {
+            std::str::from_utf8(clean)
+                .ok()
+                .and_then(|s| parse_results_json_line(orders_path, s))
+        };
+        let Some(mut disk_val) = parsed_opt else {
+            tracing::warn!(
+                "dropping corrupt/truncated record in {target_path} (line {}, {} bytes)",
+                idx + 1,
+                line.len()
+            );
+            dirty = true;
+            continue;
+        };
+        if tokens.matches_json_session(&disk_val) {
+            matched_any = true;
+            let line_claimed = disk_val
+                .get("secret_key_claimed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if line_claimed {
+                already_claimed = true;
+            }
+            let had_secret_or_lease = disk_val.get("secret_key").is_some_and(|v| !v.is_null())
+                || disk_val.get("secret_key_claiming_at").is_some();
+            if !line_claimed || had_secret_or_lease {
+                if let Some(obj) = disk_val.as_object_mut() {
+                    scrub_secret_field_in_obj(obj, true);
+                }
+                line_mod = true;
+                dirty = true;
+            }
+        }
+        if line_mod {
+            if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
+                out_lines.push(OutLine::Owned(ser));
+            }
+        } else {
+            out_lines.push(OutLine::Borrowed(clean));
+        }
+        zeroize_json_value(&mut disk_val);
+    }
+
+    if dirty {
+        let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
+        for item in &out_lines {
+            match item {
+                OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
+                OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
+            }
+            out_bytes.push(b'\n');
+        }
+        write_mode_0600_atomic(target_path, &out_bytes)?;
+        if let Some(cache) = cache_opt {
+            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
+        }
+    }
+    Ok((matched_any, already_claimed))
+}
+
 /// Marks an admin-recovered subscription secret as permanently claimed (`secret_key_claimed: true`)
-/// across all matching records in `<orders_path>.results.jsonl` (copying non-matching lines verbatim).
-/// Returns `Ok(false)` if another caller already finalized the claim (still persisting any pending
-/// duplicate-line secret scrubs!).
+/// across all matching records in `<orders_path>.results.jsonl` and `<orders_path>.results.jsonl.1`
+/// (copying non-matching lines verbatim). Returns `Ok(false)` if another caller already finalized
+/// the claim (still persisting any pending duplicate-line secret scrubs!).
 pub fn finalize_admin_secret_claim(orders_path: &str, session_id: &str) -> std::io::Result<bool> {
     let sid = session_id.trim();
     if !is_valid_checkout_session_id(sid) {
         return Ok(false);
     }
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
     let results_path = format!("{orders_path}.results.jsonl");
+    let results_backup_path = format!("{results_path}.1");
     with_results_file_lock(orders_path, |cache| {
-        let fallback_mtime = std::fs::symlink_metadata(&results_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or_else(current_unix_secs);
-        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
-        let raw_lines = split_nonempty_byte_lines(&raw);
-        let mut matched_any = false;
-        let mut already_claimed = false;
-        let mut dirty = !raw.is_empty() && !raw.ends_with(b"\n");
-        let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
-
-        for (idx, line) in raw_lines.into_iter().enumerate() {
-            let clean = trim_nul_and_ascii_ws_bytes(line);
-            if clean.len() == line.len()
-                && !clean.is_empty()
-                && !clean.contains(&0)
-                && !line_may_match_sid(clean, sid)
-                && std::str::from_utf8(clean).is_ok()
-            {
-                out_lines.push(OutLine::Borrowed(clean));
-                continue;
-            }
-            let mut line_mod = clean.len() != line.len();
-            if line_mod {
-                dirty = true;
-            }
-            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
-                None
-            } else {
-                std::str::from_utf8(clean)
-                    .ok()
-                    .and_then(|s| parse_results_json_line(orders_path, s))
-            };
-            let Some(mut disk_val) = parsed_opt else {
-                tracing::warn!(
-                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
-                    idx + 1,
-                    line.len()
-                );
-                dirty = true;
-                continue;
-            };
-            if matches_session_id(&disk_val, sid) {
-                matched_any = true;
-                let line_claimed = disk_val
-                    .get("secret_key_claimed")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                if line_claimed {
-                    already_claimed = true;
-                }
-                let had_secret_or_lease = disk_val.get("secret_key").is_some_and(|v| !v.is_null())
-                    || disk_val.get("secret_key_claiming_at").is_some();
-                if !line_claimed || had_secret_or_lease {
-                    if let Some(obj) = disk_val.as_object_mut() {
-                        scrub_secret_field_in_obj(obj, true);
-                    }
-                    line_mod = true;
-                    dirty = true;
-                }
-            }
-            if line_mod {
-                if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
-                    out_lines.push(OutLine::Owned(ser));
-                }
-            } else {
-                out_lines.push(OutLine::Borrowed(clean));
-            }
-            zeroize_json_value(&mut disk_val);
-        }
-
-        if dirty {
-            let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
-            for item in &out_lines {
-                match item {
-                    OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
-                    OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
-                }
-                out_bytes.push(b'\n');
-            }
-            write_mode_0600_atomic(&results_path, &out_bytes)?;
-            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
-        }
-        Ok(matched_any && !already_claimed)
+        let (m1, a1) = finalize_admin_secret_claim_in_file_locked(
+            orders_path,
+            &results_path,
+            Some(cache),
+            &tokens,
+        )?;
+        let (m2, a2) = finalize_admin_secret_claim_in_file_locked(
+            orders_path,
+            &results_backup_path,
+            None,
+            &tokens,
+        )?;
+        cache.backup = None;
+        Ok((m1 || m2) && !(a1 || a2))
     })
 }
 
+fn abort_admin_secret_claim_in_file_locked(
+    orders_path: &str,
+    target_path: &str,
+    mut cache_opt: Option<&mut ResultsCacheState>,
+    tokens: &SessionMatchTokens,
+    mark_unrecoverable: bool,
+) -> std::io::Result<()> {
+    let Some(meta) = reject_if_symlink(target_path, "read")? else {
+        if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.invalidate();
+        }
+        return Ok(());
+    };
+    let fallback_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_else(current_unix_secs);
+    let raw = read_non_symlink_bytes_zeroizing(target_path)?;
+    if raw.is_empty() {
+        if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.fingerprint = Some((0, fnv1a64(b"")));
+        }
+        return Ok(());
+    }
+    let raw_lines = split_nonempty_byte_lines(&raw);
+    let mut dirty = !raw.is_empty() && !raw.ends_with(b"\n");
+    let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
+
+    for (idx, line) in raw_lines.into_iter().enumerate() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if clean.len() == line.len()
+            && !clean.is_empty()
+            && !clean.contains(&0)
+            && !line_may_match_sid(clean, tokens)
+            && std::str::from_utf8(clean).is_ok()
+        {
+            out_lines.push(OutLine::Borrowed(clean));
+            continue;
+        }
+        let mut line_mod = clean.len() != line.len();
+        if line_mod {
+            dirty = true;
+        }
+        let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+            None
+        } else {
+            std::str::from_utf8(clean)
+                .ok()
+                .and_then(|s| parse_results_json_line(orders_path, s))
+        };
+        let Some(mut disk_val) = parsed_opt else {
+            tracing::warn!(
+                "dropping corrupt/truncated record in {target_path} (line {}, {} bytes)",
+                idx + 1,
+                line.len()
+            );
+            dirty = true;
+            continue;
+        };
+        if tokens.matches_json_session(&disk_val)
+            && let Some(obj) = disk_val.as_object_mut()
+        {
+            if obj.remove("secret_key_claiming_at").is_some() {
+                line_mod = true;
+                dirty = true;
+            }
+            if mark_unrecoverable {
+                obj.insert(
+                    "secret_key_claimed".to_string(),
+                    serde_json::Value::Bool(true),
+                );
+                line_mod = true;
+                dirty = true;
+            }
+        }
+        if line_mod {
+            if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
+                out_lines.push(OutLine::Owned(ser));
+            }
+        } else {
+            out_lines.push(OutLine::Borrowed(clean));
+        }
+        zeroize_json_value(&mut disk_val);
+    }
+
+    if dirty {
+        let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
+        for item in &out_lines {
+            match item {
+                OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
+                OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
+            }
+            out_bytes.push(b'\n');
+        }
+        write_mode_0600_atomic(target_path, &out_bytes)?;
+        if let Some(cache) = cache_opt {
+            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
+        }
+    }
+    Ok(())
+}
+
 /// Releases an in-flight `secret_key_claiming_at` lease after a failed admin-recovery attempt
-/// (optionally marking `secret_key_claimed: true` on permanent deactivation/rejection).
+/// (optionally marking `secret_key_claimed: true` on permanent deactivation/rejection) across
+/// `.results.jsonl` and `.results.jsonl.1`.
 pub fn abort_admin_secret_claim(orders_path: &str, session_id: &str, mark_unrecoverable: bool) {
     let sid = session_id.trim();
     if !is_valid_checkout_session_id(sid) {
         return;
     }
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
     let results_path = format!("{orders_path}.results.jsonl");
+    let results_backup_path = format!("{results_path}.1");
     if let Err(e) = with_results_file_lock(orders_path, |cache| {
-        let fallback_mtime = std::fs::symlink_metadata(&results_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or_else(current_unix_secs);
-        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
-        let raw_lines = split_nonempty_byte_lines(&raw);
-        let mut dirty = !raw.is_empty() && !raw.ends_with(b"\n");
-        let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
-
-        for (idx, line) in raw_lines.into_iter().enumerate() {
-            let clean = trim_nul_and_ascii_ws_bytes(line);
-            if clean.len() == line.len()
-                && !clean.is_empty()
-                && !clean.contains(&0)
-                && !line_may_match_sid(clean, sid)
-                && std::str::from_utf8(clean).is_ok()
-            {
-                out_lines.push(OutLine::Borrowed(clean));
-                continue;
-            }
-            let mut line_mod = clean.len() != line.len();
-            if line_mod {
-                dirty = true;
-            }
-            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
-                None
-            } else {
-                std::str::from_utf8(clean)
-                    .ok()
-                    .and_then(|s| parse_results_json_line(orders_path, s))
-            };
-            let Some(mut disk_val) = parsed_opt else {
-                tracing::warn!(
-                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
-                    idx + 1,
-                    line.len()
-                );
-                dirty = true;
-                continue;
-            };
-            if matches_session_id(&disk_val, sid)
-                && let Some(obj) = disk_val.as_object_mut()
-            {
-                if obj.remove("secret_key_claiming_at").is_some() {
-                    line_mod = true;
-                    dirty = true;
-                }
-                if mark_unrecoverable {
-                    obj.insert(
-                        "secret_key_claimed".to_string(),
-                        serde_json::Value::Bool(true),
-                    );
-                    line_mod = true;
-                    dirty = true;
-                }
-            }
-            if line_mod {
-                if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
-                    out_lines.push(OutLine::Owned(ser));
-                }
-            } else {
-                out_lines.push(OutLine::Borrowed(clean));
-            }
-            zeroize_json_value(&mut disk_val);
-        }
-
-        if dirty {
-            let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
-            for item in &out_lines {
-                match item {
-                    OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
-                    OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
-                }
-                out_bytes.push(b'\n');
-            }
-            write_mode_0600_atomic(&results_path, &out_bytes)?;
-            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
-        }
-        Ok(())
+        abort_admin_secret_claim_in_file_locked(
+            orders_path,
+            &results_path,
+            Some(cache),
+            &tokens,
+            mark_unrecoverable,
+        )?;
+        let res = abort_admin_secret_claim_in_file_locked(
+            orders_path,
+            &results_backup_path,
+            None,
+            &tokens,
+            mark_unrecoverable,
+        );
+        cache.backup = None;
+        res
     }) {
-        tracing::error!("failed to release in-flight secret claim lease for {sid}: {e}");
+        tracing::error!("failed to release in-flight secret claim lease: {e}");
     }
 }
 
+fn revoke_in_results_file_locked(
+    orders_path: &str,
+    target_path: &str,
+    mut cache_opt: Option<&mut ResultsCacheState>,
+    cid: Option<&str>,
+    ak: Option<&str>,
+    tokens_opt: Option<&SessionMatchTokens>,
+) -> std::io::Result<usize> {
+    let Some(meta) = reject_if_symlink(target_path, "write")? else {
+        if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.invalidate();
+        }
+        return Ok(0);
+    };
+    let fallback_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_else(current_unix_secs);
+
+    let raw = read_non_symlink_bytes_zeroizing(target_path)?;
+    if raw.is_empty() {
+        if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.fingerprint = Some((0, fnv1a64(b"")));
+        }
+        return Ok(0);
+    }
+    let raw_lines = split_nonempty_byte_lines(&raw);
+    let mut dirty = !raw.ends_with(b"\n");
+    let mut revoked_count = 0usize;
+    let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
+
+    for (idx, line) in raw_lines.into_iter().enumerate() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        let may_match = clean.contains(&b'\\')
+            || cid.is_some_and(|c| contains_bytes(clean, c.as_bytes()))
+            || ak.is_some_and(|a| {
+                clean
+                    .windows(a.len())
+                    .any(|w| w.eq_ignore_ascii_case(a.as_bytes()))
+            })
+            || tokens_opt.is_some_and(|t| t.line_may_match(clean));
+        if clean.len() == line.len()
+            && !clean.is_empty()
+            && !clean.contains(&0)
+            && !may_match
+            && std::str::from_utf8(clean).is_ok()
+        {
+            out_lines.push(OutLine::Borrowed(clean));
+            continue;
+        }
+        let mut line_mod = clean.len() != line.len();
+        if line_mod {
+            dirty = true;
+        }
+        let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+            None
+        } else {
+            std::str::from_utf8(clean)
+                .ok()
+                .and_then(|s| parse_results_json_line(orders_path, s))
+        };
+        let Some(mut disk_val) = parsed_opt else {
+            tracing::warn!(
+                "dropping corrupt/truncated record in {target_path} (line {}, {} bytes)",
+                idx + 1,
+                line.len()
+            );
+            dirty = true;
+            continue;
+        };
+
+        let ot = disk_val["order_type"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("subscription");
+        let sid_matches = tokens_opt.is_some_and(|t| t.matches_json_session(&disk_val));
+        let tenant_matches = cid.is_some_and(|c| {
+            disk_val["tenant_id"]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|t| t == c)
+        });
+        let ak_matches = ak.is_some_and(|a| {
+            disk_val["access_key"]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|k| k.eq_ignore_ascii_case(a))
+        });
+        let is_sub_or_renewal = !ot.eq_ignore_ascii_case("topup");
+
+        if sid_matches || (is_sub_or_renewal && (tenant_matches || ak_matches)) {
+            let already_revoked = disk_val
+                .get("revoked")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let had_secret_or_lease = disk_val.get("secret_key").is_some_and(|v| !v.is_null())
+                || disk_val.get("secret_key_claiming_at").is_some();
+            if !already_revoked || had_secret_or_lease {
+                if let Some(obj) = disk_val.as_object_mut() {
+                    scrub_secret_field_in_obj(obj, true);
+                    obj.insert("revoked".to_string(), serde_json::Value::Bool(true));
+                }
+                line_mod = true;
+                dirty = true;
+                revoked_count += 1;
+            }
+        }
+
+        if line_mod {
+            if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
+                out_lines.push(OutLine::Owned(ser));
+            }
+        } else {
+            out_lines.push(OutLine::Borrowed(clean));
+        }
+        zeroize_json_value(&mut disk_val);
+    }
+
+    if dirty {
+        let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
+        for item in &out_lines {
+            match item {
+                OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
+                OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
+            }
+            out_bytes.push(b'\n');
+        }
+        write_mode_0600_atomic(target_path, &out_bytes)?;
+        if let Some(cache) = cache_opt {
+            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
+        }
+    }
+    Ok(revoked_count)
+}
+
 /// Immediately burns and marks `"revoked": true` across all provisioned records in
-/// `<orders_path>.results.jsonl` matching a deactivated tenant (`customer_id`), `access_key_id`,
-/// or `target_session_id` (and transitions any matching `"awaiting_payment"` session in
-/// `<orders_path>.awaiting.jsonl` to `"failed"`).
-///
-/// Ensures that disputed, refunded, or canceled subscriptions can never have their unclaimed
-/// `AWS_SECRET_ACCESS_KEY` revealed via `POST /welcome/claim-secret` or `NeedsAdminRecovery`
-/// even before `s3nomi-onboard` polls `orders.jsonl`.
+/// `<orders_path>.results.jsonl` and `<orders_path>.results.jsonl.1` matching a deactivated tenant
+/// (`customer_id`), `access_key_id`, or `target_session_id` (and transitions any matching
+/// `"awaiting_payment"` session in `<orders_path>.awaiting.jsonl` to `"failed"`).
 pub fn revoke_provisioned_secrets_for_deactivation(
     orders_path: &str,
     customer_id: Option<&str>,
@@ -4450,164 +6010,190 @@ pub fn revoke_provisioned_secrets_for_deactivation(
         record_awaiting_async_order(orders_path, sid, &ot, "failed")?;
     }
 
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens_opt = tsid.map(|s| SessionMatchTokens::for_session(&blind_key, s));
     let results_path = format!("{orders_path}.results.jsonl");
-    match std::fs::symlink_metadata(&results_path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("refusing to write symlink at {results_path}"),
-            ));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e),
+    let results_backup_path = format!("{results_path}.1");
+    let primary_exists = reject_if_symlink(&results_path, "write")?.is_some();
+    let backup_exists = reject_if_symlink(&results_backup_path, "write")?.is_some();
+    if !primary_exists && !backup_exists {
+        return Ok(0);
     }
 
     with_results_file_lock(orders_path, |cache| {
-        let meta = match std::fs::symlink_metadata(&results_path) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("refusing to write symlink at {results_path}"),
-                ));
-            }
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                cache.invalidate();
-                return Ok(0);
-            }
-            Err(e) => return Err(e),
-        };
-        let fallback_mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or_else(current_unix_secs);
-
-        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
-        if raw.is_empty() {
-            cache.fingerprint = Some((0, fnv1a64(b"")));
-            return Ok(0);
-        }
-        let raw_lines = split_nonempty_byte_lines(&raw);
-        let mut dirty = !raw.ends_with(b"\n");
-        let mut revoked_count = 0usize;
-        let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
-
-        for (idx, line) in raw_lines.into_iter().enumerate() {
-            let clean = trim_nul_and_ascii_ws_bytes(line);
-            let may_match = clean.contains(&b'\\')
-                || cid.is_some_and(|c| contains_bytes(clean, c.as_bytes()))
-                || ak.is_some_and(|a| {
-                    clean
-                        .windows(a.len())
-                        .any(|w| w.eq_ignore_ascii_case(a.as_bytes()))
-                })
-                || tsid.is_some_and(|s| contains_bytes(clean, s.as_bytes()));
-            if clean.len() == line.len()
-                && !clean.is_empty()
-                && !clean.contains(&0)
-                && !may_match
-                && std::str::from_utf8(clean).is_ok()
-            {
-                out_lines.push(OutLine::Borrowed(clean));
-                continue;
-            }
-            let mut line_mod = clean.len() != line.len();
-            if line_mod {
-                dirty = true;
-            }
-            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
-                None
-            } else {
-                std::str::from_utf8(clean)
-                    .ok()
-                    .and_then(|s| parse_results_json_line(orders_path, s))
-            };
-            let Some(mut disk_val) = parsed_opt else {
-                tracing::warn!(
-                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
-                    idx + 1,
-                    line.len()
-                );
-                dirty = true;
-                continue;
-            };
-
-            let ot = disk_val["order_type"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("subscription");
-            let sid_matches = tsid.is_some_and(|s| matches_session_id(&disk_val, s));
-            let tenant_matches = cid.is_some_and(|c| {
-                disk_val["tenant_id"]
-                    .as_str()
-                    .map(str::trim)
-                    .is_some_and(|t| t == c)
-            });
-            let ak_matches = ak.is_some_and(|a| {
-                disk_val["access_key"]
-                    .as_str()
-                    .map(str::trim)
-                    .is_some_and(|k| k.eq_ignore_ascii_case(a))
-            });
-            let is_sub_or_renewal = !ot.eq_ignore_ascii_case("topup");
-
-            if sid_matches || (is_sub_or_renewal && (tenant_matches || ak_matches)) {
-                let already_revoked = disk_val
-                    .get("revoked")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                let had_secret_or_lease = disk_val.get("secret_key").is_some_and(|v| !v.is_null())
-                    || disk_val.get("secret_key_claiming_at").is_some();
-                if !already_revoked || had_secret_or_lease {
-                    if let Some(obj) = disk_val.as_object_mut() {
-                        scrub_secret_field_in_obj(obj, true);
-                        obj.insert("revoked".to_string(), serde_json::Value::Bool(true));
-                    }
-                    line_mod = true;
-                    dirty = true;
-                    revoked_count += 1;
-                }
-            }
-
-            if line_mod {
-                if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
-                    out_lines.push(OutLine::Owned(ser));
-                }
-            } else {
-                out_lines.push(OutLine::Borrowed(clean));
-            }
-            zeroize_json_value(&mut disk_val);
-        }
-
-        if dirty {
-            let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
-            for item in &out_lines {
-                match item {
-                    OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
-                    OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
-                }
-                out_bytes.push(b'\n');
-            }
-            write_mode_0600_atomic(&results_path, &out_bytes)?;
-            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
-        }
-        Ok(revoked_count)
+        let c1 = revoke_in_results_file_locked(
+            orders_path,
+            &results_path,
+            Some(cache),
+            cid,
+            ak,
+            tokens_opt.as_ref(),
+        )?;
+        let c2 = revoke_in_results_file_locked(
+            orders_path,
+            &results_backup_path,
+            None,
+            cid,
+            ak,
+            tokens_opt.as_ref(),
+        )?;
+        cache.backup = None;
+        Ok(c1 + c2)
     })
 }
 
-/// Atomically scrubs any unburned plaintext `secret_key` in `<orders_path>.results.jsonl` belonging
-/// to `old_access_key` (or `tenant_id` on subscription/renewal entries), marks `secret_key_claimed = true`,
-/// and updates `"access_key"` to `new_access_key` without marking the account `revoked`.
-///
-/// Defends against two post-rotation hazards (`3.9.3`):
-/// 1. Prevents any unexpired `old_secret_key` from lingering in plaintext on disk after rotation, and
-/// 2. Marks `secret_key_claimed = true` so an old `/welcome?session_id=cs_...` link within the 30-day
-///    `NeedsAdminRecovery` window can never invoke `recover_unclaimed_secret_from_s3nomi` (which replays
-///    `existing.last_access_key` in `s3nomi`) and exfiltrate the **newly rotated** `AWS_SECRET_ACCESS_KEY`.
+fn record_rotated_key_in_file_locked(
+    orders_path: &str,
+    target_path: &str,
+    mut cache_opt: Option<&mut ResultsCacheState>,
+    tid: Option<&str>,
+    old_ak: &str,
+    new_ak: &str,
+) -> std::io::Result<usize> {
+    let Some(meta) = reject_if_symlink(target_path, "write")? else {
+        if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.invalidate();
+        }
+        return Ok(0);
+    };
+    let fallback_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_else(current_unix_secs);
+
+    let raw = read_non_symlink_bytes_zeroizing(target_path)?;
+    if raw.is_empty() {
+        if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.fingerprint = Some((0, fnv1a64(b"")));
+        }
+        return Ok(0);
+    }
+    let raw_lines = split_nonempty_byte_lines(&raw);
+    let mut dirty = !raw.ends_with(b"\n");
+    let mut updated_count = 0usize;
+    let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
+
+    for (idx, line) in raw_lines.into_iter().enumerate() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        let may_match = clean.contains(&b'\\')
+            || tid.is_some_and(|t| contains_bytes(clean, t.as_bytes()))
+            || (!old_ak.is_empty()
+                && clean
+                    .windows(old_ak.len())
+                    .any(|w| w.eq_ignore_ascii_case(old_ak.as_bytes())));
+        if clean.len() == line.len()
+            && !clean.is_empty()
+            && !clean.contains(&0)
+            && !may_match
+            && std::str::from_utf8(clean).is_ok()
+        {
+            out_lines.push(OutLine::Borrowed(clean));
+            continue;
+        }
+        let mut line_mod = clean.len() != line.len();
+        if line_mod {
+            dirty = true;
+        }
+        let parsed_opt = if clean.is_empty() || clean.contains(&0) {
+            None
+        } else {
+            std::str::from_utf8(clean)
+                .ok()
+                .and_then(|s| parse_results_json_line(orders_path, s))
+        };
+        let Some(mut disk_val) = parsed_opt else {
+            tracing::warn!(
+                "dropping corrupt/truncated record in {target_path} (line {}, {} bytes)",
+                idx + 1,
+                line.len()
+            );
+            dirty = true;
+            continue;
+        };
+
+        let ot = disk_val["order_type"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("subscription");
+        let is_tombstone = disk_val
+            .get("tombstone")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let ak_matches = !old_ak.is_empty()
+            && disk_val["access_key"]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|k| k.eq_ignore_ascii_case(old_ak));
+        let tenant_matches = tid.is_some_and(|t| {
+            disk_val["tenant_id"]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|dt| dt == t)
+        });
+        let is_sub_or_renewal = !ot.eq_ignore_ascii_case("topup");
+
+        if !is_tombstone && (ak_matches || (is_sub_or_renewal && tenant_matches)) {
+            let already_claimed = disk_val
+                .get("secret_key_claimed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let had_secret_or_lease = disk_val.get("secret_key").is_some_and(|v| !v.is_null())
+                || disk_val.get("secret_key_claiming_at").is_some();
+            let ak_needs_update = !new_ak.is_empty()
+                && disk_val["access_key"]
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|cur| cur != new_ak);
+            if !already_claimed || had_secret_or_lease || ak_needs_update {
+                if let Some(obj) = disk_val.as_object_mut() {
+                    scrub_secret_field_in_obj(obj, true);
+                    if ak_needs_update {
+                        obj.insert(
+                            "access_key".to_string(),
+                            serde_json::Value::String(new_ak.to_owned()),
+                        );
+                    }
+                }
+                line_mod = true;
+                dirty = true;
+                updated_count += 1;
+            }
+        }
+
+        if line_mod {
+            if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
+                out_lines.push(OutLine::Owned(ser));
+            }
+        } else {
+            out_lines.push(OutLine::Borrowed(clean));
+        }
+        zeroize_json_value(&mut disk_val);
+    }
+
+    if dirty {
+        let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
+        for item in &out_lines {
+            match item {
+                OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
+                OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
+            }
+            out_bytes.push(b'\n');
+        }
+        write_mode_0600_atomic(target_path, &out_bytes)?;
+        if let Some(cache) = cache_opt {
+            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
+        }
+    }
+    Ok(updated_count)
+}
+
+/// Atomically scrubs any unburned plaintext `secret_key` across `<orders_path>.results.jsonl` and
+/// `<orders_path>.results.jsonl.1` belonging to `old_access_key` (or `tenant_id` on
+/// subscription/renewal entries), marks `secret_key_claimed = true`, and updates `"access_key"`
+/// to `new_access_key` without marking the account `revoked`.
 pub fn record_rotated_key_in_results(
     orders_path: &str,
     tenant_id: Option<&str>,
@@ -4622,161 +6208,32 @@ pub fn record_rotated_key_in_results(
     }
 
     let results_path = format!("{orders_path}.results.jsonl");
-    match std::fs::symlink_metadata(&results_path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("refusing to write symlink at {results_path}"),
-            ));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e),
+    let results_backup_path = format!("{results_path}.1");
+    let primary_exists = reject_if_symlink(&results_path, "write")?.is_some();
+    let backup_exists = reject_if_symlink(&results_backup_path, "write")?.is_some();
+    if !primary_exists && !backup_exists {
+        return Ok(0);
     }
 
     with_results_file_lock(orders_path, |cache| {
-        let meta = match std::fs::symlink_metadata(&results_path) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("refusing to write symlink at {results_path}"),
-                ));
-            }
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                cache.invalidate();
-                return Ok(0);
-            }
-            Err(e) => return Err(e),
-        };
-        let fallback_mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or_else(current_unix_secs);
-
-        let raw = read_non_symlink_bytes_zeroizing(&results_path)?;
-        if raw.is_empty() {
-            cache.fingerprint = Some((0, fnv1a64(b"")));
-            return Ok(0);
-        }
-        let raw_lines = split_nonempty_byte_lines(&raw);
-        let mut dirty = !raw.ends_with(b"\n");
-        let mut updated_count = 0usize;
-        let mut out_lines: Vec<OutLine<'_>> = Vec::with_capacity(raw_lines.len());
-
-        for (idx, line) in raw_lines.into_iter().enumerate() {
-            let clean = trim_nul_and_ascii_ws_bytes(line);
-            let may_match = clean.contains(&b'\\')
-                || tid.is_some_and(|t| contains_bytes(clean, t.as_bytes()))
-                || (!old_ak.is_empty()
-                    && clean
-                        .windows(old_ak.len())
-                        .any(|w| w.eq_ignore_ascii_case(old_ak.as_bytes())));
-            if clean.len() == line.len()
-                && !clean.is_empty()
-                && !clean.contains(&0)
-                && !may_match
-                && std::str::from_utf8(clean).is_ok()
-            {
-                out_lines.push(OutLine::Borrowed(clean));
-                continue;
-            }
-            let mut line_mod = clean.len() != line.len();
-            if line_mod {
-                dirty = true;
-            }
-            let parsed_opt = if clean.is_empty() || clean.contains(&0) {
-                None
-            } else {
-                std::str::from_utf8(clean)
-                    .ok()
-                    .and_then(|s| parse_results_json_line(orders_path, s))
-            };
-            let Some(mut disk_val) = parsed_opt else {
-                tracing::warn!(
-                    "dropping corrupt/truncated record in {results_path} (line {}, {} bytes)",
-                    idx + 1,
-                    line.len()
-                );
-                dirty = true;
-                continue;
-            };
-
-            let ot = disk_val["order_type"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("subscription");
-            let is_tombstone = disk_val
-                .get("tombstone")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            let ak_matches = !old_ak.is_empty()
-                && disk_val["access_key"]
-                    .as_str()
-                    .map(str::trim)
-                    .is_some_and(|k| k.eq_ignore_ascii_case(old_ak));
-            let tenant_matches = tid.is_some_and(|t| {
-                disk_val["tenant_id"]
-                    .as_str()
-                    .map(str::trim)
-                    .is_some_and(|dt| dt == t)
-            });
-            let is_sub_or_renewal = !ot.eq_ignore_ascii_case("topup");
-
-            if !is_tombstone && (ak_matches || (is_sub_or_renewal && tenant_matches)) {
-                let already_claimed = disk_val
-                    .get("secret_key_claimed")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                let had_secret_or_lease = disk_val.get("secret_key").is_some_and(|v| !v.is_null())
-                    || disk_val.get("secret_key_claiming_at").is_some();
-                let ak_needs_update = !new_ak.is_empty()
-                    && disk_val["access_key"]
-                        .as_str()
-                        .map(str::trim)
-                        .is_some_and(|cur| cur != new_ak);
-                if !already_claimed || had_secret_or_lease || ak_needs_update {
-                    if let Some(obj) = disk_val.as_object_mut() {
-                        scrub_secret_field_in_obj(obj, true);
-                        if ak_needs_update {
-                            obj.insert(
-                                "access_key".to_string(),
-                                serde_json::Value::String(new_ak.to_owned()),
-                            );
-                        }
-                    }
-                    line_mod = true;
-                    dirty = true;
-                    updated_count += 1;
-                }
-            }
-
-            if line_mod {
-                if let Some(ser) = serialize_results_json_line(orders_path, &disk_val) {
-                    out_lines.push(OutLine::Owned(ser));
-                }
-            } else {
-                out_lines.push(OutLine::Borrowed(clean));
-            }
-            zeroize_json_value(&mut disk_val);
-        }
-
-        if dirty {
-            let mut out_bytes = Zeroizing::new(Vec::with_capacity(raw.len() + 64));
-            for item in &out_lines {
-                match item {
-                    OutLine::Borrowed(b) => out_bytes.extend_from_slice(b),
-                    OutLine::Owned(s) => out_bytes.extend_from_slice(s.as_bytes()),
-                }
-                out_bytes.push(b'\n');
-            }
-            write_mode_0600_atomic(&results_path, &out_bytes)?;
-            *cache = build_cache_from_clean_bytes(orders_path, &out_bytes, fallback_mtime);
-        }
-        Ok(updated_count)
+        let u1 = record_rotated_key_in_file_locked(
+            orders_path,
+            &results_path,
+            Some(cache),
+            tid,
+            old_ak,
+            new_ak,
+        )?;
+        let u2 = record_rotated_key_in_file_locked(
+            orders_path,
+            &results_backup_path,
+            None,
+            tid,
+            old_ak,
+            new_ak,
+        )?;
+        cache.backup = None;
+        Ok(u1 + u2)
     })
 }
 
@@ -4866,6 +6323,8 @@ fn record_awaiting_async_order_at(
         return Ok(());
     }
     let policy = policy_for_path(orders_path);
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
     with_results_file_lock(orders_path, |_| {
         let existed_before = match std::fs::symlink_metadata(&awaiting_path) {
@@ -4894,7 +6353,7 @@ fn record_awaiting_async_order_at(
             let needs_rewrite = !raw.ends_with(b"\n")
                 || raw.contains(&0)
                 || lines.len() >= policy.max_awaiting_entries
-                || lines.iter().any(|l| line_may_match_sid(l, sid));
+                || lines.iter().any(|l| line_may_match_sid(l, &tokens));
             if needs_rewrite {
                 let mut kept: Vec<&[u8]> = Vec::with_capacity(lines.len());
                 for l in &lines {
@@ -4905,11 +6364,11 @@ fn record_awaiting_async_order_at(
                     let Ok(s) = std::str::from_utf8(clean) else {
                         continue;
                     };
-                    if line_may_match_sid(clean, sid) {
+                    if line_may_match_sid(clean, &tokens) {
                         let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s) else {
                             continue;
                         };
-                        let is_same = matches_session_id(&v, sid);
+                        let is_same = tokens.matches_json_session(&v);
                         zeroize_json_value(&mut v);
                         if is_same {
                             continue;
@@ -4977,17 +6436,11 @@ pub fn try_find_awaiting_async_order_details(
     if !is_valid_checkout_session_id(sid) {
         return Ok(None);
     }
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
-    match std::fs::symlink_metadata(&awaiting_path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("refusing to read symlink at {awaiting_path}"),
-            ));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    if reject_if_symlink(&awaiting_path, "read")?.is_none() {
+        return Ok(None);
     }
 
     with_results_shared_lock(orders_path, |_| {
@@ -4998,7 +6451,7 @@ pub fn try_find_awaiting_async_order_details(
         };
         for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
             let clean = trim_nul_and_ascii_ws_bytes(line);
-            if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, sid) {
+            if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, &tokens) {
                 continue;
             }
             let Ok(line_str) = std::str::from_utf8(clean) else {
@@ -5007,7 +6460,7 @@ pub fn try_find_awaiting_async_order_details(
             let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
                 continue;
             };
-            let matched = matches_session_id(&val, sid);
+            let matched = tokens.matches_json_session(&val);
             let st = val["status"]
                 .as_str()
                 .map(str::trim)
@@ -5038,13 +6491,169 @@ pub fn find_awaiting_async_order(orders_path: &str, session_id: &str) -> Option<
     match try_find_awaiting_async_order_details(orders_path, session_id) {
         Ok(opt) => opt.map(|(st, _, _)| st),
         Err(e) => {
-            tracing::error!(
-                "failed to read awaiting async order state for {}: {e}",
-                session_id.trim()
-            );
+            tracing::error!("failed to read awaiting async order state: {e}");
             None
         }
     }
+}
+
+/// Checks `.processed` and `.processed.1` under shared `.results.lock` (`LOCK_SH`) for
+/// `session_id` (raw `session:{sid}`, `evt_sync_{sid}`, or `pr1:` blind-indexed equivalents).
+pub fn try_is_session_marked_processed(
+    orders_path: &str,
+    session_id: &str,
+) -> std::io::Result<bool> {
+    let sid = session_id.trim();
+    if !is_valid_checkout_session_id(sid) {
+        return Ok(false);
+    }
+    let blind_key = blind_index_key_for_path(orders_path);
+    let processed_path = format!("{orders_path}.processed");
+    let processed_backup_path = format!("{processed_path}.1");
+    let any_exists = reject_if_symlink(&processed_path, "read")?.is_some()
+        || reject_if_symlink(&processed_backup_path, "read")?.is_some();
+    if !any_exists {
+        return Ok(false);
+    }
+
+    let sync_evt = format!("evt_sync_{sid}");
+    let session_prefixed = format!("session:{sid}");
+    let candidates: Vec<String> = [
+        Some(sid.to_owned()),
+        Some(session_prefixed.clone()),
+        Some(sync_evt.clone()),
+        blind_index_payment_ref(&blind_key, sid),
+        blind_index_payment_ref(&blind_key, &session_prefixed),
+        blind_index_payment_ref(&blind_key, &sync_evt),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    with_results_shared_lock(orders_path, |_| {
+        for candidate in [&processed_path, &processed_backup_path] {
+            let raw = match read_non_symlink_bytes_zeroizing(candidate) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            for line_bytes in split_nonempty_byte_lines(&raw) {
+                let clean = trim_nul_and_ascii_ws_bytes(line_bytes);
+                if clean.is_empty() || clean.contains(&0) {
+                    continue;
+                }
+                let Ok(s) = std::str::from_utf8(clean) else {
+                    continue;
+                };
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.starts_with('{') {
+                    if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                        let (evt, s_val, _, _) = extract_ids_from_json_val(&v);
+                        zeroize_json_value(&mut v);
+                        if evt
+                            .as_deref()
+                            .is_some_and(|x| candidates.iter().any(|c| c == x))
+                            || s_val
+                                .as_deref()
+                                .is_some_and(|x| candidates.iter().any(|c| c == x))
+                        {
+                            return Ok(true);
+                        }
+                    }
+                } else if candidates.iter().any(|c| c == trimmed) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    })
+}
+
+enum PendingQueueLookup {
+    Pending(serde_json::Value),
+    CompletedInProcessed,
+    NotFound,
+}
+
+fn probe_pending_order_in_queue_files(
+    orders_path: &str,
+    session_id: &str,
+) -> std::io::Result<PendingQueueLookup> {
+    let sid = session_id.trim();
+    if !is_valid_checkout_session_id(sid) {
+        return Ok(PendingQueueLookup::NotFound);
+    }
+    let backup_1 = format!("{orders_path}.1");
+    let backup_done = format!("{orders_path}.done");
+    let mut any_exists = false;
+    for candidate in [orders_path, backup_1.as_str(), backup_done.as_str()] {
+        if reject_if_symlink(candidate, "read")?.is_some() {
+            any_exists = true;
+        }
+    }
+    for aux in [
+        format!("{orders_path}.processed"),
+        format!("{orders_path}.processed.1"),
+        format!("{orders_path}.results.jsonl"),
+        format!("{orders_path}.results.jsonl.1"),
+        format!("{orders_path}.failed"),
+        format!("{orders_path}.failed.1"),
+    ] {
+        let _ = reject_if_symlink(&aux, "read")?;
+    }
+    if !any_exists {
+        return Ok(PendingQueueLookup::NotFound);
+    }
+
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    with_results_shared_lock(orders_path, |_| {
+        let done = load_completed_markers_from_aux_files(orders_path);
+        let mut saw_completed = false;
+        for candidate in [orders_path, backup_1.as_str(), backup_done.as_str()] {
+            let raw = match read_non_symlink_bytes_zeroizing(candidate) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
+                let clean = trim_nul_and_ascii_ws_bytes(line);
+                if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, &tokens) {
+                    continue;
+                }
+                let Ok(line_str) = std::str::from_utf8(clean) else {
+                    continue;
+                };
+                let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
+                    continue;
+                };
+                if tokens.matches_json_session(&val) {
+                    let (evt, s_val, inv, rev) = extract_ids_from_json_val(&val);
+                    if done.is_order_completed(
+                        &blind_key,
+                        evt.as_deref(),
+                        s_val.as_deref().or(Some(sid)),
+                        inv.as_deref(),
+                        rev.as_deref(),
+                    ) {
+                        zeroize_json_value(&mut val);
+                        saw_completed = true;
+                        continue;
+                    }
+                    return Ok(PendingQueueLookup::Pending(val));
+                }
+                zeroize_json_value(&mut val);
+            }
+        }
+        Ok(if saw_completed {
+            PendingQueueLookup::CompletedInProcessed
+        } else {
+            PendingQueueLookup::NotFound
+        })
+    })
 }
 
 /// Resolves the current non-destructive status of `session_id` without blocking Tokio async worker
@@ -5096,12 +6705,25 @@ pub async fn resolve_order_status(
                 Box::new(meta),
             )));
         }
-        // Check `.failed` BEFORE `orders.jsonl` since `orders.jsonl` is append-only!
+        // Check `.failed` and `.processed` BEFORE `orders.jsonl` since `orders.jsonl` is append-only!
         if try_find_failed_order(&orders_path_for_probe, &sid_owned)?.is_some() {
             return Ok(LocalProbe::Resolved(OrderStatusResolution::Failed));
         }
-        if try_find_pending_order(&orders_path_for_probe, &sid_owned)?.is_some() {
-            return Ok(LocalProbe::Resolved(OrderStatusResolution::Pending));
+        if try_is_session_marked_processed(&orders_path_for_probe, &sid_owned)? {
+            return Ok(LocalProbe::Resolved(
+                OrderStatusResolution::AlreadyClaimedAndCompacted,
+            ));
+        }
+        match probe_pending_order_in_queue_files(&orders_path_for_probe, &sid_owned)? {
+            PendingQueueLookup::Pending(_) => {
+                return Ok(LocalProbe::Resolved(OrderStatusResolution::Pending));
+            }
+            PendingQueueLookup::CompletedInProcessed => {
+                return Ok(LocalProbe::Resolved(
+                    OrderStatusResolution::AlreadyClaimedAndCompacted,
+                ));
+            }
+            PendingQueueLookup::NotFound => {}
         }
         match try_find_awaiting_async_order_details(&orders_path_for_probe, &sid_owned)? {
             Some((AsyncOrderState::PaymentFailed, _, _)) => {
@@ -5123,7 +6745,7 @@ pub async fn resolve_order_status(
     {
         Ok(p) => p,
         Err(e) => {
-            tracing::error!("local order status probe failed for {sid}: {e}");
+            tracing::error!("local order status probe failed: {e}");
             return OrderStatusResolution::TemporaryError;
         }
     };
@@ -5174,7 +6796,7 @@ pub async fn resolve_order_status(
             ) {
                 Ok(rec) => rec,
                 Err(reason) => {
-                    tracing::warn!("rejected fallback Checkout Session {sid}: {reason}");
+                    tracing::warn!("rejected fallback Checkout Session: {reason}");
                     lookup_guard
                         .record_negative_lookup(sid, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
                     return OrderStatusResolution::NotFound;
@@ -5186,7 +6808,7 @@ pub async fn resolve_order_status(
                     OrderStatusResolution::Pending
                 }
                 Err(e) => {
-                    tracing::error!("failed to queue paid fallback session {sid}: {e}");
+                    tracing::error!("failed to queue paid fallback session: {e}");
                     OrderStatusResolution::TemporaryError
                 }
             }
@@ -5213,7 +6835,7 @@ pub async fn resolve_order_status(
             })
             .await
             {
-                tracing::error!("failed to persist awaiting_payment state for {sid}: {e}");
+                tracing::error!("failed to persist awaiting_payment state: {e}");
             }
             OrderStatusResolution::AwaitingAsyncPayment
         }
@@ -5232,9 +6854,7 @@ pub async fn resolve_order_status(
                 })
                 .await
                 {
-                    tracing::error!(
-                        "failed to persist expired async checkout failure for {sid}: {e}"
-                    );
+                    tracing::error!("failed to persist expired async checkout failure: {e}");
                 }
                 OrderStatusResolution::Failed
             } else {
@@ -5251,7 +6871,7 @@ pub async fn resolve_order_status(
             OrderStatusResolution::NotFound
         }
         Err(e) => {
-            tracing::error!("outbound Stripe session status lookup failed for {sid}: {e}");
+            tracing::error!("outbound Stripe session status lookup failed: {e}");
             if had_stale_awaiting {
                 OrderStatusResolution::AwaitingAsyncPayment
             } else {
@@ -5263,12 +6883,8 @@ pub async fn resolve_order_status(
 
 fn try_find_matching_session_in_jsonl(
     path: &str,
-    session_id: &str,
+    tokens: &SessionMatchTokens,
 ) -> std::io::Result<Option<serde_json::Value>> {
-    let sid = session_id.trim();
-    if !is_valid_checkout_session_id(sid) {
-        return Ok(None);
-    }
     let raw = match read_non_symlink_bytes_zeroizing(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -5276,7 +6892,7 @@ fn try_find_matching_session_in_jsonl(
     };
     for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
         let clean = trim_nul_and_ascii_ws_bytes(line);
-        if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, sid) {
+        if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, tokens) {
             continue;
         }
         let Ok(line_str) = std::str::from_utf8(clean) else {
@@ -5285,7 +6901,7 @@ fn try_find_matching_session_in_jsonl(
         let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
             continue;
         };
-        if matches_session_id(&val, sid) {
+        if tokens.matches_json_session(&val) {
             return Ok(Some(val));
         }
         zeroize_json_value(&mut val);
@@ -5304,31 +6920,21 @@ pub fn try_find_failed_order(
     if !is_valid_checkout_session_id(sid) {
         return Ok(None);
     }
+    let blind_key = blind_index_key_for_path(orders_path);
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
     let failed_path = format!("{orders_path}.failed");
     let failed_backup_path = format!("{failed_path}.1");
-    let mut any_exists = false;
-    for candidate in [&failed_path, &failed_backup_path] {
-        match std::fs::symlink_metadata(candidate) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("refusing to read symlink at {candidate}"),
-                ));
-            }
-            Ok(_) => any_exists = true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-    }
+    let any_exists = reject_if_symlink(&failed_path, "read")?.is_some()
+        || reject_if_symlink(&failed_backup_path, "read")?.is_some();
     if !any_exists {
         return Ok(None);
     }
 
     with_results_shared_lock(orders_path, |_| {
-        if let Some(found) = try_find_matching_session_in_jsonl(&failed_path, sid)? {
+        if let Some(found) = try_find_matching_session_in_jsonl(&failed_path, &tokens)? {
             return Ok(Some(found));
         }
-        try_find_matching_session_in_jsonl(&failed_backup_path, sid)
+        try_find_matching_session_in_jsonl(&failed_backup_path, &tokens)
     })
 }
 
@@ -5337,32 +6943,31 @@ pub fn find_failed_order(orders_path: &str, session_id: &str) -> Option<serde_js
     match try_find_failed_order(orders_path, session_id) {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!(
-                "failed to inspect dead-lettered orders for {}: {e}",
-                session_id.trim()
-            );
+            tracing::error!("failed to inspect dead-lettered orders: {e}");
             None
         }
     }
 }
 
-/// Fallible lookup of a pending order in `orders_path` (`orders.jsonl`) by `session_id`.
+/// Fallible lookup of a pending order in `orders_path`, `<orders_path>.1`, and `<orders_path>.done`
+/// by `session_id`, excluding any order already marked completed in `.processed[.1]`,
+/// `.results.jsonl[.1]`, or `.failed[.1]`.
 pub fn try_find_pending_order(
     orders_path: &str,
     session_id: &str,
 ) -> std::io::Result<Option<serde_json::Value>> {
-    try_find_matching_session_in_jsonl(orders_path, session_id)
+    match probe_pending_order_in_queue_files(orders_path, session_id)? {
+        PendingQueueLookup::Pending(v) => Ok(Some(v)),
+        PendingQueueLookup::CompletedInProcessed | PendingQueueLookup::NotFound => Ok(None),
+    }
 }
 
-/// Looks up a pending order in `orders_path` (`orders.jsonl`) by `session_id`.
+/// Looks up a pending order in `orders_path` (`orders.jsonl`, `.1`, `.done`) by `session_id`.
 pub fn find_pending_order(orders_path: &str, session_id: &str) -> Option<serde_json::Value> {
     match try_find_pending_order(orders_path, session_id) {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!(
-                "failed to inspect pending orders for {}: {e}",
-                session_id.trim()
-            );
+            tracing::error!("failed to inspect pending orders: {e}");
             None
         }
     }
@@ -5377,11 +6982,15 @@ mod tests {
         p.push(format!("s3nomi_orders_{}_{name}.jsonl", std::process::id()));
         for suffix in [
             "",
+            ".1",
+            ".done",
             ".results.jsonl",
+            ".results.jsonl.1",
             ".results.lock",
             ".failed",
             ".failed.1",
             ".processed",
+            ".processed.1",
             ".awaiting.jsonl",
             ".archive.jsonl",
             ".archive.1.jsonl",
@@ -7731,6 +9340,1062 @@ mod tests {
         q.compact_now().await.unwrap();
 
         drop(q);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blind_index_payment_ref_vectors_and_env_file_validation_6_1_1() {
+        let def_key = default_blind_index_key();
+        let expected_def =
+            blake3::derive_key(DEFAULT_BLIND_INDEX_KEY_CTX, &DEFAULT_BLIND_INDEX_KEY_SEED);
+        assert_eq!(def_key, expected_def);
+
+        // Exact `../s3nomi/src/crypto.rs` `"s3nomi-blind-payment-ref-v1"` vector check + idempotency.
+        let tok = blind_index_payment_ref(&def_key, "  cs_live_abc123  ").unwrap();
+        assert_eq!(tok.len(), 68);
+        assert!(tok.starts_with(PAYMENT_REF_BLIND_INDEX_PREFIX));
+        assert!(is_payment_ref_blind_index_token(&tok));
+
+        let sub = blake3::derive_key("s3nomi-blind-payment-ref-v1", &def_key);
+        let manual = format!(
+            "pr1:{}",
+            blake3::keyed_hash(&sub, b"cs_live_abc123").to_hex()
+        );
+        assert_eq!(tok, manual);
+        assert_eq!(blind_index_payment_ref(&def_key, &tok), Some(tok.clone()));
+
+        // Control chars, empty, and >512-byte refs return `None`.
+        assert!(blind_index_payment_ref(&def_key, "").is_none());
+        assert!(blind_index_payment_ref(&def_key, "   \t ").is_none());
+        assert!(blind_index_payment_ref(&def_key, "cs_bad\0id").is_none());
+        assert!(blind_index_payment_ref(&def_key, "cs_bad\nid").is_none());
+        assert!(blind_index_payment_ref(&def_key, &"a".repeat(513)).is_none());
+        assert!(!is_payment_ref_blind_index_token(&format!(
+            "pr1:{}",
+            "Z".repeat(64)
+        )));
+
+        // Env & file resolution rules:
+        let unset =
+            resolve_blind_index_key_from_env_with(|_| Ok(None), |_| Ok(Zeroizing::new(Vec::new())));
+        assert_eq!(unset.key.as_deref(), Some(&def_key));
+        assert!(unset.explicit_error.is_none());
+        assert!(unset.missing_for_prod.is_some());
+
+        let valid_hex = "ab".repeat(32);
+        let valid_env = resolve_blind_index_key_from_env_with(
+            |k| match k {
+                "S3NOMI_BLIND_INDEX_KEY" => {
+                    Ok(Some(Zeroizing::new(valid_hex.to_ascii_uppercase())))
+                }
+                _ => Ok(None),
+            },
+            |_| Ok(Zeroizing::new(Vec::new())),
+        );
+        assert_eq!(valid_env.key.as_deref(), Some(&[0xab; 32]));
+        assert!(valid_env.explicit_error.is_none());
+        assert!(valid_env.missing_for_prod.is_none());
+
+        for bad_val in [
+            "short_hex",
+            &"zz".repeat(32),
+            &"00".repeat(32),
+            &hex::encode(def_key),
+        ] {
+            let bad = resolve_blind_index_key_from_env_with(
+                |k| match k {
+                    "S3NOMI_BLIND_INDEX_KEY" => Ok(Some(Zeroizing::new(bad_val.to_string()))),
+                    _ => Ok(None),
+                },
+                |_| Ok(Zeroizing::new(Vec::new())),
+            );
+            assert!(bad.key.is_none(), "expected rejection for {bad_val}");
+            assert!(bad.explicit_error.is_some(), "expected error for {bad_val}");
+        }
+
+        // Real file read via `read_blind_index_key_file_zeroizing`: valid `0600`, symlink rejected, non-UTF-8 rejected.
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_blind_file_6_1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_file = dir.join("blind.key");
+        std::fs::write(&key_file, format!("{}\n", "cd".repeat(32))).unwrap();
+        let file_ok = resolve_blind_index_key_from_env_with(
+            |k| match k {
+                "S3NOMI_BLIND_INDEX_KEY_FILE" => Ok(Some(Zeroizing::new(
+                    key_file.to_string_lossy().into_owned(),
+                ))),
+                _ => Ok(None),
+            },
+            read_blind_index_key_file_zeroizing,
+        );
+        assert_eq!(file_ok.key.as_deref(), Some(&[0xcd; 32]));
+        assert!(file_ok.explicit_error.is_none());
+        assert!(file_ok.missing_for_prod.is_none());
+
+        let bad_utf8_file = dir.join("bad_utf8.key");
+        std::fs::write(&bad_utf8_file, b"\xff\xfe\xfd\n").unwrap();
+        let file_bad_utf8 = resolve_blind_index_key_from_env_with(
+            |k| match k {
+                "S3NOMI_BLIND_INDEX_KEY_FILE" => Ok(Some(Zeroizing::new(
+                    bad_utf8_file.to_string_lossy().into_owned(),
+                ))),
+                _ => Ok(None),
+            },
+            read_blind_index_key_file_zeroizing,
+        );
+        assert!(file_bad_utf8.explicit_error.is_some());
+
+        #[cfg(unix)]
+        {
+            let sym_file = dir.join("sym.key");
+            std::os::unix::fs::symlink(&key_file, &sym_file).unwrap();
+            let file_sym = resolve_blind_index_key_from_env_with(
+                |k| match k {
+                    "S3NOMI_BLIND_INDEX_KEY_FILE" => Ok(Some(Zeroizing::new(
+                        sym_file.to_string_lossy().into_owned(),
+                    ))),
+                    _ => Ok(None),
+                },
+                read_blind_index_key_file_zeroizing,
+            );
+            assert!(file_sym.explicit_error.is_some());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn order_queue_unlinked_inode_reopen_and_sidecar_rotations_6_1_1() {
+        let dir = std::env::temp_dir().join(format!("s3nomi_inode_6_1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let key = [0x22; 32];
+
+        let q = OrderQueue::spawn_with_blind_key(&orders_path, key)
+            .await
+            .unwrap();
+        q.append(
+            "evt_inode_1".into(),
+            &serde_json::json!({
+                "event_id": "evt_inode_1",
+                "session_id": "cs_live_inode_0001",
+                "order_type": "subscription"
+            }),
+        )
+        .await
+        .unwrap();
+
+        // 1. Simulate external `s3nomi-onboard` renaming `orders.jsonl` -> `orders.jsonl.done`!
+        let done_path = format!("{orders_path}.done");
+        std::fs::rename(&orders_path, &done_path).unwrap();
+
+        // Next append must recreate & open the live `orders.jsonl` path rather than writing into the unlinked inode!
+        q.append(
+            "evt_inode_2".into(),
+            &serde_json::json!({
+                "event_id": "evt_inode_2",
+                "session_id": "cs_live_inode_0002",
+                "order_type": "subscription"
+            }),
+        )
+        .await
+        .unwrap();
+        let live_after_done = std::fs::read_to_string(&orders_path).unwrap();
+        assert!(live_after_done.contains("cs_live_inode_0002"));
+        assert!(!live_after_done.contains("cs_live_inode_0001"));
+
+        // 2. Simulate atomic rename replacement of `orders.jsonl` onto a fresh inode with an existing line:
+        let replacement_tmp = format!("{orders_path}.new");
+        let existing_in_new = serde_json::json!({
+            "event_id": "evt_existing_new_inode",
+            "session_id": "cs_live_existing_new_01",
+            "order_type": "subscription"
+        });
+        std::fs::write(&replacement_tmp, format!("{existing_in_new}\n")).unwrap();
+        std::fs::rename(&replacement_tmp, &orders_path).unwrap();
+
+        q.append(
+            "evt_inode_3".into(),
+            &serde_json::json!({
+                "event_id": "evt_inode_3",
+                "session_id": "cs_live_inode_0003",
+                "order_type": "subscription"
+            }),
+        )
+        .await
+        .unwrap();
+        let live_after_replace = std::fs::read_to_string(&orders_path).unwrap();
+        assert!(live_after_replace.contains("cs_live_existing_new_01"));
+        assert!(live_after_replace.contains("cs_live_inode_0003"));
+
+        // 3. `try_find_pending_order` inspects `orders.jsonl`, `.1`, and `.done`, excluding orders
+        //    already completed via `.processed.1` (`pr1:` blind-indexed session marker):
+        let dot1_path = format!("{orders_path}.1");
+        let pending_dot1 = serde_json::json!({
+            "event_id": "evt_in_dot1",
+            "session_id": "cs_live_in_dot_1_0001",
+            "order_type": "subscription"
+        });
+        std::fs::write(&dot1_path, format!("{pending_dot1}\n")).unwrap();
+        assert!(
+            try_find_pending_order(&orders_path, "cs_live_in_dot_1_0001")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            try_find_pending_order(&orders_path, "cs_live_inode_0001")
+                .unwrap()
+                .is_some(),
+            "orders.jsonl.done pending entry must be found when uncompleted"
+        );
+
+        let pr1_done = blind_index_payment_ref(&key, "session:cs_live_inode_0001").unwrap();
+        std::fs::write(
+            format!("{orders_path}.processed.1"),
+            format!("{pr1_done}\n"),
+        )
+        .unwrap();
+        assert!(
+            try_find_pending_order(&orders_path, "cs_live_inode_0001")
+                .unwrap()
+                .is_none(),
+            "orders.jsonl.done entry marked completed via pr1: in .processed.1 must be excluded"
+        );
+
+        drop(q);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn blind_indexed_results_backup_claim_revoke_rotate_and_compaction_6_1_1() {
+        let dir = std::env::temp_dir().join(format!("s3nomi_pr1_6_1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let key = [0x33; 32];
+        let now = current_unix_secs();
+
+        // Build `results.jsonl.1` (rotated primary) holding a `pr1:` blind-indexed unburned record
+        // whose `tenant_id` (`cus_*`) remains plaintext/unhashed!
+        let sid_backup = "cs_live_backup_pr1_0001";
+        let pr1_backup = blind_index_payment_ref(&key, &format!("session:{sid_backup}")).unwrap();
+        let sid_rev = "cs_live_rev_pr1_0001";
+        let pr1_rev = blind_index_payment_ref(&key, sid_rev).unwrap();
+        let res_bak_path = format!("{orders_path}.results.jsonl.1");
+        let rec_bak = serde_json::json!({
+            "event_id": blind_index_payment_ref(&key, "evt_bak_1").unwrap(),
+            "session_id": pr1_backup,
+            "order_type": "subscription",
+            "tenant_id": "cus_pr1_tenant_01",
+            "bucket": "sn-pr1backup0000001",
+            "access_key": "AKIAPR1BAK0000000001",
+            "secret_key": "PR1_BACKUP_SECRET_KEY_VALUE",
+            "endpoint_url": "https://s3.s3nomi.net",
+            "quota_gb": 100,
+            "provisioned_at": now
+        });
+        let rec_rev = serde_json::json!({
+            "event_id": blind_index_payment_ref(&key, "evt_rev_1").unwrap(),
+            "session_id": pr1_rev,
+            "order_type": "subscription",
+            "tenant_id": "cus_pr1_rev_01",
+            "bucket": "sn-pr1rev000000001",
+            "access_key": "AKIAPR1REV0000000001",
+            "secret_key": "PR1_REV_SECRET_NEVER_LEAKED",
+            "endpoint_url": "https://s3.s3nomi.net",
+            "quota_gb": 100,
+            "provisioned_at": now
+        });
+        std::fs::write(&res_bak_path, format!("{rec_bak}\n{rec_rev}\n")).unwrap();
+
+        let q = OrderQueue::spawn_with_blind_key(&orders_path, key)
+            .await
+            .unwrap();
+
+        // 1. Public `is_valid_checkout_session_id("pr1:...")` MUST stay rejected (`cs_` only capability token)!
+        assert!(!is_valid_checkout_session_id(&pr1_backup));
+        assert!(
+            try_peek_provisioned_result_with_ttl(&orders_path, &pr1_backup, 900, now, true)
+                .unwrap()
+                .is_none()
+        );
+
+        // 2. Real `cs_...` token matches `pr1:` entry inside `.results.jsonl.1` and preserves `tenant_id` unhashed!
+        let peeked = try_peek_provisioned_result_with_ttl(&orders_path, sid_backup, 900, now, true)
+            .unwrap()
+            .expect("must resolve pr1: record in .results.jsonl.1");
+        assert_eq!(peeked.tenant_id, "cus_pr1_tenant_01");
+        assert!(peeked.secret_claimable);
+        assert!(!peeked.secret_key_claimed);
+
+        match attempt_claim_provisioned_secret_with_ttl(&orders_path, sid_backup, 900, now, true) {
+            SecretClaimAttempt::Claimed(creds) => {
+                assert_eq!(creds.metadata.tenant_id, "cus_pr1_tenant_01");
+                assert_eq!(creds.secret_key.as_str(), "PR1_BACKUP_SECRET_KEY_VALUE");
+            }
+            other => panic!("expected Claimed from .results.jsonl.1, got {other:?}"),
+        }
+        assert!(
+            !std::fs::read_to_string(&res_bak_path)
+                .unwrap()
+                .contains("PR1_BACKUP_SECRET_KEY_VALUE")
+        );
+        assert!(matches!(
+            attempt_claim_provisioned_secret_with_ttl(&orders_path, sid_backup, 900, now + 1, true),
+            SecretClaimAttempt::AlreadyClaimed(_)
+        ));
+
+        // 3. Rotation and revocation helpers update `.results.jsonl.1` too!
+        assert_eq!(
+            record_rotated_key_in_results(
+                &orders_path,
+                Some("cus_pr1_tenant_01"),
+                "AKIAPR1BAK0000000001",
+                "AKIAPR1NEW0000000002",
+            )
+            .unwrap(),
+            1
+        );
+        assert!(
+            std::fs::read_to_string(&res_bak_path)
+                .unwrap()
+                .contains("AKIAPR1NEW0000000002")
+        );
+        assert_eq!(
+            revoke_provisioned_secrets_for_deactivation(&orders_path, None, None, Some(sid_rev))
+                .unwrap(),
+            1
+        );
+        assert!(
+            !std::fs::read_to_string(&res_bak_path)
+                .unwrap()
+                .contains("PR1_REV_SECRET_NEVER_LEAKED")
+        );
+
+        // 4. `24h` (`RESULTS_CLAIMED_RETENTION_SECS`) vs `30d` (`UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS`) compaction:
+        let results_path = format!("{orders_path}.results.jsonl");
+        let sid_claimed_24h = "cs_live_claimed_25h_001";
+        let sid_unclaimed_25h = "cs_live_unclaimed_25h_001";
+        let sid_unclaimed_31d = "cs_live_unclaimed_31d_001";
+        let rows = [
+            serde_json::json!({
+                "event_id": "evt_c25",
+                "session_id": sid_claimed_24h,
+                "order_type": "subscription",
+                "tenant_id": "cus_c25",
+                "bucket": "sn-c250000000000001",
+                "access_key": "AKIAC250000000000001",
+                "secret_key": serde_json::Value::Null,
+                "secret_key_burned": true,
+                "secret_key_claimed": true,
+                "provisioned_at": now.saturating_sub(RESULTS_CLAIMED_RETENTION_SECS + 3_600)
+            }),
+            serde_json::json!({
+                "event_id": "evt_u25",
+                "session_id": sid_unclaimed_25h,
+                "order_type": "subscription",
+                "tenant_id": "cus_u25",
+                "bucket": "sn-u250000000000001",
+                "access_key": "AKIAU250000000000001",
+                "secret_key": serde_json::Value::Null,
+                "secret_key_burned": true,
+                "secret_key_claimed": false,
+                "provisioned_at": now.saturating_sub(RESULTS_CLAIMED_RETENTION_SECS + 3_600)
+            }),
+            serde_json::json!({
+                "event_id": "evt_u31d",
+                "session_id": sid_unclaimed_31d,
+                "order_type": "subscription",
+                "tenant_id": "cus_u31d",
+                "bucket": "sn-u31d000000000001",
+                "access_key": "AKIAU31D000000000001",
+                "secret_key": serde_json::Value::Null,
+                "secret_key_burned": true,
+                "secret_key_claimed": false,
+                "provisioned_at": now.saturating_sub(UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS + 60)
+            }),
+        ];
+        write_mode_0600_atomic(
+            &results_path,
+            rows.iter()
+                .map(|v| format!("{v}\n"))
+                .collect::<String>()
+                .as_bytes(),
+        )
+        .unwrap();
+        let _ = with_results_file_lock(&orders_path, |cache| {
+            cache.invalidate();
+            compact_results_jsonl_locked(
+                &orders_path,
+                &CompletedMarkers::default(),
+                900,
+                now,
+                &QueueRetentionPolicy::default(),
+                cache,
+            )
+        })
+        .unwrap();
+        let compacted_raw = std::fs::read_to_string(&results_path).unwrap();
+        let by_sid: HashMap<String, serde_json::Value> = compacted_raw
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .map(|v| (v["session_id"].as_str().unwrap().to_owned(), v))
+            .collect();
+        assert_eq!(by_sid[sid_claimed_24h]["tombstone"], true);
+        assert!(by_sid[sid_claimed_24h].get("tenant_id").is_none());
+        assert!(by_sid[sid_unclaimed_25h].get("tombstone").is_none());
+        assert_eq!(by_sid[sid_unclaimed_25h]["tenant_id"], "cus_u25");
+        assert_eq!(by_sid[sid_unclaimed_31d]["tombstone"], true);
+
+        // 5. Compacted session present ONLY as `pr1:` in `.processed.1` returns `AlreadyClaimedAndCompacted`
+        //    without touching Stripe or re-queuing `evt_sync_cs_*`!
+        let sid_compacted = "cs_live_compacted_only_01";
+        let pr1_compacted =
+            blind_index_payment_ref(&key, &format!("session:{sid_compacted}")).unwrap();
+        std::fs::write(
+            format!("{orders_path}.processed.1"),
+            format!("{pr1_compacted}\n"),
+        )
+        .unwrap();
+
+        let stripe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sc_srv = stripe_calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let saddr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/v1/checkout/sessions/{id}",
+                axum::routing::get(move || {
+                    sc_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let stripe_cfg = StripeConfig {
+            secret_key: Some(crate::stripe::shared_secret("sk_live_test_compacted_1")),
+            webhook_secret: None,
+            site_url: "https://s3nomi.net".into(),
+            api_base: format!("http://{saddr}"),
+            price_id: None,
+            topup_price_id: None,
+            portal_config_id: None,
+            orders_path: orders_path.clone(),
+        };
+        let guard = StripeLookupGuard::new();
+        let res = resolve_order_status(&stripe_cfg, &q, &guard, true, sid_compacted, None).await;
+        assert_eq!(res, OrderStatusResolution::AlreadyClaimedAndCompacted);
+        assert_eq!(stripe_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        srv.abort();
+
+        // 6. Orphan `.results.jsonl.1.tmp.*` / `.processed.1.tmp.*` wipe + `.results.jsonl.1` expired-TTL scrub
+        //    still execute even when primary `.results.jsonl` holds a matching hit!
+        let sid_prim_hit = "cs_live_primary_hit_0001";
+        let sid_bak_exp = "cs_live_backup_expired_01";
+        write_mode_0600_atomic(
+            &results_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_prim_hit",
+                    "session_id": sid_prim_hit,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_prim_hit",
+                    "bucket": "sn-primhit000000001",
+                    "access_key": "AKIAPRIMHIT000000001",
+                    "secret_key": "PRIMARY_ACTIVE_SECRET",
+                    "provisioned_at": now
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        write_mode_0600_atomic(
+            &res_bak_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_bak_exp",
+                    "session_id": sid_bak_exp,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_bak_exp",
+                    "bucket": "sn-bakexp0000000001",
+                    "access_key": "AKIABAKEXP0000000001",
+                    "secret_key": "EXPIRED_BACKUP_SECRET_MUST_BE_WIPED",
+                    "provisioned_at": now.saturating_sub(2_000)
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let orphan_res_bak_tmp = format!("{res_bak_path}.tmp.99999");
+        let orphan_proc_bak_tmp = format!("{orders_path}.processed.1.tmp.99999");
+        std::fs::write(&orphan_res_bak_tmp, "ORPHAN_SECRET_MATERIAL").unwrap();
+        std::fs::write(&orphan_proc_bak_tmp, "ORPHAN_PROC_TMP").unwrap();
+        {
+            let qkey = canonical_queue_key(&orders_path);
+            LAST_ORPHAN_TMP_SWEEP
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap()
+                .remove(&qkey);
+        }
+        let hit_meta =
+            try_peek_provisioned_result_with_ttl(&orders_path, sid_prim_hit, 900, now, true)
+                .unwrap()
+                .expect("primary hit must still succeed");
+        assert_eq!(hit_meta.tenant_id, "cus_prim_hit");
+        assert!(!Path::new(&orphan_res_bak_tmp).exists());
+        assert!(!Path::new(&orphan_proc_bak_tmp).exists());
+        assert!(
+            !std::fs::read_to_string(&res_bak_path)
+                .unwrap()
+                .contains("EXPIRED_BACKUP_SECRET_MUST_BE_WIPED"),
+            "expired plaintext secret in .results.jsonl.1 must be scrubbed even when primary matches"
+        );
+
+        drop(q);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn compaction_pins_pr1_blinded_results_and_failed_from_plaintext_orders_6_1_1() {
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_pin_pr1_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let blind_key = [0x5a; 32];
+        let now = current_unix_secs();
+        let very_old = now.saturating_sub(UNCLAIMED_SECRET_RECOVERY_WINDOW_SECS + 10_000);
+
+        let policy = QueueRetentionPolicy {
+            max_orders_archive_bytes: 64 * 1024,
+            max_completed_orders_in_queue: 20,
+            keep_completed_orders_in_queue: 20,
+            max_full_results_records: 2,
+            max_results_tombstones: 2,
+            results_full_metadata_retention_secs: 60,
+            max_processed_lines: 2,
+            keep_processed_lines: 2,
+            max_failed_lines: 2,
+            keep_failed_lines: 2,
+            ..QueueRetentionPolicy::default()
+        };
+
+        let sid_plain = "cs_live_pinned_plain_001";
+        let evt_plain = "evt_pinned_plain_001";
+        let inv_plain = "in_pinned_plain_001";
+        let rev_plain = "rev_pinned_plain_001";
+
+        let pr1_sid = blind_index_payment_ref(&blind_key, sid_plain).unwrap();
+        let pr1_session_marker =
+            blind_index_payment_ref(&blind_key, &format!("session:{sid_plain}")).unwrap();
+        let pr1_evt = blind_index_payment_ref(&blind_key, evt_plain).unwrap();
+
+        // Plaintext active order in `orders.jsonl` (1.x/6.x compatibility)
+        let orders_content = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "event_id": evt_plain,
+                "session_id": sid_plain,
+                "invoice_id": inv_plain,
+                "revocation_id": rev_plain,
+                "order_type": "subscription"
+            }),
+            // Also include an order whose IDs are already pr1:-blinded to test reverse direction pinning
+            serde_json::json!({
+                "event_id": blind_index_payment_ref(&blind_key, "evt_rev_dir_002").unwrap(),
+                "session_id": blind_index_payment_ref(&blind_key, "cs_live_rev_dir_002").unwrap(),
+                "order_type": "subscription"
+            })
+        );
+        write_mode_0600_atomic(&orders_path, orders_content.as_bytes()).unwrap();
+
+        // `.results.jsonl`: puts the pr1:-blinded tombstone first + plaintext tombstone for reverse test + unpinned old tombstones
+        let results_path = format!("{orders_path}.results.jsonl");
+        let results_lines = [
+            serde_json::json!({
+                "event_id": pr1_evt,
+                "session_id": pr1_sid,
+                "order_type": "subscription",
+                "secret_key_burned": true,
+                "secret_key_claimed": true,
+                "tombstone": true,
+                "provisioned_at": very_old
+            }),
+            serde_json::json!({
+                "event_id": "evt_rev_dir_002",
+                "session_id": "cs_live_rev_dir_002",
+                "order_type": "subscription",
+                "secret_key_burned": true,
+                "secret_key_claimed": true,
+                "tombstone": true,
+                "provisioned_at": very_old
+            }),
+            serde_json::json!({
+                "event_id": "evt_unpinned_1",
+                "session_id": "cs_live_unpinned_1",
+                "order_type": "subscription",
+                "secret_key_burned": true,
+                "secret_key_claimed": true,
+                "tombstone": true,
+                "provisioned_at": very_old
+            }),
+            serde_json::json!({
+                "event_id": "evt_unpinned_2",
+                "session_id": "cs_live_unpinned_2",
+                "order_type": "subscription",
+                "secret_key_burned": true,
+                "secret_key_claimed": true,
+                "tombstone": true,
+                "provisioned_at": very_old
+            }),
+            serde_json::json!({
+                "event_id": "evt_unpinned_3",
+                "session_id": "cs_live_unpinned_3",
+                "order_type": "subscription",
+                "secret_key_burned": true,
+                "secret_key_claimed": true,
+                "tombstone": true,
+                "provisioned_at": very_old
+            }),
+        ];
+        let mut results_buf = String::new();
+        for v in &results_lines {
+            results_buf.push_str(&v.to_string());
+            results_buf.push('\n');
+        }
+        write_mode_0600_atomic(&results_path, results_buf.as_bytes()).unwrap();
+
+        // `.failed`: put the pr1:-blinded failure at line 0 (and reverse plaintext at line 1), followed by 3 unpinned filler failures
+        let failed_path = format!("{orders_path}.failed");
+        let failed_lines = [
+            serde_json::json!({ "event_id": pr1_evt, "session_id": pr1_sid }),
+            serde_json::json!({ "event_id": "evt_rev_dir_002", "session_id": "cs_live_rev_dir_002" }),
+            serde_json::json!({ "event_id": "evt_fail_unpinned_1", "session_id": "cs_live_fail_u1" }),
+            serde_json::json!({ "event_id": "evt_fail_unpinned_2", "session_id": "cs_live_fail_u2" }),
+            serde_json::json!({ "event_id": "evt_fail_unpinned_3", "session_id": "cs_live_fail_u3" }),
+        ];
+        let mut failed_buf = String::new();
+        for v in &failed_lines {
+            failed_buf.push_str(&v.to_string());
+            failed_buf.push('\n');
+        }
+        write_mode_0600_atomic(&failed_path, failed_buf.as_bytes()).unwrap();
+
+        // `.processed`: pr1_session_marker at index 0 followed by 4 unpinned processed markers
+        let processed_path = format!("{orders_path}.processed");
+        let processed_buf =
+            format!("{pr1_session_marker}\nevt_proc_u1\nevt_proc_u2\nevt_proc_u3\nevt_proc_u4\n");
+        write_mode_0600_atomic(&processed_path, processed_buf.as_bytes()).unwrap();
+
+        let q = OrderQueue::spawn_with_policy_and_blind_key(&orders_path, policy, blind_key)
+            .await
+            .unwrap();
+        q.compact_now().await.unwrap();
+
+        let compacted_results = std::fs::read_to_string(&results_path).unwrap();
+        assert!(
+            compacted_results.contains(&pr1_sid),
+            "pr1:-blinded results tombstone matching plaintext orders.jsonl must stay pinned across forced compaction: {compacted_results}"
+        );
+        assert!(
+            compacted_results.contains("cs_live_rev_dir_002"),
+            "plaintext results tombstone matching pr1:-blinded orders.jsonl must stay pinned across forced compaction: {compacted_results}"
+        );
+
+        let compacted_failed = std::fs::read_to_string(&failed_path).unwrap();
+        assert!(
+            compacted_failed.contains(&pr1_sid),
+            "pr1:-blinded .failed row matching plaintext orders.jsonl must stay pinned in .failed: {compacted_failed}"
+        );
+        assert!(
+            compacted_failed.contains("cs_live_rev_dir_002"),
+            "plaintext .failed row matching pr1:-blinded orders.jsonl must stay pinned in .failed: {compacted_failed}"
+        );
+        assert!(
+            !compacted_failed.contains("cs_live_fail_u1"),
+            "oldest unpinned .failed row should compact out when exceeding keep_failed_lines: {compacted_failed}"
+        );
+
+        let compacted_processed = std::fs::read_to_string(&processed_path).unwrap();
+        assert!(
+            compacted_processed.contains(&pr1_session_marker),
+            "pr1:-blinded .processed marker matching plaintext orders.jsonl must stay pinned: {compacted_processed}"
+        );
+
+        drop(q);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_generation_results_backup_peek_claim_revoked_and_lease_coordination() {
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_cross_gen_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let res_path = format!("{orders_path}.results.jsonl");
+        let bak_path = format!("{res_path}.1");
+        let now = current_unix_secs();
+
+        // A. `revoked: true` in `.results.jsonl.1` + unclaimed duplicate in `.results.jsonl`:
+        //    - peek merges both -> revoked=true, secret_claimable=false
+        //    - claim returns Expired (with revoked=true), scrubs primary secret, and NEVER fabricates secret_key_claimed=true
+        let sid_rev = "cs_live_cross_rev_0001";
+        write_mode_0600_atomic(
+            &res_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_cross_rev_p",
+                    "session_id": sid_rev,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_cross_rev",
+                    "bucket": "sn-crossrev0000000001",
+                    "access_key": "AKIACROSSREV00000001",
+                    "secret_key": "UNCLAIMED_DUP_MUST_BE_BURNED_NOT_CLAIMED",
+                    "secret_key_claimed": false,
+                    "provisioned_at": now
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        write_mode_0600_atomic(
+            &bak_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_cross_rev_b",
+                    "session_id": sid_rev,
+                    "order_type": "subscription",
+                    "revoked": true,
+                    "secret_key_burned": true,
+                    "secret_key_claimed": false,
+                    "tombstone": true,
+                    "provisioned_at": now.saturating_sub(100)
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        let peek_rev_uncached =
+            try_peek_provisioned_result_with_ttl(&orders_path, sid_rev, 900, now, true)
+                .unwrap()
+                .unwrap();
+        assert!(peek_rev_uncached.revoked);
+        assert!(!peek_rev_uncached.secret_claimable);
+
+        // Second peek hits SharedProbe fast cache path and must match!
+        let peek_rev_cached =
+            try_peek_provisioned_result_with_ttl(&orders_path, sid_rev, 900, now, true)
+                .unwrap()
+                .unwrap();
+        assert!(peek_rev_cached.revoked);
+        assert!(!peek_rev_cached.secret_claimable);
+
+        match attempt_claim_provisioned_secret_with_ttl(&orders_path, sid_rev, 900, now, true) {
+            SecretClaimAttempt::Expired(meta) => {
+                assert!(meta.revoked);
+                assert!(meta.secret_key_burned);
+                assert!(!meta.secret_claimable);
+            }
+            other => panic!(
+                "expected Expired(revoked=true) when .results.jsonl.1 is revoked, got {other:?}"
+            ),
+        }
+        let primary_after_rev = std::fs::read_to_string(&res_path).unwrap();
+        assert!(!primary_after_rev.contains("UNCLAIMED_DUP_MUST_BE_BURNED_NOT_CLAIMED"));
+        let parsed_rev_p: serde_json::Value =
+            serde_json::from_str(primary_after_rev.trim()).unwrap();
+        assert_eq!(parsed_rev_p["secret_key_claimed"], serde_json::json!(false));
+
+        // B. `secret_key_claimed: true` in `.results.jsonl.1` + unclaimed duplicate in `.results.jsonl`:
+        //    - peek reports secret_key_claimed=true, secret_claimable=false
+        //    - claim returns AlreadyClaimed, scrubs duplicate secret, and stamps secret_key_claimed=true in both
+        let sid_claimed = "cs_live_cross_clm_0002";
+        write_mode_0600_atomic(
+            &res_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_cross_clm_p",
+                    "session_id": sid_claimed,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_cross_clm",
+                    "bucket": "sn-crossclm0000000001",
+                    "access_key": "AKIACROSSCLM00000001",
+                    "secret_key": "UNCLAIMED_DUP_MUST_NEVER_LEAK",
+                    "secret_key_claimed": false,
+                    "provisioned_at": now
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        write_mode_0600_atomic(
+            &bak_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_cross_clm_b",
+                    "session_id": sid_claimed,
+                    "order_type": "subscription",
+                    "secret_key_burned": true,
+                    "secret_key_claimed": true,
+                    "tombstone": true,
+                    "provisioned_at": now.saturating_sub(100)
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        let peek_clm =
+            try_peek_provisioned_result_with_ttl(&orders_path, sid_claimed, 900, now, true)
+                .unwrap()
+                .unwrap();
+        assert!(peek_clm.secret_key_claimed);
+        assert!(!peek_clm.secret_claimable);
+
+        assert!(matches!(
+            attempt_claim_provisioned_secret_with_ttl(&orders_path, sid_claimed, 900, now, true),
+            SecretClaimAttempt::AlreadyClaimed(_)
+        ));
+        let primary_after_clm = std::fs::read_to_string(&res_path).unwrap();
+        assert!(!primary_after_clm.contains("UNCLAIMED_DUP_MUST_NEVER_LEAK"));
+        let parsed_clm_p: serde_json::Value =
+            serde_json::from_str(primary_after_clm.trim()).unwrap();
+        assert_eq!(parsed_clm_p["secret_key_claimed"], serde_json::json!(true));
+
+        // C1. Primary `NeedsAdminRecovery` / active lease MUST NOT prematurely set `secret_key_claimed: true` in `.results.jsonl.1`!
+        let sid_lease = "cs_live_cross_lse_0003";
+        let expired_ts = now.saturating_sub(2_000);
+        write_mode_0600_atomic(
+            &res_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_cross_lse_p",
+                    "session_id": sid_lease,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_cross_lse",
+                    "bucket": "sn-crosslse0000000001",
+                    "access_key": "AKIACROSSLSE00000001",
+                    "secret_key": null,
+                    "secret_key_burned": true,
+                    "secret_key_claimed": false,
+                    "provisioned_at": expired_ts
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        write_mode_0600_atomic(
+            &bak_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_cross_lse_b",
+                    "session_id": sid_lease,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_cross_lse",
+                    "bucket": "sn-crosslse0000000001",
+                    "access_key": "AKIACROSSLSE00000001",
+                    "secret_key": null,
+                    "secret_key_burned": true,
+                    "secret_key_claimed": false,
+                    "provisioned_at": expired_ts
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            attempt_claim_provisioned_secret_with_ttl(&orders_path, sid_lease, 900, now, true),
+            SecretClaimAttempt::NeedsAdminRecovery { .. }
+        ));
+        let parsed_bak_during_lease: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&bak_path).unwrap().trim()).unwrap();
+        assert_eq!(
+            parsed_bak_during_lease["secret_key_claimed"],
+            serde_json::json!(false),
+            ".results.jsonl.1 must remain secret_key_claimed: false during unfinalized NeedsAdminRecovery"
+        );
+
+        // Concurrent caller hitting active primary lease gets ClaimInProgress without claiming backup
+        assert!(matches!(
+            attempt_claim_provisioned_secret_with_ttl(&orders_path, sid_lease, 900, now + 5, true),
+            SecretClaimAttempt::ClaimInProgress
+        ));
+        let parsed_bak_after_cip: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&bak_path).unwrap().trim()).unwrap();
+        assert_eq!(
+            parsed_bak_after_cip["secret_key_claimed"],
+            serde_json::json!(false)
+        );
+
+        // Abort (recoverable=false) clears primary lease, backup still unclaimed; re-acquire then finalize!
+        abort_admin_secret_claim(&orders_path, sid_lease, false);
+        assert!(matches!(
+            attempt_claim_provisioned_secret_with_ttl(&orders_path, sid_lease, 900, now + 10, true),
+            SecretClaimAttempt::NeedsAdminRecovery { .. }
+        ));
+        assert!(finalize_admin_secret_claim(&orders_path, sid_lease).unwrap());
+        assert!(!finalize_admin_secret_claim(&orders_path, sid_lease).unwrap());
+        let parsed_p_final: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&res_path).unwrap().trim()).unwrap();
+        let parsed_b_final: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&bak_path).unwrap().trim()).unwrap();
+        assert_eq!(
+            parsed_p_final["secret_key_claimed"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            parsed_b_final["secret_key_claimed"],
+            serde_json::json!(true)
+        );
+
+        // C2. Primary expired stub + `.results.jsonl.1` holding unexpired live secret -> claims live secret & scrubs both!
+        let sid_bak_live = "cs_live_cross_baklive_04";
+        write_mode_0600_atomic(
+            &res_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_baklive_p",
+                    "session_id": sid_bak_live,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_baklive",
+                    "bucket": "sn-baklive0000000001",
+                    "access_key": "AKIABAKLIVE000000001",
+                    "secret_key": null,
+                    "secret_key_burned": true,
+                    "secret_key_claimed": false,
+                    "provisioned_at": expired_ts
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        write_mode_0600_atomic(
+            &bak_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_baklive_b",
+                    "session_id": sid_bak_live,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_baklive",
+                    "bucket": "sn-baklive0000000001",
+                    "access_key": "AKIABAKLIVE000000001",
+                    "secret_key": "LIVE_BACKUP_SECRET_CLAIMED_CLEANLY",
+                    "secret_key_claimed": false,
+                    "provisioned_at": now
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        match attempt_claim_provisioned_secret_with_ttl(&orders_path, sid_bak_live, 900, now, true)
+        {
+            SecretClaimAttempt::Claimed(creds) => {
+                assert_eq!(
+                    creds.secret_key.as_str(),
+                    "LIVE_BACKUP_SECRET_CLAIMED_CLEANLY"
+                );
+            }
+            other => panic!("expected live Claimed from .results.jsonl.1, got {other:?}"),
+        }
+        let p_after_live: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&res_path).unwrap().trim()).unwrap();
+        let b_raw_live = std::fs::read_to_string(&bak_path).unwrap();
+        assert!(!b_raw_live.contains("LIVE_BACKUP_SECRET_CLAIMED_CLEANLY"));
+        let b_after_live: serde_json::Value = serde_json::from_str(b_raw_live.trim()).unwrap();
+        assert_eq!(p_after_live["secret_key_claimed"], serde_json::json!(true));
+        assert_eq!(b_after_live["secret_key_claimed"], serde_json::json!(true));
+
+        // C3. Active lease sitting in `.results.jsonl.1` prevents primary from claiming or setting `secret_key_claimed: true`!
+        let sid_bak_lease = "cs_live_cross_baklease_5";
+        write_mode_0600_atomic(
+            &res_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_baklease_p",
+                    "session_id": sid_bak_lease,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_baklease",
+                    "bucket": "sn-baklease000000001",
+                    "access_key": "AKIABAKLEASE00000001",
+                    "secret_key": "LIVE_PRIMARY_WITH_BACKUP_LEASE",
+                    "secret_key_claimed": false,
+                    "provisioned_at": now
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        write_mode_0600_atomic(
+            &bak_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_baklease_b",
+                    "session_id": sid_bak_lease,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_baklease",
+                    "bucket": "sn-baklease000000001",
+                    "access_key": "AKIABAKLEASE00000001",
+                    "secret_key": null,
+                    "secret_key_burned": true,
+                    "secret_key_claimed": false,
+                    "secret_key_claiming_at": now,
+                    "provisioned_at": expired_ts
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(
+            attempt_claim_provisioned_secret_with_ttl(
+                &orders_path,
+                sid_bak_lease,
+                900,
+                now + 5,
+                true
+            ),
+            SecretClaimAttempt::ClaimInProgress
+        ));
+        let p_after_bak_lease: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&res_path).unwrap().trim()).unwrap();
+        assert_eq!(
+            p_after_bak_lease["secret_key_claimed"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            p_after_bak_lease["secret_key"],
+            serde_json::json!("LIVE_PRIMARY_WITH_BACKUP_LEASE")
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

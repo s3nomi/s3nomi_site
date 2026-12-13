@@ -381,35 +381,282 @@ fn use_redirect_submit_lock() -> (
     (submitting, dom_disabled, on_submit)
 }
 
-/// Plain HTML form: works without JavaScript, handled by `POST /checkout`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+struct HydratedCheckoutTicket {
+    session_id: String,
+    claim_url: String,
+    checkout_url: String,
+    anonymous: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+enum WireCheckoutOutcome {
+    Ready {
+        session_id: String,
+        claim_url: String,
+        checkout_url: String,
+    },
+    Error(String),
+}
+
+fn is_valid_ui_checkout_session_id(s: &str) -> bool {
+    let t = s.trim();
+    t.starts_with("cs_")
+        && (8..=128).contains(&t.len())
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn is_safe_checkout_redirect_url(url: &str) -> bool {
+    let u = url.trim();
+    u.starts_with("https://checkout.stripe.com/")
+        || u.starts_with("http://127.0.0.1:")
+        || u.starts_with("http://localhost:")
+        || u.starts_with("http://[::1]:")
+}
+
+fn parse_saved_claim_session(raw: &str) -> Option<(String, String)> {
+    let (sid_raw, url_raw) = raw.split_once(WIRE_CLAIM_SEP)?;
+    let sid = sid_raw.trim();
+    let url = url_raw.trim();
+    if !is_valid_ui_checkout_session_id(sid) {
+        return None;
+    }
+    let is_http_origin = url.starts_with("https://") || url.starts_with("http://");
+    let expected_suffix = format!("/welcome?session_id={sid}");
+    if !is_http_origin || !url.ends_with(&expected_suffix) {
+        return None;
+    }
+    Some((sid.to_string(), url.to_string()))
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn parse_wire_checkout_response(raw: &str) -> WireCheckoutOutcome {
+    let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
+    let http_status: u16 = parts
+        .first()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let json_status = parts.get(1).copied().unwrap_or("").trim();
+    let sid = parts.get(2).copied().unwrap_or("").trim();
+    let claim_url = parts.get(3).copied().unwrap_or("").trim();
+    let checkout_url = parts.get(4).copied().unwrap_or("").trim();
+    let err_ref = parts.get(5).copied().unwrap_or("").trim();
+
+    if http_status == 200
+        && json_status == "ok"
+        && is_valid_ui_checkout_session_id(sid)
+        && parse_saved_claim_session(&format!("{sid}{WIRE_CLAIM_SEP}{claim_url}")).is_some()
+        && is_safe_checkout_redirect_url(checkout_url)
+    {
+        return WireCheckoutOutcome::Ready {
+            session_id: sid.to_string(),
+            claim_url: claim_url.to_string(),
+            checkout_url: checkout_url.to_string(),
+        };
+    }
+
+    let ref_suffix = if err_ref.is_empty() {
+        String::new()
+    } else {
+        format!(" (ref {err_ref})")
+    };
+    let msg = match (http_status, json_status) {
+        (429, _) | (_, "rate_limited") => {
+            "Too many checkout requests from your network. Please wait a moment and try again."
+                .to_string()
+        }
+        (403, _) | (_, "csrf_rejected") => {
+            "Cross-origin checkout request blocked. Please reload this page and try again."
+                .to_string()
+        }
+        (0, _) | (_, "network_error") => {
+            "Network error starting Stripe Checkout. Please try again in a moment.".to_string()
+        }
+        _ => format!(
+            "Could not prepare your Stripe Checkout session right now{ref_suffix}. Please try again in a moment."
+        ),
+    };
+    WireCheckoutOutcome::Error(msg)
+}
+
+#[component]
+fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
+    let notice = if ticket.anonymous {
+        "Anonymous zero-email checkout selected — no recovery email can be sent by Stripe or S3nomi. Save this ticket before paying."
+    } else {
+        "Save your one-time Welcome URL before paying on Stripe so closing your browser tab or losing cookies never orphans your credentials."
+    };
+    view! {
+        <section class="card ticket-card" role="region" aria-label="One-Time Claim Ticket">
+            <h3>"Save Your One-Time Claim Ticket"</h3>
+            <p class="fine">{notice}</p>
+            <p class="ticket-url">
+                <code dir="ltr">{ticket.claim_url}</code>
+            </p>
+            <div class="cta-row">
+                <form method="post" action="/checkout/claim-ticket" class="inline-action-form">
+                    <input type="hidden" name="session_id" value=ticket.session_id />
+                    <button class="btn btn-ghost" type="submit">"Download Claim Ticket (.txt)"</button>
+                </form>
+                <a class="btn btn-primary" href=ticket.checkout_url rel="noreferrer noopener">
+                    "I Saved My Claim Ticket — Continue to Stripe Checkout →"
+                </a>
+            </div>
+        </section>
+    }
+}
+
+/// Plain HTML form: works without JavaScript (`POST /checkout` -> `200 OK` Claim Ticket page),
+/// and enhances progressively when hydrated to save a `sessionStorage` Claim Ticket backup in-place.
 #[component]
 fn CheckoutForm() -> impl IntoView {
-    let (submitting, dom_disabled, on_submit) = use_redirect_submit_lock();
+    let submitting = RwSignal::new(false);
+    let anonymous_checked = RwSignal::new(false);
+    let anon_input_ref = NodeRef::<leptos::html::Input>::new();
+    let checkout_ticket = RwSignal::new(Option::<HydratedCheckoutTicket>::None);
+    let checkout_error = RwSignal::new(Option::<String>::None);
+    #[cfg(feature = "hydrate")]
+    let checkout_cb_slot: StoredValue<JsStringCallback, LocalStorage> =
+        StoredValue::new_local(None);
+    #[cfg(feature = "hydrate")]
+    let pageshow_handle: StoredValue<JsTimerHandle, LocalStorage> = StoredValue::new_local(None);
+    #[cfg(feature = "hydrate")]
+    {
+        Effect::new(move |_| {
+            if let Some(el) = anon_input_ref.get() {
+                anonymous_checked.set(el.checked());
+            }
+        });
+        let ps_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
+            submitting.set(false);
+            if let Some(el) = anon_input_ref.get_untracked() {
+                anonymous_checked.set(el.checked());
+            }
+        }) as Box<dyn FnMut()>);
+        let ps_id = s3nomi_on_pageshow(&ps_cb);
+        let _ = pageshow_handle.try_update_value(|slot| *slot = Some((ps_id, ps_cb)));
+        on_cleanup(move || {
+            let _ = checkout_cb_slot.try_update_value(|slot| slot.take());
+            if let Some((pid, _)) = pageshow_handle
+                .try_update_value(|slot| slot.take())
+                .flatten()
+            {
+                s3nomi_off_pageshow(pid);
+            }
+        });
+    }
+
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            ev.prevent_default();
+            if submitting.get_untracked() {
+                return;
+            }
+            submitting.set(true);
+            checkout_error.set(None);
+            // Always read live DOM `.checked()` directly so pre-hydration clicks and BFcache restores are honored.
+            let is_anon = anon_input_ref
+                .get_untracked()
+                .map(|el| el.checked())
+                .unwrap_or_else(|| anonymous_checked.get_untracked());
+            anonymous_checked.set(is_anon);
+            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
+                submitting.set(false);
+                match parse_wire_checkout_response(&raw) {
+                    WireCheckoutOutcome::Ready {
+                        session_id,
+                        claim_url,
+                        checkout_url,
+                    } => {
+                        s3nomi_save_pending_claim_session(&session_id, &claim_url);
+                        checkout_ticket.set(Some(HydratedCheckoutTicket {
+                            session_id,
+                            claim_url,
+                            checkout_url,
+                            anonymous: is_anon,
+                        }));
+                    }
+                    WireCheckoutOutcome::Error(msg) => {
+                        checkout_error.set(Some(msg));
+                    }
+                }
+            }) as Box<dyn FnMut(String)>);
+            s3nomi_start_checkout_json(is_anon, &cb);
+            let _ = checkout_cb_slot.try_update_value(|slot| *slot = Some(cb));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (
+                &ev,
+                &submitting,
+                &anonymous_checked,
+                &anon_input_ref,
+                &checkout_ticket,
+                &checkout_error,
+            );
+        }
+    };
+
     let idle_label = format!("Get {QUOTA_GB} GB/yr ({MONTHLY_QUOTA_GB} GB/mo) — ${PRICE_USD}/year");
     view! {
-        <form class="checkout" method="post" action="/checkout" on:submit=on_submit>
-            <button
-                class="btn btn-primary btn-lg"
-                type="submit"
-                disabled=move || dom_disabled.get()
-                aria-disabled=move || if submitting.get() { "true" } else { "false" }
-                aria-busy=move || if submitting.get() { "true" } else { "false" }
-            >
-                {move || {
-                    if submitting.get() {
-                        "Redirecting to Stripe…".to_string()
-                    } else {
-                        idle_label.clone()
-                    }
-                }}
-            </button>
-            <p class="fine">
-                "Secure checkout by Stripe. Renews yearly; cancel any time. Need extra room? "
-                {format!("Add {TOPUP_QUOTA_GB} GB top-ups for ${TOPUP_PRICE_USD}. ")}
-                "By subscribing you agree to the "
-                <A href="/terms">"Terms"</A>" and "<A href="/privacy">"Privacy Policy"</A>"."
-            </p>
-        </form>
+        <div class="checkout-block">
+            <form class="checkout" method="post" action="/checkout" on:submit=on_submit>
+                <div class="checkout-anon-box">
+                    <label class="checkbox-row" for="checkout-anonymous">
+                        <input
+                            id="checkout-anonymous"
+                            node_ref=anon_input_ref
+                            type="checkbox"
+                            name="anonymous"
+                            value="1"
+                            aria-describedby="checkout-anonymous-hint"
+                            on:change=move |ev| anonymous_checked.set(event_target_checked(&ev))
+                        />
+                        <span>"Anonymous Zero-Email Account (Do Not Collect Email)"</span>
+                    </label>
+                    <p id="checkout-anonymous-hint" class="fine">
+                        "Skips Stripe email collection using an encrypted discard address. Save your "
+                        <code>"/welcome"</code>" Claim Ticket on the next screen before paying."
+                    </p>
+                </div>
+                <button
+                    class="btn btn-primary btn-lg"
+                    type="submit"
+                    disabled=move || submitting.get()
+                    aria-disabled=move || if submitting.get() { "true" } else { "false" }
+                    aria-busy=move || if submitting.get() { "true" } else { "false" }
+                >
+                    {move || {
+                        if submitting.get() {
+                            "Preparing Claim Ticket…".to_string()
+                        } else {
+                            idle_label.clone()
+                        }
+                    }}
+                </button>
+                <p class="fine">
+                    "Secure checkout by Stripe. Renews yearly; cancel any time. Need extra room? "
+                    {format!("Add {TOPUP_QUOTA_GB} GB top-ups for ${TOPUP_PRICE_USD}. ")}
+                    "By subscribing you agree to the "
+                    <A href="/terms">"Terms"</A>" and "<A href="/privacy">"Privacy Policy"</A>"."
+                </p>
+            </form>
+            {move || {
+                checkout_error
+                    .get()
+                    .map(|err_msg| view! { <p class="alert" role="alert">{err_msg}</p> })
+            }}
+            {move || {
+                checkout_ticket
+                    .get()
+                    .map(|ticket| view! { <CheckoutTicketPanel ticket=ticket /> })
+            }}
+        </div>
     }
 }
 
@@ -1821,6 +2068,84 @@ export function s3nomi_sync_hash_target(rawHash) {
     window.requestAnimationFrame(apply);
   }
 }
+
+const S3NOMI_CLAIM_STORAGE_KEY = 's3nomi_pending_claim_session';
+
+export function s3nomi_save_pending_claim_session(sessionId, claimUrl) {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (!sessionId || !claimUrl) return;
+    window.sessionStorage.setItem(
+      S3NOMI_CLAIM_STORAGE_KEY,
+      JSON.stringify({ session_id: sessionId, claim_url: claimUrl })
+    );
+  } catch (_) {}
+}
+
+export function s3nomi_load_pending_claim_session() {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return '';
+    const raw = window.sessionStorage.getItem(S3NOMI_CLAIM_STORAGE_KEY);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw);
+    const sid = parsed && typeof parsed.session_id === 'string' ? parsed.session_id.trim() : '';
+    const url = parsed && typeof parsed.claim_url === 'string' ? parsed.claim_url.trim() : '';
+    if (!sid || !url) return '';
+    return sid + '\\x1f' + url;
+  } catch (_) {
+    return '';
+  }
+}
+
+export function s3nomi_clear_pending_claim_session(matchingSessionId) {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    const raw = window.sessionStorage.getItem(S3NOMI_CLAIM_STORAGE_KEY);
+    if (!raw) return;
+    if (!matchingSessionId) {
+      window.sessionStorage.removeItem(S3NOMI_CLAIM_STORAGE_KEY);
+      return;
+    }
+    const parsed = JSON.parse(raw);
+    const storedSid = parsed && typeof parsed.session_id === 'string' ? parsed.session_id.trim() : '';
+    if (!storedSid || storedSid === matchingSessionId.trim()) {
+      window.sessionStorage.removeItem(S3NOMI_CLAIM_STORAGE_KEY);
+    }
+  } catch (_) {}
+}
+
+export function s3nomi_start_checkout_json(anonymous, onDone) {
+  const SEP = '\\x1f';
+  const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
+  fetch('/checkout', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-S3nomi-Claim': '1'
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    body: JSON.stringify({ anonymous: !!anonymous })
+  }).then(async (resp) => {
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    const out = [
+      String(resp.status),
+      clean(data && data.status),
+      clean(data && data.session_id),
+      clean(data && data.claim_url),
+      clean(data && data.checkout_url),
+      clean(data && data.error_ref)
+    ].join(SEP);
+    onDone(out);
+  }).catch(() => {
+    onDone('0\\x1fnetwork_error\\x1f\\x1f\\x1f\\x1f');
+  });
+}
 ")]
 extern "C" {
     fn s3nomi_set_unsaved_secret_guard(active: bool);
@@ -1830,6 +2155,13 @@ extern "C" {
     fn s3nomi_off_pageshow(id: i32);
     fn s3nomi_focus_element_by_id(id: &str);
     fn s3nomi_sync_hash_target(raw_hash: &str);
+    fn s3nomi_save_pending_claim_session(session_id: &str, claim_url: &str);
+    fn s3nomi_load_pending_claim_session() -> String;
+    fn s3nomi_clear_pending_claim_session(matching_session_id: &str);
+    fn s3nomi_start_checkout_json(
+        anonymous: bool,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
     fn s3nomi_copy_text(text: &str, on_done: &wasm_bindgen::closure::Closure<dyn FnMut(bool)>);
     fn s3nomi_download_env_blob(filename: &str, content: &str) -> bool;
     fn s3nomi_claim_secret_json(
@@ -2987,6 +3319,13 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
             yearly_quota_bytes: meta.yearly_quota_bytes,
             retry_after_secs: 0,
         },
+        crate::orders::OrderStatusResolution::AlreadyClaimedAndCompacted => WelcomeOrderView {
+            status: "provisioned".into(),
+            order_type: "subscription".into(),
+            secret_claimable: false,
+            secret_key_claimed: true,
+            ..Default::default()
+        },
         crate::orders::OrderStatusResolution::Failed => WelcomeOrderView {
             status: "failed".into(),
             ..Default::default()
@@ -3325,6 +3664,7 @@ fn Welcome() -> impl IntoView {
     let claim_error = RwSignal::new(Option::<String>::None);
     let claimed_creds = RwSignal::new(Option::<HydratedClaimedCredentials>::None);
     let saved_confirmed = RwSignal::new(false);
+    let saved_pending_claim = RwSignal::new(Option::<(String, String)>::None);
 
     #[cfg(feature = "hydrate")]
     let poll_timer: StoredValue<JsTimerHandle, LocalStorage> = StoredValue::new_local(None);
@@ -3350,6 +3690,28 @@ fn Welcome() -> impl IntoView {
 
         Effect::new(move |_| {
             hydrated.set(true);
+            saved_pending_claim.set(parse_saved_claim_session(
+                &s3nomi_load_pending_claim_session(),
+            ));
+        });
+
+        Effect::new(move |_| {
+            let sid = session_id();
+            if let Some(creds) = claimed_creds.get() {
+                s3nomi_clear_pending_claim_session(&creds.session_id);
+                saved_pending_claim.set(None);
+                return;
+            }
+            if !sid.is_empty()
+                && let Some(Ok(v)) = order_res.get()
+            {
+                let ord = WelcomeOrderView::from_vec(&v);
+                if (ord.status == "provisioned" && !ord.secret_claimable) || ord.status == "failed"
+                {
+                    s3nomi_clear_pending_claim_session(&sid);
+                    saved_pending_claim.set(None);
+                }
+            }
         });
 
         // Reset session-scoped client state if `session_id` changes across SPA navigation.
@@ -3700,6 +4062,8 @@ fn Welcome() -> impl IntoView {
                                                         );
                                                     }
                                                     saved_confirmed.set(false);
+                                                    s3nomi_clear_pending_claim_session(&creds.session_id);
+                                                    saved_pending_claim.set(None);
                                                     claimed_creds.set(Some(creds));
                                                 }
                                                 WireClaimOutcome::AlreadyClaimedOrExpired => {
@@ -4176,6 +4540,7 @@ fn Welcome() -> impl IntoView {
                             }.into_any()
                         }
                         _ => {
+                            let _ = &saved_pending_claim;
                             view! {
                                 <h1>"Thank you"</h1>
                                 <p class="lead">
@@ -4183,6 +4548,21 @@ fn Welcome() -> impl IntoView {
                                     <code>"session_id"</code>" to reveal and copy your "<code>"AWS_ACCESS_KEY_ID"</code>
                                     " and "<code>"AWS_SECRET_ACCESS_KEY"</code>" directly on screen."
                                 </p>
+                                {move || {
+                                    saved_pending_claim.get().map(|(_saved_sid, saved_url)| view! {
+                                        <div class="card ticket-card" role="region" aria-label="Saved Claim Ticket">
+                                            <h2>"Saved Claim Ticket Found"</h2>
+                                            <p class="fine">
+                                                "This browser session has a saved Claim Ticket waiting from your recent checkout:"
+                                            </p>
+                                            <div class="cta-row">
+                                                <a class="btn btn-primary" href=saved_url>
+                                                    "Resume your saved Claim Ticket"
+                                                </a>
+                                            </div>
+                                        </div>
+                                    })
+                                }}
                                 <p>
                                     "Need to subscribe or add a 10–100 GB top-up to an existing "
                                     <code>"AWS_ACCESS_KEY_ID"</code>"? Visit the "<A href="/pricing#topup">"Pricing page"</A>"."
@@ -5099,7 +5479,8 @@ mod tests {
         }
 
         // 3. `/docs` wraps `<table>` in `<div class="table-scroll">` with intact `<th scope="col">` & `<th scope="row">`
-        let (_, docs_html) = render_ssr_for_test("/docs", legal, "https://s3nomi.net").await;
+        let (_, docs_html) =
+            render_ssr_for_test("/docs", legal.clone(), "https://s3nomi.net").await;
         let wrap_idx = docs_html
             .find("<div class=\"table-scroll\">")
             .expect("/docs table must be wrapped in .table-scroll");
@@ -5109,5 +5490,449 @@ mod tests {
         assert!(table_idx < 64);
         assert!(docs_html.contains("<th scope=\"col\">Field</th><th scope=\"col\">Meaning</th>"));
         assert_eq!(docs_html.matches("<th scope=\"row\">").count(), 3);
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn pricing_and_home_render_anonymous_zero_email_checkout_checkbox_6_1_2() {
+        let legal = crate::legal::LegalConfig::default();
+        for path in ["/", "/pricing"] {
+            let (_, html) = render_ssr_for_test(path, legal.clone(), "https://s3nomi.net").await;
+            assert!(
+                html.contains("name=\"anonymous\"")
+                    && html.contains("value=\"1\"")
+                    && html.contains("Anonymous Zero-Email Account (Do Not Collect Email)"),
+                "{path} must render accessible anonymous zero-email checkbox inside CheckoutForm"
+            );
+        }
+
+        // Verify progressive `sessionStorage` Claim Ticket parsers validate `cs_` + `/welcome?session_id=` + Stripe Checkout URL!
+        let sep = WIRE_CLAIM_SEP;
+        let ok_raw = format!(
+            "200{sep}ok{sep}cs_live_ui_0001{sep}https://s3nomi.net/welcome?session_id=cs_live_ui_0001{sep}https://checkout.stripe.com/c/pay/cs_live_ui_0001{sep}"
+        );
+        assert_eq!(
+            parse_wire_checkout_response(&ok_raw),
+            WireCheckoutOutcome::Ready {
+                session_id: "cs_live_ui_0001".into(),
+                claim_url: "https://s3nomi.net/welcome?session_id=cs_live_ui_0001".into(),
+                checkout_url: "https://checkout.stripe.com/c/pay/cs_live_ui_0001".into(),
+            }
+        );
+        let bad_url = format!(
+            "200{sep}ok{sep}cs_live_ui_0001{sep}https://s3nomi.net/welcome?session_id=cs_live_ui_0001{sep}https://evil.example/steal{sep}"
+        );
+        assert!(matches!(
+            parse_wire_checkout_response(&bad_url),
+            WireCheckoutOutcome::Error(_)
+        ));
+        let err_raw = format!("503{sep}checkout_unavailable{sep}{sep}{sep}{sep}ERR99");
+        match parse_wire_checkout_response(&err_raw) {
+            WireCheckoutOutcome::Error(msg) => assert!(msg.contains("ERR99")),
+            other => panic!("expected Error with ref, got {other:?}"),
+        }
+        assert_eq!(
+            parse_saved_claim_session(&format!(
+                "cs_live_ui_0001{sep}https://s3nomi.net/welcome?session_id=cs_live_ui_0001"
+            )),
+            Some((
+                "cs_live_ui_0001".into(),
+                "https://s3nomi.net/welcome?session_id=cs_live_ui_0001".into()
+            ))
+        );
+        assert!(
+            parse_saved_claim_session(&format!("cs_live_ui_0001{sep}https://evil.example/welcome"))
+                .is_none()
+        );
+        assert!(
+            parse_saved_claim_session(&format!(
+                "pr1:deadbeef{sep}https://s3nomi.net/welcome?session_id=pr1:deadbeef"
+            ))
+            .is_none()
+        );
+    }
+
+    fn extract_wasm_inline_js_blocks(src: &str) -> Vec<String> {
+        let mut blocks = Vec::new();
+        let bytes = src.as_bytes();
+        let mut pos = 0usize;
+        while let Some(rel) = src[pos..].find("inline_js") {
+            let mut cur = pos + rel + "inline_js".len();
+            while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+                cur += 1;
+            }
+            if cur >= bytes.len() || bytes[cur] != b'=' {
+                pos = cur;
+                continue;
+            }
+            cur += 1;
+            while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+                cur += 1;
+            }
+            if cur >= bytes.len() {
+                break;
+            }
+            if bytes[cur] == b'r' {
+                let mut hashes = 0usize;
+                let mut probe = cur + 1;
+                while probe < bytes.len() && bytes[probe] == b'#' {
+                    hashes += 1;
+                    probe += 1;
+                }
+                if probe < bytes.len() && bytes[probe] == b'"' {
+                    let start = probe + 1;
+                    let delim = format!("\"{}", "#".repeat(hashes));
+                    if let Some(end_rel) = src[start..].find(&delim) {
+                        blocks.push(src[start..start + end_rel].to_string());
+                        pos = start + end_rel + delim.len();
+                        continue;
+                    }
+                }
+            } else if bytes[cur] == b'"' {
+                let mut out = String::new();
+                let chars: Vec<(usize, char)> = src[cur + 1..].char_indices().collect();
+                let mut i = 0usize;
+                let mut ended = None;
+                while i < chars.len() {
+                    let (byte_off, ch) = chars[i];
+                    if ch == '"' {
+                        ended = Some(cur + 1 + byte_off + 1);
+                        break;
+                    }
+                    if ch == '\\' && i + 1 < chars.len() {
+                        let (_, esc) = chars[i + 1];
+                        match esc {
+                            '\\' => out.push('\\'),
+                            '"' => out.push('"'),
+                            '\'' => out.push('\''),
+                            'n' => out.push('\n'),
+                            'r' => out.push('\r'),
+                            't' => out.push('\t'),
+                            '0' => out.push('\0'),
+                            other => {
+                                out.push('\\');
+                                out.push(other);
+                            }
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    out.push(ch);
+                    i += 1;
+                }
+                if let Some(next_pos) = ended {
+                    blocks.push(out);
+                    pos = next_pos;
+                    continue;
+                }
+            }
+            pos = cur + 1;
+        }
+        blocks
+    }
+
+    fn validate_js_delimiters_and_strings(js: &str) -> Result<(), String> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Frame {
+            Paren,
+            Bracket,
+            Brace,
+            TemplateExpr,
+        }
+
+        let b = js.as_bytes();
+        let mut i = 0usize;
+        let mut line = 1usize;
+        let mut col = 1usize;
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut template_depth = 0usize;
+        let mut allow_regex = true;
+        let mut last_ident = String::new();
+
+        let advance = |i: &mut usize, line: &mut usize, col: &mut usize| -> u8 {
+            let cur = b[*i];
+            *i += 1;
+            if cur == b'\n' {
+                *line += 1;
+                *col = 1;
+            } else {
+                *col += 1;
+            }
+            cur
+        };
+
+        while i < b.len() {
+            let ch = b[i];
+            if ch.is_ascii_whitespace() {
+                advance(&mut i, &mut line, &mut col);
+                continue;
+            }
+            if ch == b'/' && i + 1 < b.len() && b[i + 1] == b'/' {
+                while i < b.len() && b[i] != b'\n' {
+                    advance(&mut i, &mut line, &mut col);
+                }
+                continue;
+            }
+            if ch == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
+                let (sl, sc) = (line, col);
+                advance(&mut i, &mut line, &mut col);
+                advance(&mut i, &mut line, &mut col);
+                let mut closed = false;
+                while i + 1 < b.len() {
+                    if b[i] == b'*' && b[i + 1] == b'/' {
+                        advance(&mut i, &mut line, &mut col);
+                        advance(&mut i, &mut line, &mut col);
+                        closed = true;
+                        break;
+                    }
+                    advance(&mut i, &mut line, &mut col);
+                }
+                if !closed {
+                    return Err(format!("unclosed block comment at {sl}:{sc}"));
+                }
+                continue;
+            }
+            if ch == b'\'' || ch == b'"' {
+                let quote = ch;
+                let (sl, sc) = (line, col);
+                advance(&mut i, &mut line, &mut col);
+                let mut closed = false;
+                while i < b.len() {
+                    let cur = b[i];
+                    if cur == b'\\' {
+                        advance(&mut i, &mut line, &mut col);
+                        if i < b.len() {
+                            advance(&mut i, &mut line, &mut col);
+                        }
+                        continue;
+                    }
+                    if cur == b'\n' || cur == b'\r' {
+                        return Err(format!("unescaped newline in string literal at {sl}:{sc}"));
+                    }
+                    advance(&mut i, &mut line, &mut col);
+                    if cur == quote {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return Err(format!("unclosed string literal at {sl}:{sc}"));
+                }
+                allow_regex = false;
+                last_ident.clear();
+                continue;
+            }
+            if ch == b'`' {
+                let (sl, sc) = (line, col);
+                advance(&mut i, &mut line, &mut col);
+                template_depth += 1;
+                'tpl: loop {
+                    if i >= b.len() {
+                        return Err(format!("unclosed template literal at {sl}:{sc}"));
+                    }
+                    let cur = b[i];
+                    if cur == b'\\' {
+                        advance(&mut i, &mut line, &mut col);
+                        if i < b.len() {
+                            advance(&mut i, &mut line, &mut col);
+                        }
+                        continue;
+                    }
+                    if cur == b'$' && i + 1 < b.len() && b[i + 1] == b'{' {
+                        advance(&mut i, &mut line, &mut col);
+                        advance(&mut i, &mut line, &mut col);
+                        stack.push(Frame::TemplateExpr);
+                        allow_regex = true;
+                        last_ident.clear();
+                        break 'tpl;
+                    }
+                    advance(&mut i, &mut line, &mut col);
+                    if cur == b'`' {
+                        template_depth -= 1;
+                        allow_regex = false;
+                        last_ident.clear();
+                        break 'tpl;
+                    }
+                }
+                continue;
+            }
+            if ch == b'/' && allow_regex {
+                let (sl, sc) = (line, col);
+                advance(&mut i, &mut line, &mut col);
+                let mut in_class = false;
+                let mut closed = false;
+                while i < b.len() {
+                    let cur = b[i];
+                    if cur == b'\\' {
+                        advance(&mut i, &mut line, &mut col);
+                        if i < b.len() {
+                            advance(&mut i, &mut line, &mut col);
+                        }
+                        continue;
+                    }
+                    if cur == b'\n' || cur == b'\r' {
+                        return Err(format!("unclosed regex literal at {sl}:{sc}"));
+                    }
+                    if cur == b'[' {
+                        in_class = true;
+                    } else if cur == b']' {
+                        in_class = false;
+                    } else if cur == b'/' && !in_class {
+                        advance(&mut i, &mut line, &mut col);
+                        while i < b.len() && b[i].is_ascii_alphabetic() {
+                            advance(&mut i, &mut line, &mut col);
+                        }
+                        closed = true;
+                        break;
+                    }
+                    advance(&mut i, &mut line, &mut col);
+                }
+                if !closed {
+                    return Err(format!("unclosed regex literal at {sl}:{sc}"));
+                }
+                allow_regex = false;
+                last_ident.clear();
+                continue;
+            }
+
+            if ch.is_ascii_alphanumeric() || ch == b'_' || ch == b'$' {
+                last_ident.clear();
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$')
+                {
+                    last_ident.push(advance(&mut i, &mut line, &mut col) as char);
+                }
+                allow_regex = matches!(
+                    last_ident.as_str(),
+                    "return"
+                        | "throw"
+                        | "case"
+                        | "typeof"
+                        | "void"
+                        | "delete"
+                        | "await"
+                        | "yield"
+                        | "in"
+                        | "instanceof"
+                        | "of"
+                        | "else"
+                );
+                continue;
+            }
+
+            last_ident.clear();
+            match ch {
+                b'(' => {
+                    stack.push(Frame::Paren);
+                    allow_regex = true;
+                    advance(&mut i, &mut line, &mut col);
+                }
+                b'[' => {
+                    stack.push(Frame::Bracket);
+                    allow_regex = true;
+                    advance(&mut i, &mut line, &mut col);
+                }
+                b'{' => {
+                    stack.push(Frame::Brace);
+                    allow_regex = true;
+                    advance(&mut i, &mut line, &mut col);
+                }
+                b')' => {
+                    if stack.pop() != Some(Frame::Paren) {
+                        return Err(format!("unexpected ')' at {line}:{col}"));
+                    }
+                    allow_regex = false;
+                    advance(&mut i, &mut line, &mut col);
+                }
+                b']' => {
+                    if stack.pop() != Some(Frame::Bracket) {
+                        return Err(format!("unexpected ']' at {line}:{col}"));
+                    }
+                    allow_regex = false;
+                    advance(&mut i, &mut line, &mut col);
+                }
+                b'}' => {
+                    let (cl, cc) = (line, col);
+                    advance(&mut i, &mut line, &mut col);
+                    match stack.pop() {
+                        Some(Frame::Brace) => {
+                            allow_regex = true;
+                        }
+                        Some(Frame::TemplateExpr) => 'resume_tpl: loop {
+                            if i >= b.len() {
+                                return Err(format!(
+                                    "unclosed template literal after '${{...}}' at {cl}:{cc}"
+                                ));
+                            }
+                            let cur = b[i];
+                            if cur == b'\\' {
+                                advance(&mut i, &mut line, &mut col);
+                                if i < b.len() {
+                                    advance(&mut i, &mut line, &mut col);
+                                }
+                                continue;
+                            }
+                            if cur == b'$' && i + 1 < b.len() && b[i + 1] == b'{' {
+                                advance(&mut i, &mut line, &mut col);
+                                advance(&mut i, &mut line, &mut col);
+                                stack.push(Frame::TemplateExpr);
+                                allow_regex = true;
+                                break 'resume_tpl;
+                            }
+                            advance(&mut i, &mut line, &mut col);
+                            if cur == b'`' {
+                                template_depth -= 1;
+                                allow_regex = false;
+                                break 'resume_tpl;
+                            }
+                        },
+                        _ => return Err(format!("unexpected '}}' at {cl}:{cc}")),
+                    }
+                }
+                _ => {
+                    allow_regex = true;
+                    advance(&mut i, &mut line, &mut col);
+                }
+            }
+        }
+
+        if template_depth != 0 {
+            return Err("unclosed template literal at EOF".to_string());
+        }
+        if !stack.is_empty() {
+            return Err(format!(
+                "unclosed delimiter(s) at EOF (depth {})",
+                stack.len()
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wasm_inline_js_modules_have_balanced_syntax_and_regression_guard() {
+        let blocks = extract_wasm_inline_js_blocks(include_str!("app.rs"));
+        assert!(
+            !blocks.is_empty(),
+            "expected at least one #[wasm_bindgen(inline_js = ...)] block in src/app.rs"
+        );
+        let joined = blocks.join("\n");
+        assert!(joined.contains("s3nomi_sync_hash_target"));
+        assert!(joined.contains("s3nomi_start_checkout_json"));
+        for (idx, js) in blocks.iter().enumerate() {
+            validate_js_delimiters_and_strings(js).unwrap_or_else(|err| {
+                panic!("inline_js block #{idx} failed JS lexical syntax validation: {err}")
+            });
+        }
+
+        // Prove the lexical validator itself catches stray braces and broken literals.
+        assert!(
+            validate_js_delimiters_and_strings("export function f() { return 1; }\n}\n").is_err()
+        );
+        assert!(
+            validate_js_delimiters_and_strings("export function f() { return 'oops; }").is_err()
+        );
+        assert!(validate_js_delimiters_and_strings("const s = `hi ${x + `;").is_err());
+        assert!(
+            validate_js_delimiters_and_strings("const s = `ok ${a + { b: 1 }.b} done`;").is_ok()
+        );
     }
 }

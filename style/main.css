@@ -164,6 +164,10 @@ details.confirm-leave-gate[open] > summary { border-bottom: 0; margin-bottom: 0.
 
 .checkout { margin: 0; }
 .checkout .fine { margin: 0.6rem 0 0; }
+.checkout-anon-box { margin-bottom: 0.9rem; text-align: start; }
+.checkout-anon-box .fine { margin: 0.35rem 0 0; }
+.ticket-card { margin-top: 1rem; }
+.ticket-url { margin-top: 0.65rem; overflow-wrap: anywhere; }
 .topup-form { display: grid; gap: 0.9rem; margin-top: 1rem; }
 .field-group { display: grid; gap: 0.35rem; }
 .field-label { font-weight: 600; font-size: 0.98rem; color: var(--text); }

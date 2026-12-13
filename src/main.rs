@@ -92,8 +92,14 @@ mod server {
         "http://127.0.0.1:8080".to_string()
     }
 
+    fn is_local_or_vpn_ipv4(v4: std::net::Ipv4Addr) -> bool {
+        let o = v4.octets();
+        let is_rfc6598_cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
+        v4.is_loopback() || v4.is_private() || is_rfc6598_cgnat
+    }
+
     /// Validates that `raw_url` is a clean `http://` base origin pointing strictly to a loopback,
-    /// RFC 1918 / IPv6 ULA private IP, `localhost`, or single-label/`.internal`/`.local` private
+    /// RFC 1918 / RFC 6598 / IPv6 ULA private IP, `localhost`, or single-label/`.internal`/`.local` private
     /// service hostname with a valid non-zero port and no userinfo, path suffix, query, or fragment.
     ///
     /// Refuses public domains/IPs, `https://`, and wildcard bind addresses (`0.0.0.0`, `[::]`) so
@@ -157,9 +163,7 @@ mod server {
             }
             let is_local_or_private_v6 = v6.is_loopback()
                 || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || v6
-                    .to_ipv4_mapped()
-                    .is_some_and(|v4| v4.is_loopback() || v4.is_private());
+                || v6.to_ipv4_mapped().is_some_and(is_local_or_vpn_ipv4);
             if !is_local_or_private_v6 {
                 return Err(
                     "S3NOMI_ADMIN_URL must point to a loopback or private IPv6 address (refusing to send bearer token over cleartext HTTP to a public address)"
@@ -210,9 +214,9 @@ mod server {
                         .into(),
                 );
             }
-            if !(v4.is_loopback() || v4.is_private()) {
+            if !is_local_or_vpn_ipv4(v4) {
                 return Err(
-                    "S3NOMI_ADMIN_URL must point to a loopback or RFC 1918 private IP (refusing to send bearer token over cleartext HTTP to a public IP)"
+                    "S3NOMI_ADMIN_URL must point to a loopback, RFC 1918 private, or RFC 6598 shared/VPN IP (refusing to send bearer token over cleartext HTTP to a public IP)"
                         .into(),
                 );
             }
@@ -445,15 +449,19 @@ mod server {
             || (is_release_build && !allow_dev)
     }
 
+    pub(crate) const DEFAULT_LOG_FILTER: &str = "warn,s3nomi_site=info";
+
     #[derive(Debug, PartialEq, Eq)]
     pub(crate) struct StartupValidationReport {
         pub(crate) effective_production: bool,
+        pub(crate) fatal_dev_error: bool,
         pub(crate) problems: Vec<String>,
         pub(crate) warnings: Vec<String>,
         pub(crate) secret_ttl_secs: u64,
     }
 
     #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_startup_config(
         leptos_env: &Env,
         stripe_cfg: &StripeConfig,
@@ -461,6 +469,7 @@ mod server {
         legal_cfg: &LegalConfig,
         raw_s3nomi_devnet: Option<&str>,
         ttl_resolution: orders::SecretKeyTtlResolution,
+        blind_index_resolution: orders::BlindIndexKeyResolution,
     ) -> StartupValidationReport {
         let default_app_rel = AppReleaseConfig::default();
         evaluate_startup_config_for_build(
@@ -473,6 +482,7 @@ mod server {
             None,
             false,
             ttl_resolution,
+            blind_index_resolution,
         )
     }
 
@@ -487,6 +497,7 @@ mod server {
         raw_allow_dev: Option<&str>,
         is_release_build: bool,
         ttl_resolution: orders::SecretKeyTtlResolution,
+        blind_index_resolution: orders::BlindIndexKeyResolution,
     ) -> StartupValidationReport {
         let allow_dev_res = parse_allow_dev_env(raw_allow_dev);
         let allow_dev_enabled = matches!(allow_dev_res, Ok(true));
@@ -500,12 +511,18 @@ mod server {
             raw_allow_dev,
             is_release_build,
         );
+        let mut fatal_dev_error = false;
         let mut problems = if effective_production {
             let mut p = stripe_cfg.validate_production();
             p.extend(admin_cfg.validate_production());
             p.extend(legal_cfg.validate_production(Some(&stripe_cfg.site_url)));
             p.extend(app_release_cfg.validate_production());
             p.extend(orders::validate_public_s3_endpoint_env(true));
+            if let Some(err) = blind_index_resolution.explicit_error {
+                p.push(err);
+            } else if let Some(err) = blind_index_resolution.missing_for_prod {
+                p.push(err);
+            }
             if let Err(err) = allow_dev_res {
                 p.push(err);
             } else if allow_dev_enabled && forced_prod_by_env_or_keys {
@@ -534,6 +551,10 @@ mod server {
             p.extend(legal_cfg.validate());
             p.extend(app_release_cfg.validate());
             p.extend(orders::validate_public_s3_endpoint_env(false));
+            if let Some(err) = blind_index_resolution.explicit_error {
+                p.push(err);
+                fatal_dev_error = true;
+            }
             if let Err(err) = allow_dev_res {
                 p.push(err);
             }
@@ -548,6 +569,7 @@ mod server {
         }
         StartupValidationReport {
             effective_production,
+            fatal_dev_error,
             problems,
             warnings,
             secret_ttl_secs: ttl_resolution.ttl_secs,
@@ -860,7 +882,8 @@ mod server {
             Ok(r) => r,
             Err(e) => {
                 return KeyValidationOutcome::ServiceUnavailable(format!(
-                    "admin key validation request failed: {e}"
+                    "admin key validation request failed: {}",
+                    e.without_url()
                 ));
             }
         };
@@ -885,7 +908,8 @@ mod server {
                     }
                 }
                 Err(e) => KeyValidationOutcome::ServiceUnavailable(format!(
-                    "malformed JSON from /_s3nomi/admin/onboard: {e}"
+                    "malformed JSON from /_s3nomi/admin/onboard: {}",
+                    e.without_url()
                 )),
             }
         } else if matches!(
@@ -978,7 +1002,8 @@ mod server {
             Ok(r) => r,
             Err(e) => {
                 return BillingAuthOutcome::ServiceUnavailable(format!(
-                    "admin billing authentication request failed: {e}"
+                    "admin billing authentication request failed: {}",
+                    e.without_url()
                 ));
             }
         };
@@ -1006,7 +1031,8 @@ mod server {
                     }
                 }
                 Err(e) => BillingAuthOutcome::ServiceUnavailable(format!(
-                    "malformed JSON from /_s3nomi/admin/onboard: {e}"
+                    "malformed JSON from /_s3nomi/admin/onboard: {}",
+                    e.without_url()
                 )),
             }
         } else if matches!(
@@ -1080,7 +1106,8 @@ mod server {
             Ok(r) => r,
             Err(e) => {
                 return KeyRotationOutcome::ServiceUnavailable(format!(
-                    "admin rotate_key request failed: {e}"
+                    "admin rotate_key request failed: {}",
+                    e.without_url()
                 ));
             }
         };
@@ -1138,7 +1165,8 @@ mod server {
                     }
                 }
                 Err(e) => KeyRotationOutcome::ServiceUnavailable(format!(
-                    "malformed JSON from /_s3nomi/admin/onboard rotate_key: {e}"
+                    "malformed JSON from /_s3nomi/admin/onboard rotate_key: {}",
+                    e.without_url()
                 )),
             }
         } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -1163,7 +1191,9 @@ mod server {
             let err_msg = json["error"].as_str().unwrap_or("").to_owned();
             orders::zeroize_json_value(&mut json);
             if err_msg.contains("Invalid order_type") {
-                KeyRotationOutcome::UnsupportedByGateway(err_msg)
+                KeyRotationOutcome::UnsupportedByGateway(format!(
+                    "unsupported order_type rejected (HTTP {status})"
+                ))
             } else if status == reqwest::StatusCode::GONE || is_inactive_account_error_msg(&err_msg)
             {
                 KeyRotationOutcome::AccountInactive
@@ -1348,6 +1378,76 @@ mod server {
         Ok(qty)
     }
 
+    fn parse_checkout_anonymous_flag(body_str: &str, is_json: bool) -> Result<bool, &'static str> {
+        let trimmed = body_str.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        if is_json {
+            let val: serde_json::Value =
+                serde_json::from_str(trimmed).map_err(|_| "invalid JSON checkout payload")?;
+            let Some(obj) = val.as_object() else {
+                return Err("checkout JSON payload must be an object");
+            };
+            return match obj.get("anonymous") {
+                None | Some(serde_json::Value::Null) => Ok(false),
+                Some(serde_json::Value::Bool(b)) => Ok(*b),
+                _ => Err("anonymous field must be boolean"),
+            };
+        }
+        match parse_unique_form_field_zeroizing(body_str, "anonymous")? {
+            None => Ok(false),
+            Some(v) => match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "on" | "true" => Ok(true),
+                "" | "0" | "off" | "false" => Ok(false),
+                _ => Err("unrecognized anonymous flag"),
+            },
+        }
+    }
+
+    fn build_claim_ticket_page_zeroizing(
+        sid: &str,
+        claim_url: &str,
+        checkout_url: &str,
+        anonymous: bool,
+        legal: &LegalConfig,
+    ) -> Zeroizing<String> {
+        let sid_esc = escape_html_zeroizing(sid);
+        let claim_url_esc = escape_html_zeroizing(claim_url);
+        let checkout_url_esc = escape_html_zeroizing(checkout_url);
+        let anon_notice = if anonymous {
+            "<p class=\"alert\" role=\"note\"><strong>Anonymous zero-email checkout selected:</strong> \
+             no recovery email can be sent by Stripe or S3nomi. Save this ticket before paying.</p>"
+        } else {
+            "<p class=\"fine\">Save your one-time Welcome URL before paying on Stripe so closing your \
+             browser tab or losing cookies never orphans your credentials.</p>"
+        };
+        let inner = format!(
+            "<h1>Save Your One-Time Claim Ticket</h1>\
+             {anon_notice}\
+             <div class=\"card\">\
+                 <p><strong>One-Time Welcome URL</strong> (bookmark, copy, or download before paying):</p>\
+                 <p class=\"ticket-url\"><code dir=\"ltr\">{}</code></p>\
+                 <div class=\"cta-row\">\
+                     <form method=\"post\" action=\"/checkout/claim-ticket\" class=\"inline-action-form\">\
+                         <input type=\"hidden\" name=\"session_id\" value=\"{}\" />\
+                         <button class=\"btn btn-ghost\" type=\"submit\">Download Claim Ticket (.txt)</button>\
+                     </form>\
+                     <a class=\"btn btn-primary\" href=\"{}\" rel=\"noreferrer noopener\">I Saved My Claim Ticket — Continue to Stripe Checkout →</a>\
+                 </div>\
+             </div>",
+            claim_url_esc.as_str(),
+            sid_esc.as_str(),
+            checkout_url_esc.as_str(),
+        );
+        build_standalone_welcome_page_with_nav_mode_zeroizing(
+            "Save Your One-Time Claim Ticket — S3nomi",
+            &inner,
+            legal,
+            true,
+        )
+    }
+
     async fn checkout(State(st): State<AppState>, req: Request) -> Response {
         if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
             let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
@@ -1355,6 +1455,11 @@ mod server {
             return resp;
         }
         let prefers_json = prefers_json_response(req.headers());
+        let is_json_ct = req
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
         if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
             return render_checkout_guard_error(
                 StatusCode::FORBIDDEN,
@@ -1381,31 +1486,247 @@ mod server {
             );
         }
         let (_parts, body) = req.into_parts();
-        if let Err(code) = read_bounded_body_with_timeout(
+        let body_bytes = match read_bounded_body_with_timeout(
             body,
             MAX_CHECKOUT_FORM_BYTES,
             st.server_limits.form_body_timeout,
         )
         .await
         {
-            let mut resp = code.into_response();
-            insert_no_store_no_referrer_headers(resp.headers_mut());
-            return resp;
-        }
+            Ok(b) => b,
+            Err(code) => {
+                let mut resp = code.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+        };
+        let Ok(body_str) = std::str::from_utf8(&body_bytes) else {
+            return render_checkout_guard_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                None,
+                "Invalid Checkout Request",
+                "Checkout form payload must be valid UTF-8.",
+                prefers_json,
+                &st.legal,
+            );
+        };
+        let anonymous = match parse_checkout_anonymous_flag(body_str, is_json_ct) {
+            Ok(flag) => flag,
+            Err(msg) => {
+                return render_checkout_guard_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    None,
+                    "Invalid Checkout Request",
+                    msg,
+                    prefers_json,
+                    &st.legal,
+                );
+            }
+        };
 
-        let mut resp = match stripe::create_checkout_session_tracked(
+        let mut resp = match stripe::create_checkout_session_with_options_tracked(
             &st.stripe,
+            anonymous,
             Some(&st.stripe_lookup_guard),
         )
         .await
         {
-            Ok(url) => Redirect::to(&url).into_response(),
+            Ok((sid, checkout_url)) => {
+                let claim_url = format!(
+                    "{}/welcome?session_id={sid}",
+                    st.stripe.site_url.trim_end_matches('/')
+                );
+                if prefers_json {
+                    (
+                        StatusCode::OK,
+                        axum::Json(serde_json::json!({
+                            "status": "ok",
+                            "session_id": sid,
+                            "claim_url": claim_url,
+                            "checkout_url": checkout_url,
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    let page = build_claim_ticket_page_zeroizing(
+                        &sid,
+                        &claim_url,
+                        &checkout_url,
+                        anonymous,
+                        &st.legal,
+                    );
+                    let mut r = Response::builder()
+                        .status(StatusCode::OK)
+                        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                        .body(Body::from(Bytes::from_owner(page)))
+                        .unwrap();
+                    r.extensions_mut().insert(StandaloneZeroJsHtml);
+                    r
+                }
+            }
             Err(e) => {
                 let reference = error_ref();
                 tracing::error!(error_ref = %reference, "checkout failed: {e}");
-                Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response()
+                if prefers_json {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({
+                            "status": "checkout_unavailable",
+                            "error_ref": reference,
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response()
+                }
             }
         };
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    async fn checkout_claim_ticket(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
+            let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+        let prefers_json = prefers_json_response(req.headers());
+        let is_json_ct = req
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
+        if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
+            return render_checkout_guard_error(
+                StatusCode::FORBIDDEN,
+                "csrf_rejected",
+                None,
+                "Cross-Origin Claim Ticket Request Blocked",
+                "For security, checkout claim tickets must be downloaded directly from S3nomi.",
+                prefers_json,
+                &st.legal,
+            );
+        }
+        let client_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_order_status(&client_key) {
+            return render_checkout_guard_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                "Too Many Requests",
+                &format!(
+                    "Please wait {retry_secs} seconds before requesting another claim ticket."
+                ),
+                prefers_json,
+                &st.legal,
+            );
+        }
+        let (_parts, body) = req.into_parts();
+        let body_bytes = match read_bounded_body_with_timeout(
+            body,
+            MAX_CHECKOUT_FORM_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                let mut resp = code.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+        };
+        let Ok(body_str) = std::str::from_utf8(&body_bytes) else {
+            return render_checkout_guard_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                None,
+                "Invalid Claim Ticket Request",
+                "Request payload must be valid UTF-8.",
+                prefers_json,
+                &st.legal,
+            );
+        };
+        let sid_opt: Result<Option<Zeroizing<String>>, &'static str> = if is_json_ct {
+            match serde_json::from_str::<serde_json::Value>(body_str.trim()) {
+                Ok(v) => Ok(v
+                    .get("session_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| Zeroizing::new(s.trim().to_owned()))),
+                Err(_) => Err("invalid JSON payload"),
+            }
+        } else {
+            parse_unique_form_field_zeroizing(body_str, "session_id")
+        };
+        let sid = match sid_opt {
+            Ok(Some(s)) if !s.trim().is_empty() => Zeroizing::new(s.trim().to_owned()),
+            Ok(_) => {
+                return render_checkout_guard_error(
+                    StatusCode::BAD_REQUEST,
+                    "missing_session_id",
+                    None,
+                    "Missing Checkout Session ID",
+                    "Checkout session ID is required to download a claim ticket.",
+                    prefers_json,
+                    &st.legal,
+                );
+            }
+            Err(_) => {
+                return render_checkout_guard_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    None,
+                    "Invalid Claim Ticket Request",
+                    "Duplicate or malformed session_id parameter.",
+                    prefers_json,
+                    &st.legal,
+                );
+            }
+        };
+
+        if !stripe::is_valid_stripe_checkout_session_id(&st.stripe, &sid)
+            || !st.stripe_lookup_guard.is_locally_minted(&sid)
+        {
+            return render_checkout_guard_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                None,
+                "Claim Ticket Not Found",
+                "This checkout session was not minted by this server or has expired from active checkout tracking.",
+                prefers_json,
+                &st.legal,
+            );
+        }
+
+        let claim_url = format!(
+            "{}/welcome?session_id={}",
+            st.stripe.site_url.trim_end_matches('/'),
+            sid.as_str()
+        );
+        let ticket = Zeroizing::new(format!(
+            "S3nomi Checkout Claim Ticket\n\
+             ===========================\n\
+             Save this ticket before completing payment on Stripe.\n\
+             Closing your browser, losing cookies, or using an anonymous zero-email\n\
+             checkout makes this Claim URL the ONLY way to reveal your one-time\n\
+             AWS_SECRET_ACCESS_KEY after provisioning completes.\n\n\
+             Session ID: {}\n\
+             Claim URL:  {claim_url}\n",
+            sid.as_str()
+        ));
+        let mut resp = Response::new(Body::from(Bytes::from_owner(ticket)));
+        *resp.status_mut() = StatusCode::OK;
+        resp.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        resp.headers_mut().insert(
+            axum::http::header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment; filename=\"s3nomi-claim-ticket.txt\""),
+        );
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
     }
@@ -2032,7 +2353,6 @@ mod server {
         if let Some((sid, order_type, async_state)) = async_update {
             let orders_path = st.stripe.orders_path.clone();
             let orders_path_inner = orders_path.clone();
-            let sid_for_log = sid.clone();
             match orders::run_queue_blocking_io(&orders_path, move || {
                 orders::record_awaiting_async_order(
                     &orders_path_inner,
@@ -2045,7 +2365,7 @@ mod server {
             {
                 Ok(()) => {}
                 Err(e) => {
-                    tracing::error!("cannot record async checkout state for {sid_for_log}: {e}");
+                    tracing::error!("cannot record async checkout state: {e}");
                     return StatusCode::INTERNAL_SERVER_ERROR;
                 }
             }
@@ -2066,7 +2386,7 @@ mod server {
             };
         if let Some((event_id, record)) = extracted {
             if let Err(e) = st.orders.append(event_id.clone(), &record).await {
-                tracing::error!("cannot record order {event_id}: {e}");
+                tracing::error!("cannot record order: {e}");
                 return StatusCode::INTERNAL_SERVER_ERROR; // Stripe will retry
             }
             if record["order_type"].as_str() == Some("deactivate") {
@@ -2087,7 +2407,7 @@ mod server {
                 .await
                 {
                     tracing::error!(
-                        "cannot scrub revoked credentials for deactivation event {event_id}: {e}"
+                        "cannot scrub revoked credentials for deactivation webhook: {e}"
                     );
                     return StatusCode::INTERNAL_SERVER_ERROR;
                 }
@@ -2955,7 +3275,8 @@ mod server {
             .await
             .map_err(|e| {
                 AdminRecoverFailure::Transient(format!(
-                    "admin unclaimed-secret recovery failed: {e}"
+                    "admin unclaimed-secret recovery failed: {}",
+                    e.without_url()
                 ))
             })?;
 
@@ -2963,7 +3284,8 @@ mod server {
         if status == reqwest::StatusCode::OK {
             let mut json = resp.json::<serde_json::Value>().await.map_err(|e| {
                 AdminRecoverFailure::Transient(format!(
-                    "malformed JSON from /_s3nomi/admin/onboard: {e}"
+                    "malformed JSON from /_s3nomi/admin/onboard: {}",
+                    e.without_url()
                 ))
             })?;
             let sk_opt = json["secret_key"]
@@ -3706,8 +4028,7 @@ mod server {
                 .await
                 {
                     tracing::error!(
-                        "rotated credentials in s3nomi for {}, but failed to scrub results.jsonl: {e}",
-                        creds.old_access_key
+                        "rotated credentials in s3nomi, but failed to scrub results.jsonl: {e}"
                     );
                 }
                 render_rotated_credentials_response(creds, output_mode, &st.legal, &st.app_release)
@@ -4047,7 +4368,7 @@ mod server {
                                 let reference = error_ref();
                                 tracing::error!(
                                     error_ref = %reference,
-                                    "failed to persist finalized secret claim for {sid} (failing closed): {e}"
+                                    "failed to persist finalized secret claim (failing closed): {e}"
                                 );
                                 let sid_esc = escape_html_zeroizing(sid);
                                 render_claim_error_response_ext(
@@ -4067,9 +4388,7 @@ mod server {
                         }
                     }
                     Err(AdminRecoverFailure::Permanent(reason)) => {
-                        tracing::warn!(
-                            "permanent failure recovering unclaimed secret for {sid}: {reason}"
-                        );
+                        tracing::warn!("permanent failure recovering unclaimed secret: {reason}");
                         let orders_path = st.stripe.orders_path.clone();
                         let orders_path_ab = orders_path.clone();
                         let sid_ab = sid.to_owned();
@@ -4093,7 +4412,7 @@ mod server {
                         let reference = error_ref();
                         tracing::error!(
                             error_ref = %reference,
-                            "transient failure recovering unclaimed secret for {sid}: {reason}"
+                            "transient failure recovering unclaimed secret: {reason}"
                         );
                         let orders_path = st.stripe.orders_path.clone();
                         let orders_path_ab = orders_path.clone();
@@ -4154,7 +4473,7 @@ mod server {
                 let reference = error_ref();
                 tracing::error!(
                     error_ref = %reference,
-                    "storage error while claiming provisioned secret for {sid} (failing closed): {err}"
+                    "storage error while claiming provisioned secret (failing closed): {err}"
                 );
                 let sid_esc = escape_html_zeroizing(sid);
                 render_claim_error_response_ext(
@@ -4247,6 +4566,22 @@ mod server {
                     "quota_gb": meta.quota_gb,
                     "monthly_quota_bytes": meta.monthly_quota_bytes,
                     "yearly_quota_bytes": meta.yearly_quota_bytes,
+                });
+                (StatusCode::OK, headers, axum::Json(out))
+            }
+            OrderStatusResolution::AlreadyClaimedAndCompacted => {
+                let out = serde_json::json!({
+                    "status": "provisioned",
+                    "order_type": "subscription",
+                    "tenant_id": "",
+                    "bucket": "",
+                    "access_key": "",
+                    "secret_key": serde_json::Value::Null,
+                    "secret_claimable": false,
+                    "secret_key_redacted": true,
+                    "secret_key_burned": true,
+                    "secret_key_claimed": true,
+                    "compacted": true,
                 });
                 (StatusCode::OK, headers, axum::Json(out))
             }
@@ -4363,6 +4698,7 @@ mod server {
             .route("/robots.txt", get(serve_robots_txt))
             .route("/pkg/s3nomi_site.css", get(serve_main_css))
             .route("/checkout", post(checkout))
+            .route("/checkout/claim-ticket", post(checkout_claim_ticket))
             .route("/checkout/topup", post(checkout_topup))
             .route("/billing-portal", post(billing_portal))
             .route("/account/rotate-key", post(rotate_account_key))
@@ -4703,7 +5039,7 @@ mod server {
                     tokio::select! {
                         res = conn.as_mut() => {
                             if let Err(err) = res {
-                                tracing::debug!("HTTP connection {remote_addr} closed: {err}");
+                                tracing::debug!("HTTP connection closed: {err}");
                             }
                             break;
                         }
@@ -4878,7 +5214,7 @@ mod server {
         tracing_subscriber::fmt()
             .with_env_filter(
                 tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER)),
             )
             .init();
 
@@ -4904,6 +5240,11 @@ mod server {
             Err(_) => Some(INVALID_UTF8_SENTINEL.to_owned()),
         };
         let ttl_resolution = orders::inspect_secret_key_ttl_env();
+        let blind_index_res = orders::inspect_blind_index_key_env();
+        let blind_index_key = blind_index_res
+            .key
+            .clone()
+            .unwrap_or_else(|| Zeroizing::new(orders::default_blind_index_key()));
         let report = evaluate_startup_config_for_build(
             &leptos_options.env,
             &stripe_cfg,
@@ -4914,6 +5255,7 @@ mod server {
             s3nomi_allow_dev_env.as_deref(),
             cfg!(not(debug_assertions)),
             ttl_resolution,
+            blind_index_res,
         );
         for w in &report.warnings {
             tracing::warn!("configuration warning: {w}");
@@ -4922,14 +5264,14 @@ mod server {
         let _ = orders::resolve_secret_key_ttl_secs();
         if !report.problems.is_empty() {
             for p in &report.problems {
-                if report.effective_production {
+                if report.effective_production || report.fatal_dev_error {
                     tracing::error!("configuration error: {p}");
                     eprintln!("configuration error: {p}");
                 } else {
                     tracing::warn!("configuration (dev mode, continuing): {p}");
                 }
             }
-            if report.effective_production {
+            if report.effective_production || report.fatal_dev_error {
                 eprintln!(
                     "refusing to start: fix the configuration errors above \
                      (set LEPTOS_ENV=DEV — plus S3NOMI_ALLOW_DEV=1 for release builds — without live Stripe keys to run locally in development mode)"
@@ -4937,12 +5279,16 @@ mod server {
                 std::process::exit(1);
             }
         }
-        let orders = OrderQueue::spawn(&stripe_cfg.orders_path)
-            .await
-            .unwrap_or_else(|e| {
-                eprintln!("refusing to start: {e}");
-                std::process::exit(1);
-            });
+        let orders = OrderQueue::spawn_with_policy_and_blind_key(
+            &stripe_cfg.orders_path,
+            orders::QueueRetentionPolicy::default(),
+            *blind_index_key,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("refusing to start: {e}");
+            std::process::exit(1);
+        });
         let orders_for_shutdown = orders.clone();
         let server_limits = HttpServerLimits::default();
         let state = AppState {
@@ -4975,6 +5321,7 @@ mod server {
 
         fn test_reqwest_builder() -> reqwest::ClientBuilder {
             reqwest::Client::builder()
+                .no_proxy()
                 .use_preconfigured_tls(stripe::build_pq_rustls_client_config().unwrap())
         }
 
@@ -5610,7 +5957,7 @@ mod server {
             );
             assert_eq!(stripe_get_calls.load(Ordering::SeqCst), 0);
 
-            // 2. Legitimate same-origin customer starts `POST /checkout` -> `cs_live_minted_session_000000000001` is recorded as minted!
+            // 2. Legitimate same-origin customer starts `POST /checkout` -> `200 OK` Claim Ticket HTML records `cs_live_minted_session_000000000001` as minted!
             let checkout_resp = client
                 .post(format!("http://{site_addr}/checkout"))
                 .header("origin", "https://s3nomi.com")
@@ -5618,15 +5965,12 @@ mod server {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(checkout_resp.status(), reqwest::StatusCode::SEE_OTHER);
-            let checkout_loc = checkout_resp
-                .headers()
-                .get("location")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_string();
-            assert!(checkout_loc.contains("cs_live_minted_session_000000000001"));
+            assert_eq!(checkout_resp.status(), reqwest::StatusCode::OK);
+            let checkout_html = checkout_resp.text().await.unwrap();
+            assert!(checkout_html.contains("cs_live_minted_session_000000000001"));
+            assert!(checkout_html.contains("https://checkout.stripe.com/"));
+            assert!(checkout_html.contains("/checkout/claim-ticket"));
+            assert!(checkout_html.contains("<code dir=\"ltr\">"));
 
             // 3. Distributed botnet floods `/api/order-status` from 20 distinct IPs with random `cs_live_*` IDs:
             //    - At most `unminted_burst == 3` outbound Stripe GET calls occur globally,
@@ -5762,7 +6106,7 @@ mod server {
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
 
-        #[tokio::test]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn welcome_ssr_async_headers_no_js_no_hydration_secret_and_async_payment_recovery() {
             // Mock `s3nomi` admin server supporting onboarding secret replay for delayed SEPA/ACH claim!
             let admin_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -6259,6 +6603,7 @@ mod server {
                 &valid_legal,
                 Some("false"),
                 orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                orders::BlindIndexKeyResolution::for_key([0x11; 32]),
             );
             assert!(ok_report.effective_production);
             assert!(
@@ -6281,6 +6626,7 @@ mod server {
                 &valid_legal,
                 None,
                 orders::resolve_secret_key_ttl_from_env_result(Ok(Some("0"))),
+                orders::BlindIndexKeyResolution::for_key([0x11; 32]),
             );
             assert!(prod_missing.effective_production);
             assert!(
@@ -6410,6 +6756,7 @@ mod server {
                 &valid_legal,
                 None,
                 orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                orders::BlindIndexKeyResolution::for_key([0x11; 32]),
             );
             assert!(live_in_dev.effective_production);
             assert!(
@@ -6934,7 +7281,7 @@ mod server {
             assert_eq!(admin_calls.load(Ordering::SeqCst), 0);
             assert_eq!(stripe_posts.load(Ordering::SeqCst), 0);
 
-            // 2. Per-IP `POST /checkout` rate limit (`burst == 2`): 2 succeed (`303`), 3rd gets `429` + `Retry-After`!
+            // 2. Per-IP `POST /checkout` rate limit (`burst == 2`): 2 succeed (`200`), 3rd gets `429` + `Retry-After`!
             for _ in 0..2 {
                 let ok_co = client
                     .post(format!("http://{site_addr}/checkout"))
@@ -6944,7 +7291,7 @@ mod server {
                     .send()
                     .await
                     .unwrap();
-                assert_eq!(ok_co.status(), reqwest::StatusCode::SEE_OTHER);
+                assert_eq!(ok_co.status(), reqwest::StatusCode::OK);
             }
             let limited_co = client
                 .post(format!("http://{site_addr}/checkout"))
@@ -7903,6 +8250,10 @@ mod server {
             let dev_legal = LegalConfig::default();
             let dev_app_rel = AppReleaseConfig::default();
 
+            let dev_blind_default = orders::resolve_blind_index_key_from_env_with(
+                |_| Ok(None),
+                |_| Ok(Zeroizing::new(Vec::new())),
+            );
             let rel_default = evaluate_startup_config_for_build(
                 &Env::DEV,
                 &dev_stripe,
@@ -7913,6 +8264,7 @@ mod server {
                 None,
                 true,
                 orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                dev_blind_default.clone(),
             );
             assert!(
                 rel_default.effective_production,
@@ -7937,6 +8289,7 @@ mod server {
                 Some("1"),
                 true,
                 orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                dev_blind_default,
             );
             assert!(
                 !rel_opted_in.effective_production,
@@ -7974,6 +8327,7 @@ mod server {
                     Some("1"),
                     true,
                     orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                    orders::BlindIndexKeyResolution::for_key([0x11; 32]),
                 );
                 assert!(rep.effective_production);
                 assert!(
@@ -7995,6 +8349,7 @@ mod server {
                 Some("maybe"),
                 true,
                 orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                orders::BlindIndexKeyResolution::for_key([0x11; 32]),
             );
             assert!(bad_allow_dev.effective_production);
             assert!(
@@ -8579,7 +8934,7 @@ mod server {
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
 
-        #[tokio::test]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn welcome_3_2_and_3_8_noscript_backoff_timeout_support_api_refetch_and_tab_safe_claim()
          {
             // Mock Stripe server returning 503 on `cs_live_3_2_stripe_503_check_12345` to test
@@ -9688,7 +10043,7 @@ mod server {
             }
             assert_eq!(admin_calls.load(Ordering::SeqCst), 6);
 
-            // Legitimate `$89` annual subscription checkout still succeeds (`checkout_global` untouched by fake probes!)
+            // Legitimate annual subscription checkout still succeeds (`checkout_global` untouched by fake probes!)
             let sub_ok = client
                 .post(format!("http://{site_addr}/checkout"))
                 .header("origin", "https://s3nomi.net")
@@ -9697,7 +10052,7 @@ mod server {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(sub_ok.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(sub_ok.status(), reqwest::StatusCode::OK);
 
             // 2. Syntactically invalid optional `secret_access_key` (`"short_typo"`) is rejected locally
             //    as `secret_mismatch` WITHOUT calling `s3nomi`, and triggers per-IP + per-AKIA secret backoff!
@@ -10017,6 +10372,8 @@ mod server {
                 "LEGAL_ALLOW_EXTERNAL_EMAIL_DOMAIN",
                 "ORDERS_FILE",
                 "S3NOMI_SECRET_TTL_SECS",
+                "S3NOMI_BLIND_INDEX_KEY",
+                "S3NOMI_BLIND_INDEX_KEY_FILE",
                 "RUST_LOG",
             ] {
                 assert!(
@@ -11220,6 +11577,475 @@ mod server {
             site_srv.abort();
             admin_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn checkout_claim_ticket_anonymous_cgnat_admin_url_and_compacted_status_6_1() {
+            use std::sync::Mutex;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            // 1. Verify RFC 6598 WireGuard/CGNAT `100.64.0.0/10` validation bounds vs public IPv4 rejection.
+            for good in [
+                "http://100.64.0.1:8080",
+                "http://100.100.5.12:9080",
+                "http://100.127.255.254:8080",
+                "http://[::ffff:100.64.0.1]:8080",
+            ] {
+                assert!(
+                    validate_local_admin_base_url(good).is_ok(),
+                    "expected RFC 6598 URL {good} to be allowed"
+                );
+            }
+            for bad in [
+                "http://100.63.255.254:8080",
+                "http://100.128.0.1:8080",
+                "http://[::ffff:100.128.0.1]:8080",
+                "http://1.1.1.1:8080",
+            ] {
+                assert!(
+                    validate_local_admin_base_url(bad).is_err(),
+                    "expected public IPv4 {bad} to be rejected"
+                );
+            }
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_6_1_http_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let blind_key = [0x55; 32];
+
+            // Seed a `>24h` compacted session existing ONLY in `.processed.1` via `pr1:` blind index.
+            let compacted_sid = "cs_live_compacted_http_001";
+            let pr1_compacted =
+                orders::blind_index_payment_ref(&blind_key, &format!("session:{compacted_sid}"))
+                    .unwrap();
+            std::fs::write(
+                format!("{orders_path}.processed.1"),
+                format!("{pr1_compacted}\n"),
+            )
+            .unwrap();
+
+            let captured_forms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let cf_srv = captured_forms.clone();
+            let customer_calls = Arc::new(AtomicUsize::new(0));
+            let cc_srv = customer_calls.clone();
+            let stripe_get_calls = Arc::new(AtomicUsize::new(0));
+            let sg_srv = stripe_get_calls.clone();
+            let seq = Arc::new(AtomicUsize::new(0));
+            let fail_checkout = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let fc_srv = fail_checkout.clone();
+
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new()
+                    .route(
+                        "/v1/customers",
+                        post(move || {
+                            cc_srv.fetch_add(1, Ordering::SeqCst);
+                            async { StatusCode::INTERNAL_SERVER_ERROR }
+                        }),
+                    )
+                    .route(
+                        "/v1/checkout/sessions",
+                        post(move |body: Bytes| {
+                            let cf = cf_srv.clone();
+                            let s = seq.clone();
+                            let fc = fc_srv.clone();
+                            async move {
+                                if fc.load(Ordering::SeqCst) {
+                                    return (
+                                        StatusCode::INTERNAL_SERVER_ERROR,
+                                        axum::Json(serde_json::json!({
+                                            "error": { "type": "api_error", "code": "upstream_down" }
+                                        })),
+                                    )
+                                        .into_response();
+                                }
+                                cf.lock()
+                                    .unwrap()
+                                    .push(String::from_utf8_lossy(&body).into_owned());
+                                let n = s.fetch_add(1, Ordering::SeqCst) + 1;
+                                let sid = format!("cs_live_ticket_sess_{n:010}");
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "url": format!("https://checkout.stripe.com/c/pay/{sid}")
+                                }))
+                                .into_response()
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/checkout/sessions/{id}",
+                        get(move || {
+                            sg_srv.fetch_add(1, Ordering::SeqCst);
+                            async { StatusCode::NOT_FOUND }
+                        }),
+                    );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let st = AppState {
+                leptos: LeptosOptions::builder()
+                    .output_name("s3nomi_site")
+                    .env(Env::PROD)
+                    .site_addr("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
+                    .build(),
+                stripe: StripeConfig {
+                    secret_key: Some(stripe::shared_secret("sk_live_ticket_test_key")),
+                    webhook_secret: Some(stripe::shared_secret("whsec_ticket_test_secret")),
+                    site_url: "https://s3nomi.net".into(),
+                    api_base: format!("http://{stripe_addr}"),
+                    price_id: Some("price_ticket_annual".into()),
+                    topup_price_id: Some("price_ticket_topup".into()),
+                    portal_config_id: None,
+                    orders_path: orders_path.clone(),
+                },
+                stripe_lookup_guard: stripe::StripeLookupGuard::new(),
+                rate_limiter: stripe::EndpointRateLimiter::new(),
+                server_limits: HttpServerLimits::default(),
+                effective_production: true,
+                orders: OrderQueue::spawn_with_blind_key(&orders_path, blind_key)
+                    .await
+                    .unwrap(),
+                admin: AdminAuthConfig {
+                    admin_url: "http://100.64.0.10:8080".into(),
+                    admin_token: Some(Zeroizing::new("prod_tok_6_1".into())),
+                    admin_token_error: None,
+                },
+                legal: LegalConfig::default(),
+                app_release: AppReleaseConfig::default(),
+            };
+
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let app = build_app_router(st);
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(
+                    site_listener,
+                    app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await;
+            });
+
+            let client = reqwest::Client::builder()
+                .use_preconfigured_tls(stripe::build_pq_rustls_client_config().unwrap())
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .build()
+                .unwrap();
+
+            // 2. HTML `POST /checkout` with `anonymous=1`: `200 OK` Zero-JS Claim Ticket page + CSP `script-src 'none'`.
+            let anon_html_resp = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("anonymous=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(anon_html_resp.status(), reqwest::StatusCode::OK);
+            assert!(
+                anon_html_resp
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            assert_eq!(
+                anon_html_resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            assert!(
+                anon_html_resp
+                    .headers()
+                    .get("content-security-policy")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("script-src 'none'")
+            );
+            let anon_html = anon_html_resp.text().await.unwrap();
+            assert!(anon_html.contains("cs_live_ticket_sess_0000000001"));
+            assert!(anon_html.contains(
+                "<code dir=\"ltr\">https://s3nomi.net/welcome?session_id=cs_live_ticket_sess_0000000001</code>"
+            ));
+            assert!(anon_html.contains("class=\"ticket-url\""));
+            assert!(anon_html.contains("class=\"cta-row\""));
+            assert!(anon_html.contains("class=\"inline-action-form\""));
+            assert!(anon_html.contains("class=\"btn btn-ghost\""));
+            assert!(!anon_html.contains("btn-secondary"));
+            assert!(!anon_html.contains("class=\"muted\""));
+            assert!(anon_html.contains("/checkout/claim-ticket"));
+            assert!(anon_html.contains("Anonymous zero-email checkout selected"));
+            assert!(
+                anon_html
+                    .contains("https://checkout.stripe.com/c/pay/cs_live_ticket_sess_0000000001")
+            );
+            assert_eq!(customer_calls.load(Ordering::SeqCst), 0);
+
+            // 3. `POST /checkout/claim-ticket` downloads `.txt` receipt for minted session, 404s un-minted, 400s HPP, 403s CSRF.
+            let txt_resp = client
+                .post(format!("http://{site_addr}/checkout/claim-ticket"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("session_id=cs_live_ticket_sess_0000000001")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(txt_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                txt_resp.headers().get("content-disposition").unwrap(),
+                "attachment; filename=\"s3nomi-claim-ticket.txt\""
+            );
+            assert!(
+                txt_resp
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            let txt_body = txt_resp.text().await.unwrap();
+            assert!(txt_body.contains("cs_live_ticket_sess_0000000001"));
+            assert!(
+                txt_body.contains(
+                    "https://s3nomi.net/welcome?session_id=cs_live_ticket_sess_0000000001"
+                )
+            );
+
+            let unminted_resp = client
+                .post(format!("http://{site_addr}/checkout/claim-ticket"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("session_id=cs_live_unminted_0000000001")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(unminted_resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+            let hpp_ticket = client
+                .post(format!("http://{site_addr}/checkout/claim-ticket"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("session_id=cs_live_ticket_sess_0000000001&session_id=cs_live_other")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(hpp_ticket.status(), reqwest::StatusCode::BAD_REQUEST);
+
+            let csrf_ticket = client
+                .post(format!("http://{site_addr}/checkout/claim-ticket"))
+                .header("origin", "https://evil.example")
+                .header("sec-fetch-site", "cross-site")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("session_id=cs_live_ticket_sess_0000000001")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(csrf_ticket.status(), reqwest::StatusCode::FORBIDDEN);
+
+            // 4. JSON `POST /checkout` returns JSON Claim Ticket payload, and HPP `anonymous=0&anonymous=1` returns `400`.
+            let json_resp = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.77")
+                .body("{\"anonymous\":false}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(json_resp.status(), reqwest::StatusCode::OK);
+            let json_val: serde_json::Value = json_resp.json().await.unwrap();
+            assert_eq!(json_val["status"], "ok");
+            assert_eq!(json_val["session_id"], "cs_live_ticket_sess_0000000002");
+            assert_eq!(
+                json_val["claim_url"],
+                "https://s3nomi.net/welcome?session_id=cs_live_ticket_sess_0000000002"
+            );
+            assert_eq!(
+                json_val["checkout_url"],
+                "https://checkout.stripe.com/c/pay/cs_live_ticket_sess_0000000002"
+            );
+
+            let hpp_checkout = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("x-real-ip", "198.51.100.78")
+                .body("anonymous=0&anonymous=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(hpp_checkout.status(), reqwest::StatusCode::BAD_REQUEST);
+
+            // 5. `GET /api/order-status` returns `provisioned` + `compacted: true` for `.processed.1` `pr1:`
+            //    without querying Stripe (`stripe_get_calls == 0`), while `?session_id=pr1:...` is rejected (`400`)!
+            let compacted_resp = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id={compacted_sid}"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(compacted_resp.status(), reqwest::StatusCode::OK);
+            let compacted_json: serde_json::Value = compacted_resp.json().await.unwrap();
+            assert_eq!(compacted_json["status"], "provisioned");
+            assert_eq!(compacted_json["secret_claimable"], false);
+            assert_eq!(compacted_json["secret_key_claimed"], true);
+            assert_eq!(compacted_json["compacted"], true);
+            assert_eq!(stripe_get_calls.load(Ordering::SeqCst), 0);
+
+            let pr1_query_resp = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id={pr1_compacted}"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(pr1_query_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+            assert_eq!(
+                pr1_query_resp.json::<serde_json::Value>().await.unwrap()["status"],
+                "invalid_session_id"
+            );
+
+            // 6. Upstream Stripe error parity: JSON `Accept` returns `503` JSON `{status, error_ref}`,
+            //    while HTML form returns `303` `/pricing?error=1&ref=...`, both with `no-store` & `no-referrer`.
+            fail_checkout.store(true, Ordering::SeqCst);
+            let err_json_resp = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.79")
+                .body("{\"anonymous\":true}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                err_json_resp.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert!(
+                err_json_resp
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            assert_eq!(
+                err_json_resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            let err_json: serde_json::Value = err_json_resp.json().await.unwrap();
+            assert_eq!(err_json["status"], "checkout_unavailable");
+            assert!(
+                err_json["error_ref"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
+
+            let err_html_resp = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.80")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(err_html_resp.status(), reqwest::StatusCode::SEE_OTHER);
+            assert!(
+                err_html_resp
+                    .headers()
+                    .get("location")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("/pricing?error=1&ref=")
+            );
+
+            stripe_srv.abort();
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[test]
+        fn zero_metadata_logging_policy_and_tracing_audit_6_1_3() {
+            assert_eq!(DEFAULT_LOG_FILTER, "warn,s3nomi_site=info");
+
+            let files = [
+                ("src/main.rs", include_str!("main.rs")),
+                ("src/stripe.rs", include_str!("stripe.rs")),
+                ("src/orders.rs", include_str!("orders.rs")),
+            ];
+            for (name, src) in files {
+                // Only inspect production code before `mod tests`.
+                let prod_slice = src.split("mod tests").next().unwrap_or(src);
+                let mut offset = 0usize;
+                while let Some(rel_pos) = prod_slice[offset..].find("tracing::") {
+                    let start = offset + rel_pos;
+                    let after = &prod_slice[start..];
+                    offset = start + "tracing::".len();
+                    if !(after.starts_with("tracing::error!")
+                        || after.starts_with("tracing::warn!")
+                        || after.starts_with("tracing::info!")
+                        || after.starts_with("tracing::debug!")
+                        || after.starts_with("tracing::trace!"))
+                    {
+                        continue;
+                    }
+                    let Some(open_paren) = after.find('(') else {
+                        continue;
+                    };
+                    let mut depth = 0i32;
+                    let mut end = after.len();
+                    for (i, ch) in after[open_paren..].char_indices() {
+                        match ch {
+                            '(' => depth += 1,
+                            ')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end = open_paren + i + 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let call_src = &after[..end];
+                    for forbidden in [
+                        "{sid}",
+                        "{sid_for_log}",
+                        "{event_id}",
+                        "{remote_addr}",
+                        "{cid}",
+                        "{ak}",
+                        "old_access_key",
+                        "session_id.trim()",
+                        "customer_email",
+                        "client_ip",
+                    ] {
+                        assert!(
+                            !call_src.contains(forbidden),
+                            "{name} tracing call must never log {forbidden}: {call_src}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

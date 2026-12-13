@@ -461,6 +461,10 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
         .env("STRIPE_WEBHOOK_SECRET", "whsec_prod_boot_test_secret_12345")
         .env("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345")
         .env("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080")
+        .env(
+            "S3NOMI_BLIND_INDEX_KEY",
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        )
         .env("ORDERS_FILE", &orders_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -562,6 +566,98 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
     );
     #[cfg(unix)]
     assert!(out.status.success());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn prod_requires_explicit_non_default_blind_index_key_and_dev_rejects_malformed_or_symlinked_keys()
+ {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("s3nomi_site_blind_boot_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+    let default_hex: String = s3nomi_site::orders::default_blind_index_key()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let zeros_hex = "00".repeat(32);
+
+    // 1. Missing blind-index key in PROD fails closed.
+    let (code_missing, out_missing) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.net"),
+        ("STRIPE_SECRET_KEY", "sk_live_prod_boot_test_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_prod_boot_test_secret_12345"),
+        ("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345"),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_missing, Some(1), "output:\n{out_missing}");
+    assert!(
+        out_missing.contains("S3NOMI_BLIND_INDEX_KEY"),
+        "output:\n{out_missing}"
+    );
+
+    // 2. All-zero or devnet-default blind-index key in PROD fails closed.
+    for bad_key in [zeros_hex.as_str(), default_hex.as_str()] {
+        let (code_bad, out_bad) = run_expecting_startup_exit(&[
+            ("LEPTOS_ENV", "PROD"),
+            ("SITE_URL", "https://s3nomi.net"),
+            ("STRIPE_SECRET_KEY", "sk_live_prod_boot_test_key_12345"),
+            ("STRIPE_WEBHOOK_SECRET", "whsec_prod_boot_test_secret_12345"),
+            ("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345"),
+            ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+            ("S3NOMI_BLIND_INDEX_KEY", bad_key),
+            ("ORDERS_FILE", &orders_path),
+        ])
+        .await;
+        assert_eq!(code_bad, Some(1), "key={bad_key}\noutput:\n{out_bad}");
+        assert!(
+            out_bad.contains("S3NOMI_BLIND_INDEX_KEY"),
+            "output:\n{out_bad}"
+        );
+    }
+
+    // 3. Explicit malformed or symlinked blind-index key in DEV mode ALSO fails closed (no silent fallback!).
+    let (code_dev_bad, out_dev_bad) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "DEV"),
+        ("S3NOMI_ALLOW_DEV", "1"),
+        ("S3NOMI_BLIND_INDEX_KEY", "not_64_hex_chars"),
+        ("ORDERS_FILE", &orders_path),
+    ])
+    .await;
+    assert_eq!(code_dev_bad, Some(1), "output:\n{out_dev_bad}");
+    assert!(
+        out_dev_bad.contains("S3NOMI_BLIND_INDEX_KEY"),
+        "output:\n{out_dev_bad}"
+    );
+
+    #[cfg(unix)]
+    {
+        let real_key_file = tmp_dir.join("real_blind.key");
+        std::fs::write(
+            &real_key_file,
+            "1111111111111111111111111111111111111111111111111111111111111111\n",
+        )
+        .unwrap();
+        let sym_key_file = tmp_dir.join("sym_blind.key");
+        std::os::unix::fs::symlink(&real_key_file, &sym_key_file).unwrap();
+        let sym_str = sym_key_file.to_string_lossy().into_owned();
+
+        let (code_sym_dev, out_sym_dev) = run_expecting_startup_exit(&[
+            ("LEPTOS_ENV", "DEV"),
+            ("S3NOMI_ALLOW_DEV", "1"),
+            ("S3NOMI_BLIND_INDEX_KEY_FILE", &sym_str),
+            ("ORDERS_FILE", &orders_path),
+        ])
+        .await;
+        assert_eq!(code_sym_dev, Some(1), "output:\n{out_sym_dev}");
+        assert!(out_sym_dev.contains("symlink"), "output:\n{out_sym_dev}");
+    }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

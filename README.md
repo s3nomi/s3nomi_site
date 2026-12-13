@@ -147,7 +147,9 @@ cargo test --release --test startup_validation --features ssr
 | `LEGAL_ALLOW_EXTERNAL_EMAIL_DOMAIN` | `false` | Optional | Set to `true` only if `LEGAL_CONTACT_EMAIL` intentionally uses a domain distinct from `SITE_URL` |
 | `ORDERS_FILE` | `data/orders.jsonl` | Optional | File path where verified subscription, top-up, renewal, and revocation order records are appended (`0600`) |
 | `S3NOMI_SECRET_TTL_SECS` | `900` | Optional | Maximum lifetime in seconds (clamped to `60`–`86400`) before unclaimed `secret_key` entries in `orders.jsonl.results.jsonl` are scrubbed |
-| `RUST_LOG` | `info` | Optional | Tracing log filter directive (e.g., `info,s3nomi_site=debug`) |
+| `S3NOMI_BLIND_INDEX_KEY` | Devnet default (`DEV` only) | Yes (`PROD`: 64-hex) | 32-byte (`64`-hex) keyed-BLAKE3 key used to resolve `pr1:` blind-indexed sidecar records across `orders.jsonl`, `.results.jsonl`, and `.processed` (mandatory non-zero, non-default in production) |
+| `S3NOMI_BLIND_INDEX_KEY_FILE` | None | Optional (`PROD` alternative) | Path to a regular non-symlink file containing the `64`-hex `S3NOMI_BLIND_INDEX_KEY` when `S3NOMI_BLIND_INDEX_KEY` is unset |
+| `RUST_LOG` | `warn,s3nomi_site=info` | Optional | Tracing log filter directive (e.g., `warn,s3nomi_site=debug`; default suppresses verbose dependency logs) |
 
 ---
 
