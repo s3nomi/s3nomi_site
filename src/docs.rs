@@ -18,8 +18,9 @@ s3 = boto3.client(
     region_name="us-east-1",
     aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
     aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
-    # S3nomi supports both path-style (https://s3.s3nomi.net/{bucket}) and
-    # virtual-hosted-style (https://{bucket}.s3.s3nomi.net) URLs; synchronous commits wait up to 240s by default.
+    # Explicit path-style (addressing_style = "path", https://s3.s3nomi.net/{bucket}) avoids
+    # {bucket}.s3.s3nomi.net wildcard TLS hostname mismatches against https://s3.s3nomi.net;
+    # synchronous commits wait up to 240s by default.
     config=Config(s3={"addressing_style": "path"}, read_timeout=300),
 )
 
@@ -40,7 +41,9 @@ batch_offset = int(h["x-amz-meta-batch-offset"])
 file_length  = int(h["x-amz-meta-file-length"])
 standalone   = h.get("x-amz-meta-standalone") == "true""#;
 
-const HEAD: &str = r#"aws --endpoint-url "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}" \
+const HEAD: &str = r#"aws configure set default.s3.addressing_style path
+# rclone: force_path_style = true | restic: -o s3.bucket-lookup=path | s3nomi-cli: native path-style default
+aws --endpoint-url "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}" \
   s3api head-object \
   --bucket "$S3NOMI_BUCKET" \
   --key backup.tar.enc
@@ -502,8 +505,12 @@ mod unit_tests {
             "SYNC_PUT should not mutate every subsequent PutObject on the client via a global hook"
         );
 
-        // 3. AWS CLI `HEAD`: explicit `--endpoint-url` + valid JSON output block with 64-hex BLAKE3 ETag
+        // 3. AWS CLI `HEAD`: explicit path-style config (`addressing_style path`, `rclone`, `restic`,
+        //    `s3nomi-cli` note) + explicit `--endpoint-url` + valid JSON output block with 64-hex BLAKE3 ETag
         //    and 4th `standalone` coordinate
+        assert!(HEAD.contains("aws configure set default.s3.addressing_style path"));
+        assert!(HEAD.contains("force_path_style = true"));
+        assert!(HEAD.contains("-o s3.bucket-lookup=path"));
         assert!(HEAD.contains("aws --endpoint-url "));
         assert!(HEAD.contains("--bucket \"$S3NOMI_BUCKET\""));
         let head_json_start = HEAD.find("{\n").expect("JSON object in HEAD");

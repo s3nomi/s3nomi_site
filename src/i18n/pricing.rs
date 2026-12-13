@@ -251,6 +251,16 @@ pub struct PricingCopy {
     pub guard_invalid_rotate_h1: &'static str,
     pub guard_dup_form_msg: &'static str,
     pub guard_invalid_anon_flag_msg: &'static str,
+    pub beta_paused_banner_strong: &'static str,
+    pub beta_paused_banner_body: &'static str,
+    pub beta_paused_submit_label: &'static str,
+    pub beta_invite_label: &'static str,
+    pub beta_invite_placeholder: &'static str,
+    pub beta_invite_hint: &'static str,
+    pub checkout_error_invalid_invite: &'static str,
+    pub checkout_error_paused: &'static str,
+    pub guard_paused_checkout_h1: &'static str,
+    pub guard_invalid_invite_h1: &'static str,
 }
 
 static PRICING_EN: PricingCopy = PricingCopy {
@@ -451,7 +461,7 @@ static PRICING_EN: PricingCopy = PricingCopy {
     rotated_endpoint_label: "S3 Endpoint URL",
     rotated_region_label: "S3 Region",
     rotated_tid_label: "Tenant ID (unchanged)",
-    rotated_unchanged_note: "Your `Tenant ID`, Master Passphrase, buckets, quotas, and stored encrypted objects are unchanged—simply update `AWS Access Key ID` and `AWS Secret Access Key` in `s3nomi_app` (Connection & Vault) or your CLI environment. Both `s3nomi_app` and shared-core `s3nomi-cli` (`open-share`, `audit-web`) share prefix-preserving SIV path encryption with zero GUI/CLI path collisions alongside your opaque `sn-<16-char-base32>` bucket; external S3 tools can pair `rclone crypt` (`filename_encryption = standard` EME) and opt-in `--require-opaque-keys`.",
+    rotated_unchanged_note: "Your `Tenant ID`, Master Passphrase, buckets, quotas, and stored encrypted objects are unchanged—simply update `AWS Access Key ID` and `AWS Secret Access Key` in `s3nomi_app` (Connection & Vault) or your CLI environment. Both `s3nomi_app` and shared-core `s3nomi-cli` (`open-share`, `audit-web`) use path-style natively by default and share prefix-preserving SIV path encryption with zero GUI/CLI path collisions alongside your opaque `sn-<16-char-base32>` bucket; for external S3 tools against `https://s3.s3nomi.net`, configure explicit path-style (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`) and pair `rclone crypt` (`filename_encryption = standard` EME) with opt-in `--require-opaque-keys`.",
     rotated_cli_h3: "Updated AWS CLI Environment",
     rotated_cli_aria: "Updated AWS CLI environment variables",
     rotated_download_env_btn: "Download s3nomi-credentials.env",
@@ -515,6 +525,16 @@ static PRICING_EN: PricingCopy = PricingCopy {
     guard_invalid_rotate_h1: "Invalid Key Rotation Request",
     guard_dup_form_msg: "Duplicate or malformed form parameters were submitted.",
     guard_invalid_anon_flag_msg: "Unrecognized anonymous checkout option.",
+    beta_paused_banner_strong: "Closed-beta signup pause: ",
+    beta_paused_banner_body: "New annual account checkouts are temporarily paused at current beta capacity. Existing beta subscribers can still add 10 GiB top-ups, open the Stripe Billing Portal, check account status, rotate S3 keys, and claim `/welcome` credentials below.",
+    beta_paused_submit_label: "New Beta Signups Temporarily Paused",
+    beta_invite_label: "Beta Invite Code",
+    beta_invite_placeholder: "Enter beta invite code",
+    beta_invite_hint: "Closed beta is currently invite-only. Enter your beta invite code to continue to Stripe Checkout.",
+    checkout_error_invalid_invite: "Invalid or missing beta invite code. Please check your invite code and try again. Nothing was charged.",
+    checkout_error_paused: "New account checkouts are temporarily paused at current beta capacity. Existing subscribers can still purchase 10 GiB top-ups and manage billing below.",
+    guard_paused_checkout_h1: "New Beta Signups Temporarily Paused",
+    guard_invalid_invite_h1: "Beta Invite Code Required",
 };
 
 static PRICING_ES: PricingCopy = PricingCopy {
@@ -715,7 +735,7 @@ static PRICING_ES: PricingCopy = PricingCopy {
     rotated_endpoint_label: "URL del endpoint S3",
     rotated_region_label: "Región S3",
     rotated_tid_label: "Tenant ID (sin cambios)",
-    rotated_unchanged_note: "Tu `Tenant ID`, Frase de Contraseña Maestra, buckets, cuotas y objetos cifrados almacenados permanecen sin cambios—simplemente actualiza `AWS Access Key ID` y `AWS Secret Access Key` en `s3nomi_app` (Conexión y Bóveda) o en tu entorno CLI. Tanto `s3nomi_app` como `s3nomi-cli` (`open-share`, `audit-web`) comparten cifrado de rutas SIV que preserva prefijos sin colisiones entre GUI y CLI junto a tu bucket opaco `sn-<16-char-base32>`; las herramientas S3 externas pueden usar `rclone crypt` (`filename_encryption = standard` EME) y `--require-opaque-keys`.",
+    rotated_unchanged_note: "Tu `Tenant ID`, Frase de Contraseña Maestra, buckets, cuotas y objetos cifrados almacenados permanecen sin cambios—simplemente actualiza `AWS Access Key ID` y `AWS Secret Access Key` en `s3nomi_app` (Conexión y Bóveda) o en tu entorno CLI. Tanto `s3nomi_app` como `s3nomi-cli` (`open-share`, `audit-web`) usan estilo ruta de forma nativa por defecto y comparten cifrado de rutas SIV que preserva prefijos sin colisiones entre GUI y CLI junto a tu bucket opaco `sn-<16-char-base32>`; para herramientas S3 externas contra `https://s3.s3nomi.net`, configura estilo ruta explícito (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`) y combina `rclone crypt` (`filename_encryption = standard` EME) con `--require-opaque-keys`.",
     rotated_cli_h3: "Entorno AWS CLI actualizado",
     rotated_cli_aria: "Variables de entorno AWS CLI actualizadas",
     rotated_download_env_btn: "Descargar s3nomi-credentials.env",
@@ -779,6 +799,16 @@ static PRICING_ES: PricingCopy = PricingCopy {
     guard_invalid_rotate_h1: "Solicitud de rotación de credenciales no válida",
     guard_dup_form_msg: "Se enviaron parámetros de formulario duplicados o con formato incorrecto.",
     guard_invalid_anon_flag_msg: "Opción de pago anónimo no reconocida.",
+    beta_paused_banner_strong: "Pausa de registros de beta cerrada: ",
+    beta_paused_banner_body: "Los nuevos pagos de cuentas anuales están pausados temporalmente al alcanzarse la capacidad actual de la beta. Los suscriptores beta existentes aún pueden añadir recargas de 10 GiB, abrir el Portal de Facturación de Stripe, consultar el estado de su cuenta, rotar claves S3 y reclamar credenciales `/welcome` abajo.",
+    beta_paused_submit_label: "Nuevos registros beta pausados temporalmente",
+    beta_invite_label: "Código de invitación beta",
+    beta_invite_placeholder: "Ingresa el código de invitación beta",
+    beta_invite_hint: "La beta cerrada es actualmente solo por invitación. Ingresa tu código de invitación beta para continuar a Stripe Checkout.",
+    checkout_error_invalid_invite: "Código de invitación beta no válido o faltante. Verifica tu código de invitación e inténtalo de nuevo. No se realizó ningún cargo.",
+    checkout_error_paused: "Los nuevos pagos de cuentas están pausados temporalmente al alcanzarse la capacidad actual de la beta. Los suscriptores existentes aún pueden comprar recargas de 10 GiB y gestionar su facturación abajo.",
+    guard_paused_checkout_h1: "Nuevos registros beta pausados temporalmente",
+    guard_invalid_invite_h1: "Se requiere código de invitación beta",
 };
 
 static PRICING_AR: PricingCopy = PricingCopy {
@@ -979,7 +1009,7 @@ static PRICING_AR: PricingCopy = PricingCopy {
     rotated_endpoint_label: "عنوان URL لنقطة نهاية S3",
     rotated_region_label: "منطقة S3",
     rotated_tid_label: "Tenant ID (دون تغيير)",
-    rotated_unchanged_note: "إن `Tenant ID` وعبارة المرور الرئيسية والحاويات والحصص والكائنات المشفرة المخزنة لم تتغير — ما عليك سوى تحديث `AWS Access Key ID` و`AWS Secret Access Key` في `s3nomi_app` (الاتصال والخزنة) أو بيئة CLI. يشترك كل من `s3nomi_app` و`s3nomi-cli` (`open-share`، `audit-web`) في تشفير مسارات SIV الحافظ للبادئة دون تعارضات بين الواجهة الرسومية وسطر الأوامر مع حاويتك المعتمة `sn-<16-char-base32>`؛ ويمكن لأدوات S3 الخارجية إقران `rclone crypt` (`filename_encryption = standard` EME) و`--require-opaque-keys` الاختياري.",
+    rotated_unchanged_note: "إن `Tenant ID` وعبارة المرور الرئيسية والحاويات والحصص والكائنات المشفرة المخزنة لم تتغير — ما عليك سوى تحديث `AWS Access Key ID` و`AWS Secret Access Key` في `s3nomi_app` (الاتصال والخزنة) أو بيئة CLI. يستخدم كل من `s3nomi_app` و`s3nomi-cli` (`open-share`، `audit-web`) نمط المسار أصلياً بشكل افتراضي ويشتركان في تشفير مسارات SIV الحافظ للبادئة دون تعارضات بين الواجهة الرسومية وسطر الأوامر مع حاويتك المعتمة `sn-<16-char-base32>`؛ وبالنسبة لأدوات S3 الخارجية أمام `https://s3.s3nomi.net`، اضبط نمط المسار صراحةً (`aws configure set default.s3.addressing_style path`، و`rclone` `force_path_style = true`، و`restic` `-o s3.bucket-lookup=path`) واقرنها بـ `rclone crypt` (`filename_encryption = standard` EME) و`--require-opaque-keys` الاختياري.",
     rotated_cli_h3: "بيئة AWS CLI المحدّثة",
     rotated_cli_aria: "متغيرات بيئة AWS CLI المحدّثة",
     rotated_download_env_btn: "تنزيل s3nomi-credentials.env",
@@ -1043,6 +1073,16 @@ static PRICING_AR: PricingCopy = PricingCopy {
     guard_invalid_rotate_h1: "طلب تدوير بيانات الاعتماد غير صالح",
     guard_dup_form_msg: "تم إرسال معاملات نموذج مكررة أو مشوهة.",
     guard_invalid_anon_flag_msg: "خيار الدفع المجهول غير معروف.",
+    beta_paused_banner_strong: "إيقاف مؤقت للتسجيل في النسخة التجريبية المغلقة: ",
+    beta_paused_banner_body: "تم إيقاف عمليات الدفع للحسابات السنوية الجديدة مؤقتاً عند بلوغ السعة الحالية للنسخة التجريبية. لا يزال بإمكان المشتركين الحاليين في النسخة التجريبية إضافة شحنات 10 GiB، وفتح بوابة فوترة Stripe، وفحص حالة الحساب، وتدوير مفاتيح S3، والمطالبة ببيانات اعتماد `/welcome` أدناه.",
+    beta_paused_submit_label: "تسجيلات النسخة التجريبية الجديدة متوقفة مؤقتاً",
+    beta_invite_label: "رمز الدعوة للنسخة التجريبية",
+    beta_invite_placeholder: "أدخل رمز الدعوة للنسخة التجريبية",
+    beta_invite_hint: "النسخة التجريبية المغلقة متاحة حالياً بدعوة فقط. أدخل رمز الدعوة للمتابعة إلى Stripe Checkout.",
+    checkout_error_invalid_invite: "رمز الدعوة للنسخة التجريبية غير صالح أو مفقود. يرجى التحقق من رمز الدعوة والمحاولة مرة أخرى. لم يُخصم أي مبلغ.",
+    checkout_error_paused: "تم إيقاف عمليات الدفع للحسابات الجديدة مؤقتاً عند بلوغ السعة الحالية للنسخة التجريبية. لا يزال بإمكان المشتركين الحاليين شراء شحنات 10 GiB وإدارة الفوترة أدناه.",
+    guard_paused_checkout_h1: "تسجيلات النسخة التجريبية الجديدة متوقفة مؤقتاً",
+    guard_invalid_invite_h1: "مطلوب رمز دعوة للنسخة التجريبية",
 };
 
 static PRICING_ZH: PricingCopy = PricingCopy {
@@ -1243,7 +1283,7 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     rotated_endpoint_label: "S3 端点 URL",
     rotated_region_label: "S3 区域",
     rotated_tid_label: "Tenant ID（保持不变）",
-    rotated_unchanged_note: "您的 `Tenant ID`、主口令、存储桶、配额以及已存储的加密对象均保持不变 — 只需在 `s3nomi_app`（连接与保险库）或 CLI 环境中更新 `AWS Access Key ID` 和 `AWS Secret Access Key` 即可。`s3nomi_app` 与共享核心 `s3nomi-cli`（`open-share`、`audit-web`）共同使用保前缀 SIV 路径加密，配合您的不透明 `sn-<16-char-base32>` 存储桶实现零 GUI/CLI 路径冲突；外部 S3 工具可搭配 `rclone crypt`（`filename_encryption = standard` EME）与可选 `--require-opaque-keys`。",
+    rotated_unchanged_note: "您的 `Tenant ID`、主口令、存储桶、配额以及已存储的加密对象均保持不变 — 只需在 `s3nomi_app`（连接与保险库）或 CLI 环境中更新 `AWS Access Key ID` 和 `AWS Secret Access Key` 即可。`s3nomi_app` 与共享核心 `s3nomi-cli`（`open-share`、`audit-web`）默认原生使用路径风格，并共同使用保前缀 SIV 路径加密，配合您的不透明 `sn-<16-char-base32>` 存储桶实现零 GUI/CLI 路径冲突；对于连接 `https://s3.s3nomi.net` 的外部 S3 工具，请显式配置路径风格（`aws configure set default.s3.addressing_style path`、`rclone` `force_path_style = true`、`restic` `-o s3.bucket-lookup=path`），并可搭配 `rclone crypt`（`filename_encryption = standard` EME）与可选 `--require-opaque-keys`。",
     rotated_cli_h3: "已更新的 AWS CLI 环境变量",
     rotated_cli_aria: "已更新的 AWS CLI 环境变量",
     rotated_download_env_btn: "下载 s3nomi-credentials.env",
@@ -1307,6 +1347,16 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     guard_invalid_rotate_h1: "无效的凭据轮换请求",
     guard_dup_form_msg: "提交了重复或格式错误的表单参数。",
     guard_invalid_anon_flag_msg: "无法识别的匿名结账选项。",
+    beta_paused_banner_strong: "封闭测试注册暂停：",
+    beta_paused_banner_body: "由于当前测试容量已满，新的年度账户结账已暂停。现有测试订阅者仍可在下方购买 10 GiB 扩容包、打开 Stripe 账单门户、查询账户状态、轮换 S3 密钥以及领取 `/welcome` 凭据。",
+    beta_paused_submit_label: "新测试注册已暂停",
+    beta_invite_label: "测试邀请码",
+    beta_invite_placeholder: "输入测试邀请码",
+    beta_invite_hint: "封闭测试目前仅限受邀用户参与。请输入您的测试邀请码以继续前往 Stripe Checkout。",
+    checkout_error_invalid_invite: "测试邀请码无效或缺失。请检查您的邀请码后重试。尚未产生任何扣款。",
+    checkout_error_paused: "由于当前测试容量已满，新账户结账已暂停。现有订阅者仍可在下方购买 10 GiB 扩容包并管理账单。",
+    guard_paused_checkout_h1: "新测试注册已暂停",
+    guard_invalid_invite_h1: "需要测试邀请码",
 };
 
 static PRICING_RU: PricingCopy = PricingCopy {
@@ -1507,7 +1557,7 @@ static PRICING_RU: PricingCopy = PricingCopy {
     rotated_endpoint_label: "URL-адрес конечной точки S3",
     rotated_region_label: "Регион S3",
     rotated_tid_label: "Tenant ID (без изменений)",
-    rotated_unchanged_note: "Ваш `Tenant ID`, мастер-парольная фраза, бакеты, квоты и сохранённые зашифрованные объекты не изменились — просто обновите `AWS Access Key ID` и `AWS Secret Access Key` в `s3nomi_app` (Подключение и хранилище) или в среде CLI. Как `s3nomi_app`, так и `s3nomi-cli` (`open-share`, `audit-web`) используют единое SIV-шифрование путей с сохранением префиксов без конфликтов GUI/CLI и непрозрачный бакет `sn-<16-char-base32>`; внешние S3-утилиты можно настроить с `rclone crypt` (`filename_encryption = standard` EME) и флагом `--require-opaque-keys`.",
+    rotated_unchanged_note: "Ваш `Tenant ID`, мастер-парольная фраза, бакеты, квоты и сохранённые зашифрованные объекты не изменились — просто обновите `AWS Access Key ID` и `AWS Secret Access Key` в `s3nomi_app` (Подключение и хранилище) или в среде CLI. Как `s3nomi_app`, так и `s3nomi-cli` (`open-share`, `audit-web`) нативно по умолчанию используют path-style и единое SIV-шифрование путей с сохранением префиксов без конфликтов GUI/CLI и непрозрачный бакет `sn-<16-char-base32>`; для внешних S3-утилит к `https://s3.s3nomi.net` явно включите path-style (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`) и при необходимости добавьте `rclone crypt` (`filename_encryption = standard` EME) и флаг `--require-opaque-keys`.",
     rotated_cli_h3: "Обновлённое окружение AWS CLI",
     rotated_cli_aria: "Обновлённые переменные окружения AWS CLI",
     rotated_download_env_btn: "Скачать s3nomi-credentials.env",
@@ -1571,6 +1621,16 @@ static PRICING_RU: PricingCopy = PricingCopy {
     guard_invalid_rotate_h1: "Некорректный запрос ротации ключей",
     guard_dup_form_msg: "Отправлены дублирующиеся или некорректные параметры формы.",
     guard_invalid_anon_flag_msg: "Нераспознанный параметр анонимной оплаты.",
+    beta_paused_banner_strong: "Пауза регистрации закрытой беты: ",
+    beta_paused_banner_body: "Оформление новых годовых аккаунтов временно приостановлено из-за заполнения текущей ёмкости бета-версии. Действующие бета-подписчики по-прежнему могут докупать пакеты по 10 GiB, открывать Stripe Billing Portal, проверять статус аккаунта, ротировать ключи S3 и получать учётные данные `/welcome` ниже.",
+    beta_paused_submit_label: "Новые бета-регистрации временно приостановлены",
+    beta_invite_label: "Код приглашения в бету",
+    beta_invite_placeholder: "Введите код приглашения в бету",
+    beta_invite_hint: "Закрытая бета сейчас доступна только по приглашениям. Введите код приглашения, чтобы перейти к Stripe Checkout.",
+    checkout_error_invalid_invite: "Недействительный или отсутствующий код приглашения в бету. Проверьте код приглашения и повторите попытку. Списание не производилось.",
+    checkout_error_paused: "Оформление новых аккаунтов временно приостановлено из-за заполнения текущей ёмкости беты. Действующие подписчики по-прежнему могут покупать пакеты по 10 GiB и управлять биллингом ниже.",
+    guard_paused_checkout_h1: "Новые бета-регистрации временно приостановлены",
+    guard_invalid_invite_h1: "Требуется код приглашения в бету",
 };
 
 static PRICING_HI: PricingCopy = PricingCopy {
@@ -1771,7 +1831,7 @@ static PRICING_HI: PricingCopy = PricingCopy {
     rotated_endpoint_label: "S3 एंडपॉइंट URL",
     rotated_region_label: "S3 क्षेत्र",
     rotated_tid_label: "Tenant ID (अपरिवर्तित)",
-    rotated_unchanged_note: "आपका `Tenant ID`, मास्टर पासफ़्रेज़, बकेट, कोटा और संग्रहीत एन्क्रिप्टेड ऑब्जेक्ट्स अपरिवर्तित हैं — बस `s3nomi_app` (कनेक्शन और वॉल्ट) या अपने CLI वातावरण में `AWS Access Key ID` और `AWS Secret Access Key` अपडेट करें। `s3nomi_app` और साझा-कोर `s3nomi-cli` (`open-share`, `audit-web`) दोनों आपके अपारदर्शी `sn-<16-char-base32>` बकेट के साथ शून्य GUI/CLI पाथ टकराव वाली प्रीफ़िक्स-संरक्षित SIV पाथ एन्क्रिप्शन साझा करते हैं; बाहरी S3 टूल `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` जोड़ सकते हैं।",
+    rotated_unchanged_note: "आपका `Tenant ID`, मास्टर पासफ़्रेज़, बकेट, कोटा और संग्रहीत एन्क्रिप्टेड ऑब्जेक्ट्स अपरिवर्तित हैं — बस `s3nomi_app` (कनेक्शन और वॉल्ट) या अपने CLI वातावरण में `AWS Access Key ID` और `AWS Secret Access Key` अपडेट करें। `s3nomi_app` और साझा-कोर `s3nomi-cli` (`open-share`, `audit-web`) दोनों डिफ़ॉल्ट रूप से मूल रूप में पाथ-स्टाइल का उपयोग करते हैं और आपके अपारदर्शी `sn-<16-char-base32>` बकेट के साथ शून्य GUI/CLI पाथ टकराव वाली प्रीफ़िक्स-संरक्षित SIV पाथ एन्क्रिप्शन साझा करते हैं; `https://s3.s3nomi.net` के साथ बाहरी S3 टूल के लिए स्पष्ट पाथ-स्टाइल सेट करें (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`) और `rclone crypt` (`filename_encryption = standard` EME) व वैकल्पिक `--require-opaque-keys` जोड़ें।",
     rotated_cli_h3: "अद्यतन AWS CLI वातावरण",
     rotated_cli_aria: "अद्यतन AWS CLI वातावरण चर",
     rotated_download_env_btn: "s3nomi-credentials.env डाउनलोड करें",
@@ -1835,6 +1895,16 @@ static PRICING_HI: PricingCopy = PricingCopy {
     guard_invalid_rotate_h1: "अमान्य कुंजी रोटेशन अनुरोध",
     guard_dup_form_msg: "दोहरे या अमान्य फ़ॉर्म पैरामीटर सबमिट किए गए थे।",
     guard_invalid_anon_flag_msg: "अमान्य गुमनाम चेकआउट विकल्प।",
+    beta_paused_banner_strong: "क्लोज्ड-बीटा साइनअप अस्थायी विराम: ",
+    beta_paused_banner_body: "वर्तमान बीटा क्षमता पूरी होने के कारण नए वार्षिक खाता चेकआउट अस्थायी रूप से रोके गए हैं। मौजूदा बीटा ग्राहक अभी भी नीचे 10 GiB टॉप-अप जोड़ सकते हैं, Stripe बिलिंग पोर्टल खोल सकते हैं, खाता स्थिति जांच सकते हैं, S3 कुंजियाँ रोटेट कर सकते हैं, और `/welcome` क्रेडेंशियल क्लेम कर सकते हैं।",
+    beta_paused_submit_label: "नए बीटा साइनअप अस्थायी रूप से रुके हैं",
+    beta_invite_label: "बीटा आमंत्रण कोड",
+    beta_invite_placeholder: "बीटा आमंत्रण कोड दर्ज करें",
+    beta_invite_hint: "क्लोज्ड बीटा वर्तमान में केवल आमंत्रण-आधारित है। Stripe Checkout पर आगे बढ़ने के लिए अपना बीटा आमंत्रण कोड दर्ज करें।",
+    checkout_error_invalid_invite: "अमान्य या अनुपस्थित बीटा आमंत्रण कोड। कृपया अपना आमंत्रण कोड जांचें और पुनः प्रयास करें। कोई शुल्क नहीं काटा गया है।",
+    checkout_error_paused: "वर्तमान बीटा क्षमता पूरी होने के कारण नए खाता चेकआउट अस्थायी रूप से रोके गए हैं। मौजूदा ग्राहक अभी भी नीचे 10 GiB टॉप-अप खरीद सकते हैं और बिलिंग प्रबंधित कर सकते हैं।",
+    guard_paused_checkout_h1: "नए बीटा साइनअप अस्थायी रूप से रुके हैं",
+    guard_invalid_invite_h1: "बीटा आमंत्रण कोड आवश्यक है",
 };
 
 pub const fn pricing_copy(locale: SiteLocale) -> &'static PricingCopy {

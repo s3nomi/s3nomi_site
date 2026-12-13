@@ -85,6 +85,10 @@ S3NOMI_ADMIN_TOKEN="REPLACE_WITH_SHARED_32B_HEX_ADMIN_TOKEN"
 S3NOMI_BLIND_INDEX_KEY_FILE="/etc/s3nomi/blind_index.key"
 ORDERS_FILE="/var/lib/s3nomi_site/orders.jsonl"
 S3NOMI_SECRET_TTL_SECS="900"
+# Optional closed-beta gate controls (leave unset/commented for general availability):
+# S3NOMI_CHECKOUT_PAUSED="false"
+# S3NOMI_BETA_INVITE_CODE_FILE="/run/s3nomi-secrets-site/beta_invite_code.key"
+# S3NOMI_BETA_INVITE_CODE=""
 
 LEGAL_COMPANY_NAME="s3nomi LLC"
 LEGAL_COMPANY_ADDRESS="Bremerton, WA"
@@ -94,6 +98,8 @@ RUST_LOG="warn,s3nomi_site=info"
 ```
 
 > **Blind-Index Key Sharing (`S3NOMI_BLIND_INDEX_KEY_FILE`):** Production startup (`validate_production`) requires a non-zero, non-default 64-hex `S3NOMI_BLIND_INDEX_KEY` or `S3NOMI_BLIND_INDEX_KEY_FILE` (`0400` or `0440` regular non-symlink file readable by `s3nomi_site` and `s3nomi_provisioner`) matching `s3nomi` so `pr1:<64-hex>` payment-reference blind-indexed sidecar markers and `QueueRetentionPolicy` compactions (`> 2,048` completed orders, `24h` claimed `.results.jsonl` pruning, `30d` unclaimed stubs) remain 100% aligned while storing `"email": null` on `100%` of `orders.jsonl` records and `0` subscriber emails or email hashes on disk.
+
+> **Closed-Beta Invite Secret Mounting (`S3NOMI_BETA_INVITE_CODE_FILE`):** To gate `POST /checkout` during closed beta without touching `s3nomi_site.env` on every invite rotation, mount a `0400`/`0440` regular non-symlink file (`O_NOFOLLOW`, `<= 4 KiB`) at `/run/s3nomi-secrets-site/beta_invite_code.key` containing one or comma-separated active invite codes (hashed into `Zeroizing` keyed-`BLAKE3` digests and verified via `subtle::ConstantTimeEq`). Leave `S3NOMI_CHECKOUT_PAUSED`, `S3NOMI_BETA_INVITE_CODE_FILE`, and `S3NOMI_BETA_INVITE_CODE` unset/commented for friction-free general availability (`0` extra UI fields on `/pricing`).
 
 ---
 
@@ -142,6 +148,19 @@ If isolating `s3nomi_site` on a dedicated web host separate from the bare-metal 
 Because `s3nomi_site` operates **100% zero-email infrastructure** (`"email": null` on `100%` of `orders.jsonl` records) while allowing buyers who check `anonymous=1` on `/pricing` to pass an ephemeral discard address (`anon-<32hex>@no-email.s3nomi.net`) so **even Stripe** collects no email:
 - **Authoritative DNS Null-MX (RFC 7505) & Strict Reject-All SPF:** Publish `no-email.s3nomi.net. IN MX 0 .` and `no-email.s3nomi.net. IN TXT "v=spf1 -all"` in authoritative DNS so any outbound mail attempt toward `@no-email.s3nomi.net` fails fast at DNS lookup without external SMTP retry queues, deferred spools, or bounce backscatter.
 - **Stripe Dashboard Receipt & Bounce Hygiene:** Keep `no-email.s3nomi.net` isolated from primary `s3nomi.net` sender domains, and verify in the Stripe Dashboard (**Settings -> Emails**) that Stripe-sent customer receipts/invoices use Stripe's own delivery infrastructure without routing through `s3nomi.net` custom-domain SMTP reputation (and with zero custom webhook/mailer dependency, since `s3nomi_site` delivers receipts via `POST /checkout/claim-ticket` and notices via `x-s3nomi-pending-notices` / `GET /_s3nomi/notices`).
+
+### 4.5 External S3 CLI & SDK Path-Style Quickstart (`https://s3.s3nomi.net`)
+External S3 tools default to virtual-hosted-style URLs (`{bucket}.s3.s3nomi.net`), which trigger TLS hostname mismatches against `https://s3.s3nomi.net` unless explicitly configured for path-style addressing (`https://s3.s3nomi.net/{bucket}/{key}`):
+
+- **AWS CLI v2:**
+  ```bash
+  aws configure set default.s3.addressing_style path
+  aws s3 ls s3://$S3NOMI_BUCKET --endpoint-url https://s3.s3nomi.net --region us-east-1
+  ```
+- **rclone (`~/.config/rclone/rclone.conf`):** Set `force_path_style = true` alongside `endpoint = https://s3.s3nomi.net` and `region = us-east-1`.
+- **restic:** Pass `-o s3.bucket-lookup=path` (e.g., `restic -r s3:https://s3.s3nomi.net/$S3NOMI_BUCKET -o s3.bucket-lookup=path snapshots`).
+- **Python `boto3`:** Configure `Config(s3={"addressing_style": "path"}, read_timeout=300)` against `endpoint_url="https://s3.s3nomi.net"` and `region_name="us-east-1"`.
+- **`s3nomi-cli`:** Uses path-style addressing against `https://s3.s3nomi.net` natively out of the box (with client-side `S3N\x03` encryption and prefix-preserving SIV paths).
 
 ---
 

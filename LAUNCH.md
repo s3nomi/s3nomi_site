@@ -65,6 +65,9 @@ Verify `/etc/s3nomi/s3nomi_site.env` (`0600`) and `/etc/s3nomi/blind_index.key` 
    - `LEGAL_COMPANY_NAME="s3nomi LLC"`, `LEGAL_COMPANY_ADDRESS="Bremerton, WA"`, `LEGAL_GOVERNING_STATE="the State of Washington"`, `LEGAL_CONTACT_EMAIL="info@s3nomi.net"`.
    - Confirm authoritative DNS (`A`/`AAAA`) and Caddy TLS 1.3 (`X25519MLKEM768`) are live for the dedicated **`https://s3nomi.link`** share-drop eTLD+1 (`< 15 KiB` Flutter-free `s3nomi_oob_wasm` + read-only `GET`/`HEAD /_s3nomi/shares/{share_id}`) and that `/s/*` is disabled on `https://app.s3nomi.net`.
    - Confirm **s3nomi LLC**'s Designated Copyright Agent is registered at `dmca.copyright.gov` (`17 U.S.C. § 512(c)(2)`, `dmca@s3nomi.net`; malware/CSAM abuse reports: `abuse@s3nomi.net`), matching the **100% offline** `X25519 + ML-KEM-768` cold key used to open `1,200`-byte `sealed_issuer_box` records in `s3nomi.db` (`share_cap\0{share_id}`).
+4. **Closed-Beta vs. General-Availability DNS Cutover Controls:**
+   - **Closed-Beta Cutover:** Before pointing public `s3nomi.net` DNS at the production host, configure `S3NOMI_BETA_INVITE_CODE_FILE="/run/s3nomi-secrets-site/beta_invite_code.key"` (or `S3NOMI_BETA_INVITE_CODE` fallback) for invite-only onboarding, or set `S3NOMI_CHECKOUT_PAUSED="true"` when beta capacity is full. Both controls block uninvited or paused new-account `POST /checkout` requests pre-Stripe (`HTTP 403` + IP failure backoff or `HTTP 503`), preventing uninvited purchases, card-testing bursts, and unintended Arbitrum `ANT`/`ETH` spend while keeping `POST /checkout/topup`, `/billing-portal`, `/welcome`, `/account/*`, `/api/pair/*`, and `/stripe/webhook` `100%` active for existing beta testers.
+   - **General Availability Cutover:** Leave `S3NOMI_CHECKOUT_PAUSED`, `S3NOMI_BETA_INVITE_CODE_FILE`, and `S3NOMI_BETA_INVITE_CODE` completely unset/commented in `/etc/s3nomi/s3nomi_site.env` and restart `s3nomi_site` (`0` extra invite UI fields rendered on `/pricing`).
 
 ---
 

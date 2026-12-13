@@ -33,7 +33,17 @@ pub const META_LEGAL_ADDRESS: &str = "s3nomi-legal-address";
 pub const META_LEGAL_STATE: &str = "s3nomi-legal-state";
 pub const META_LEGAL_EMAIL: &str = "s3nomi-legal-email";
 pub const META_SITE_URL: &str = "s3nomi-site-url";
+pub const META_CHECKOUT_PAUSED: &str = "s3nomi-checkout-paused";
+pub const META_BETA_INVITE_REQUIRED: &str = "s3nomi-beta-invite";
 pub const DEFAULT_PUBLIC_SITE_URL: &str = "https://s3nomi.net";
+
+/// Public closed-beta checkout gate flags emitted via `<meta name="s3nomi-*">` tags and
+/// hydrated deterministically across SSR and WASM without exposing any secret invite codes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckoutGatePublicConfig {
+    pub checkout_paused: bool,
+    pub beta_invite_required: bool,
+}
 
 /// Validated, trailing-slash-free public site origin (`http(s)://host[:port]`) used for
 /// `<link rel="canonical">` and OpenGraph `og:url` across SSR and WASM hydration.
@@ -509,6 +519,19 @@ static HYDRATED_LEGAL_CONFIG: std::sync::OnceLock<LegalConfig> = std::sync::Once
 static HYDRATED_SITE_ORIGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 #[cfg(feature = "hydrate")]
+static HYDRATED_CHECKOUT_GATE_CONFIG: std::sync::OnceLock<CheckoutGatePublicConfig> =
+    std::sync::OnceLock::new();
+
+#[cfg(feature = "hydrate")]
+fn read_checkout_gate_from_dom_meta() -> CheckoutGatePublicConfig {
+    CheckoutGatePublicConfig {
+        checkout_paused: read_dom_meta_content(META_CHECKOUT_PAUSED).as_deref() == Some("1"),
+        beta_invite_required: read_dom_meta_content(META_BETA_INVITE_REQUIRED).as_deref()
+            == Some("1"),
+    }
+}
+
+#[cfg(feature = "hydrate")]
 fn read_site_origin_from_dom_meta() -> String {
     s3nomi_read_meta_content(META_SITE_URL)
         .map(|s| sanitize_public_site_origin(&s))
@@ -547,6 +570,7 @@ fn read_legal_config_from_dom_meta() -> LegalConfig {
 pub fn init_hydrated_legal_config_from_dom() {
     let _ = HYDRATED_LEGAL_CONFIG.get_or_init(read_legal_config_from_dom_meta);
     let _ = HYDRATED_SITE_ORIGIN.get_or_init(read_site_origin_from_dom_meta);
+    let _ = HYDRATED_CHECKOUT_GATE_CONFIG.get_or_init(read_checkout_gate_from_dom_meta);
 }
 
 /// Resolves the active `LegalConfig` for component rendering across both SSR and WASM hydration.
@@ -580,6 +604,21 @@ pub fn active_site_origin() -> String {
     #[cfg(not(feature = "hydrate"))]
     {
         DEFAULT_PUBLIC_SITE_URL.to_string()
+    }
+}
+
+/// Resolves the active public closed-beta checkout gate flags across SSR and WASM hydration.
+pub fn active_checkout_gate_config() -> CheckoutGatePublicConfig {
+    if let Some(cfg) = use_context::<CheckoutGatePublicConfig>() {
+        return cfg;
+    }
+    #[cfg(feature = "hydrate")]
+    {
+        *HYDRATED_CHECKOUT_GATE_CONFIG.get_or_init(read_checkout_gate_from_dom_meta)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        CheckoutGatePublicConfig::default()
     }
 }
 
@@ -1715,5 +1754,15 @@ mod tests {
             checked_le_anchors, 9,
             "expected all 9 Law Enforcement TOC anchors"
         );
+    }
+
+    #[test]
+    fn checkout_gate_public_config_defaults_and_meta_names_are_deterministic() {
+        assert_eq!(META_CHECKOUT_PAUSED, "s3nomi-checkout-paused");
+        assert_eq!(META_BETA_INVITE_REQUIRED, "s3nomi-beta-invite");
+        let def = CheckoutGatePublicConfig::default();
+        assert!(!def.checkout_paused);
+        assert!(!def.beta_invite_required);
+        assert_eq!(active_checkout_gate_config(), def);
     }
 }

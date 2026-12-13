@@ -343,6 +343,20 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("rotated_kit_dl_ok", p.rotated_kit_dl_ok),
             ("rotated_kit_dl_blocked", p.rotated_kit_dl_blocked),
             ("rotated_kit_pre_aria", p.rotated_kit_pre_aria),
+            ("rotated_unchanged_note", p.rotated_unchanged_note),
+            ("beta_paused_banner_strong", p.beta_paused_banner_strong),
+            ("beta_paused_banner_body", p.beta_paused_banner_body),
+            ("beta_paused_submit_label", p.beta_paused_submit_label),
+            ("beta_invite_label", p.beta_invite_label),
+            ("beta_invite_placeholder", p.beta_invite_placeholder),
+            ("beta_invite_hint", p.beta_invite_hint),
+            (
+                "checkout_error_invalid_invite",
+                p.checkout_error_invalid_invite,
+            ),
+            ("checkout_error_paused", p.checkout_error_paused),
+            ("guard_paused_checkout_h1", p.guard_paused_checkout_h1),
+            ("guard_invalid_invite_h1", p.guard_invalid_invite_h1),
         ] {
             check_catalog_str("pricing", loc, f, v);
         }
@@ -1384,6 +1398,53 @@ fn all_six_locales_disclose_s3nomi_link_object_blind_shares_and_offline_pq_abuse
                 !text.contains("`/s/<share_id>`"),
                 "[{code}] {page} must not contain unprefixed `/s/<share_id>`"
             );
+        }
+    }
+}
+
+#[test]
+fn all_six_locales_cover_beta_checkout_gates_and_path_style_s3_cli_flags() {
+    let required_path_style_flags = [
+        "aws configure set default.s3.addressing_style path",
+        "force_path_style = true",
+        "-o s3.bucket-lookup=path",
+    ];
+
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let p = pricing::pricing_copy(loc);
+        for (field, val) in [
+            ("beta_paused_banner_strong", p.beta_paused_banner_strong),
+            ("beta_paused_banner_body", p.beta_paused_banner_body),
+            ("beta_paused_submit_label", p.beta_paused_submit_label),
+            ("beta_invite_label", p.beta_invite_label),
+            ("beta_invite_placeholder", p.beta_invite_placeholder),
+            ("beta_invite_hint", p.beta_invite_hint),
+            (
+                "checkout_error_invalid_invite",
+                p.checkout_error_invalid_invite,
+            ),
+            ("checkout_error_paused", p.checkout_error_paused),
+            ("guard_paused_checkout_h1", p.guard_paused_checkout_h1),
+            ("guard_invalid_invite_h1", p.guard_invalid_invite_h1),
+        ] {
+            check_catalog_str("pricing", loc, field, val);
+        }
+
+        let d = docs::docs_copy(loc);
+        let h = home::home_copy(loc);
+        for (surface, val) in [
+            ("docs.gotchas[0]", d.gotchas[0].1),
+            ("pricing.rotated_unchanged_note", p.rotated_unchanged_note),
+            ("home.how_s3_fine_before_link", h.how_s3_fine_before_link),
+        ] {
+            check_catalog_str("path_style_s3_cli", loc, surface, val);
+            for flag in required_path_style_flags {
+                assert!(
+                    val.contains(flag),
+                    "[{code}] {surface} must document explicit path-style flag `{flag}`"
+                );
+            }
         }
     }
 }

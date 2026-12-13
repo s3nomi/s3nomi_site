@@ -787,3 +787,105 @@ async fn prod_requires_all_four_platform_sha256_digests_and_rejects_malformed_cl
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn startup_rejects_malformed_or_empty_beta_checkout_gate_in_prod_and_dev() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("s3nomi_site_boot_beta_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+    let empty_invite_file = tmp_dir.join("empty_invite.key");
+    std::fs::write(&empty_invite_file, " , \n").unwrap();
+    let real_invite_file = tmp_dir.join("real_invite.key");
+    std::fs::write(&real_invite_file, "BETA-SECRET-2026\n").unwrap();
+    let symlink_invite_file = tmp_dir.join("symlink_invite.key");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_invite_file, &symlink_invite_file).unwrap();
+
+    let prod_base: Vec<(&str, &str)> = vec![
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.net"),
+        ("STRIPE_SECRET_KEY", "sk_live_prod_boot_test_key_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_prod_boot_test_secret_12345"),
+        ("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345"),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        (
+            "S3NOMI_BLIND_INDEX_KEY",
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        (
+            "S3NOMI_SHA256_LINUX",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "S3NOMI_SHA256_MACOS",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
+        (
+            "S3NOMI_SHA256_WINDOWS",
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        ),
+        (
+            "S3NOMI_SHA256_ANDROID",
+            "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
+        ),
+        ("ORDERS_FILE", &orders_path),
+    ];
+    let dev_base: Vec<(&str, &str)> = vec![
+        ("LEPTOS_ENV", "DEV"),
+        ("S3NOMI_ALLOW_DEV", "1"),
+        ("ORDERS_FILE", &orders_path),
+    ];
+
+    let empty_file_str = empty_invite_file.to_string_lossy().into_owned();
+    let missing_file_str = tmp_dir
+        .join("missing_invite.key")
+        .to_string_lossy()
+        .into_owned();
+    let symlink_file_str = symlink_invite_file.to_string_lossy().into_owned();
+
+    let mut invalid_cases: Vec<(&str, &str, &str)> = vec![
+        ("S3NOMI_CHECKOUT_PAUSED", "maybe", "S3NOMI_CHECKOUT_PAUSED"),
+        (
+            "S3NOMI_BETA_INVITE_CODE",
+            "  , , ",
+            "S3NOMI_BETA_INVITE_CODE",
+        ),
+        (
+            "S3NOMI_BETA_INVITE_CODE_FILE",
+            &empty_file_str,
+            "S3NOMI_BETA_INVITE_CODE_FILE",
+        ),
+        (
+            "S3NOMI_BETA_INVITE_CODE_FILE",
+            &missing_file_str,
+            "S3NOMI_BETA_INVITE_CODE_FILE",
+        ),
+    ];
+    #[cfg(unix)]
+    invalid_cases.push((
+        "S3NOMI_BETA_INVITE_CODE_FILE",
+        &symlink_file_str,
+        "S3NOMI_BETA_INVITE_CODE_FILE",
+    ));
+
+    for (mode_label, base_envs) in [("PROD", &prod_base), ("DEV", &dev_base)] {
+        for &(var_key, var_val, expected_msg) in &invalid_cases {
+            let mut envs = base_envs.clone();
+            envs.push((var_key, var_val));
+            let (code, out) = run_expecting_startup_exit(&envs).await;
+            assert_eq!(
+                code,
+                Some(1),
+                "{mode_label} must fail closed on {var_key}={var_val:?}\n{out}"
+            );
+            assert!(
+                out.contains(expected_msg),
+                "{mode_label} missing `{expected_msg}` diagnostics for {var_key}={var_val:?}\n{out}"
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

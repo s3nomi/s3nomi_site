@@ -542,6 +542,7 @@ mod server {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_startup_config_for_build(
         leptos_env: &Env,
@@ -549,6 +550,35 @@ mod server {
         admin_cfg: &AdminAuthConfig,
         legal_cfg: &LegalConfig,
         app_release_cfg: &AppReleaseConfig,
+        raw_s3nomi_devnet: Option<&str>,
+        raw_allow_dev: Option<&str>,
+        is_release_build: bool,
+        ttl_resolution: orders::SecretKeyTtlResolution,
+        blind_index_resolution: orders::BlindIndexKeyResolution,
+    ) -> StartupValidationReport {
+        evaluate_startup_config_for_build_with_checkout_gate(
+            leptos_env,
+            stripe_cfg,
+            admin_cfg,
+            legal_cfg,
+            app_release_cfg,
+            &stripe::BetaCheckoutGate::default(),
+            raw_s3nomi_devnet,
+            raw_allow_dev,
+            is_release_build,
+            ttl_resolution,
+            blind_index_resolution,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_startup_config_for_build_with_checkout_gate(
+        leptos_env: &Env,
+        stripe_cfg: &StripeConfig,
+        admin_cfg: &AdminAuthConfig,
+        legal_cfg: &LegalConfig,
+        app_release_cfg: &AppReleaseConfig,
+        checkout_gate: &stripe::BetaCheckoutGate,
         raw_s3nomi_devnet: Option<&str>,
         raw_allow_dev: Option<&str>,
         is_release_build: bool,
@@ -577,6 +607,9 @@ mod server {
             if let Some(err) = blind_index_resolution.explicit_error {
                 p.push(err);
             } else if let Some(err) = blind_index_resolution.missing_for_prod {
+                p.push(err);
+            }
+            if let Err(err) = checkout_gate.validate() {
                 p.push(err);
             }
             if let Err(err) = allow_dev_res {
@@ -608,6 +641,10 @@ mod server {
             p.extend(app_release_cfg.validate());
             p.extend(orders::validate_public_s3_endpoint_env(false));
             if let Some(err) = blind_index_resolution.explicit_error {
+                p.push(err);
+                fatal_dev_error = true;
+            }
+            if let Err(err) = checkout_gate.validate() {
                 p.push(err);
                 fatal_dev_error = true;
             }
@@ -982,6 +1019,7 @@ mod server {
         pub(crate) admin: AdminAuthConfig,
         pub(crate) legal: LegalConfig,
         pub(crate) app_release: AppReleaseConfig,
+        pub(crate) checkout_gate: stripe::BetaCheckoutGate,
     }
 
     impl AppState {
@@ -2131,6 +2169,31 @@ mod server {
         )
     }
 
+    fn parse_checkout_invite_code_zeroizing(
+        body_str: &str,
+        is_json: bool,
+    ) -> Result<Option<Zeroizing<String>>, &'static str> {
+        let trimmed = body_str.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if is_json {
+            let mut val: serde_json::Value =
+                serde_json::from_str(trimmed).map_err(|_| "invalid JSON checkout payload")?;
+            let res = match val.as_object() {
+                None => Err("checkout JSON payload must be an object"),
+                Some(obj) => match obj.get("invite_code") {
+                    None | Some(serde_json::Value::Null) => Ok(None),
+                    Some(serde_json::Value::String(s)) => Ok(Some(Zeroizing::new(s.clone()))),
+                    _ => Err("invite_code field must be a string"),
+                },
+            };
+            orders::zeroize_json_value(&mut val);
+            return res;
+        }
+        parse_unique_form_field_zeroizing(body_str, "invite_code")
+    }
+
     fn build_claim_ticket_page_zeroizing(
         loc: SiteLocale,
         sid: &str,
@@ -2222,7 +2285,12 @@ mod server {
             );
         }
         let client_key = extract_request_rate_key(&req);
-        if let Err(retry_secs) = st.rate_limiter.check_checkout(&client_key) {
+        let enforce_pre_body_invite_backoff =
+            !st.checkout_gate.is_paused() && st.checkout_gate.is_invite_required();
+        if let Err(retry_secs) = st
+            .rate_limiter
+            .check_checkout_pre_body(&client_key, enforce_pre_body_invite_backoff)
+        {
             let p = pricing_copy(pre_loc);
             let msg = format_guard_rate_checkout_msg(pre_loc, retry_secs);
             return render_checkout_guard_error_for_locale(
@@ -2252,7 +2320,8 @@ mod server {
                 return resp;
             }
         };
-        let Ok(body_str) = std::str::from_utf8(&body_bytes) else {
+        let raw_body = Zeroizing::new(Vec::<u8>::from(body_bytes));
+        let Ok(body_str) = std::str::from_utf8(&raw_body) else {
             let p = pricing_copy(pre_loc);
             return render_checkout_guard_error_for_locale(
                 pre_loc,
@@ -2269,10 +2338,13 @@ mod server {
         let req_loc = if is_json_ct {
             let parsed_lang = serde_json::from_str::<serde_json::Value>(body_str.trim())
                 .ok()
-                .and_then(|v| {
-                    v.get("lang")
+                .and_then(|mut v| {
+                    let lang = v
+                        .get("lang")
                         .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
+                        .map(str::to_owned);
+                    orders::zeroize_json_value(&mut v);
+                    lang
                 });
             resolve_locale_from_code_or_referer(parsed_lang.as_deref(), &parts.headers)
         } else {
@@ -2295,6 +2367,79 @@ mod server {
             }
         };
         let pricing_href = req_loc.localize_path("/pricing");
+        if st.checkout_gate.is_paused() {
+            let p = pricing_copy(req_loc);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "checkout_paused",
+                None,
+                p.guard_paused_checkout_h1,
+                &format_backtick_html_escaped(p.checkout_error_paused),
+                prefers_json,
+                &st.legal,
+                &format!("{pricing_href}?checkout_error=checkout_paused"),
+            );
+        }
+        if st.checkout_gate.is_invite_required() {
+            if let Err(retry_secs) = st.rate_limiter.check_beta_invite_backoff(&client_key) {
+                let p = pricing_copy(req_loc);
+                let msg = format_guard_rate_checkout_msg(req_loc, retry_secs);
+                return render_checkout_guard_error_for_locale(
+                    req_loc,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "rate_limited",
+                    Some(retry_secs),
+                    p.guard_rate_checkout_h1,
+                    &format_backtick_html_escaped(&msg),
+                    prefers_json,
+                    &st.legal,
+                    &pricing_href,
+                );
+            }
+            let invite_candidate = match parse_checkout_invite_code_zeroizing(body_str, is_json_ct)
+            {
+                Ok(opt) => opt.unwrap_or_else(|| Zeroizing::new(String::new())),
+                Err(msg) => {
+                    let p = pricing_copy(req_loc);
+                    let localized_msg = if msg == "duplicate form field" {
+                        p.guard_dup_form_msg
+                    } else {
+                        p.checkout_error_invalid_invite
+                    };
+                    return render_checkout_guard_error_for_locale(
+                        req_loc,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        None,
+                        p.guard_invalid_checkout_h1,
+                        &format_backtick_html_escaped(localized_msg),
+                        prefers_json,
+                        &st.legal,
+                        &pricing_href,
+                    );
+                }
+            };
+            if !st
+                .checkout_gate
+                .verify_invite_code(invite_candidate.as_str())
+            {
+                let _ = st.rate_limiter.record_beta_invite_failure(&client_key);
+                let p = pricing_copy(req_loc);
+                return render_checkout_guard_error_for_locale(
+                    req_loc,
+                    StatusCode::FORBIDDEN,
+                    "invalid_invite_code",
+                    None,
+                    p.guard_invalid_invite_h1,
+                    &format_backtick_html_escaped(p.checkout_error_invalid_invite),
+                    prefers_json,
+                    &st.legal,
+                    &format!("{pricing_href}?checkout_error=invalid_invite_code"),
+                );
+            }
+            st.rate_limiter.record_beta_invite_valid(&client_key);
+        }
         let anonymous = match parse_checkout_anonymous_flag(body_str, is_json_ct) {
             Ok(flag) => flag,
             Err(msg) => {
@@ -2333,6 +2478,21 @@ mod server {
                     &format!("{pricing_href}?checkout_error=waiver_required"),
                 );
             }
+        }
+        if let Err(retry_secs) = st.rate_limiter.check_topup_global_checkout() {
+            let p = pricing_copy(req_loc);
+            let msg = format_guard_rate_checkout_msg(req_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                p.guard_rate_checkout_h1,
+                &format_backtick_html_escaped(&msg),
+                prefers_json,
+                &st.legal,
+                &pricing_href,
+            );
         }
 
         let mut resp = match stripe::create_checkout_session_with_options_and_locale_tracked(
@@ -8240,6 +8400,10 @@ mod server {
         let admin_cap = WelcomeAdminRecoveryCap(state.admin.can_talk_to_local_admin());
         let legal_ctx = state.legal.clone();
         let app_release_ctx = state.app_release.clone();
+        let checkout_gate_ctx = s3nomi_site::legal::CheckoutGatePublicConfig {
+            checkout_paused: state.checkout_gate.is_paused(),
+            beta_invite_required: state.checkout_gate.is_invite_required(),
+        };
         let site_origin_ctx = s3nomi_site::legal::SiteOrigin(
             s3nomi_site::legal::sanitize_public_site_origin(&stripe_ctx.site_url),
         );
@@ -8267,6 +8431,7 @@ mod server {
             provide_context(admin_cap);
             provide_context(legal_ctx.clone());
             provide_context(app_release_ctx.clone());
+            provide_context(checkout_gate_ctx);
             provide_context(site_origin_ctx.clone());
         };
 
@@ -8905,6 +9070,7 @@ mod server {
         let admin_cfg = AdminAuthConfig::from_env();
         let legal_cfg = LegalConfig::from_env();
         let app_release_cfg = AppReleaseConfig::from_env();
+        let checkout_gate = stripe::BetaCheckoutGate::from_env();
         let s3nomi_devnet_env = orders::read_utf8_env_zeroizing("S3NOMI_DEVNET")
             .ok()
             .flatten();
@@ -8918,12 +9084,13 @@ mod server {
             .key
             .clone()
             .unwrap_or_else(|| Zeroizing::new(orders::default_blind_index_key()));
-        let report = evaluate_startup_config_for_build(
+        let report = evaluate_startup_config_for_build_with_checkout_gate(
             &leptos_options.env,
             &stripe_cfg,
             &admin_cfg,
             &legal_cfg,
             &app_release_cfg,
+            &checkout_gate,
             s3nomi_devnet_env.as_deref().map(String::as_str),
             s3nomi_allow_dev_env.as_deref(),
             cfg!(not(debug_assertions)),
@@ -8976,6 +9143,7 @@ mod server {
             admin: admin_cfg,
             legal: legal_cfg,
             app_release: app_release_cfg,
+            checkout_gate,
         };
         let app = build_app_router(state);
 
@@ -9044,6 +9212,7 @@ mod server {
                 },
                 legal: LegalConfig::default(),
                 app_release: AppReleaseConfig::default(),
+                checkout_gate: stripe::BetaCheckoutGate::default(),
             }
         }
 
@@ -14859,6 +15028,21 @@ mod server {
                     );
                 }
             }
+            for name in ["README.md", "SETUP.md", "SPECIFICATION.md"] {
+                let body = doc(name);
+                for needle in [
+                    "aws configure set default.s3.addressing_style path",
+                    "force_path_style = true",
+                    "-o s3.bucket-lookup=path",
+                    "S3NOMI_BETA_INVITE_CODE",
+                    "S3NOMI_CHECKOUT_PAUSED",
+                ] {
+                    assert!(
+                        body.contains(needle),
+                        "{name} must document closed-beta gate and path-style S3 CLI contract `{needle}`"
+                    );
+                }
+            }
             for needle in [
                 "anon-",
                 "LapsedNaturalExpiry",
@@ -14997,9 +15181,12 @@ mod server {
                 "LEGAL_ALLOW_EXTERNAL_EMAIL_DOMAIN",
                 "ORDERS_FILE",
                 "S3NOMI_SECRET_TTL_SECS",
+                "S3NOMI_CHECKOUT_PAUSED",
+                "S3NOMI_BETA_INVITE_CODE",
+                "S3NOMI_BETA_INVITE_CODE_FILE",
                 "RUST_LOG",
             ];
-            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 49);
+            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 52);
 
             let doc = |target: &str| -> &'static str {
                 FOURTEEN_DOC_SUITE
@@ -16442,6 +16629,7 @@ mod server {
                 },
                 legal: LegalConfig::default(),
                 app_release: AppReleaseConfig::default(),
+                checkout_gate: stripe::BetaCheckoutGate::default(),
             };
 
             let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -21282,6 +21470,447 @@ mod server {
             }
 
             site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn closed_beta_checkout_gate_enforces_invite_codes_pause_503_topup_portal_continuity_and_path_style_quickstarts()
+         {
+            use axum::routing::post;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_beta_gate_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let invite_file = tmp_dir.join("beta_invite_code.key");
+            std::fs::write(&invite_file, "BETA-ALPHA-2026, BETA-BRAVO-2026\n").unwrap();
+
+            let checkout_calls = Arc::new(AtomicUsize::new(0));
+            let portal_calls = Arc::new(AtomicUsize::new(0));
+            let cc_srv = checkout_calls.clone();
+            let pc_srv = portal_calls.clone();
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new()
+                    .route(
+                        "/v1/checkout/sessions",
+                        post(move || {
+                            let cc = cc_srv.clone();
+                            async move {
+                                let n = cc.fetch_add(1, Ordering::SeqCst) + 1;
+                                let sid = format!("cs_test_beta_session_{n:04}");
+                                (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": sid,
+                                        "url": format!("https://checkout.stripe.com/c/pay/{sid}"),
+                                    })),
+                                )
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/billing_portal/sessions",
+                        post(move || {
+                            let pc = pc_srv.clone();
+                            async move {
+                                pc.fetch_add(1, Ordering::SeqCst);
+                                (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": "bps_beta_test_1",
+                                        "url": "https://billing.stripe.com/p/session/bps_beta_test_1",
+                                    })),
+                                )
+                            }
+                        }),
+                    );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(|| async {
+                        (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "valid": true,
+                                "is_active": true,
+                                "tenant_id": "cus_beta_tester_1",
+                            })),
+                        )
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let client = test_reqwest_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // (0) Default unset GA mode (`BetaCheckoutGate::default()`): zero invite inputs or pause
+            //     banners on `/pricing` and standard friction-free `POST /checkout` succeeds (`200 OK`).
+            let mut st_open = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_beta_admin"),
+            )
+            .await;
+            st_open.stripe.api_base = format!("http://{stripe_addr}");
+            st_open.stripe.secret_key = Some(stripe::shared_secret("sk_test_beta_key"));
+            st_open.stripe.site_url = "https://s3nomi.net".into();
+
+            let open_router = build_app_router(st_open);
+            let open_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let open_addr = open_listener.local_addr().unwrap();
+            let open_srv = tokio::spawn(async move {
+                let _ = axum::serve(
+                    open_listener,
+                    open_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await;
+            });
+
+            let open_pr = client
+                .get(format!("http://{open_addr}/pricing"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(open_pr.status(), reqwest::StatusCode::OK);
+            let open_pr_html = open_pr.text().await.unwrap();
+            assert!(!open_pr_html.contains("name=\"invite_code\""));
+            assert!(!open_pr_html.contains("id=\"beta-checkout-paused-banner\""));
+
+            let open_checkout = client
+                .post(format!("http://{open_addr}/checkout"))
+                .header("x-real-ip", "198.51.100.40")
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(r#"{"anonymous":false,"confirm_immediate_provisioning":true,"lang":"en"}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(open_checkout.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                open_checkout.json::<serde_json::Value>().await.unwrap()["status"],
+                "ok"
+            );
+            assert_eq!(checkout_calls.load(Ordering::SeqCst), 1);
+
+            // (a) Active `S3NOMI_BETA_INVITE_CODE_FILE` mode:
+            let invite_file_str = invite_file.to_string_lossy().into_owned();
+            let invite_gate = stripe::BetaCheckoutGate::from_env_with(|k| match k {
+                "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(invite_file_str.clone()))),
+                _ => Ok(None),
+            });
+            assert!(invite_gate.validate().is_ok());
+            assert!(!invite_gate.is_paused());
+            assert!(invite_gate.is_invite_required());
+
+            let mut st_invite = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_beta_admin"),
+            )
+            .await;
+            st_invite.stripe.api_base = format!("http://{stripe_addr}");
+            st_invite.stripe.secret_key = Some(stripe::shared_secret("sk_test_beta_key"));
+            st_invite.stripe.site_url = "https://s3nomi.net".into();
+            st_invite.checkout_gate = invite_gate;
+
+            let invite_router = build_app_router(st_invite);
+            let invite_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let invite_addr = invite_listener.local_addr().unwrap();
+            let invite_srv = tokio::spawn(async move {
+                let _ = axum::serve(
+                    invite_listener,
+                    invite_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await;
+            });
+
+            // All 6 locales render `name="invite_code"` (`autocomplete="off"`) on `/pricing` and path-style flags on `/docs`.
+            for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
+                let pr = client
+                    .get(format!("http://{invite_addr}{prefix}/pricing"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(pr.status(), reqwest::StatusCode::OK);
+                let pr_html = pr.text().await.unwrap();
+                assert!(pr_html.contains("name=\"invite_code\""));
+                assert!(pr_html.contains("autocomplete=\"off\""));
+
+                let dc = client
+                    .get(format!("http://{invite_addr}{prefix}/docs"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(dc.status(), reqwest::StatusCode::OK);
+                let dc_html = dc.text().await.unwrap();
+                for flag in [
+                    "aws configure set default.s3.addressing_style path",
+                    "force_path_style = true",
+                    "-o s3.bucket-lookup=path",
+                ] {
+                    assert!(
+                        dc_html.contains(flag),
+                        "{prefix}/docs must render path-style S3 CLI flag `{flag}`"
+                    );
+                }
+            }
+
+            // Missing or wrong invite codes fail pre-Stripe (`0` new Stripe calls!) with `403 Forbidden`,
+            // and repeated failures from the same IP trigger `429` IP failure backoff!
+            let miss_resp = client
+                .post(format!("http://{invite_addr}/checkout"))
+                .header("x-real-ip", "198.51.100.41")
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(r#"{"anonymous":false,"confirm_immediate_provisioning":true,"lang":"en"}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(miss_resp.status(), reqwest::StatusCode::FORBIDDEN);
+            assert_eq!(
+                miss_resp.json::<serde_json::Value>().await.unwrap()["status"],
+                "invalid_invite_code"
+            );
+            assert_eq!(checkout_calls.load(Ordering::SeqCst), 1);
+
+            let wrong_resp = client
+                .post(format!("http://{invite_addr}/checkout"))
+                .header("x-real-ip", "198.51.100.43")
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("confirm_immediate_provisioning=1&invite_code=WRONG-CODE-999")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(wrong_resp.status(), reqwest::StatusCode::FORBIDDEN);
+            let wrong_html = wrong_resp.text().await.unwrap();
+            assert!(wrong_html.contains("/pricing?checkout_error=invalid_invite_code"));
+            assert_eq!(checkout_calls.load(Ordering::SeqCst), 1);
+
+            // Next attempt from `198.51.100.41` immediately hits `429` IP failure backoff pre-body
+            // (verified by sending invalid non-UTF-8 bytes `[0xff, 0xfe]` and still receiving `429`, not `400`)!
+            let backoff_resp = client
+                .post(format!("http://{invite_addr}/checkout"))
+                .header("x-real-ip", "198.51.100.41")
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(vec![0xffu8, 0xfeu8])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                backoff_resp.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS
+            );
+            assert_eq!(checkout_calls.load(Ordering::SeqCst), 1);
+
+            // 35 invalid-invite probes across distinct IPs (`> 25` `checkout_global` burst) all return `403`
+            // without draining `checkout_global` for invited checkouts or `POST /checkout/topup`!
+            for idx in 0..35u8 {
+                let probe = client
+                    .post(format!("http://{invite_addr}/checkout"))
+                    .header("x-real-ip", format!("198.51.101.{}", 10 + idx))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("accept", "application/json")
+                    .header("content-type", "application/json")
+                    .body(r#"{"anonymous":false,"confirm_immediate_provisioning":true,"invite_code":"WRONG","lang":"en"}"#)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(probe.status(), reqwest::StatusCode::FORBIDDEN);
+            }
+            assert_eq!(checkout_calls.load(Ordering::SeqCst), 1);
+
+            // Valid 2nd comma-separated invite code from a clean IP still succeeds (`200 OK` Claim Ticket)!
+            let valid_resp = client
+                .post(format!("http://{invite_addr}/checkout"))
+                .header("x-real-ip", "198.51.100.42")
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(r#"{"anonymous":false,"confirm_immediate_provisioning":true,"invite_code":"BETA-BRAVO-2026","lang":"en"}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(valid_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                valid_resp.json::<serde_json::Value>().await.unwrap()["status"],
+                "ok"
+            );
+            assert_eq!(checkout_calls.load(Ordering::SeqCst), 2);
+
+            // (b) `S3NOMI_CHECKOUT_PAUSED=true` mode: renders `#beta-checkout-paused-banner` across all 6 locales
+            //     and blocks new `POST /checkout` (`503`) pre-Stripe while keeping `POST /checkout/topup`,
+            //     `POST /billing-portal`, and Zero-JS `/welcome` claim (with path-style CLI quickstarts across
+            //     all 6 locales) `100%` active!
+            let mut st_paused = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_beta_admin"),
+            )
+            .await;
+            st_paused.stripe.api_base = format!("http://{stripe_addr}");
+            st_paused.stripe.secret_key = Some(stripe::shared_secret("sk_test_beta_key"));
+            st_paused.stripe.site_url = "https://s3nomi.net".into();
+            st_paused.checkout_gate = stripe::BetaCheckoutGate::with_paused(true);
+
+            let paused_router = build_app_router(st_paused);
+            let paused_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let paused_addr = paused_listener.local_addr().unwrap();
+            let paused_srv = tokio::spawn(async move {
+                let _ = axum::serve(
+                    paused_listener,
+                    paused_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await;
+            });
+
+            for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
+                let pr = client
+                    .get(format!("http://{paused_addr}{prefix}/pricing"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(pr.status(), reqwest::StatusCode::OK);
+                let pr_html = pr.text().await.unwrap();
+                assert!(
+                    pr_html.contains("id=\"beta-checkout-paused-banner\""),
+                    "{prefix}/pricing must render `#beta-checkout-paused-banner` when S3NOMI_CHECKOUT_PAUSED=true"
+                );
+            }
+
+            // 35 paused `POST /checkout` requests across distinct IPs (`> 25` `checkout_global` burst)
+            // all return `503 checkout_paused` (never `429`) and never starve `POST /checkout/topup`!
+            for idx in 0..35u8 {
+                let paused_checkout = client
+                    .post(format!("http://{paused_addr}/checkout"))
+                    .header("x-real-ip", format!("198.51.102.{}", 10 + idx))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("accept", "application/json")
+                    .header("content-type", "application/json")
+                    .body(
+                        r#"{"anonymous":false,"confirm_immediate_provisioning":true,"lang":"en"}"#,
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    paused_checkout.status(),
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE
+                );
+                assert_eq!(
+                    paused_checkout.json::<serde_json::Value>().await.unwrap()["status"],
+                    "checkout_paused"
+                );
+            }
+            assert_eq!(checkout_calls.load(Ordering::SeqCst), 2);
+
+            let topup_ok = client
+                .post(format!("http://{paused_addr}/checkout/topup"))
+                .header("x-real-ip", "198.51.100.51")
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("access_key_id=AKIA1234567890ABCDEF&quantity=2&confirm_immediate_provisioning=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(topup_ok.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(checkout_calls.load(Ordering::SeqCst), 3);
+
+            let portal_ok = client
+                .post(format!("http://{paused_addr}/billing-portal"))
+                .header("x-real-ip", "198.51.100.52")
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("access_key_id=AKIA1234567890ABCDEF&secret_access_key=VALID_SECRET_KEY_1234567890ABCDEF")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(portal_ok.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(portal_calls.load(Ordering::SeqCst), 1);
+
+            // Verify Zero-JS `/welcome/claim-secret?format=html` renders path-style CLI quickstarts across all 6 locales!
+            let results_path = format!("{orders_path}.results.jsonl");
+            let now_secs = orders::current_unix_secs();
+            for (idx, lang_code) in ["en", "es", "ar", "zh", "ru", "hi"].into_iter().enumerate() {
+                let sid = format!("cs_test_beta_claim_{idx:02}");
+                let line = format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "event_id": format!("evt_beta_claim_{idx:02}"),
+                        "session_id": sid,
+                        "order_type": "subscription",
+                        "tenant_id": "cus_beta_tester_1",
+                        "bucket": "sn-a7k9m2p4q8r3t5v2",
+                        "access_key": "AKIA1234567890ABCDEF",
+                        "secret_key": "ONE_TIME_BETA_SECRET_KEY_0123456789ABCDEF",
+                        "endpoint_url": "https://s3.s3nomi.net",
+                        "quota_gb": 100,
+                        "provisioned_at_unix": now_secs,
+                    })
+                );
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&results_path)
+                    .unwrap()
+                    .write_all(line.as_bytes())
+                    .unwrap();
+                let claim_resp = client
+                    .post(format!("http://{paused_addr}/welcome/claim-secret"))
+                    .header("x-real-ip", format!("198.51.100.{}", 60 + idx))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(format!("session_id={sid}&format=html&lang={lang_code}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(claim_resp.status(), reqwest::StatusCode::OK);
+                let claim_html = claim_resp.text().await.unwrap();
+                for flag in [
+                    "aws configure set default.s3.addressing_style path",
+                    "force_path_style = true",
+                    "-o s3.bucket-lookup=path",
+                ] {
+                    assert!(
+                        claim_html.contains(flag),
+                        "/welcome claim HTML ({lang_code}) must render path-style S3 CLI flag `{flag}`"
+                    );
+                }
+            }
+
+            open_srv.abort();
+            invite_srv.abort();
+            paused_srv.abort();
+            stripe_srv.abort();
+            admin_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }

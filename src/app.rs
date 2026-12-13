@@ -91,6 +91,10 @@ export AWS_ENDPOINT_URL='https://s3.s3nomi.net'
 export AWS_DEFAULT_REGION='us-east-1'
 export S3NOMI_BUCKET='sn-a7k9m2p4q8r3t5v2'
 
+# configure explicit path-style S3 addressing against https://s3.s3nomi.net:
+# (rclone: force_path_style = true | restic: -o s3.bucket-lookup=path | s3nomi-cli: native path-style default)
+aws configure set default.s3.addressing_style path
+
 # encrypt first (plaintext uploads are rejected with HTTP 403):
 # prefer hybrid post-quantum X25519 + ML-KEM-768 recipients (`age-keygen -pq` -> age1pq1...):
 age -r age1pq1... -o backup.tar.enc backup.tar
@@ -226,12 +230,14 @@ fn NoIndexPageMeta(
     }
 }
 
-/// Emits legal, locale, and public-origin SSR-to-WASM hydration `<meta>` tags (`6` children `< 16`).
+/// Emits legal, locale, public-origin, and non-secret closed-beta gate SSR-to-WASM hydration
+/// `<meta>` tags (`8` children `< 16`).
 #[component]
 fn HydrationLegalMetas() -> impl IntoView {
     let legal = crate::legal::active_legal_config();
     let site_origin = crate::legal::active_site_origin();
     let locale_code = shell_locale().code();
+    let gate = crate::legal::active_checkout_gate_config();
     view! {
         <meta name=crate::legal::META_LEGAL_COMPANY content=legal.company_name />
         <meta name=crate::legal::META_LEGAL_ADDRESS content=legal.company_address />
@@ -239,6 +245,14 @@ fn HydrationLegalMetas() -> impl IntoView {
         <meta name=crate::legal::META_LEGAL_EMAIL content=legal.contact_email />
         <meta name=crate::legal::META_SITE_URL content=site_origin />
         <meta name=META_SITE_LOCALE content=locale_code />
+        <meta
+            name=crate::legal::META_CHECKOUT_PAUSED
+            content=if gate.checkout_paused { "1" } else { "0" }
+        />
+        <meta
+            name=crate::legal::META_BETA_INVITE_REQUIRED
+            content=if gate.beta_invite_required { "1" } else { "0" }
+        />
     }
 }
 
@@ -855,6 +869,10 @@ fn parse_wire_checkout_response_for_locale(loc: SiteLocale, raw: &str) -> WireCh
     let p = pricing_copy(loc);
     let msg = match (http_status, json_status) {
         (400, "waiver_required") => p.checkout_error_waiver.to_string(),
+        (403, "invalid_invite_code") | (_, "invalid_invite_code") => {
+            p.checkout_error_invalid_invite.to_string()
+        }
+        (503, "checkout_paused") | (_, "checkout_paused") => p.checkout_error_paused.to_string(),
         (429, _) | (_, "rate_limited") => p.checkout_error_rate_limited.to_string(),
         (403, _) | (_, "csrf_rejected") => p.checkout_error_csrf.to_string(),
         (0, _) | (_, "network_error") => p.checkout_error_network.to_string(),
@@ -943,9 +961,20 @@ fn SecretKeyToggleButton(
 /// and enhances progressively when hydrated to save a `sessionStorage` Claim Ticket backup in-place.
 #[component]
 fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
+    let gate = crate::legal::active_checkout_gate_config();
     let query = use_query_map();
     let query_waiver_err =
         move || query.read().get("checkout_error").as_deref() == Some("waiver_required");
+    let invite_code = RwSignal::new(Zeroizing::new(String::new()));
+    let invite_input_ref = NodeRef::<leptos::html::Input>::new();
+    let invite_touched = RwSignal::new(false);
+    let inline_invite_err = RwSignal::new(false);
+    let query_invite_err = move || {
+        !invite_touched.get()
+            && query.read().get("checkout_error").as_deref() == Some("invalid_invite_code")
+    };
+    let is_invite_invalid =
+        move || (has_page_error_alert && query_invite_err()) || inline_invite_err.get();
     let submitting = RwSignal::new(false);
     let anonymous_checked = RwSignal::new(false);
     let anon_input_ref = NodeRef::<leptos::html::Input>::new();
@@ -974,12 +1003,17 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
             if let Some(el) = waiver_input_ref.get() {
                 waiver_checked.set(el.checked());
             }
-            if has_page_error_alert
-                && query_waiver_err()
-                && !did_focus_query_err.with_value(|done| *done)
-            {
-                did_focus_query_err.set_value(true);
-                s3nomi_focus_element_by_id("checkout-waiver");
+            if let Some(el) = invite_input_ref.get() {
+                invite_code.set(Zeroizing::new(el.value()));
+            }
+            if has_page_error_alert && !did_focus_query_err.with_value(|done| *done) {
+                if query_invite_err() && gate.beta_invite_required {
+                    did_focus_query_err.set_value(true);
+                    s3nomi_focus_element_by_id("checkout-invite-code");
+                } else if query_waiver_err() {
+                    did_focus_query_err.set_value(true);
+                    s3nomi_focus_element_by_id("checkout-waiver");
+                }
             }
         });
         let ps_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
@@ -989,6 +1023,9 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
             }
             if let Some(el) = waiver_input_ref.get_untracked() {
                 waiver_checked.set(el.checked());
+            }
+            if let Some(el) = invite_input_ref.get_untracked() {
+                invite_code.set(Zeroizing::new(el.value()));
             }
         }) as Box<dyn FnMut()>);
         let ps_id = s3nomi_on_pageshow(&ps_cb);
@@ -1012,6 +1049,34 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                 return;
             }
             let req_loc = active_locale();
+            if gate.checkout_paused {
+                checkout_error.set(Some(
+                    pricing_copy(req_loc).checkout_error_paused.to_string(),
+                ));
+                s3nomi_focus_element_by_id("checkout-inline-error-alert");
+                return;
+            }
+            let raw_invite = if gate.beta_invite_required {
+                let v = invite_input_ref
+                    .get_untracked()
+                    .map(|el| Zeroizing::new(el.value()))
+                    .unwrap_or_else(|| invite_code.with_untracked(|z| z.clone()));
+                invite_code.set(v.clone());
+                if v.trim().is_empty() {
+                    inline_invite_err.set(true);
+                    checkout_error.set(Some(
+                        pricing_copy(req_loc)
+                            .checkout_error_invalid_invite
+                            .to_string(),
+                    ));
+                    s3nomi_focus_element_by_id("checkout-invite-code");
+                    return;
+                }
+                v
+            } else {
+                Zeroizing::new(String::new())
+            };
+            inline_invite_err.set(false);
             // Always read live DOM `.checked()` directly so pre-hydration clicks and BFcache restores are honored.
             let is_anon = anon_input_ref
                 .get_untracked()
@@ -1036,6 +1101,7 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
             checkout_error.set(None);
             let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
                 submitting.set(false);
+                let is_inv_err = raw.contains("invalid_invite_code");
                 match parse_wire_checkout_response_for_locale(req_loc, &raw) {
                     WireCheckoutOutcome::Ready {
                         session_id,
@@ -1051,12 +1117,24 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                         }));
                     }
                     WireCheckoutOutcome::Error(msg) => {
-                        checkout_error.set(Some(msg));
-                        s3nomi_focus_element_by_id("checkout-inline-error-alert");
+                        if is_inv_err && gate.beta_invite_required {
+                            inline_invite_err.set(true);
+                            checkout_error.set(Some(msg));
+                            s3nomi_focus_element_by_id("checkout-invite-code");
+                        } else {
+                            checkout_error.set(Some(msg));
+                            s3nomi_focus_element_by_id("checkout-inline-error-alert");
+                        }
                     }
                 }
             }) as Box<dyn FnMut(String)>);
-            s3nomi_start_checkout_json(is_anon, is_waiver_ok, req_loc.code(), &cb);
+            s3nomi_start_checkout_json(
+                is_anon,
+                is_waiver_ok,
+                raw_invite.as_str(),
+                req_loc.code(),
+                &cb,
+            );
             let _ = checkout_cb_slot.try_update_value(|slot| *slot = Some(cb));
         }
         #[cfg(not(feature = "hydrate"))]
@@ -1064,6 +1142,10 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
             let _ = (
                 &ev,
                 &submitting,
+                &invite_code,
+                &invite_input_ref,
+                &invite_touched,
+                &inline_invite_err,
                 &anonymous_checked,
                 &anon_input_ref,
                 &waiver_checked,
@@ -1079,6 +1161,52 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
         <div class="checkout-block">
             <form class="checkout" method="post" action="/checkout" on:submit=on_submit>
                 <input type="hidden" name="lang" value=move || active_locale().code() />
+                {gate.beta_invite_required.then(|| {
+                    view! {
+                        <div class="field-group checkout-invite-box">
+                            <label class="field-label" for="checkout-invite-code">
+                                {move || pricing_copy(active_locale()).beta_invite_label}
+                            </label>
+                            <input
+                                id="checkout-invite-code"
+                                node_ref=invite_input_ref
+                                class="text-input"
+                                type="text"
+                                dir="ltr"
+                                name="invite_code"
+                                autocomplete="off"
+                                spellcheck="false"
+                                required=true
+                                disabled=gate.checkout_paused
+                                placeholder=move || pricing_copy(active_locale()).beta_invite_placeholder
+                                aria-invalid=move || is_invite_invalid().then_some("true")
+                                aria-describedby=move || {
+                                    match (
+                                        has_page_error_alert && query_invite_err(),
+                                        inline_invite_err.get(),
+                                    ) {
+                                        (true, true) => {
+                                            "checkout-error-alert checkout-inline-error-alert checkout-invite-hint"
+                                        }
+                                        (true, false) => "checkout-error-alert checkout-invite-hint",
+                                        (false, true) => {
+                                            "checkout-inline-error-alert checkout-invite-hint"
+                                        }
+                                        (false, false) => "checkout-invite-hint",
+                                    }
+                                }
+                                on:input=move |ev| {
+                                    invite_touched.set(true);
+                                    inline_invite_err.set(false);
+                                    invite_code.set(Zeroizing::new(event_target_value(&ev)));
+                                }
+                            />
+                            <p id="checkout-invite-hint" class="fine">
+                                {move || pricing_copy(active_locale()).beta_invite_hint}
+                            </p>
+                        </div>
+                    }
+                })}
                 <div class="checkout-anon-box">
                     <label class="checkbox-row" for="checkout-anonymous">
                         <input
@@ -1138,13 +1266,21 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                 <button
                     class="btn btn-primary btn-lg"
                     type="submit"
-                    disabled=move || submitting.get()
-                    aria-disabled=move || if submitting.get() { "true" } else { "false" }
+                    disabled=move || gate.checkout_paused || submitting.get()
+                    aria-disabled=move || {
+                        if gate.checkout_paused || submitting.get() {
+                            "true"
+                        } else {
+                            "false"
+                        }
+                    }
                     aria-busy=move || if submitting.get() { "true" } else { "false" }
                 >
                     {move || {
                         let loc = active_locale();
-                        if submitting.get() {
+                        if gate.checkout_paused {
+                            pricing_copy(loc).beta_paused_submit_label.to_string()
+                        } else if submitting.get() {
                             pricing_copy(loc).submitting_label.to_string()
                         } else {
                             format_annual_submit_label(loc, QUOTA_GB, MONTHLY_QUOTA_GB, PRICE_USD)
@@ -1707,16 +1843,32 @@ fn Pricing() -> impl IntoView {
                     }
                 }}
                 {move || {
+                    let gate = crate::legal::active_checkout_gate_config();
+                    gate.checkout_paused.then(|| {
+                        let p = pricing_copy(active_locale());
+                        view! {
+                            <p id="beta-checkout-paused-banner" class="alert" role="note">
+                                <strong>{p.beta_paused_banner_strong}</strong>
+                                {render_prose_with_ltr_code(p.beta_paused_banner_body)}
+                            </p>
+                        }
+                    })
+                }}
+                {move || {
                     let p = pricing_copy(active_locale());
-                    checkout_error()
-                        .filter(|c| c == "waiver_required")
-                        .map(|_| {
-                            view! {
-                                <p id="checkout-error-alert" class="alert" role="alert" tabindex="-1">
-                                    {p.waiver_required_alert}
-                                </p>
-                            }
+                    checkout_error().and_then(|c| {
+                        let msg = match c.as_str() {
+                            "waiver_required" => Some(p.waiver_required_alert),
+                            "invalid_invite_code" => Some(p.checkout_error_invalid_invite),
+                            "checkout_paused" => Some(p.checkout_error_paused),
+                            _ => None,
+                        }?;
+                        Some(view! {
+                            <p id="checkout-error-alert" class="alert" role="alert" tabindex="-1">
+                                {msg}
+                            </p>
                         })
+                    })
                 }}
                 <CheckoutForm has_page_error_alert=true />
             </div>
@@ -2489,6 +2641,10 @@ pub fn build_aws_cli_quickstart_zeroizing(
          export AWS_DEFAULT_REGION='us-east-1'\n\
          export S3NOMI_BUCKET={}\n\n\
          # Provisioned buckets use opaque CSPRNG sn-<16-char-base32> identifiers (path-style & virtual-hosted S3).\n\
+         # Configure explicit path-style addressing against https://s3.s3nomi.net so external CLIs/SDKs\n\
+         # never hit <bucket>.s3.s3nomi.net TLS hostname errors:\n\
+         # (rclone: force_path_style = true | restic: -o s3.bucket-lookup=path | s3nomi-cli: path-style by default)\n\
+         aws configure set default.s3.addressing_style path\n\
          # Encrypt client-side first (plaintext uploads are rejected with HTTP 403).\n\
          # Use s3nomi_app / s3nomi-cli (prefix-preserving SIV filename encryption, zero GUI/CLI collisions)\n\
          # or rclone crypt (filename_encryption = standard EME; optional --require-opaque-keys) to hide filenames.\n\
@@ -3139,9 +3295,17 @@ export function s3nomi_clear_pending_claim_session(matchingSessionId) {
   } catch (_) {}
 }
 
-export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioning, lang, onDone) {
+export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioning, inviteCode, lang, onDone) {
   const SEP = '\\x1f';
   const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
+  const payload = {
+    anonymous: !!anonymous,
+    confirm_immediate_provisioning: !!confirmImmediateProvisioning,
+    lang: lang || 'en'
+  };
+  if (inviteCode && String(inviteCode).trim() !== '') {
+    payload.invite_code = String(inviteCode).trim();
+  }
   fetch('/checkout', {
     method: 'POST',
     headers: {
@@ -3152,11 +3316,7 @@ export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioni
     credentials: 'same-origin',
     cache: 'no-store',
     referrerPolicy: 'no-referrer',
-    body: JSON.stringify({
-      anonymous: !!anonymous,
-      confirm_immediate_provisioning: !!confirmImmediateProvisioning,
-      lang: lang || 'en'
-    })
+    body: JSON.stringify(payload)
   }).then(async (resp) => {
     let data = {};
     try {
@@ -3261,6 +3421,7 @@ extern "C" {
     fn s3nomi_start_checkout_json(
         anonymous: bool,
         confirm_immediate_provisioning: bool,
+        invite_code: &str,
         lang: &str,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
     );
@@ -8193,6 +8354,24 @@ pub(crate) async fn render_ssr_for_test_with_release(
     app_release_cfg: crate::download::AppReleaseConfig,
     site_url: &str,
 ) -> (axum::http::StatusCode, String) {
+    render_ssr_for_test_with_release_and_gate(
+        uri,
+        legal_cfg,
+        app_release_cfg,
+        crate::legal::CheckoutGatePublicConfig::default(),
+        site_url,
+    )
+    .await
+}
+
+#[cfg(all(test, feature = "ssr"))]
+pub(crate) async fn render_ssr_for_test_with_release_and_gate(
+    uri: &str,
+    legal_cfg: crate::legal::LegalConfig,
+    app_release_cfg: crate::download::AppReleaseConfig,
+    checkout_gate_cfg: crate::legal::CheckoutGatePublicConfig,
+    site_url: &str,
+) -> (axum::http::StatusCode, String) {
     use http_body_util::BodyExt;
 
     let _ = cached_leptos_route_list();
@@ -8208,6 +8387,7 @@ pub(crate) async fn render_ssr_for_test_with_release(
         move || {
             provide_context(legal_cfg.clone());
             provide_context(app_release_cfg.clone());
+            provide_context(checkout_gate_cfg);
             provide_context(origin.clone());
             provide_context(req_locale);
         },
@@ -11929,5 +12109,113 @@ mod tests {
             )),
             WirePairSealOutcome::RateLimited(15)
         );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn checkout_form_omits_beta_controls_by_default_and_renders_accessible_invite_and_pause_states()
+     {
+        let legal = crate::legal::LegalConfig::default();
+        let rel = crate::download::AppReleaseConfig::default();
+
+        // 1. Default GA mode (`checkout_paused = false, beta_invite_required = false`) renders zero extra fields or banners.
+        for path in ["/", "/pricing"] {
+            let (_, html) = render_ssr_for_test_with_release_and_gate(
+                path,
+                legal.clone(),
+                rel.clone(),
+                crate::legal::CheckoutGatePublicConfig::default(),
+                "https://s3nomi.net",
+            )
+            .await;
+            assert!(
+                !html.contains("name=\"invite_code\"")
+                    && !html.contains("id=\"checkout-invite-code\"")
+                    && !html.contains("id=\"beta-checkout-paused-banner\""),
+                "GA default {path} must render zero beta invite or pause controls"
+            );
+            assert!(html.contains("name=\"s3nomi-checkout-paused\" content=\"0\""));
+            assert!(html.contains("name=\"s3nomi-beta-invite\" content=\"0\""));
+        }
+
+        // 2. Active beta invite mode renders accessible `name="invite_code"` (`autocomplete="off"`) across all 6 locales,
+        //    and `?checkout_error=invalid_invite_code` binds `aria-invalid="true"` + `aria-describedby`.
+        let invite_gate = crate::legal::CheckoutGatePublicConfig {
+            checkout_paused: false,
+            beta_invite_required: true,
+        };
+        for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
+            let (_, html) = render_ssr_for_test_with_release_and_gate(
+                &format!("{prefix}/pricing?checkout_error=invalid_invite_code"),
+                legal.clone(),
+                rel.clone(),
+                invite_gate,
+                "https://s3nomi.net",
+            )
+            .await;
+            assert!(html.contains("name=\"s3nomi-beta-invite\" content=\"1\""));
+            assert!(html.contains("id=\"checkout-invite-code\""));
+            assert!(html.contains("name=\"invite_code\""));
+            assert!(html.contains("autocomplete=\"off\""));
+            assert!(html.contains("aria-invalid=\"true\""));
+            assert!(
+                html.contains("aria-describedby=\"checkout-error-alert checkout-invite-hint\"")
+            );
+            assert!(html.contains("id=\"checkout-error-alert\""));
+        }
+
+        // 3. Paused checkout mode renders `#beta-checkout-paused-banner` (`role="note"`) and disables new-account submit
+        //    while keeping `TopupCheckoutForm` active, plus wire parser maps `403 invalid_invite_code` and `503 checkout_paused`.
+        let paused_gate = crate::legal::CheckoutGatePublicConfig {
+            checkout_paused: true,
+            beta_invite_required: false,
+        };
+        for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
+            let (_, html) = render_ssr_for_test_with_release_and_gate(
+                &format!("{prefix}/pricing"),
+                legal.clone(),
+                rel.clone(),
+                paused_gate,
+                "https://s3nomi.net",
+            )
+            .await;
+            assert!(html.contains("name=\"s3nomi-checkout-paused\" content=\"1\""));
+            assert!(html.contains("id=\"beta-checkout-paused-banner\""));
+            assert!(html.contains("id=\"topup\""));
+        }
+        assert_eq!(
+            parse_wire_checkout_response(&format!(
+                "403{WIRE_CLAIM_SEP}invalid_invite_code{WIRE_CLAIM_SEP}{WIRE_CLAIM_SEP}{WIRE_CLAIM_SEP}{WIRE_CLAIM_SEP}"
+            )),
+            WireCheckoutOutcome::Error(
+                pricing_copy(SiteLocale::En)
+                    .checkout_error_invalid_invite
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            parse_wire_checkout_response(&format!(
+                "503{WIRE_CLAIM_SEP}checkout_paused{WIRE_CLAIM_SEP}{WIRE_CLAIM_SEP}{WIRE_CLAIM_SEP}{WIRE_CLAIM_SEP}"
+            )),
+            WireCheckoutOutcome::Error(
+                pricing_copy(SiteLocale::En)
+                    .checkout_error_paused
+                    .to_string()
+            )
+        );
+
+        // 4. `HOME_CLI_SNIPPET` and `build_aws_cli_quickstart_zeroizing` include explicit path-style CLI flags.
+        let cli = build_aws_cli_quickstart_zeroizing(
+            "AKIA1234567890ABCDEF",
+            "SECRET1234567890ABCDEF",
+            "https://s3.s3nomi.net",
+            "sn-a7k9m2p4q8r3t5v2",
+        );
+        for snippet in [HOME_CLI_SNIPPET, cli.as_str()] {
+            assert!(snippet.contains("aws configure set default.s3.addressing_style path"));
+            assert!(snippet.contains("force_path_style = true"));
+            assert!(snippet.contains("-o s3.bucket-lookup=path"));
+            assert!(snippet.contains("s3nomi-cli"));
+        }
     }
 }

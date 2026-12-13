@@ -632,6 +632,348 @@ impl StripeConfig {
     }
 }
 
+const BETA_INVITE_CODE_MAX_BYTES: usize = 256;
+const BETA_INVITE_FILE_MAX_BYTES: u64 = 4096;
+
+/// Reads `S3NOMI_BETA_INVITE_CODE_FILE` via `O_NOFOLLOW` non-symlink regular-file I/O
+/// bounded to `4,096` bytes into `Zeroizing<Vec<u8>>`.
+fn read_beta_invite_file_zeroizing(path: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    use std::io::Read;
+    if path.chars().any(|c| c.is_control()) {
+        return Err("S3NOMI_BETA_INVITE_CODE_FILE contains invalid control characters".into());
+    }
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("S3NOMI_BETA_INVITE_CODE_FILE path must not be empty".into());
+    }
+    let meta = std::fs::symlink_metadata(trimmed)
+        .map_err(|e| format!("cannot stat S3NOMI_BETA_INVITE_CODE_FILE: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("refusing to read symlinked S3NOMI_BETA_INVITE_CODE_FILE".into());
+    }
+    if !meta.file_type().is_file() {
+        return Err("S3NOMI_BETA_INVITE_CODE_FILE must point to a regular file".into());
+    }
+    if meta.len() > BETA_INVITE_FILE_MAX_BYTES {
+        return Err("S3NOMI_BETA_INVITE_CODE_FILE exceeds 4096 bytes".into());
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(trimmed)
+        .map_err(|e| format!("cannot open S3NOMI_BETA_INVITE_CODE_FILE: {e}"))?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| format!("cannot inspect S3NOMI_BETA_INVITE_CODE_FILE metadata: {e}"))?;
+    if !file_meta.file_type().is_file() {
+        return Err("S3NOMI_BETA_INVITE_CODE_FILE must point to a regular file".into());
+    }
+    if file_meta.len() > BETA_INVITE_FILE_MAX_BYTES {
+        return Err("S3NOMI_BETA_INVITE_CODE_FILE exceeds 4096 bytes".into());
+    }
+    let mut out = Zeroizing::new(Vec::with_capacity(128));
+    file.take(BETA_INVITE_FILE_MAX_BYTES + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("cannot read S3NOMI_BETA_INVITE_CODE_FILE: {e}"))?;
+    if out.len() > BETA_INVITE_FILE_MAX_BYTES as usize {
+        return Err("S3NOMI_BETA_INVITE_CODE_FILE exceeds 4096 bytes".into());
+    }
+    Ok(out)
+}
+
+#[derive(Clone)]
+struct BetaInviteVerifier {
+    hash_key: Zeroizing<[u8; 32]>,
+    digests: Vec<Zeroizing<[u8; 32]>>,
+}
+
+impl std::fmt::Debug for BetaInviteVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BetaInviteVerifier")
+            .field("hash_key", &"[REDACTED]")
+            .field("digests", &"[REDACTED]")
+            .finish()
+    }
+}
+
+fn compile_invite_verifier(raw_csv: &str) -> Result<Option<Arc<BetaInviteVerifier>>, String> {
+    let mut count = 0usize;
+    for token in raw_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if token.len() > BETA_INVITE_CODE_MAX_BYTES || token.bytes().any(|b| b.is_ascii_control()) {
+            return Err(
+                "S3NOMI_BETA_INVITE_CODE entries must be 1..=256 bytes without ASCII control characters"
+                    .into(),
+            );
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    let mut hash_key = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(hash_key.as_mut())
+        .map_err(|e| format!("CSPRNG failed while initializing beta invite verifier: {e}"))?;
+    let mut digests = Vec::with_capacity(count);
+    for code in raw_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let mut hash = blake3::keyed_hash(&hash_key, code.as_bytes());
+        let digest = Zeroizing::new(*hash.as_bytes());
+        hash.zeroize();
+        digests.push(digest);
+    }
+    Ok(Some(Arc::new(BetaInviteVerifier { hash_key, digests })))
+}
+
+fn parse_checkout_paused_flag(
+    lookup_res: Result<Option<Zeroizing<String>>, String>,
+) -> Result<bool, String> {
+    match lookup_res {
+        Ok(None) => Ok(false),
+        Ok(Some(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
+                Ok(false)
+            } else if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
+                Ok(true)
+            } else {
+                Err("S3NOMI_CHECKOUT_PAUSED must be 1/true or 0/false".into())
+            }
+        }
+        Err(_) => Err("S3NOMI_CHECKOUT_PAUSED contains invalid non-UTF-8 bytes".into()),
+    }
+}
+
+fn push_gate_error(slot: &mut Option<String>, msg: String) {
+    match slot {
+        Some(existing) => {
+            existing.push_str("; ");
+            existing.push_str(&msg);
+        }
+        None => *slot = Some(msg),
+    }
+}
+
+/// Optional closed-beta launch gate controlling new-account checkout pauses (`S3NOMI_CHECKOUT_PAUSED`)
+/// and constant-time invite verification (`S3NOMI_BETA_INVITE_CODE_FILE` / `S3NOMI_BETA_INVITE_CODE`).
+/// Defaults to general availability (`is_paused() == false`, `is_invite_required() == false`).
+#[derive(Clone, Default)]
+pub struct BetaCheckoutGate {
+    checkout_paused: bool,
+    invite_required: bool,
+    verifier: Option<Arc<BetaInviteVerifier>>,
+    config_error: Option<String>,
+}
+
+impl std::fmt::Debug for BetaCheckoutGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BetaCheckoutGate")
+            .field("checkout_paused", &self.checkout_paused)
+            .field("invite_required", &self.invite_required)
+            .field("verifier", &self.verifier.as_ref().map(|_| "[REDACTED]"))
+            .field("config_error", &self.config_error)
+            .finish()
+    }
+}
+
+impl BetaCheckoutGate {
+    pub fn from_env() -> Self {
+        Self::from_env_with(crate::orders::read_utf8_env_zeroizing)
+    }
+
+    pub fn from_env_with<F>(lookup: F) -> Self
+    where
+        F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+    {
+        Self::from_env_and_file_with(lookup, read_beta_invite_file_zeroizing)
+    }
+
+    pub fn from_env_and_file_with<F, R>(mut lookup: F, mut read_file: R) -> Self
+    where
+        F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+        R: FnMut(&str) -> Result<Zeroizing<Vec<u8>>, String>,
+    {
+        let mut config_error = None;
+        let checkout_paused = match parse_checkout_paused_flag(lookup("S3NOMI_CHECKOUT_PAUSED")) {
+            Ok(paused) => paused,
+            Err(err) => {
+                push_gate_error(&mut config_error, err);
+                true
+            }
+        };
+
+        let (invite_required, verifier) = match lookup("S3NOMI_BETA_INVITE_CODE_FILE") {
+            Err(_) => {
+                push_gate_error(
+                    &mut config_error,
+                    "S3NOMI_BETA_INVITE_CODE_FILE contains invalid non-UTF-8 bytes".into(),
+                );
+                (true, None)
+            }
+            Ok(Some(path)) if !path.is_empty() && path.trim().is_empty() => {
+                push_gate_error(
+                    &mut config_error,
+                    "S3NOMI_BETA_INVITE_CODE_FILE path must not be whitespace-only".into(),
+                );
+                (true, None)
+            }
+            Ok(Some(path)) if !path.is_empty() => match read_file(path.trim()) {
+                Err(err) => {
+                    push_gate_error(&mut config_error, err);
+                    (true, None)
+                }
+                Ok(mut bytes) => {
+                    let raw_vec = std::mem::take(&mut *bytes);
+                    match String::from_utf8(raw_vec) {
+                        Ok(s) => {
+                            let z = Zeroizing::new(s);
+                            match compile_invite_verifier(&z) {
+                                Ok(Some(v)) => (true, Some(v)),
+                                Ok(None) => {
+                                    push_gate_error(
+                                        &mut config_error,
+                                        "S3NOMI_BETA_INVITE_CODE_FILE must contain at least one non-empty invite code"
+                                            .into(),
+                                    );
+                                    (true, None)
+                                }
+                                Err(err) => {
+                                    push_gate_error(&mut config_error, err);
+                                    (true, None)
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            let mut bad = err.into_bytes();
+                            bad.zeroize();
+                            push_gate_error(
+                                &mut config_error,
+                                "S3NOMI_BETA_INVITE_CODE_FILE contains invalid non-UTF-8 bytes"
+                                    .into(),
+                            );
+                            (true, None)
+                        }
+                    }
+                }
+            },
+            Ok(_) => match lookup("S3NOMI_BETA_INVITE_CODE") {
+                Err(_) => {
+                    push_gate_error(
+                        &mut config_error,
+                        "S3NOMI_BETA_INVITE_CODE contains invalid non-UTF-8 bytes".into(),
+                    );
+                    (true, None)
+                }
+                Ok(None) => (false, None),
+                Ok(Some(raw_csv)) if raw_csv.is_empty() => (false, None),
+                Ok(Some(raw_csv)) => match compile_invite_verifier(&raw_csv) {
+                    Ok(Some(v)) => (true, Some(v)),
+                    Ok(None) => {
+                        push_gate_error(
+                            &mut config_error,
+                            "S3NOMI_BETA_INVITE_CODE must contain at least one non-empty invite code when set"
+                                .into(),
+                        );
+                        (true, None)
+                    }
+                    Err(err) => {
+                        push_gate_error(&mut config_error, err);
+                        (true, None)
+                    }
+                },
+            },
+        };
+
+        Self {
+            checkout_paused,
+            invite_required,
+            verifier,
+            config_error,
+        }
+    }
+
+    pub fn with_paused(paused: bool) -> Self {
+        Self {
+            checkout_paused: paused,
+            ..Self::default()
+        }
+    }
+
+    pub fn from_codes_csv(paused: bool, raw_csv: &str) -> Result<Self, String> {
+        if raw_csv.is_empty() {
+            return Ok(Self {
+                checkout_paused: paused,
+                invite_required: false,
+                verifier: None,
+                config_error: None,
+            });
+        }
+        let Some(verifier) = compile_invite_verifier(raw_csv)? else {
+            return Err(
+                "S3NOMI_BETA_INVITE_CODE must contain at least one non-empty invite code when set"
+                    .into(),
+            );
+        };
+        Ok(Self {
+            checkout_paused: paused,
+            invite_required: true,
+            verifier: Some(verifier),
+            config_error: None,
+        })
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.checkout_paused
+    }
+
+    pub fn is_invite_required(&self) -> bool {
+        self.invite_required
+    }
+
+    pub fn config_error(&self) -> Option<&str> {
+        self.config_error.as_deref()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(err) = &self.config_error {
+            Err(err.clone())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Constant-time verification over keyed 32-byte BLAKE3 digests of configured invite codes.
+    /// Fails closed whenever configuration is invalid or an invite verifier is absent while required.
+    pub fn verify_invite_code(&self, candidate: &str) -> bool {
+        if self.config_error.is_some() {
+            return false;
+        }
+        if !self.invite_required {
+            return true;
+        }
+        let Some(v) = &self.verifier else {
+            return false;
+        };
+        let trimmed = candidate.trim();
+        let valid_shape = subtle::Choice::from(
+            (!trimmed.is_empty()
+                && trimmed.len() <= BETA_INVITE_CODE_MAX_BYTES
+                && !trimmed.bytes().any(|b| b.is_ascii_control())) as u8,
+        );
+        let mut hash = blake3::keyed_hash(&v.hash_key, trimmed.as_bytes());
+        let cand_digest = Zeroizing::new(*hash.as_bytes());
+        hash.zeroize();
+        let mut matched = subtle::Choice::from(0u8);
+        for d in &v.digests {
+            matched |= d.as_slice().ct_eq(cand_digest.as_slice());
+        }
+        bool::from(matched & valid_shape)
+    }
+}
+
 /// Validates that `id` is a syntactically well-formed Checkout Session identifier (`cs_` prefix,
 /// length `4..=128`, ASCII `[A-Za-z0-9_-]`). Rejects `evt_*` and `in_*` references so non-secret
 /// event/invoice IDs can never be used as bearer capability tokens on `/welcome` or `/api/order-status`.
@@ -1616,6 +1958,7 @@ struct EndpointRateLimiterInner {
     account_mgmt_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     account_mgmt_key_buckets: HashMap<String, TokenBucket>,
     account_mgmt_ip_backoff: HashMap<[u8; 16], ExponentialBackoffEntry>,
+    beta_invite_ip_backoff: HashMap<[u8; 16], ExponentialBackoffEntry>,
     tenant_rotation_cooldowns: HashMap<String, Instant>,
     rotated_key_cooldowns: HashMap<String, Instant>,
     billing_portal_global: TokenBucket,
@@ -1640,6 +1983,7 @@ impl EndpointRateLimiterInner {
         sweep_token_buckets(&mut self.account_mgmt_ip_buckets, now);
         sweep_token_buckets(&mut self.account_mgmt_key_buckets, now);
         sweep_backoff_entries(&mut self.account_mgmt_ip_backoff, now);
+        sweep_backoff_entries(&mut self.beta_invite_ip_backoff, now);
         sweep_cooldown_entries(&mut self.tenant_rotation_cooldowns, now);
         sweep_cooldown_entries(&mut self.rotated_key_cooldowns, now);
         sweep_token_buckets(&mut self.order_status_ip_buckets, now);
@@ -1692,6 +2036,7 @@ impl EndpointRateLimiter {
             account_mgmt_ip_buckets: HashMap::new(),
             account_mgmt_key_buckets: HashMap::new(),
             account_mgmt_ip_backoff: HashMap::new(),
+            beta_invite_ip_backoff: HashMap::new(),
             tenant_rotation_cooldowns: HashMap::new(),
             rotated_key_cooldowns: HashMap::new(),
             billing_portal_global: TokenBucket::new(limits.billing_portal_global_burst, now),
@@ -1805,6 +2150,53 @@ impl EndpointRateLimiter {
         }
         g.checkout_global.tokens -= 1.0;
         Ok(())
+    }
+
+    /// Pre-body gate for `POST /checkout`: rejects callers currently in `beta_invite_ip_backoff`
+    /// (when `check_invite_backoff` is active) or exceeding the per-IP `5 req/min` token bucket
+    /// before reading the request body, without touching the shared `checkout_global` budget
+    /// (which is consumed only after pause, invite, and waiver checks pass right before Stripe).
+    pub fn check_checkout_pre_body(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        check_invite_backoff: bool,
+    ) -> Result<(), u64> {
+        self.check_checkout_pre_body_at(client_key, check_invite_backoff, Instant::now())
+    }
+
+    pub fn check_checkout_pre_body_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        check_invite_backoff: bool,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        if check_invite_backoff {
+            migrate_backoff_if_needed(&mut g.beta_invite_ip_backoff, curr_key, prev_key, now);
+            if let Some(entry) = g.beta_invite_ip_backoff.get(&curr_key)
+                && let Some(retry) = entry.active_retry_after_secs(now)
+            {
+                return Err(retry);
+            }
+        }
+        let lim = g.limits;
+        migrate_token_bucket_if_needed(
+            &mut g.checkout_ip_buckets,
+            curr_key,
+            prev_key,
+            lim.checkout_per_ip_burst,
+            lim.checkout_per_ip_refill_per_sec,
+            now,
+        );
+        try_consume_bucket(
+            &mut g.checkout_ip_buckets,
+            curr_key,
+            lim.checkout_per_ip_burst,
+            lim.checkout_per_ip_refill_per_sec,
+            now,
+        )
     }
 
     /// Pre-body gate for `POST /checkout/topup`: rejects callers currently under `InvalidKey`
@@ -2364,6 +2756,81 @@ impl EndpointRateLimiter {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.topup_key_secret_backoff
             .remove(&ak_trimmed.to_ascii_uppercase());
+    }
+
+    /// Pre-Stripe beta-invite backoff check for `POST /checkout`: returns `Err(retry_after_secs)`
+    /// when `client_key` (canonical `/32` IPv4 or `/64` IPv6 prefix) is currently locked out by
+    /// exponential backoff from failed `invite_code` guesses.
+    pub fn check_beta_invite_backoff(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+    ) -> Result<(), u64> {
+        self.check_beta_invite_backoff_at(client_key, Instant::now())
+    }
+
+    pub fn check_beta_invite_backoff_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_backoff_if_needed(&mut g.beta_invite_ip_backoff, curr_key, prev_key, now);
+        if let Some(entry) = g.beta_invite_ip_backoff.get(&curr_key)
+            && let Some(retry) = entry.active_retry_after_secs(now)
+        {
+            return Err(retry);
+        }
+        Ok(())
+    }
+
+    /// Records a failed or missing beta invite submission for `client_key`, escalating exponential
+    /// backoff (`invalid_key_base_backoff..=invalid_key_max_backoff`, `2s..=300s` by default) across
+    /// the canonical `/32` IPv4 or `/64` IPv6 prefix and returning `Some(retry_after_secs)` while active.
+    pub fn record_beta_invite_failure(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+    ) -> Option<u64> {
+        self.record_beta_invite_failure_at(client_key, Instant::now())
+    }
+
+    pub fn record_beta_invite_failure_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Option<u64> {
+        let ip = client_key.into_canonical_client_ip();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let lim = g.limits;
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_backoff_if_needed(&mut g.beta_invite_ip_backoff, curr_key, prev_key, now);
+        let delay = record_backoff_failure(
+            &mut g.beta_invite_ip_backoff,
+            curr_key,
+            lim.invalid_key_base_backoff,
+            lim.invalid_key_max_backoff,
+            now,
+        );
+        if delay.is_zero() {
+            None
+        } else {
+            Some(delay.as_secs_f64().ceil().max(1.0) as u64)
+        }
+    }
+
+    /// Records a valid beta invite verification while intentionally preserving any accumulated
+    /// `beta_invite_ip_backoff` so an attacker possessing one valid invite code cannot reset IP
+    /// brute-force backoff accumulated from invalid guesses.
+    pub fn record_beta_invite_valid(&self, client_key: impl IntoCanonicalClientIp) {
+        self.record_beta_invite_valid_at(client_key, Instant::now())
+    }
+
+    pub fn record_beta_invite_valid_at(
+        &self,
+        _client_key: impl IntoCanonicalClientIp,
+        _now: Instant,
+    ) {
     }
 
     /// Returns `Err(retry_after_secs)` when `tenant_id` is still inside the `300s` per-tenant
@@ -9607,5 +10074,411 @@ mod tests {
             "cs_live_target_session_0123456789"
         );
         assert!(tsid_rec["email"].is_null());
+    }
+
+    #[test]
+    fn beta_checkout_gate_loads_env_and_file_verifies_codes_in_constant_time_and_fails_closed() {
+        // 1. General-availability default & unset env: unpaused, no invite code required, accepts empty/any.
+        let ga = BetaCheckoutGate::default();
+        assert!(!ga.is_paused());
+        assert!(!ga.is_invite_required());
+        assert!(ga.config_error().is_none());
+        assert!(ga.validate().is_ok());
+        assert!(ga.verify_invite_code(""));
+        assert!(ga.verify_invite_code("anything"));
+
+        let unset = BetaCheckoutGate::from_env_with(|_| Ok(None));
+        assert!(!unset.is_paused());
+        assert!(!unset.is_invite_required());
+        assert!(unset.validate().is_ok());
+        assert!(unset.verify_invite_code(""));
+
+        let paused_only = BetaCheckoutGate::with_paused(true);
+        assert!(paused_only.is_paused());
+        assert!(!paused_only.is_invite_required());
+        assert!(paused_only.validate().is_ok());
+        assert!(paused_only.verify_invite_code(""));
+        assert!(!BetaCheckoutGate::with_paused(false).is_paused());
+
+        // 2. `S3NOMI_CHECKOUT_PAUSED` truthy/falsy/malformed/non-UTF-8 handling.
+        for val in ["true", "TRUE", " 1 ", "1"] {
+            let g = BetaCheckoutGate::from_env_with(|k| match k {
+                "S3NOMI_CHECKOUT_PAUSED" => Ok(Some(Zeroizing::new(val.into()))),
+                _ => Ok(None),
+            });
+            assert!(g.is_paused(), "expected paused=true for {val:?}");
+            assert!(!g.is_invite_required());
+            assert!(g.validate().is_ok());
+        }
+        for val in ["false", "False", "0", "", "   "] {
+            let g = BetaCheckoutGate::from_env_with(|k| match k {
+                "S3NOMI_CHECKOUT_PAUSED" => Ok(Some(Zeroizing::new(val.into()))),
+                _ => Ok(None),
+            });
+            assert!(!g.is_paused(), "expected paused=false for {val:?}");
+            assert!(g.validate().is_ok());
+        }
+        for bad_res in [
+            Ok(Some(Zeroizing::new("maybe".into()))),
+            Err("non-utf8".into()),
+        ] {
+            let g = BetaCheckoutGate::from_env_with(|k| match k {
+                "S3NOMI_CHECKOUT_PAUSED" => bad_res.clone(),
+                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("VALID-INVITE".into()))),
+                _ => Ok(None),
+            });
+            assert!(g.is_paused(), "malformed paused flag must fail closed");
+            assert!(g.config_error().is_some());
+            assert!(g.validate().is_err());
+            assert!(
+                !g.verify_invite_code("VALID-INVITE"),
+                "config_error must fail closed during invite verification"
+            );
+        }
+
+        // 3. Single and comma-separated `S3NOMI_BETA_INVITE_CODE`, exact-empty `""` GA fallback,
+        //    fail-closed whitespace/comma-only rejection, and rejection of empty/wrong/prefix/oversized/control-character candidates.
+        let exact_empty_env = BetaCheckoutGate::from_env_with(|k| match k {
+            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(String::new()))),
+            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(String::new()))),
+            _ => Ok(None),
+        });
+        assert!(!exact_empty_env.is_invite_required());
+        assert!(exact_empty_env.validate().is_ok());
+        assert!(exact_empty_env.verify_invite_code("anything"));
+
+        for bad_blank_csv in ["  , , \n ", "   ", ","] {
+            let empty_csv = BetaCheckoutGate::from_env_with(|k| match k {
+                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(bad_blank_csv.into()))),
+                _ => Ok(None),
+            });
+            assert!(
+                empty_csv.is_invite_required(),
+                "whitespace/comma-only S3NOMI_BETA_INVITE_CODE={bad_blank_csv:?} must fail closed"
+            );
+            assert!(empty_csv.config_error().is_some());
+            assert!(empty_csv.validate().is_err());
+            assert!(!empty_csv.verify_invite_code("anything"));
+            assert!(!empty_csv.verify_invite_code(""));
+        }
+
+        let multi = BetaCheckoutGate::from_env_with(|k| match k {
+            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(
+                "  BETA-ALPHA-01 , BETA-OMEGA-99 , , BETA-GAMMA-42\n".into(),
+            ))),
+            _ => Ok(None),
+        });
+        assert!(!multi.is_paused());
+        assert!(multi.is_invite_required());
+        assert!(multi.validate().is_ok());
+        assert!(multi.verify_invite_code("BETA-ALPHA-01"));
+        assert!(multi.verify_invite_code("  BETA-OMEGA-99\n"));
+        assert!(multi.verify_invite_code("BETA-GAMMA-42"));
+        assert!(!multi.verify_invite_code(""));
+        assert!(!multi.verify_invite_code("   "));
+        assert!(!multi.verify_invite_code("BETA-ALPHA-0"));
+        assert!(!multi.verify_invite_code("BETA-ALPHA-01-EXTRA"));
+        assert!(!multi.verify_invite_code("BETA-ALPHA-\x0001"));
+        assert!(!multi.verify_invite_code(&"X".repeat(257)));
+        let dbg = format!("{multi:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("BETA-ALPHA-01"));
+        assert!(!dbg.contains("BETA-OMEGA-99"));
+
+        let csv_ctor = BetaCheckoutGate::from_codes_csv(true, "INVITE-ONE, INVITE-TWO").unwrap();
+        assert!(csv_ctor.is_paused());
+        assert!(csv_ctor.is_invite_required());
+        assert!(csv_ctor.verify_invite_code("INVITE-ONE"));
+        assert!(csv_ctor.verify_invite_code("INVITE-TWO"));
+        assert!(!csv_ctor.verify_invite_code("INVITE-THREE"));
+        assert!(BetaCheckoutGate::from_codes_csv(false, "BAD\x00CODE").is_err());
+        assert!(BetaCheckoutGate::from_codes_csv(false, &"A".repeat(257)).is_err());
+
+        for bad_env_code in [
+            Ok(Some(Zeroizing::new("GOOD,BAD\x07CODE".into()))),
+            Ok(Some(Zeroizing::new("BAD\nCODE".into()))),
+            Ok(Some(Zeroizing::new("Z".repeat(257)))),
+            Err("non-utf8".into()),
+        ] {
+            let g = BetaCheckoutGate::from_env_with(|k| match k {
+                "S3NOMI_BETA_INVITE_CODE" => bad_env_code.clone(),
+                _ => Ok(None),
+            });
+            assert!(g.is_invite_required());
+            assert!(g.config_error().is_some());
+            assert!(g.validate().is_err());
+            assert!(!g.verify_invite_code("GOOD"));
+            assert!(!g.verify_invite_code(""));
+        }
+
+        // 4. `S3NOMI_BETA_INVITE_CODE_FILE` precedence + trailing newline trimming + real file/symlink errors.
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_beta_invite_file_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let code_file = dir.join("beta_invite_code.key");
+        std::fs::write(&code_file, "FILE-SECRET-1, FILE-SECRET-2\n").unwrap();
+        let from_file = BetaCheckoutGate::from_env_with(|k| match k {
+            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(format!(
+                " {} ",
+                code_file.to_string_lossy()
+            )))),
+            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into()))),
+            _ => Ok(None),
+        });
+        assert!(from_file.is_invite_required());
+        assert!(from_file.validate().is_ok());
+        assert!(from_file.verify_invite_code("FILE-SECRET-1"));
+        assert!(from_file.verify_invite_code("FILE-SECRET-2"));
+        assert!(
+            !from_file.verify_invite_code("ENV-FALLBACK-IGNORED"),
+            "S3NOMI_BETA_INVITE_CODE_FILE must take strict precedence over S3NOMI_BETA_INVITE_CODE"
+        );
+        let file_dbg = format!("{from_file:?}");
+        assert!(file_dbg.contains("[REDACTED]"));
+        assert!(!file_dbg.contains("FILE-SECRET-1"));
+
+        // Empty (0-byte or whitespace/comma-only) `S3NOMI_BETA_INVITE_CODE_FILE` or whitespace-only file path must fail closed!
+        let ws_path_gate = BetaCheckoutGate::from_env_with(|k| match k {
+            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new("   ".into()))),
+            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into()))),
+            _ => Ok(None),
+        });
+        assert!(ws_path_gate.is_invite_required());
+        assert!(ws_path_gate.validate().is_err());
+        assert!(!ws_path_gate.verify_invite_code("ENV-FALLBACK-IGNORED"));
+
+        for empty_contents in ["", " , \n"] {
+            let empty_file = dir.join("empty.key");
+            std::fs::write(&empty_file, empty_contents).unwrap();
+            let empty_from_file = BetaCheckoutGate::from_env_with(|k| match k {
+                "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+                    empty_file.to_string_lossy().into_owned(),
+                ))),
+                "S3NOMI_BETA_INVITE_CODE" => {
+                    Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into())))
+                }
+                _ => Ok(None),
+            });
+            assert!(empty_from_file.is_invite_required());
+            assert!(empty_from_file.config_error().is_some());
+            assert!(empty_from_file.validate().is_err());
+            assert!(!empty_from_file.verify_invite_code("anything"));
+            assert!(!empty_from_file.verify_invite_code("ENV-FALLBACK-IGNORED"));
+        }
+
+        // Missing file, oversized file, non-UTF-8 file, directory, and symlinked file all fail closed.
+        let missing_file = dir.join("does_not_exist.key");
+        let missing_gate = BetaCheckoutGate::from_env_with(|k| match k {
+            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+                missing_file.to_string_lossy().into_owned(),
+            ))),
+            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into()))),
+            _ => Ok(None),
+        });
+        assert!(missing_gate.is_invite_required());
+        assert!(missing_gate.config_error().is_some());
+        assert!(missing_gate.validate().is_err());
+        assert!(!missing_gate.verify_invite_code("ENV-FALLBACK-IGNORED"));
+
+        let bad_utf8_file = dir.join("bad_utf8.key");
+        std::fs::write(&bad_utf8_file, b"\xff\xfe\xfd\n").unwrap();
+        let bad_utf8_gate = BetaCheckoutGate::from_env_with(|k| match k {
+            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+                bad_utf8_file.to_string_lossy().into_owned(),
+            ))),
+            _ => Ok(None),
+        });
+        assert!(bad_utf8_gate.is_invite_required());
+        assert!(bad_utf8_gate.validate().is_err());
+        assert!(!bad_utf8_gate.verify_invite_code(""));
+
+        let too_big_file = dir.join("too_big.key");
+        std::fs::write(&too_big_file, vec![b'A'; 4097]).unwrap();
+        let too_big_gate = BetaCheckoutGate::from_env_with(|k| match k {
+            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+                too_big_file.to_string_lossy().into_owned(),
+            ))),
+            _ => Ok(None),
+        });
+        assert!(too_big_gate.is_invite_required());
+        assert!(too_big_gate.validate().is_err());
+
+        let dir_gate = BetaCheckoutGate::from_env_with(|k| match k {
+            "S3NOMI_BETA_INVITE_CODE_FILE" => {
+                Ok(Some(Zeroizing::new(dir.to_string_lossy().into_owned())))
+            }
+            _ => Ok(None),
+        });
+        assert!(dir_gate.is_invite_required());
+        assert!(dir_gate.validate().is_err());
+
+        #[cfg(unix)]
+        {
+            let sym_file = dir.join("sym.key");
+            std::os::unix::fs::symlink(&code_file, &sym_file).unwrap();
+            let sym_gate = BetaCheckoutGate::from_env_with(|k| match k {
+                "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+                    sym_file.to_string_lossy().into_owned(),
+                ))),
+                "S3NOMI_BETA_INVITE_CODE" => {
+                    Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into())))
+                }
+                _ => Ok(None),
+            });
+            assert!(sym_gate.is_invite_required());
+            assert!(sym_gate.config_error().is_some());
+            assert!(sym_gate.validate().is_err());
+            assert!(!sym_gate.verify_invite_code("FILE-SECRET-1"));
+            assert!(!sym_gate.verify_invite_code("ENV-FALLBACK-IGNORED"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn endpoint_rate_limiter_enforces_beta_invite_failure_backoff() {
+        let t0 = Instant::now();
+        let limiter = EndpointRateLimiter::with_limits_at(
+            EndpointRateLimits {
+                invalid_key_base_backoff: Duration::from_secs(2),
+                invalid_key_max_backoff: Duration::from_secs(16),
+                ..Default::default()
+            },
+            t0,
+        );
+
+        // 1. Fresh IPv4 /32 passes; failures escalate 2s -> 4s -> 8s -> 16s (capped) without
+        //    blocking distinct IPs.
+        assert!(
+            limiter
+                .check_beta_invite_backoff_at("203.0.113.40", t0)
+                .is_ok()
+        );
+        assert_eq!(
+            limiter.record_beta_invite_failure_at("203.0.113.40", t0),
+            Some(2)
+        );
+        let r1 = limiter
+            .check_beta_invite_backoff_at("203.0.113.40", t0 + Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(r1, 1);
+        assert!(
+            limiter
+                .check_beta_invite_backoff_at("203.0.113.41", t0 + Duration::from_secs(1))
+                .is_ok(),
+            "distinct IPv4 /32 must remain unaffected"
+        );
+
+        // Valid code submission MUST NOT wipe accumulated IP failure backoff!
+        limiter.record_beta_invite_valid_at("203.0.113.40", t0 + Duration::from_secs(1));
+        assert!(
+            limiter
+                .check_beta_invite_backoff_at("203.0.113.40", t0 + Duration::from_secs(1))
+                .is_err(),
+            "valid invite verification must preserve active IP backoff"
+        );
+        assert_eq!(
+            limiter.record_beta_invite_failure_at("203.0.113.40", t0 + Duration::from_secs(2)),
+            Some(4)
+        );
+        assert_eq!(
+            limiter.record_beta_invite_failure_at("203.0.113.40", t0 + Duration::from_secs(6)),
+            Some(8)
+        );
+        assert_eq!(
+            limiter.record_beta_invite_failure_at("203.0.113.40", t0 + Duration::from_secs(14)),
+            Some(16)
+        );
+        assert_eq!(
+            limiter.record_beta_invite_failure_at("203.0.113.40", t0 + Duration::from_secs(30)),
+            Some(16)
+        );
+
+        // 2. IPv6 /64 prefix grouping shares backoff across addresses in the same /64 while
+        //    isolating distinct /64 allocations.
+        assert_eq!(
+            limiter.record_beta_invite_failure_at("2001:db8:abcd:0012::1", t0),
+            Some(2)
+        );
+        assert!(
+            limiter
+                .check_beta_invite_backoff_at(
+                    "2001:db8:abcd:0012::ffff",
+                    t0 + Duration::from_secs(1)
+                )
+                .is_err(),
+            "siblings within the same IPv6 /64 must share beta invite backoff"
+        );
+        assert!(
+            limiter
+                .check_beta_invite_backoff_at("2001:db8:abcd:0013::1", t0 + Duration::from_secs(1))
+                .is_ok(),
+            "distinct IPv6 /64 must stay independent"
+        );
+
+        // 3. Ephemeral BLAKE3 IP key rotation carries active beta invite backoff across the 5m overlap.
+        let t_rot = t0 + Duration::from_secs(31);
+        limiter.rotate_ephemeral_key_at(t_rot);
+        assert!(
+            limiter
+                .check_beta_invite_backoff_at("203.0.113.40", t_rot + Duration::from_secs(1))
+                .is_err()
+        );
+
+        // 4. `sweep_idle_at` preserves active lockouts past 600s and purges expired idle entries.
+        let long_limiter = EndpointRateLimiter::with_limits_at(
+            EndpointRateLimits {
+                invalid_key_base_backoff: Duration::from_secs(700),
+                invalid_key_max_backoff: Duration::from_secs(700),
+                ..Default::default()
+            },
+            t0,
+        );
+        assert_eq!(
+            long_limiter.record_beta_invite_failure_at("198.51.100.88", t0),
+            Some(700)
+        );
+        long_limiter.sweep_idle_at(t0 + Duration::from_secs(600));
+        assert_eq!(
+            long_limiter
+                .inner
+                .lock()
+                .unwrap()
+                .beta_invite_ip_backoff
+                .len(),
+            1,
+            "active beta invite lockout must survive 600s idle sweep"
+        );
+        long_limiter.sweep_idle_at(t0 + Duration::from_secs(700));
+        assert_eq!(
+            long_limiter
+                .inner
+                .lock()
+                .unwrap()
+                .beta_invite_ip_backoff
+                .len(),
+            0,
+            "expired beta invite lockout must be swept once >= 600s idle"
+        );
+
+        // 5. Disabled backoff (`base = Duration::ZERO`) returns `None`.
+        let no_backoff = EndpointRateLimiter::with_limits_at(
+            EndpointRateLimits {
+                invalid_key_base_backoff: Duration::ZERO,
+                ..Default::default()
+            },
+            t0,
+        );
+        assert_eq!(
+            no_backoff.record_beta_invite_failure_at("203.0.113.99", t0),
+            None
+        );
+        assert!(
+            no_backoff
+                .check_beta_invite_backoff_at("203.0.113.99", t0)
+                .is_ok()
+        );
     }
 }

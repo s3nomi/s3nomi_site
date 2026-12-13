@@ -203,8 +203,8 @@ details.confirm-leave-gate[open] > summary { border-bottom: 0; margin-bottom: 0.
 
 .checkout { margin: 0; }
 .checkout .fine { margin: 0.6rem 0 0; }
-.checkout-anon-box { margin-bottom: 0.9rem; text-align: start; }
-.checkout-anon-box .fine { margin: 0.35rem 0 0; }
+.checkout-invite-box, .checkout-anon-box { margin-bottom: 0.9rem; text-align: start; }
+.checkout-invite-box .fine, .checkout-anon-box .fine { margin: 0.35rem 0 0; }
 .checkout-waiver-box {
   margin-bottom: 0.9rem; text-align: start;
   background: var(--surface-2); border: 1.5px solid var(--ui-border);
