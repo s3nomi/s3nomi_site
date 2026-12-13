@@ -17,7 +17,7 @@ use crate::app::{
     MAX_TOPUP_QUANTITY, MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB,
 };
 
-/// Maximum number of top-up quantity packs per checkout session (`$10 / 10 GB` each).
+/// Maximum number of top-up quantity packs per checkout session (`$10 / 10 GiB` each).
 /// (Imported from `crate::app::MAX_TOPUP_QUANTITY`.)
 ///
 /// The 30 EEA jurisdictions excluded at launch (`EU-27` + `IS`, `LI`, `NO`) to avoid triggering
@@ -198,7 +198,7 @@ pub struct StripeConfig {
     pub api_base: String,
     /// Optional pre-created Stripe Price id for the annual plan; otherwise inline price_data is used.
     pub price_id: Option<String>,
-    /// Optional pre-created Stripe Price id for the 10 GB top-up; otherwise inline price_data is used.
+    /// Optional pre-created Stripe Price id for the 10 GiB top-up; otherwise inline price_data is used.
     pub topup_price_id: Option<String>,
     /// Optional Stripe Billing Portal Configuration ID (`bpc_...`) passed to `POST /v1/billing_portal/sessions`.
     pub portal_config_id: Option<String>,
@@ -2335,7 +2335,7 @@ impl EndpointRateLimiter {
     }
 }
 
-/// Creates a subscription Checkout Session ($89/year for 8.4 GB/month, 100 GB/year) and returns
+/// Creates a subscription Checkout Session ($89/year for 8.4 GiB/month, 100 GiB/year) and returns
 /// `(session_id, checkout_url)`.
 pub async fn create_checkout_session(cfg: &StripeConfig) -> Result<(String, String), String> {
     create_checkout_session_tracked(cfg, None).await
@@ -2433,11 +2433,11 @@ pub async fn create_checkout_session_with_options_tracked(
                 (format!("{p}[recurring][interval]"), "year".into()),
                 (
                     format!("{p}[product_data][name]"),
-                    format!("S3nomi {QUOTA_GB} GB annual ({MONTHLY_QUOTA_GB} GB/month)"),
+                    format!("S3nomi {QUOTA_GB} GiB annual ({MONTHLY_QUOTA_GB} GiB/month)"),
                 ),
                 (
                     format!("{p}[product_data][description]"),
-                    "S3-compatible private storage (8.4 GB/mo, 100 GB/yr); funds formally verified seL4 node development".into(),
+                    "S3-compatible private storage (8.4 GiB/mo, 100 GiB/yr); funds formally verified seL4 node development".into(),
                 ),
             ]);
         }
@@ -2503,7 +2503,7 @@ pub fn is_valid_stripe_charge_id(charge_id: &str) -> bool {
         })
 }
 
-/// Creates a one-time top-up Checkout Session ($10 for 10 GB) associated with `access_key_id` and returns its hosted URL.
+/// Creates a one-time top-up Checkout Session ($10 for 10 GiB) associated with `access_key_id` and returns its hosted URL.
 pub async fn create_topup_checkout_session(
     cfg: &StripeConfig,
     access_key_id: &str,
@@ -2520,7 +2520,7 @@ pub async fn create_topup_checkout_session_tracked(
     create_topup_checkout_session_for_customer_tracked(cfg, access_key_id, None, guard).await
 }
 
-/// Creates a one-time top-up Checkout Session ($10 for 10 GB) bound to `access_key_id` (and to the
+/// Creates a one-time top-up Checkout Session ($10 for 10 GiB) bound to `access_key_id` (and to the
 /// subscriber's existing Stripe `Customer` when `customer_id` is a valid `cus_*` ID, automatically
 /// falling back to guest payment mode without `customer_creation=always` if the local `cus_*` ID
 /// does not exist in Stripe) and stamps `payment_intent_data[metadata]` so downstream `Charge`
@@ -2536,7 +2536,7 @@ pub async fn create_topup_checkout_session_for_customer_tracked(
 }
 
 /// Creates a one-time multi-pack top-up Checkout Session (`quantity` in `1..=MAX_TOPUP_QUANTITY`,
-/// `quantity * $10` for `quantity * 10 GB`) bound to normalized uppercase `access_key_id` (`AKIA...`)
+/// `quantity * $10` for `quantity * 10 GiB`) bound to normalized uppercase `access_key_id` (`AKIA...`)
 /// and optional existing `customer_id` (`cus_*`), stamping exact `unit_quota_gb`, `topup_quantity`,
 /// `quota_gb`, and `secret_authenticated` metadata on both the Checkout Session and
 /// `payment_intent_data[metadata]`.
@@ -2612,7 +2612,7 @@ pub async fn create_topup_checkout_session_with_auth_and_quantity_tracked(
         (
             "custom_text[submit][message]".into(),
             format!(
-                "Applies {total_quota_gb} GB directly to S3 Access Key {ak} (current month's allowance + annual cap, \
+                "Applies {total_quota_gb} GiB directly to S3 Access Key {ak} (current month's allowance + annual cap, \
                  carrying over until exhausted or the end of your annual term). Subject to the Terms ({0}/terms) and Privacy Policy ({0}/privacy).",
                 cfg.site_url
             ),
@@ -2665,11 +2665,13 @@ pub async fn create_topup_checkout_session_with_auth_and_quantity_tracked(
                 ),
                 (
                     format!("{p}[product_data][name]"),
-                    format!("S3nomi {TOPUP_QUOTA_GB} GB top-up ({ak})"),
+                    format!("S3nomi {TOPUP_QUOTA_GB} GiB top-up ({ak})"),
                 ),
                 (
                     format!("{p}[product_data][description]"),
-                    format!("{TOPUP_QUOTA_GB} GB storage quota top-up pack for S3 Access Key {ak}"),
+                    format!(
+                        "{TOPUP_QUOTA_GB} GiB storage quota top-up pack for S3 Access Key {ak}"
+                    ),
                 ),
             ]);
         }
@@ -7232,7 +7234,8 @@ mod tests {
             ));
             assert!(f.contains("payment_intent_data%5Bmetadata%5D%5Btopup_quantity%5D=5"));
             assert!(f.contains("payment_intent_data%5Bmetadata%5D%5Bquota_gb%5D=50"));
-            assert!(f.contains("Applies+50+GB+directly+to+S3+Access+Key+AKIA1234567890ABCDEF"));
+            assert!(f.contains("Applies+50+GiB+directly+to+S3+Access+Key+AKIA1234567890ABCDEF"));
+            assert!(!f.contains("+GB+") && !f.contains("%20GB"));
         }
 
         // 3. `fetch_checkout_session_status` requests `?expand[]=line_items` AND normalizing an
@@ -8406,7 +8409,27 @@ mod tests {
                     !f.contains("allowed_countries"),
                     "must NEVER pass non-existent billing_address_collection[allowed_countries]: {f}"
                 );
+                assert!(
+                    !f.contains("+GB+") && !f.contains("+GB%2F") && !f.contains("%20GB"),
+                    "Stripe inline product_data/submit copy must use binary GiB, not decimal GB: {f}"
+                );
             }
+            assert!(
+                forms[0].contains("S3nomi+100+GiB+annual+%288.4+GiB%2Fmonth%29")
+                    && forms[0].contains("8.4+GiB%2Fmo%2C+100+GiB%2Fyr"),
+                "subscription inline product_data must render binary GiB: {}",
+                forms[0]
+            );
+            assert!(
+                forms[1].contains("S3nomi+10+GiB+top-up+%28AKIA1234567890ABCDEF%29")
+                    && forms[1].contains(
+                        "10+GiB+storage+quota+top-up+pack+for+S3+Access+Key+AKIA1234567890ABCDEF"
+                    )
+                    && forms[1]
+                        .contains("Applies+20+GiB+directly+to+S3+Access+Key+AKIA1234567890ABCDEF"),
+                "topup inline product_data and submit message must render binary GiB: {}",
+                forms[1]
+            );
         }
 
         // Non-EEA billing ("US") + EEA card ("FR") hydrated via `payment_intent` -> excluded!

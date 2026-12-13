@@ -657,7 +657,8 @@ fn CheckoutForm() -> impl IntoView {
         }
     };
 
-    let idle_label = format!("Get {QUOTA_GB} GB/yr ({MONTHLY_QUOTA_GB} GB/mo) — ${PRICE_USD}/year");
+    let idle_label =
+        format!("Get {QUOTA_GB} GiB/yr ({MONTHLY_QUOTA_GB} GiB/mo) — ${PRICE_USD}/year");
     view! {
         <div class="checkout-block">
             <form class="checkout" method="post" action="/checkout" on:submit=on_submit>
@@ -714,7 +715,7 @@ fn CheckoutForm() -> impl IntoView {
                 </button>
                 <p class="fine">
                     "Secure checkout by Stripe. Renews yearly; cancel any time. Need extra room? "
-                    {format!("Add {TOPUP_QUOTA_GB} GB top-ups for ${TOPUP_PRICE_USD}. ")}
+                    {format!("Add {TOPUP_QUOTA_GB} GiB top-ups for ${TOPUP_PRICE_USD}. ")}
                     "By subscribing you agree to the "
                     <A href="/terms">"Terms"</A>" and "<A href="/privacy">"Privacy Policy"</A>"."
                 </p>
@@ -733,7 +734,7 @@ fn CheckoutForm() -> impl IntoView {
     }
 }
 
-/// Plain HTML form for a one-time $10 / 10 GB (up to 10 packs / +100 GB) top-up associated with
+/// Plain HTML form for a one-time $10 / 10 GiB (up to 10 packs / +100 GiB) top-up associated with
 /// an existing `AWS_ACCESS_KEY_ID`, handled by `POST /checkout/topup`.
 #[component]
 fn TopupCheckoutForm(
@@ -790,7 +791,7 @@ fn TopupCheckoutForm(
             </div>
             <div class="field-group">
                 <label class="field-label" for="topup-quantity">
-                    {format!("Top-up size ({TOPUP_QUOTA_GB} GB packs)")}
+                    {format!("Top-up size ({TOPUP_QUOTA_GB} GiB packs)")}
                 </label>
                 <select
                     id="topup-quantity"
@@ -806,7 +807,7 @@ fn TopupCheckoutForm(
                             let gb = q * TOPUP_QUOTA_GB;
                             let usd = q * TOPUP_PRICE_USD;
                             let pack_word = if q == 1 { "pack" } else { "packs" };
-                            let label = format!("{q} {pack_word} — +{gb} GB (${usd})");
+                            let label = format!("{q} {pack_word} — +{gb} GiB (${usd})");
                             let val_str = q.to_string();
                             view! {
                                 <option value=val_str selected=move || topup_qty.get() == q>
@@ -863,7 +864,7 @@ fn TopupCheckoutForm(
                         let q = topup_qty.get();
                         let gb = q * TOPUP_QUOTA_GB;
                         let usd = q * TOPUP_PRICE_USD;
-                        format!("Add {gb} GB top-up — ${usd}")
+                        format!("Add {gb} GiB top-up — ${usd}")
                     }
                 }}
             </button>
@@ -871,7 +872,7 @@ fn TopupCheckoutForm(
                 {move || {
                     let gb = topup_qty.get() * TOPUP_QUOTA_GB;
                     format!(
-                        "One-time Stripe checkout for existing subscribers. Applies {gb} GB directly to the account \
+                        "One-time Stripe checkout for existing subscribers. Applies {gb} GiB directly to the account \
                          owning your AWS_ACCESS_KEY_ID (both current month's allowance and annual total) and carries over until \
                          exhausted or the end of your annual term. Subject to the "
                     )
@@ -887,7 +888,7 @@ fn Home() -> impl IntoView {
     view! {
         <PageMeta
             title="S3nomi — private S3 storage that funds verifiable infrastructure"
-            description="S3-compatible, client-side-encrypted storage on the Autonomi network. $89/year for 8.4 GB/month (100 GB/year) with $10/10 GB top-ups, funding a formally verified seL4 node."
+            description="S3-compatible, client-side-encrypted storage on the Autonomi network. $89/year for 8.4 GiB/month (100 GiB/year) with $10/10 GiB top-ups, funding a formally verified seL4 node."
             canonical_path="/"
         />
         <section class="hero">
@@ -897,7 +898,7 @@ fn Home() -> impl IntoView {
                     <h1>"Private storage that funds infrastructure built to be "<em>"verified"</em>"."</h1>
                     <p class="lead">
                         {format!(
-                            "${PRICE_USD}/year for {MONTHLY_QUOTA_GB} GB per month ({QUOTA_GB} GB per year), with ${TOPUP_PRICE_USD}/{TOPUP_QUOTA_GB} GB top-ups. \
+                            "${PRICE_USD}/year for {MONTHLY_QUOTA_GB} GiB per month ({QUOTA_GB} GiB per year), with ${TOPUP_PRICE_USD}/{TOPUP_QUOTA_GB} GiB top-ups. \
                              Use any S3 tool, or our cross-platform app. Your data is encrypted before it leaves your machine, and we intend \
                              to put net proceeds toward a formally verified seL4 Autonomi node."
                         )}
@@ -915,8 +916,8 @@ fn Home() -> impl IntoView {
                         <span class="per">" per year"</span>
                     </p>
                     <ul class="ticks">
-                        <li>{format!("{MONTHLY_QUOTA_GB} GB/month ({QUOTA_GB} GB/year) storage quota")}</li>
-                        <li>{format!("${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GB top-ups whenever you need more")}</li>
+                        <li>{format!("{MONTHLY_QUOTA_GB} GiB/month ({QUOTA_GB} GiB/year) storage quota")}</li>
+                        <li>{format!("${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GiB top-ups whenever you need more")}</li>
                         <li>"Full S3 API with versioning, multipart & zero-cost CopyObject"</li>
                         <li>"Open-source desktop, mobile & web app (MIT OR Apache-2.0)"</li>
                         <li>"Decentralized disaster recovery from the network"</li>
@@ -1084,7 +1085,7 @@ fn Pricing() -> impl IntoView {
     view! {
         <PageMeta
             title="Pricing — S3nomi"
-            description="Simple S3nomi storage pricing: $89/year for 8.4 GB/month (100 GB/year) on the Autonomi network, plus optional $10 / 10 GB top-ups with zero surprise overages."
+            description="Simple S3nomi storage pricing: $89/year for 8.4 GiB/month (100 GiB/year) on the Autonomi network, plus optional $10 / 10 GiB top-ups with zero surprise overages."
             canonical_path="/pricing"
         />
         <section class="wrap section narrow">
@@ -1118,7 +1119,8 @@ fn Pricing() -> impl IntoView {
                     <span class="per">" per year"</span>
                 </p>
                 <ul class="ticks">
-                    <li>{format!("{MONTHLY_QUOTA_GB} GB per month ({QUOTA_GB} GB per year) storage quota")}</li>
+                    <li>{format!("{MONTHLY_QUOTA_GB} GiB per month ({QUOTA_GB} GiB per year) storage quota")}</li>
+                    <li>"All S3nomi storage quotas are measured in binary GiB (1 GiB = 1,073,741,824 bytes ≈ 1.074 GB, so 100 GiB ≈ 107.4 GB)"</li>
                     <li>"Monthly counter resets automatically every 30 days"</li>
                     <li>"S3-compatible API (path-style) with Bucket Versioning & Multipart Uploads"</li>
                     <li>"Zero-cost server-side CopyObject & convergent chunk deduplication credits"</li>
@@ -1145,14 +1147,14 @@ fn Pricing() -> impl IntoView {
             </div>
 
             <div class="price-card standalone" id="topup">
-                <h2>{format!("Need extra room? ${TOPUP_PRICE_USD} / {TOPUP_QUOTA_GB} GB top-ups")}</h2>
+                <h2>{format!("Need extra room? ${TOPUP_PRICE_USD} / {TOPUP_QUOTA_GB} GiB top-ups")}</h2>
                 <p class="price">
                     <span class="currency" aria-hidden="true">"$"</span>
                     <span class="amount">{TOPUP_PRICE_USD}</span>
-                    <span class="per">{format!(" per {TOPUP_QUOTA_GB} GB top-up (1–{MAX_TOPUP_QUANTITY} packs)")}</span>
+                    <span class="per">{format!(" per {TOPUP_QUOTA_GB} GiB top-up (1–{MAX_TOPUP_QUANTITY} packs)")}</span>
                 </p>
                 <ul class="ticks">
-                    <li>{format!("Applies {TOPUP_QUOTA_GB}–{} GB directly to your current month's allowance (and annual total) in one checkout", TOPUP_QUOTA_GB * MAX_TOPUP_QUANTITY)}</li>
+                    <li>{format!("Applies {TOPUP_QUOTA_GB}–{} GiB directly to your current month's allowance (and annual total) in one checkout", TOPUP_QUOTA_GB * MAX_TOPUP_QUANTITY)}</li>
                     <li>"Unused top-up capacity carries over month to month until exhausted or the end of your annual term"</li>
                     <li>"No surprise overages: writes simply pause at your cap until your 30-day reset or top-up"</li>
                 </ul>
@@ -1218,7 +1220,7 @@ fn Pricing() -> impl IntoView {
                             "invalid_quantity" => view! {
                                 <p class="alert" role="alert">
                                     {format!(
-                                        "Please select between 1 (+{TOPUP_QUOTA_GB} GB) and {MAX_TOPUP_QUANTITY} (+{} GB) top-up packs. Nothing was charged.",
+                                        "Please select between 1 (+{TOPUP_QUOTA_GB} GiB) and {MAX_TOPUP_QUANTITY} (+{} GiB) top-up packs. Nothing was charged.",
                                         TOPUP_QUOTA_GB * MAX_TOPUP_QUANTITY
                                     )}
                                 </p>
@@ -1714,7 +1716,7 @@ fn Faq() -> impl IntoView {
     view! {
         <PageMeta
             title="FAQ — S3nomi"
-            description="Frequently asked questions about S3nomi client-side encryption, Autonomi storage durability, 8.4 GB/month and 100 GB/year quotas, top-ups, and billing."
+            description="Frequently asked questions about S3nomi client-side encryption, Autonomi storage durability, 8.4 GiB/month and 100 GiB/year quotas, top-ups, and billing."
             canonical_path="/faq"
         />
         <section class="wrap section narrow prose">
@@ -1794,23 +1796,27 @@ fn Faq() -> impl IntoView {
                     </p>
                 </details>
                 <details>
-                    <summary>"How do the 8.4 GB/month and 100 GB/year limits (and $10/10 GB top-ups) work?"</summary>
+                    <summary>"How do the 8.4 GiB/month and 100 GiB/year limits (and $10/10 GiB top-ups) work?"</summary>
                     <p>
                         {format!(
-                            "Your ${PRICE_USD}/year subscription includes {QUOTA_GB} GB of storage per year, \
-                             paced at {MONTHLY_QUOTA_GB} GB per month. Your monthly usage counter resets \
+                            "Your ${PRICE_USD}/year subscription includes {QUOTA_GB} GiB of storage per year, \
+                             paced at {MONTHLY_QUOTA_GB} GiB per month. Your monthly usage counter resets \
                              automatically every 30 days from your subscription start date. Each batched \
                              object upload has a 16 KiB minimum billable floor, standalone synchronous \
                              uploads carry a 12 MiB floor, and metadata disaster-recovery operations \
                              (such as server-side CopyObject of a committed object or Delete Marker \
-                             creation) carry a 32 KiB floor. If you reach your {MONTHLY_QUOTA_GB} GB \
-                             monthly cap or {QUOTA_GB} GB annual cap, further writes are refused while \
+                             creation) carry a 32 KiB floor. If you reach your {MONTHLY_QUOTA_GB} GiB \
+                             monthly cap or {QUOTA_GB} GiB annual cap, further writes are refused while \
                              reads and deletes keep working—there are never surprise automatic overage \
                              charges. Whenever you need extra room, you can add a ${TOPUP_PRICE_USD} / \
-                             {TOPUP_QUOTA_GB} GB top-up on the "
+                             {TOPUP_QUOTA_GB} GiB top-up on the "
                         )}
                         <A href="/pricing#topup">"Pricing page"</A>
-                        ", which applies 10–100 GB (1–10 packs) directly to your current month (and annual total) and carries over any unused balance across subsequent months until exhausted or the end of your annual term."
+                        ", which applies 10–100 GiB (1–10 packs) directly to your current month (and annual total) and carries over any unused balance across subsequent months until exhausted or the end of your annual term."
+                    </p>
+                    <p>
+                        "All S3nomi storage quotas are measured in binary GiB (1 GiB = 2^30 bytes = 1,073,741,824 bytes ≈ 1.074 GB, so 100 GiB ≈ 107.4 GB). \
+                         Because the monthly counter resets every 30 days while the annual cap spans 365 days, consuming the full 8.4 GiB in each of the first eleven 30-day cycles (92.4 GiB by day 330) leaves 7.6 GiB remaining for days 331–365 unless you add a top-up."
                     </p>
                 </details>
                 <details>
@@ -1837,7 +1843,7 @@ fn Faq() -> impl IntoView {
                     <p>
                         {format!(
                             "Billing runs through Stripe at ${PRICE_USD} per year (with optional \
-                             ${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GB top-ups). The annual plan \
+                             ${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GiB top-ups). The annual plan \
                              renews automatically every 365 days until canceled, and you can cancel \
                              at any time—storage access continues until the end of the 365-day term \
                              you have already paid for."
@@ -4819,7 +4825,7 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
 
 pub fn format_gib(bytes: i64) -> String {
     let gib = (bytes.max(0) as f64) / (1024.0 * 1024.0 * 1024.0);
-    format!("{gib:.1} GB ({bytes} bytes)")
+    format!("{gib:.1} GiB ({bytes} bytes)")
 }
 
 #[component]
@@ -4887,7 +4893,7 @@ fn WelcomeRevealedCredentials(
             ", and "<code>"Tenant ID"</code>
             " now before closing or navigating away from this tab—this secret key is shown only once and has now been permanently erased from our server. S3nomi is zero-knowledge and never emails your secret key. Keep your "
             <code>"AWS_ACCESS_KEY_ID"</code>
-            " handy—you will also use it whenever you purchase a 10 GB quota top-up."
+            " handy—you will also use it whenever you purchase a 10 GiB quota top-up."
         </p>
         <div class="creds-card">
             <h2>"S3 Account & Access Keys"</h2>
@@ -5372,7 +5378,7 @@ fn Welcome() -> impl IntoView {
                                 view! {
                                     <h1>"Storage Quota Top-Up Confirmed"</h1>
                                     <p class="lead">
-                                        {format!("+{0} GB has been added to your S3nomi account.", order.quota_gb)}
+                                        {format!("+{0} GiB has been added to your S3nomi account.", order.quota_gb)}
                                     </p>
                                     <div class="creds-card">
                                         <h2>"Updated Quota Summary"</h2>
@@ -5417,7 +5423,7 @@ fn Welcome() -> impl IntoView {
                                                 </dd>
                                             })}
                                             <dt>"Added Top-Up"</dt>
-                                            <dd>{format!("+{} GB", order.quota_gb)}</dd>
+                                            <dd>{format!("+{} GiB", order.quota_gb)}</dd>
                                             {(order.monthly_quota_bytes > 0).then(|| view! {
                                                 <dt>"Monthly Quota Cap"</dt>
                                                 <dd>{format_gib(order.monthly_quota_bytes)}</dd>
@@ -6081,7 +6087,7 @@ fn Welcome() -> impl IntoView {
                                     })
                                 }}
                                 <p>
-                                    "Need to subscribe or add a 10–100 GB top-up to an existing "
+                                    "Need to subscribe or add a 10–100 GiB top-up to an existing "
                                     <code>"AWS_ACCESS_KEY_ID"</code>"? Visit the "<A href="/pricing#topup">"Pricing page"</A>"."
                                 </p>
                                 <p><A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A></p>
@@ -6195,10 +6201,13 @@ mod tests {
 
     #[test]
     fn format_gib_and_welcome_order_view_roundtrip_and_defaults_are_deterministic() {
-        assert_eq!(format_gib(0), "0.0 GB (0 bytes)");
-        assert_eq!(format_gib(-500), "0.0 GB (-500 bytes)");
-        assert_eq!(format_gib(107_374_182_400), "100.0 GB (107374182400 bytes)");
-        assert_eq!(format_gib(9_019_431_321), "8.4 GB (9019431321 bytes)");
+        assert_eq!(format_gib(0), "0.0 GiB (0 bytes)");
+        assert_eq!(format_gib(-500), "0.0 GiB (-500 bytes)");
+        assert_eq!(
+            format_gib(107_374_182_400),
+            "100.0 GiB (107374182400 bytes)"
+        );
+        assert_eq!(format_gib(9_019_431_321), "8.4 GiB (9019431321 bytes)");
 
         let empty = WelcomeOrderView::from_vec(&[]);
         assert_eq!(empty.status, "");
@@ -6747,10 +6756,10 @@ mod tests {
         assert!(base_html.contains("id=\"topup\""));
         assert!(base_html.contains("id=\"topup-quantity\""));
         assert!(base_html.contains("name=\"quantity\""));
-        assert!(base_html.contains("1 pack — +10 GB ($10)"));
-        assert!(base_html.contains("5 packs — +50 GB ($50)"));
-        assert!(base_html.contains("10 packs — +100 GB ($100)"));
-        assert!(base_html.contains("Add 10 GB top-up — $10"));
+        assert!(base_html.contains("1 pack — +10 GiB ($10)"));
+        assert!(base_html.contains("5 packs — +50 GiB ($50)"));
+        assert!(base_html.contains("10 packs — +100 GiB ($100)"));
+        assert!(base_html.contains("Add 10 GiB top-up — $10"));
         assert!(base_html.contains("pattern=\"[Aa][Kk][Ii][Aa][A-Za-z0-9]{12,32}\""));
         assert!(base_html.contains("id=\"topup-secret-access-key\""));
         assert!(base_html.contains("maxlength=\"128\""));
@@ -6781,7 +6790,7 @@ mod tests {
             ),
             (
                 "/pricing?topup_error=invalid_quantity&ak=AKIA1234567890ABCDEF",
-                "between 1 (+10 GB) and 10 (+100 GB)",
+                "between 1 (+10 GiB) and 10 (+100 GiB)",
             ),
             (
                 "/pricing?topup_error=unavailable&ref=ab12cd34&ak=AKIA1234567890ABCDEF&qty=4",
@@ -6808,14 +6817,14 @@ mod tests {
             );
         }
 
-        // Verify `qty=5` updates SSR button label to `Add 50 GB top-up — $50` and XSS `ak` is dropped
+        // Verify `qty=5` updates SSR button label to `Add 50 GiB top-up — $50` and XSS `ak` is dropped
         let (_, qty5_html) = render_ssr_for_test(
             "/pricing?topup_error=secret_mismatch&ak=%22%3E%3Cscript%3Eevil()%3C/script%3E&qty=5",
             legal,
             "https://s3nomi.net",
         )
         .await;
-        assert!(qty5_html.contains("Add 50 GB top-up — $50"));
+        assert!(qty5_html.contains("Add 50 GiB top-up — $50"));
         assert!(!qty5_html.contains("evil()"));
     }
 
@@ -7925,6 +7934,76 @@ mod tests {
             .await;
             assert!(err_html.contains("role=\"alert\""), "uri={uri}");
             assert!(err_html.contains(snippet), "uri={uri} missing {snippet}");
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn binary_gib_quota_labels_clarification_and_cycle_math_render_across_routes() {
+        let legal = crate::legal::LegalConfig::default();
+
+        // Positive & negative unit checks across `/`, `/pricing`, `/faq`, `/welcome`, and `404`
+        for (uri, expected_status, expected_gib_snippets) in [
+            (
+                "/",
+                axum::http::StatusCode::OK,
+                vec![
+                    "8.4 GiB per month (100 GiB per year)",
+                    "8.4 GiB/month (100 GiB/year)",
+                    "10 GiB top-ups",
+                ],
+            ),
+            (
+                "/pricing",
+                axum::http::StatusCode::OK,
+                vec![
+                    "8.4 GiB per month (100 GiB per year)",
+                    "10 GiB top-ups",
+                    "10–100 GiB",
+                    "1,073,741,824 bytes",
+                    "1.074 GB",
+                    "<code>GB</code>",
+                ],
+            ),
+            (
+                "/faq",
+                axum::http::StatusCode::OK,
+                vec![
+                    "8.4 GiB/month and 100 GiB/year",
+                    "10–100 GiB",
+                    "1,073,741,824 bytes",
+                    "1.074 GB",
+                    "92.4 GiB",
+                    "7.6 GiB",
+                    "331–365",
+                ],
+            ),
+            (
+                "/welcome",
+                axum::http::StatusCode::OK,
+                vec!["10–100 GiB top-up"],
+            ),
+            (
+                "/does-not-exist-5-5",
+                axum::http::StatusCode::NOT_FOUND,
+                vec![],
+            ),
+        ] {
+            let (status, html) =
+                render_ssr_for_test(uri, legal.clone(), "https://s3nomi.net").await;
+            assert_eq!(status, expected_status, "uri={uri}");
+            for snippet in expected_gib_snippets {
+                assert!(
+                    html.contains(snippet),
+                    "uri={uri} expected positive snippet {snippet:?}"
+                );
+            }
+            for mislabelled in ["8.4 GB", "100 GB", "10 GB", "50 GB"] {
+                assert!(
+                    !html.contains(mislabelled),
+                    "uri={uri} must not contain mislabelled storage unit {mislabelled:?}"
+                );
+            }
         }
     }
 }

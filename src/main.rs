@@ -4148,7 +4148,7 @@ mod server {
                          <code>Tenant ID</code> now before closing or navigating away from this tab—this secret key \
                          is shown only once and has now been permanently erased from our server. S3nomi is zero-knowledge and \
                          never emails your secret key. Keep your <code>AWS_ACCESS_KEY_ID</code> handy—you will also use it \
-                         whenever you purchase a 10 GB quota top-up.\
+                         whenever you purchase a 10 GiB quota top-up.\
                      </p>\
                      <div class=\"creds-card\">\
                          <h2>S3 Account &amp; Access Keys</h2>\
@@ -7665,6 +7665,14 @@ mod server {
                     "aws --endpoint-url &#x27;https://s3.s3nomi.com&#x27; s3 cp backup.tar.enc &#x27;s3://s3nomi-cus-card-11/backup.tar.enc&#x27;"
                 )
             );
+            assert!(
+                revealed_html.contains("10 GiB quota top-up"),
+                "standalone Zero-JS HTML must render binary GiB top-up note:\n{revealed_html}"
+            );
+            assert!(
+                !revealed_html.contains("10 GB"),
+                "standalone Zero-JS HTML must not mislabel top-up as decimal GB:\n{revealed_html}"
+            );
 
             // 5. Delayed SEPA/ACH `checkout.session.async_payment_succeeded` whose disk `secret_key`
             //    was scrubbed hours ago (`provisioned_at = now - 7200`) STILL claims once via admin loopback!
@@ -10246,6 +10254,12 @@ mod server {
             assert!(claimed_html.contains(
                 "href=\"https://app.s3nomi.net\" target=\"_blank\" rel=\"noopener noreferrer\""
             ));
+            assert!(claimed_html.contains("10 GiB quota top-up"));
+            assert!(claimed_html.contains("8.4 GiB (9019431321 bytes)"));
+            assert!(claimed_html.contains("100.0 GiB (107374182400 bytes)"));
+            assert!(!claimed_html.contains("10 GB"));
+            assert!(!claimed_html.contains("8.4 GB"));
+            assert!(!claimed_html.contains("100.0 GB"));
 
             let post_claim_welcome = client
                 .get(format!(
@@ -11748,6 +11762,18 @@ mod server {
                 assert!(
                     env_table.contains(&format!("| `{var}`")),
                     "README.md §3 Environment Variables Reference is missing `{var}`"
+                );
+            }
+            for required_gib in ["8.4 GiB/month", "100 GiB/year", "10 GiB"] {
+                assert!(
+                    readme.contains(required_gib),
+                    "README.md must document binary GiB storage units (`{required_gib}`)"
+                );
+            }
+            for stale_gb in ["8.4 GB", "100 GB", "10 GB"] {
+                assert!(
+                    !readme.contains(stale_gb),
+                    "README.md must not mislabel binary GiB quotas as `{stale_gb}`"
                 );
             }
         }
@@ -14651,6 +14677,12 @@ mod server {
             assert!(welcome_auth.contains("Storage Quota Top-Up Confirmed"));
             assert!(welcome_auth.contains("cus_victim_e2e_614"));
             assert!(welcome_auth.contains("sn-victim-e2e-614"));
+            assert!(welcome_auth.contains("+30 GiB"));
+            assert!(welcome_auth.contains("39.0 GiB (41875931136 bytes)"));
+            assert!(welcome_auth.contains("130.0 GiB (139586437120 bytes)"));
+            assert!(!welcome_auth.contains("30 GB"));
+            assert!(!welcome_auth.contains("39.0 GB"));
+            assert!(!welcome_auth.contains("130.0 GB"));
 
             // 6. Top-up chargeback/refund emits `revoke_topup` (NEVER `deactivate`), while subscription
             //    deactivations emit `PaymentRevoked` vs `LapsedNaturalExpiry`!
