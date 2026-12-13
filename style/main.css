@@ -249,7 +249,27 @@ details.confirm-leave-gate[open] > summary { border-bottom: 0; margin-bottom: 0.
   border: 1px solid var(--border); border-radius: 0.5rem;
 }
 .bip39-idx { color: var(--muted); font-weight: 700; min-width: 1.75ch; }
-.qr-svg { max-width: 100%; height: auto; display: block; border: 1px solid var(--border); border-radius: 0.5rem; }
+.qr-svg { width: 100%; max-width: 18rem; height: auto; display: block; border: 1px solid var(--border); border-radius: 0.5rem; margin-block: 0.75rem; }
+.kit-mode-fieldset { border: 1.5px solid var(--ui-border); border-radius: var(--radius); padding: 0.9rem 1.15rem; margin: 1rem 0; background: var(--bg); }
+.kit-mode-fieldset legend { font-weight: 700; padding-inline: 0.45rem; color: var(--text); }
+.kit-radio-group { display: grid; gap: 0.45rem; margin-top: 0.35rem; }
+.kit-radio-row {
+  display: flex; align-items: flex-start; gap: 0.65rem;
+  min-height: 2.75rem; padding: 0.45rem 0.55rem; border-radius: 0.55rem;
+  cursor: pointer; line-height: 1.45; font-weight: 600;
+}
+.kit-radio-row input[type="radio"] {
+  width: 1.3rem; height: 1.3rem; margin-top: 0.15rem;
+  flex-shrink: 0; accent-color: var(--accent); cursor: pointer;
+}
+.kit-disclosure-panel {
+  margin-top: 1.25rem; padding: 1.1rem 1.25rem;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.kit-safety-callout {
+  margin-top: 1.25rem; padding: 0.95rem 1.15rem;
+  background: var(--surface-2); border: 1.5px solid var(--accent); border-radius: var(--radius);
+}
 select.text-input { font-family: inherit; cursor: pointer; }
 .creds-card {
   background: var(--surface); border: 1px solid var(--border);
@@ -339,6 +359,7 @@ details p:last-child { margin-bottom: 1rem; }
   meter.status-meter { forced-color-adjust: auto; }
   .bip39-list li { border: 1px solid CanvasText; }
   .qr-svg { border: 1px solid CanvasText; forced-color-adjust: none; }
+  .kit-mode-fieldset, .kit-disclosure-panel, .kit-safety-callout { border: 1px solid CanvasText; }
   .docs th, .docs td, .legal th, .legal td { border-color: CanvasText; }
   details.lang-menu > summary, .lang-menu-list, .lang-menu-list a[aria-current="true"] { border: 1px solid CanvasText; }
 }

@@ -4506,6 +4506,41 @@ mod server {
                     .body(Body::from(Bytes::from_owner(env_file)))
                     .unwrap()
             }
+            "kit" => {
+                let kit = s3nomi_site::vault_kit::ParsedRecoveryKitV1 {
+                    mode: s3nomi_site::vault_kit::KitMode::Conn,
+                    endpoint: creds.metadata.endpoint_url.clone(),
+                    tenant: creds.metadata.tenant_id.clone(),
+                    bucket: creds.metadata.bucket.clone(),
+                    access_key: creds.metadata.access_key.clone(),
+                    secret_key: creds.secret_key.as_str().to_owned(),
+                    vault_key: None,
+                    path_mode: s3nomi_site::vault_kit::ProfilePathMode::Siv,
+                };
+                match kit.to_canonical_json_bytes() {
+                    Ok(body_z) => Response::builder()
+                        .status(StatusCode::OK)
+                        .header(
+                            axum::http::header::CONTENT_TYPE,
+                            "application/json; charset=utf-8",
+                        )
+                        .header(
+                            axum::http::header::CONTENT_DISPOSITION,
+                            "attachment; filename=\"s3nomi-connection-kit.s3nomi-kit\"",
+                        )
+                        .body(Body::from(Bytes::from_owner(body_z)))
+                        .unwrap(),
+                    Err(_) => {
+                        let payload = serde_json::json!({ "status": "invalid_kit_metadata" });
+                        let body = Zeroizing::new(serde_json::to_vec(&payload).unwrap_or_default());
+                        Response::builder()
+                            .status(StatusCode::UNPROCESSABLE_ENTITY)
+                            .header(axum::http::header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(Bytes::from_owner(body)))
+                            .unwrap()
+                    }
+                }
+            }
             _ => {
                 let w = welcome_copy(locale);
                 let c = chrome_copy(locale);
@@ -4580,6 +4615,39 @@ mod server {
                 let home_href = escape_html_zeroizing(&locale.localize_path("/"));
                 let home_lbl = escape_html_zeroizing(c.back_to_home);
 
+                let conn_kit = s3nomi_site::vault_kit::ParsedRecoveryKitV1 {
+                    mode: s3nomi_site::vault_kit::KitMode::Conn,
+                    endpoint: creds.metadata.endpoint_url.clone(),
+                    tenant: creds.metadata.tenant_id.clone(),
+                    bucket: creds.metadata.bucket.clone(),
+                    access_key: creds.metadata.access_key.clone(),
+                    secret_key: creds.secret_key.as_str().to_owned(),
+                    vault_key: None,
+                    path_mode: s3nomi_site::vault_kit::ProfilePathMode::Siv,
+                };
+                let conn_kit_card_html = if let Ok(setup_token) = conn_kit.to_setup_token() {
+                    let token_html = escape_html_zeroizing(setup_token.as_str());
+                    let kit_h2_html = escape_html_zeroizing(w.kit_zerojs_conn_h2);
+                    let no_vk_warn_html = format_backtick_html_escaped(w.kit_conn_no_vk_warning);
+                    let zerojs_note_html = format_backtick_html_escaped(w.preclaim_zerojs_kit_note);
+                    let pre_aria_html = escape_html_zeroizing(w.kit_zerojs_conn_pre_aria);
+                    let safety_html = format_backtick_html_escaped(w.kit_safety_net_callout);
+                    Zeroizing::new(format!(
+                        "<div class=\"creds-card\" id=\"welcome-conn-kit\">\
+                             <h2>{}</h2>\
+                             <p class=\"alert\" role=\"note\">{no_vk_warn_html}</p>\
+                             <p class=\"fine\">{zerojs_note_html}</p>\
+                             <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>{}</code></pre>\
+                             <p class=\"kit-safety-callout fine\">{safety_html}</p>\
+                         </div>",
+                        kit_h2_html.as_str(),
+                        pre_aria_html.as_str(),
+                        token_html.as_str(),
+                    ))
+                } else {
+                    Zeroizing::new(String::new())
+                };
+
                 let inner = Zeroizing::new(format!(
                     "<h1>{}</h1>\
                      <p class=\"alert\" role=\"alert\">{alert_html}</p>\
@@ -4598,6 +4666,7 @@ mod server {
                          <h3>{}</h3>\
                          <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>{}</code></pre>\
                      </div>\
+                     {}\
                      <div class=\"creds-card\" id=\"app-quickstart\">\
                          <h2>{}</h2>\
                          <p class=\"alert\" role=\"note\">{salt_warn_html}</p>\
@@ -4645,6 +4714,7 @@ mod server {
                     cli_h3_html.as_str(),
                     cli_aria_html.as_str(),
                     cli_html.as_str(),
+                    conn_kit_card_html.as_str(),
                     app_h2_html.as_str(),
                     escape_html_zeroizing(w.app_field_ep).as_str(),
                     ep_html.as_str(),
@@ -4739,6 +4809,41 @@ mod server {
                     .body(Body::from(Bytes::from_owner(env_file)))
                     .unwrap()
             }
+            "kit" => {
+                let kit = s3nomi_site::vault_kit::ParsedRecoveryKitV1 {
+                    mode: s3nomi_site::vault_kit::KitMode::Rotate,
+                    endpoint: creds.endpoint_url.clone(),
+                    tenant: creds.tenant_id.clone(),
+                    bucket: creds.bucket.clone(),
+                    access_key: creds.access_key.clone(),
+                    secret_key: creds.secret_key.as_str().to_owned(),
+                    vault_key: None,
+                    path_mode: s3nomi_site::vault_kit::ProfilePathMode::Siv,
+                };
+                match kit.to_canonical_json_bytes() {
+                    Ok(body_z) => Response::builder()
+                        .status(StatusCode::OK)
+                        .header(
+                            axum::http::header::CONTENT_TYPE,
+                            "application/json; charset=utf-8",
+                        )
+                        .header(
+                            axum::http::header::CONTENT_DISPOSITION,
+                            "attachment; filename=\"s3nomi-rotation-kit.s3nomi-kit\"",
+                        )
+                        .body(Body::from(Bytes::from_owner(body_z)))
+                        .unwrap(),
+                    Err(_) => {
+                        let payload = serde_json::json!({ "status": "invalid_kit_metadata" });
+                        let body = Zeroizing::new(serde_json::to_vec(&payload).unwrap_or_default());
+                        Response::builder()
+                            .status(StatusCode::UNPROCESSABLE_ENTITY)
+                            .header(axum::http::header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(Bytes::from_owner(body)))
+                            .unwrap()
+                    }
+                }
+            }
             _ => {
                 let p = pricing_copy(locale);
                 let safe_app_rel = app_release.sanitized_for_render();
@@ -4781,6 +4886,34 @@ mod server {
                     locale.localize_path("/pricing")
                 ));
 
+                let rot_kit = s3nomi_site::vault_kit::ParsedRecoveryKitV1 {
+                    mode: s3nomi_site::vault_kit::KitMode::Rotate,
+                    endpoint: creds.endpoint_url.clone(),
+                    tenant: creds.tenant_id.clone(),
+                    bucket: creds.bucket.clone(),
+                    access_key: creds.access_key.clone(),
+                    secret_key: creds.secret_key.as_str().to_owned(),
+                    vault_key: None,
+                    path_mode: s3nomi_site::vault_kit::ProfilePathMode::Siv,
+                };
+                let rot_kit_card_html = if let Ok(setup_token) = rot_kit.to_setup_token() {
+                    let token_html = escape_html_zeroizing(setup_token.as_str());
+                    let kit_h3_html = format_backtick_html_escaped(p.rotated_kit_h3);
+                    let kit_body_html = format_backtick_html_escaped(p.rotated_kit_body);
+                    let pre_aria_html = escape_html_zeroizing(p.rotated_kit_pre_aria);
+                    Zeroizing::new(format!(
+                        "<div class=\"creds-card\" id=\"rotate-vault-kit\">\
+                             <h3>{kit_h3_html}</h3>\
+                             <p class=\"fine\">{kit_body_html}</p>\
+                             <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>{}</code></pre>\
+                         </div>",
+                        pre_aria_html.as_str(),
+                        token_html.as_str(),
+                    ))
+                } else {
+                    Zeroizing::new(String::new())
+                };
+
                 let inner = Zeroizing::new(format!(
                     "<h1>{}</h1>\
                      <p class=\"alert\" role=\"alert\">{alert_html}</p>\
@@ -4798,6 +4931,7 @@ mod server {
                          <h3>{}</h3>\
                          <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>{}</code></pre>\
                      </div>\
+                     {}\
                      <div class=\"creds-card\" id=\"app-quickstart\">\
                          <h2>{}</h2>\
                          <p class=\"alert\" role=\"note\">{app_note_html}</p>\
@@ -4832,6 +4966,7 @@ mod server {
                     escape_html_zeroizing(p.rotated_cli_h3).as_str(),
                     escape_html_zeroizing(p.rotated_cli_aria).as_str(),
                     cli_html.as_str(),
+                    rot_kit_card_html.as_str(),
                     escape_html_zeroizing(p.rotated_app_h2).as_str(),
                     dl_href.as_str(),
                     escape_html_zeroizing(p.rotated_app_download_btn).as_str(),
@@ -5000,7 +5135,7 @@ mod server {
                     sk_z.zeroize();
                     let err_is_json = match fmt.as_str() {
                         "json" => true,
-                        "html" | "env" | "download" => false,
+                        "html" | "env" | "download" | "kit" => false,
                         _ => prefers_json,
                     };
                     return render_checkout_guard_error_for_locale(
@@ -5025,6 +5160,7 @@ mod server {
         let output_mode = match fmt_owned.as_str() {
             "json" => "json",
             "env" | "download" => "env",
+            "kit" => "kit",
             "html" => "html",
             _ if prefers_json => "json",
             _ => "html",
@@ -6214,6 +6350,7 @@ mod server {
                     let err_output_mode = match f.as_str() {
                         "json" => "json",
                         "env" | "download" => "env",
+                        "kit" => "kit",
                         "html" => "html",
                         _ if prefers_json => "json",
                         _ => "html",
@@ -6240,6 +6377,7 @@ mod server {
         let output_mode = match fmt_owned.as_str() {
             "json" => "json",
             "env" | "download" => "env",
+            "kit" => "kit",
             "html" => "html",
             _ if prefers_json => "json",
             _ => "html",
@@ -17380,6 +17518,369 @@ mod server {
 
             admin_srv.abort();
             stripe_srv.abort();
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn e2e_zerojs_format_kit_claim_and_rotate_parity_6_7() {
+            use axum::routing::post;
+            use s3nomi_site::vault_kit::{KitMode, ParsedRecoveryKitV1, ProfilePathMode};
+
+            fn extract_s3nomi_kit_token_in_section<'a>(html: &'a str, section_id: &str) -> &'a str {
+                let sec_marker = format!("id=\"{section_id}\"");
+                let sec_start = html
+                    .find(&sec_marker)
+                    .unwrap_or_else(|| panic!("missing section {section_id}"));
+                let tail = &html[sec_start..];
+                let tok_start = tail
+                    .find("s3nomi-kit-v1:")
+                    .unwrap_or_else(|| panic!("missing s3nomi-kit-v1 token in {section_id}"));
+                let after = &tail[tok_start..];
+                let tok_end = after
+                    .find("</code>")
+                    .expect("closing </code> after setup token");
+                after[..tok_end].trim()
+            }
+
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(|body: Bytes| async move {
+                        let Ok(req_json) = serde_json::from_slice::<serde_json::Value>(&body)
+                        else {
+                            return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({})));
+                        };
+                        let ot = req_json["order_type"].as_str().unwrap_or("");
+                        let ak = req_json["access_key"].as_str().unwrap_or("");
+                        let sk = req_json["secret_key"].as_str();
+                        if ot == "rotate_key"
+                            && ak == "AKIA67ROTOLD00000001"
+                            && sk == Some("OLD_67_SECRET_0123456789ABCDEFGHIJKLMNOP")
+                        {
+                            return (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "status": "ok",
+                                    "order_type": "rotate_key",
+                                    "tenant_id": "cus_67_rot_empty_bkt",
+                                    "bucket": "",
+                                    "access_key": "AKIA67ROTNEW00000002",
+                                    "secret_key": "NEW_67_SECRET_0123456789ABCDEFGHIJKLMNOP",
+                                    "endpoint_url": "https://s3.s3nomi.net",
+                                    "monthly_quota_bytes": 9_019_431_321_i64,
+                                    "yearly_quota_bytes": 107_374_182_400_i64
+                                })),
+                            );
+                        }
+                        if ot == "validate_key"
+                            && ak == "AKIA67ROTHTML0000004"
+                            && sk == Some("HTML_67_SECRET_0123456789ABCDEFGHIJKLMN")
+                        {
+                            return (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "status": "ok",
+                                    "order_type": "validate_key",
+                                    "tenant_id": "cus_67_rot_known_bkt",
+                                    "is_active": true
+                                })),
+                            );
+                        }
+                        if ot == "rotate_key"
+                            && ak == "AKIA67ROTHTML0000004"
+                            && sk == Some("HTML_67_SECRET_0123456789ABCDEFGHIJKLMN")
+                        {
+                            return (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "status": "ok",
+                                    "order_type": "rotate_key",
+                                    "tenant_id": "cus_67_rot_known_bkt",
+                                    "bucket": "sn-67-rot-known",
+                                    "access_key": "AKIA67ROTNEW00000003",
+                                    "secret_key": "THIRD_67_SECRET_0123456789ABCDEFGHIJKLMN",
+                                    "endpoint_url": "https://s3.s3nomi.net",
+                                    "monthly_quota_bytes": 9_019_431_321_i64,
+                                    "yearly_quota_bytes": 107_374_182_400_i64
+                                })),
+                            );
+                        }
+                        (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(serde_json::json!({ "error": "Invalid credentials" })),
+                        )
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_6_7_e2e_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+            let now_ts = orders::current_unix_secs();
+            let rec_kit = serde_json::json!({
+                "event_id": "evt_67_kit_claim",
+                "session_id": "cs_live_67_kit_claim_0001",
+                "order_type": "subscription",
+                "tenant_id": "cus_67_kit1",
+                "bucket": "sn-67-kit1",
+                "access_key": "AKIA67KITCLAIM000001",
+                "secret_key": "SECRET_67_KIT_CLAIM_0123456789ABCDEFGHI",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "monthly_quota_bytes": 9_019_431_321_i64,
+                "yearly_quota_bytes": 107_374_182_400_i64,
+                "provisioned_at": now_ts
+            });
+            let rec_html = serde_json::json!({
+                "event_id": "evt_67_html_claim",
+                "session_id": "cs_live_67_html_claim_0002",
+                "order_type": "subscription",
+                "tenant_id": "cus_67_html2",
+                "bucket": "sn-67-html2",
+                "access_key": "AKIA67HTMLCLAIM00002",
+                "secret_key": "SECRET_67_HTML_CLAIM_0123456789ABCDEFGH",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "monthly_quota_bytes": 9_019_431_321_i64,
+                "yearly_quota_bytes": 107_374_182_400_i64,
+                "provisioned_at": now_ts
+            });
+            std::fs::write(&results_path, format!("{rec_kit}\n{rec_html}\n")).unwrap();
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_67"),
+            )
+            .await;
+            st.leptos.env = Env::PROD;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_67_test_key"));
+            st.stripe.webhook_secret = Some(stripe::shared_secret("whsec_67_test_secret"));
+
+            let router = build_app_router(st);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = serve_http_with_limits(
+                    listener,
+                    router,
+                    HttpServerLimits::default(),
+                    std::future::pending(),
+                )
+                .await;
+            });
+
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+
+            // 1. Pre-claim GET /welcome renders Zero-JS format=kit button + role=note warning without burning secret.
+            let pre = client
+                .get(format!(
+                    "http://{site_addr}/welcome?session_id=cs_live_67_kit_claim_0001"
+                ))
+                .header("x-real-ip", "198.51.100.120")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(pre.status(), reqwest::StatusCode::OK);
+            let pre_html = pre.text().await.unwrap();
+            assert!(pre_html.contains("name=\"format\" value=\"kit\""));
+            assert!(pre_html.contains("role=\"note\""));
+            assert!(!pre_html.contains("SECRET_67_KIT_CLAIM_0123456789ABCDEFGHI"));
+
+            // 2. Zero-JS POST /welcome/claim-secret with format=kit burns secret once & returns Conn kit JSON.
+            let kit_resp = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.121")
+                .body("session_id=cs_live_67_kit_claim_0001&format=kit&lang=en")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(kit_resp.status(), reqwest::StatusCode::OK);
+            assert!(
+                kit_resp
+                    .headers()
+                    .get("content-type")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("application/json")
+            );
+            assert_eq!(
+                kit_resp.headers().get("content-disposition").unwrap(),
+                "attachment; filename=\"s3nomi-connection-kit.s3nomi-kit\""
+            );
+            assert!(
+                kit_resp
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            assert_eq!(
+                kit_resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            assert!(
+                kit_resp
+                    .headers()
+                    .get("x-robots-tag")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("noindex")
+            );
+            let kit_bytes = kit_resp.bytes().await.unwrap();
+            let parsed_claim_kit = ParsedRecoveryKitV1::from_canonical_json_bytes(&kit_bytes)
+                .expect("valid conn .s3nomi-kit");
+            assert_eq!(parsed_claim_kit.mode, KitMode::Conn);
+            assert_eq!(parsed_claim_kit.vault_key, None);
+            assert_eq!(parsed_claim_kit.path_mode, ProfilePathMode::Siv);
+            assert_eq!(parsed_claim_kit.endpoint, "https://s3.s3nomi.net");
+            assert_eq!(parsed_claim_kit.tenant, "cus_67_kit1");
+            assert_eq!(parsed_claim_kit.bucket, "sn-67-kit1");
+            assert_eq!(parsed_claim_kit.access_key, "AKIA67KITCLAIM000001");
+            assert_eq!(
+                parsed_claim_kit.secret_key,
+                "SECRET_67_KIT_CLAIM_0123456789ABCDEFGHI"
+            );
+
+            // 3. Second POST /welcome/claim-secret with format=kit MUST return 410 Gone (burned on first claim).
+            let second_kit = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.122")
+                .body("session_id=cs_live_67_kit_claim_0001&format=kit&lang=en")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(second_kit.status(), reqwest::StatusCode::GONE);
+            assert!(
+                second_kit
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+
+            // 4. Zero-JS HTML claim reveal (`lang=ar`) emits #welcome-conn-kit with valid s3nomi-kit-v1 token.
+            let html_claim = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.123")
+                .body("session_id=cs_live_67_html_claim_0002&format=html&lang=ar")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(html_claim.status(), reqwest::StatusCode::OK);
+            assert!(
+                html_claim
+                    .headers()
+                    .get("content-security-policy")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("script-src 'none'")
+            );
+            let claim_html_body = html_claim.text().await.unwrap();
+            assert!(claim_html_body.contains("<html lang=\"ar\" dir=\"rtl\">"));
+            assert!(claim_html_body.contains("class=\"alert\" role=\"note\""));
+            let tok = extract_s3nomi_kit_token_in_section(&claim_html_body, "welcome-conn-kit");
+            assert!(tok.starts_with("s3nomi-kit-v1:"));
+            let parsed_tok =
+                ParsedRecoveryKitV1::parse_str(tok).expect("valid welcome s3nomi-kit-v1 token");
+            assert_eq!(parsed_tok.mode, KitMode::Conn);
+            assert_eq!(parsed_tok.vault_key, None);
+            assert_eq!(parsed_tok.access_key, "AKIA67HTMLCLAIM00002");
+
+            // 5. Zero-JS POST /account/rotate-key with format=kit & empty bucket emits "bkt":"" (NEVER your-existing-bucket).
+            let rot_kit = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.124")
+                .body("access_key_id=AKIA67ROTOLD00000001&secret_access_key=OLD_67_SECRET_0123456789ABCDEFGHIJKLMNOP&confirm_rotate=1&format=kit&lang=en")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rot_kit.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                rot_kit.headers().get("content-disposition").unwrap(),
+                "attachment; filename=\"s3nomi-rotation-kit.s3nomi-kit\""
+            );
+            assert!(
+                rot_kit
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            let rot_bytes = rot_kit.bytes().await.unwrap();
+            let rot_raw = std::str::from_utf8(&rot_bytes).unwrap();
+            assert!(rot_raw.contains("\"bkt\":\"\""));
+            assert!(!rot_raw.contains("your-existing-bucket"));
+            let parsed_rot = ParsedRecoveryKitV1::from_canonical_json_bytes(&rot_bytes)
+                .expect("valid rotate .s3nomi-kit");
+            assert_eq!(parsed_rot.mode, KitMode::Rotate);
+            assert_eq!(parsed_rot.bucket, "");
+            assert_eq!(parsed_rot.vault_key, None);
+            assert_eq!(parsed_rot.access_key, "AKIA67ROTNEW00000002");
+            assert_eq!(
+                parsed_rot.secret_key,
+                "NEW_67_SECRET_0123456789ABCDEFGHIJKLMNOP"
+            );
+
+            // 6. Zero-JS HTML rotate reveal (`lang=ar`) emits #rotate-vault-kit with valid s3nomi-kit-v1 Rotate token.
+            let rot_html = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.125")
+                .body("access_key_id=AKIA67ROTHTML0000004&secret_access_key=HTML_67_SECRET_0123456789ABCDEFGHIJKLMN&confirm_rotate=1&format=html&lang=ar")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                rot_html.status(),
+                reqwest::StatusCode::OK,
+                "location={:?}",
+                rot_html.headers().get("location")
+            );
+            let rot_html_body = rot_html.text().await.unwrap();
+            assert!(rot_html_body.contains("<html lang=\"ar\" dir=\"rtl\">"));
+            let rot_tok = extract_s3nomi_kit_token_in_section(&rot_html_body, "rotate-vault-kit");
+            assert!(rot_tok.starts_with("s3nomi-kit-v1:"));
+            let parsed_rot_tok =
+                ParsedRecoveryKitV1::parse_str(rot_tok).expect("valid rotate s3nomi-kit-v1 token");
+            assert_eq!(parsed_rot_tok.mode, KitMode::Rotate);
+            assert_eq!(parsed_rot_tok.bucket, "sn-67-rot-known");
+            assert_eq!(parsed_rot_tok.vault_key, None);
+            assert_eq!(parsed_rot_tok.access_key, "AKIA67ROTNEW00000003");
+
+            admin_srv.abort();
             site_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }

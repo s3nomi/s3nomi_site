@@ -5,6 +5,7 @@ pub mod docs;
 pub mod download;
 pub mod i18n;
 pub mod legal;
+pub mod vault_kit;
 
 #[cfg(feature = "ssr")]
 pub mod orders;

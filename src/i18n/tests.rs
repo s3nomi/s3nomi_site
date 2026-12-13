@@ -330,6 +330,19 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("secret_hide_btn", p.secret_hide_btn),
             ("secret_show_aria", p.secret_show_aria),
             ("secret_hide_aria", p.secret_hide_aria),
+            ("rotate_download_kit_btn", p.rotate_download_kit_btn),
+            ("rotated_kit_h3", p.rotated_kit_h3),
+            ("rotated_kit_body", p.rotated_kit_body),
+            ("rotated_download_kit_btn", p.rotated_download_kit_btn),
+            ("rotated_copy_token_btn", p.rotated_copy_token_btn),
+            ("rotated_copy_token_aria", p.rotated_copy_token_aria),
+            ("rotated_show_qr_btn", p.rotated_show_qr_btn),
+            ("rotated_hide_qr_btn", p.rotated_hide_qr_btn),
+            ("rotated_qr_title", p.rotated_qr_title),
+            ("rotated_qr_caption", p.rotated_qr_caption),
+            ("rotated_kit_dl_ok", p.rotated_kit_dl_ok),
+            ("rotated_kit_dl_blocked", p.rotated_kit_dl_blocked),
+            ("rotated_kit_pre_aria", p.rotated_kit_pre_aria),
         ] {
             check_catalog_str("pricing", loc, f, v);
         }
@@ -408,6 +421,36 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
                 w.claim_err_already_claimed_h1,
             ),
             ("claim_err_expired_h1", w.claim_err_expired_h1),
+            ("download_kit_btn", w.download_kit_btn),
+            ("preclaim_zerojs_kit_note", w.preclaim_zerojs_kit_note),
+            ("kit_h2", w.kit_h2),
+            ("kit_mode_legend", w.kit_mode_legend),
+            ("kit_mode_claim_label", w.kit_mode_claim_label),
+            ("kit_mode_claim_hint", w.kit_mode_claim_hint),
+            ("kit_mode_conn_label", w.kit_mode_conn_label),
+            ("kit_mode_conn_hint", w.kit_mode_conn_hint),
+            ("kit_pm_legend", w.kit_pm_legend),
+            ("kit_pm_siv_label", w.kit_pm_siv_label),
+            ("kit_pm_cleartext_label", w.kit_pm_cleartext_label),
+            ("kit_conn_no_vk_warning", w.kit_conn_no_vk_warning),
+            ("kit_download_recovery_btn", w.kit_download_recovery_btn),
+            ("kit_download_conn_btn", w.kit_download_conn_btn),
+            ("kit_copy_token_btn", w.kit_copy_token_btn),
+            ("kit_copy_token_aria", w.kit_copy_token_aria),
+            ("kit_show_qr_btn", w.kit_show_qr_btn),
+            ("kit_hide_qr_btn", w.kit_hide_qr_btn),
+            ("kit_qr_title", w.kit_qr_title),
+            ("kit_qr_caption", w.kit_qr_caption),
+            ("kit_show_bip39_btn", w.kit_show_bip39_btn),
+            ("kit_hide_bip39_btn", w.kit_hide_bip39_btn),
+            ("kit_copy_bip39_btn", w.kit_copy_bip39_btn),
+            ("kit_copy_bip39_aria", w.kit_copy_bip39_aria),
+            ("kit_bip39_heading", w.kit_bip39_heading),
+            ("kit_dl_ok_msg", w.kit_dl_ok_msg),
+            ("kit_dl_blocked_msg", w.kit_dl_blocked_msg),
+            ("kit_safety_net_callout", w.kit_safety_net_callout),
+            ("kit_zerojs_conn_h2", w.kit_zerojs_conn_h2),
+            ("kit_zerojs_conn_pre_aria", w.kit_zerojs_conn_pre_aria),
         ] {
             check_catalog_str("welcome", loc, f, v);
         }
@@ -443,6 +486,7 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             .to_string(),
             welcome::format_welcome_poll_milestone(loc, welcome::WelcomePollMilestone::Paused60s)
                 .to_string(),
+            welcome::format_kit_bip39_meta_reminder(loc, "cus_Test123", "sn-bucket-123"),
         ] {
             check_catalog_str("welcome_helpers", loc, "helper", &helper_val);
         }
@@ -470,6 +514,7 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("onboarding_postures_note", dl.onboarding_postures_note),
             ("p2p_guardian_note", dl.p2p_guardian_note),
             ("third_party_tools_note", dl.third_party_tools_note),
+            ("family_safety_callout", dl.family_safety_callout),
         ] {
             check_catalog_str("download", loc, f, v);
         }

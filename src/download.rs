@@ -808,6 +808,7 @@ pub fn WelcomeAppQuickstart(
                 <p class="fine">{render_prose_with_ltr_code(dl.tip_connect_gateway)}</p>
                 <p class="fine">{render_prose_with_ltr_code(dl.path_privacy_note)}</p>
                 <p class="fine">{grover_view}</p>
+                <p class="fine">{render_prose_with_ltr_code(dl.family_safety_callout)}</p>
                 <div class="cta-row">
                     <a
                         class="btn btn-primary"

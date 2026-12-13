@@ -15,15 +15,19 @@ use crate::i18n::pricing::{
 };
 use crate::i18n::welcome::{
     WelcomePollMilestone, format_added_topup_value, format_claim_err_rate_limited,
-    format_gib_localized, format_poll_progress, format_rate_limited_lead,
-    format_secretless_topup_h1, format_secretless_topup_lead, format_topup_added_lead,
-    format_welcome_poll_milestone, welcome_copy,
+    format_gib_localized, format_kit_bip39_meta_reminder, format_poll_progress,
+    format_rate_limited_lead, format_secretless_topup_h1, format_secretless_topup_lead,
+    format_topup_added_lead, format_welcome_poll_milestone, welcome_copy,
 };
 use crate::i18n::{
     ALL_LOCALES, InMemoryLocaleOverride, META_SITE_LOCALE, OneTimeSecretLiveFlag, SiteLocale,
     active_locale, render_prose_with_ltr_code, shell_locale,
 };
 use crate::legal::{LawEnforcement, Privacy, Terms};
+use crate::vault_kit::{
+    KitMode, ParsedRecoveryKitV1, ProfilePathMode, encode_bip39_24_words, encode_qr_matrix,
+    encode_qr_svg_path_zeroizing,
+};
 use leptos::prelude::*;
 use leptos::text_prop::TextProp;
 use leptos_meta::{Link, Meta, MetaTags, Stylesheet, Title, provide_meta_context};
@@ -2263,7 +2267,7 @@ pub fn render_accessible_single_path_svg_shell(
     let mut path_esc = String::new();
     crate::i18n::push_html_escaped(&mut path_esc, compound_path_d);
     format!(
-        "<svg id=\"{id_esc}\" class=\"qr-svg\" viewBox=\"0 0 {dim} {dim}\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-labelledby=\"{tid_esc}\" focusable=\"false\"><title id=\"{tid_esc}\">{title_esc}</title><rect width=\"{dim}\" height=\"{dim}\" fill=\"#ffffff\" aria-hidden=\"true\"/><path d=\"{path_esc}\" fill=\"#000000\" aria-hidden=\"true\"/></svg>"
+        "<svg id=\"{id_esc}\" class=\"qr-svg\" viewBox=\"0 0 {dim} {dim}\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-labelledby=\"{tid_esc}\" focusable=\"false\"><title id=\"{tid_esc}\">{title_esc}</title><rect width=\"{dim}\" height=\"{dim}\" fill=\"#ffffff\" aria-hidden=\"true\"/><path d=\"{path_esc}\" fill=\"#000000\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"/></svg>"
     )
 }
 
@@ -2746,12 +2750,12 @@ export function s3nomi_copy_text(text, onDone) {
   }
 }
 
-export function s3nomi_download_env_blob(filename, content) {
+function s3nomi_download_blob_with_mime(filename, content, mimeType) {
   try {
     if (typeof window === 'undefined' || typeof document === 'undefined' || typeof Blob === 'undefined' || !window.URL || !window.URL.createObjectURL) {
       return false;
     }
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([content], { type: mimeType });
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2766,6 +2770,14 @@ export function s3nomi_download_env_blob(filename, content) {
   } catch (_) {
     return false;
   }
+}
+
+export function s3nomi_download_env_blob(filename, content) {
+  return s3nomi_download_blob_with_mime(filename, content, 'text/plain;charset=utf-8');
+}
+
+export function s3nomi_download_json_blob(filename, content) {
+  return s3nomi_download_blob_with_mime(filename, content, 'application/json;charset=utf-8');
 }
 
 export function s3nomi_claim_secret_json(sessionId, lang, onDone) {
@@ -3182,6 +3194,7 @@ extern "C" {
     );
     fn s3nomi_copy_text(text: &str, on_done: &wasm_bindgen::closure::Closure<dyn FnMut(bool)>);
     fn s3nomi_download_env_blob(filename: &str, content: &str) -> bool;
+    fn s3nomi_download_json_blob(filename: &str, content: &str) -> bool;
     fn s3nomi_claim_secret_json(
         session_id: &str,
         lang: &str,
@@ -3406,6 +3419,166 @@ pub fn parse_wire_rotate_response_zeroizing_for_locale(
 }
 
 #[component]
+fn QrPairingSvg(
+    payload_uri: Zeroizing<String>,
+    svg_id: &'static str,
+    title_id: &'static str,
+    title_text: &'static str,
+) -> impl IntoView {
+    let qr_res = encode_qr_matrix(payload_uri.as_str());
+    match qr_res {
+        Ok(qr) => {
+            let dim = qr.total_svg_modules().to_string();
+            let view_box = format!("0 0 {dim} {dim}");
+            let path_d = encode_qr_svg_path_zeroizing(&qr);
+            let path_d_owned = path_d.as_str().to_owned();
+            view! {
+                <svg
+                    id=svg_id
+                    class="qr-svg"
+                    viewBox=view_box
+                    xmlns="http://www.w3.org/2000/svg"
+                    role="img"
+                    aria-labelledby=title_id
+                    focusable="false"
+                >
+                    <title id=title_id>{title_text}</title>
+                    <rect width=dim.clone() height=dim fill="#ffffff" aria-hidden="true" />
+                    <path
+                        d=path_d_owned
+                        fill="#000000"
+                        shape-rendering="crispEdges"
+                        aria-hidden="true"
+                    />
+                </svg>
+            }
+            .into_any()
+        }
+        Err(_) => ().into_any(),
+    }
+}
+
+#[component]
+pub(crate) fn RotationVaultKitPanel(
+    endpoint_url: String,
+    tenant_id: String,
+    bucket: String,
+    access_key: String,
+    secret_key: Zeroizing<String>,
+    hydrated: RwSignal<bool>,
+    #[prop(optional)] initial_qr_expanded: bool,
+    #[prop(optional)] qr_expanded_signal: Option<RwSignal<bool>>,
+    #[prop(optional)] kit_dl_ok_signal: Option<RwSignal<Option<bool>>>,
+) -> impl IntoView {
+    let qr_expanded = qr_expanded_signal.unwrap_or_else(|| RwSignal::new(initial_qr_expanded));
+    let kit_dl_ok = kit_dl_ok_signal.unwrap_or_else(|| RwSignal::new(None));
+
+    let kit = ParsedRecoveryKitV1 {
+        mode: KitMode::Rotate,
+        endpoint: endpoint_url,
+        tenant: tenant_id,
+        bucket,
+        access_key,
+        secret_key: secret_key.as_str().to_owned(),
+        vault_key: None,
+        path_mode: ProfilePathMode::Siv,
+    };
+
+    let Ok(kit_json) = kit.to_canonical_json_string() else {
+        return ().into_any();
+    };
+    let Ok(setup_token) = kit.to_setup_token() else {
+        return ().into_any();
+    };
+    let Ok(qr_uri) = kit.to_claim_qr_uri() else {
+        return ().into_any();
+    };
+
+    let kit_json_for_dl = StoredValue::new(kit_json);
+    let qr_uri_for_panel = StoredValue::new(qr_uri);
+    let token_copy = setup_token;
+
+    let on_download_kit = move |_| {
+        #[cfg(feature = "hydrate")]
+        {
+            let ok = kit_json_for_dl.with_value(|buf| {
+                s3nomi_download_json_blob("s3nomi-rotation-kit.s3nomi-kit", buf.as_str())
+            });
+            kit_dl_ok.set(Some(ok));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&kit_json_for_dl, &kit_dl_ok);
+        }
+    };
+
+    view! {
+        <div class="creds-card" id="rotate-vault-kit">
+            <h3>{move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotated_kit_h3)}</h3>
+            <p class="fine">{move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotated_kit_body)}</p>
+            <div class="cta-row">
+                <button type="button" class="btn btn-primary" on:click=on_download_kit>
+                    {move || pricing_copy(active_locale()).rotated_download_kit_btn}
+                </button>
+                <CopyButton
+                    value=token_copy
+                    aria_label=move || pricing_copy(active_locale()).rotated_copy_token_aria
+                    button_text=move || pricing_copy(active_locale()).rotated_copy_token_btn
+                    btn_class="btn btn-ghost"
+                    hydrated=hydrated
+                />
+                <button
+                    type="button"
+                    class="btn btn-ghost"
+                    aria-expanded=move || if qr_expanded.get() { "true" } else { "false" }
+                    aria-controls="rotate-claim-qr-panel"
+                    on:click=move |_| qr_expanded.update(|v| *v = !*v)
+                >
+                    {move || {
+                        let p = pricing_copy(active_locale());
+                        if qr_expanded.get() {
+                            p.rotated_hide_qr_btn
+                        } else {
+                            p.rotated_show_qr_btn
+                        }
+                    }}
+                </button>
+            </div>
+            {move || kit_dl_ok.get().map(|ok| {
+                let p = pricing_copy(active_locale());
+                view! {
+                    <p class="fine" role="status" aria-live="polite">
+                        {if ok { p.rotated_kit_dl_ok } else { p.rotated_kit_dl_blocked }}
+                    </p>
+                }
+            })}
+            <div
+                id="rotate-claim-qr-panel"
+                class="kit-disclosure-panel"
+                hidden=move || !qr_expanded.get()
+            >
+                {move || {
+                    let p = pricing_copy(active_locale());
+                    qr_expanded.get().then(|| {
+                        let uri_z = qr_uri_for_panel.with_value(Clone::clone);
+                        view! {
+                            <QrPairingSvg
+                                payload_uri=uri_z
+                                svg_id="rotate-claim-qr-svg"
+                                title_id="rotate-claim-qr-title"
+                                title_text=p.rotated_qr_title
+                            />
+                            <p class="fine">{render_prose_with_ltr_code(p.rotated_qr_caption)}</p>
+                        }
+                    })
+                }}
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
 fn RotatedCredentialsReveal(
     creds: HydratedRotatedCredentials,
     saved_confirmed: RwSignal<bool>,
@@ -3454,134 +3627,150 @@ fn RotatedCredentialsReveal(
         }
     };
 
-    move || {
-        let loc = active_locale();
-        let p = pricing_copy(loc);
-        let w = welcome_copy(loc);
-        let old_ak_display = creds.old_access_key.clone();
-        let ak_display = creds.access_key.clone();
-        let sk_display = creds.secret_key.as_str().to_owned();
-        let bkt_display = creds.bucket.clone();
-        let ep_display = creds.endpoint_url.clone();
-        let tid_display = creds.tenant_id.clone();
-        let cli_display = cli_snippet.as_str().to_owned();
+    let kit_ep = creds.endpoint_url.clone();
+    let kit_tid = creds.tenant_id.clone();
+    let kit_bkt = creds.bucket.clone();
+    let kit_ak = creds.access_key.clone();
+    let kit_sk = creds.secret_key.clone();
 
-        let ak_copy = Zeroizing::new(creds.access_key.clone());
-        let sk_copy = creds.secret_key.clone();
-        let bkt_copy = Zeroizing::new(creds.bucket.clone());
-        let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
-        let tid_copy = Zeroizing::new(creds.tenant_id.clone());
+    view! {
+        {move || {
+            let loc = active_locale();
+            let p = pricing_copy(loc);
+            let w = welcome_copy(loc);
+            let old_ak_display = creds.old_access_key.clone();
+            let ak_display = creds.access_key.clone();
+            let sk_display = creds.secret_key.as_str().to_owned();
+            let bkt_display = creds.bucket.clone();
+            let ep_display = creds.endpoint_url.clone();
+            let tid_display = creds.tenant_id.clone();
+            let cli_display = cli_snippet.as_str().to_owned();
 
-        view! {
-            <p class="alert" role="alert">
-                {render_prose_with_ltr_code(&format_rotated_alert(loc, &old_ak_display))}
-            </p>
-            <dl class="creds-grid">
-                <dt>{p.rotated_new_ak_label}</dt>
-                <dd>
-                    <span class="cred-dd-row">
-                        <code dir="ltr">{ak_display}</code>
-                        <CopyButton
-                            value=ak_copy
-                            aria_label=w.copy_ak_aria
-                            hydrated=hydrated
-                        />
-                    </span>
-                </dd>
-                <dt>{p.rotated_new_sk_label}</dt>
-                <dd>
-                    <span class="cred-dd-row">
-                        <code dir="ltr">{sk_display}</code>
-                        <CopyButton
-                            value=sk_copy
-                            aria_label=w.copy_sk_aria
-                            hydrated=hydrated
-                        />
-                    </span>
-                </dd>
-                {(!bkt_display.is_empty()).then(|| view! {
-                    <dt>{p.rotated_bucket_label}</dt>
+            let ak_copy = Zeroizing::new(creds.access_key.clone());
+            let sk_copy = creds.secret_key.clone();
+            let bkt_copy = Zeroizing::new(creds.bucket.clone());
+            let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
+            let tid_copy = Zeroizing::new(creds.tenant_id.clone());
+
+            view! {
+                <p class="alert" role="alert">
+                    {render_prose_with_ltr_code(&format_rotated_alert(loc, &old_ak_display))}
+                </p>
+                <dl class="creds-grid">
+                    <dt>{p.rotated_new_ak_label}</dt>
                     <dd>
                         <span class="cred-dd-row">
-                            <code dir="ltr">{bkt_display}</code>
+                            <code dir="ltr">{ak_display}</code>
                             <CopyButton
-                                value=bkt_copy
-                                aria_label=w.copy_bucket_aria
+                                value=ak_copy
+                                aria_label=w.copy_ak_aria
                                 hydrated=hydrated
                             />
                         </span>
                     </dd>
-                })}
-                <dt>{p.rotated_endpoint_label}</dt>
-                <dd>
-                    <span class="cred-dd-row">
-                        <code dir="ltr">{ep_display}</code>
-                        <CopyButton
-                            value=ep_copy
-                            aria_label=w.copy_endpoint_aria
-                            hydrated=hydrated
-                        />
-                    </span>
-                </dd>
-                {(!tid_display.is_empty()).then(|| view! {
-                    <dt>{p.rotated_tid_label}</dt>
+                    <dt>{p.rotated_new_sk_label}</dt>
                     <dd>
                         <span class="cred-dd-row">
-                            <code dir="ltr">{tid_display}</code>
+                            <code dir="ltr">{sk_display}</code>
                             <CopyButton
-                                value=tid_copy
-                                aria_label=w.copy_tid_aria
+                                value=sk_copy
+                                aria_label=w.copy_sk_aria
                                 hydrated=hydrated
                             />
                         </span>
                     </dd>
-                })}
-            </dl>
-            <p class="fine">{render_prose_with_ltr_code(p.rotated_unchanged_note)}</p>
-            <div class="cta-row">
-                <button type="button" class="btn btn-primary" on:click=on_download_env>
-                    {p.rotated_download_env_btn}
-                </button>
-                <CopyButton
-                    value=env_file.clone()
-                    aria_label=w.copy_env_aria
-                    button_text=p.rotated_copy_env_btn
-                    btn_class="btn btn-ghost"
-                    hydrated=hydrated
-                />
-                {(!creds.bucket.is_empty()).then(|| view! {
+                    {(!bkt_display.is_empty()).then(|| view! {
+                        <dt>{p.rotated_bucket_label}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{bkt_display}</code>
+                                <CopyButton
+                                    value=bkt_copy
+                                    aria_label=w.copy_bucket_aria
+                                    hydrated=hydrated
+                                />
+                            </span>
+                        </dd>
+                    })}
+                    <dt>{p.rotated_endpoint_label}</dt>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code dir="ltr">{ep_display}</code>
+                            <CopyButton
+                                value=ep_copy
+                                aria_label=w.copy_endpoint_aria
+                                hydrated=hydrated
+                            />
+                        </span>
+                    </dd>
+                    {(!tid_display.is_empty()).then(|| view! {
+                        <dt>{p.rotated_tid_label}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{tid_display}</code>
+                                <CopyButton
+                                    value=tid_copy
+                                    aria_label=w.copy_tid_aria
+                                    hydrated=hydrated
+                                />
+                            </span>
+                        </dd>
+                    })}
+                </dl>
+                <p class="fine">{render_prose_with_ltr_code(p.rotated_unchanged_note)}</p>
+                <div class="cta-row">
+                    <button type="button" class="btn btn-primary" on:click=on_download_env>
+                        {p.rotated_download_env_btn}
+                    </button>
                     <CopyButton
-                        value=cli_snippet.clone()
-                        aria_label=w.copy_cli_aria
-                        button_text=p.rotated_copy_cli_btn
+                        value=env_file.clone()
+                        aria_label=w.copy_env_aria
+                        button_text=p.rotated_copy_env_btn
                         btn_class="btn btn-ghost"
                         hydrated=hydrated
                     />
+                    {(!creds.bucket.is_empty()).then(|| view! {
+                        <CopyButton
+                            value=cli_snippet.clone()
+                            aria_label=w.copy_cli_aria
+                            button_text=p.rotated_copy_cli_btn
+                            btn_class="btn btn-ghost"
+                            hydrated=hydrated
+                        />
+                    })}
+                </div>
+                {dl_ok.get().map(|ok| view! {
+                    <p class="fine" role="status" aria-live="polite">
+                        {if ok { p.rotated_dl_ok } else { p.rotated_dl_blocked }}
+                    </p>
                 })}
-            </div>
-            {dl_ok.get().map(|ok| view! {
-                <p class="fine" role="status" aria-live="polite">
-                    {if ok { p.rotated_dl_ok } else { p.rotated_dl_blocked }}
-                </p>
-            })}
-            {(!creds.bucket.is_empty()).then(|| view! {
-                <pre tabindex="0" aria-label=p.rotated_cli_aria lang="en" dir="ltr">
-                    <code>{cli_display}</code>
-                </pre>
-            })}
-            <div class="creds-confirm-box">
-                <label class="checkbox-row" for="confirm-rotated-secret-saved">
-                    <input
-                        id="confirm-rotated-secret-saved"
-                        type="checkbox"
-                        prop:checked=move || saved_confirmed.get()
-                        on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
-                    />
-                    <span>{render_prose_with_ltr_code(p.rotated_confirm_saved_label)}</span>
-                </label>
-            </div>
-        }
-        .into_any()
+                {(!creds.bucket.is_empty()).then(|| view! {
+                    <pre tabindex="0" aria-label=p.rotated_cli_aria lang="en" dir="ltr">
+                        <code>{cli_display}</code>
+                    </pre>
+                })}
+            }
+            .into_any()
+        }}
+        <RotationVaultKitPanel
+            endpoint_url=kit_ep
+            tenant_id=kit_tid
+            bucket=kit_bkt
+            access_key=kit_ak
+            secret_key=kit_sk
+            hydrated=hydrated
+        />
+        <div class="creds-confirm-box">
+            <label class="checkbox-row" for="confirm-rotated-secret-saved">
+                <input
+                    id="confirm-rotated-secret-saved"
+                    type="checkbox"
+                    prop:checked=move || saved_confirmed.get()
+                    on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
+                />
+                <span>{move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotated_confirm_saved_label)}</span>
+            </label>
+        </div>
     }
 }
 
@@ -4488,6 +4677,14 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
     .into_any()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+enum AutoDownloadMode {
+    None,
+    Env,
+    Kit,
+}
+
 /// Self-service account status panel (`POST /account/status`), Stripe Billing Portal launcher
 /// (`POST /billing-portal`), and S3 key rotation panel (`POST /account/rotate-key`) rendered on
 /// `/pricing#manage-account`.
@@ -4529,7 +4726,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
     let rotate_sk_revealed = RwSignal::new(false);
     let rotate_confirmed_revoke = RwSignal::new(false);
     let rotate_in_flight = RwSignal::new(false);
-    let rotate_auto_dl = RwSignal::new(false);
+    let rotate_auto_dl = RwSignal::new(AutoDownloadMode::None);
     let rotate_inline_touched = RwSignal::new(false);
     let rotate_inline_error = RwSignal::new(Option::<String>::None);
     let rotate_inline_is_confirm_err = RwSignal::new(false);
@@ -4651,18 +4848,39 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         rotate_sk.update(|z| z.zeroize());
                         rotate_sk_revealed.set(false);
                         rotate_inline_creds_invalid.set(false);
-                        if auto_dl {
-                            let env_buf = build_credentials_env_file_zeroizing(
-                                &creds.access_key,
-                                creds.secret_key.as_str(),
-                                &creds.endpoint_url,
-                                &creds.bucket,
-                                &creds.tenant_id,
-                            );
-                            let _ = s3nomi_download_env_blob(
-                                "s3nomi-credentials.env",
-                                env_buf.as_str(),
-                            );
+                        match auto_dl {
+                            AutoDownloadMode::Env => {
+                                let env_buf = build_credentials_env_file_zeroizing(
+                                    &creds.access_key,
+                                    creds.secret_key.as_str(),
+                                    &creds.endpoint_url,
+                                    &creds.bucket,
+                                    &creds.tenant_id,
+                                );
+                                let _ = s3nomi_download_env_blob(
+                                    "s3nomi-credentials.env",
+                                    env_buf.as_str(),
+                                );
+                            }
+                            AutoDownloadMode::Kit => {
+                                let kit = ParsedRecoveryKitV1 {
+                                    mode: KitMode::Rotate,
+                                    endpoint: creds.endpoint_url.clone(),
+                                    tenant: creds.tenant_id.clone(),
+                                    bucket: creds.bucket.clone(),
+                                    access_key: creds.access_key.clone(),
+                                    secret_key: creds.secret_key.as_str().to_owned(),
+                                    vault_key: None,
+                                    path_mode: ProfilePathMode::Siv,
+                                };
+                                if let Ok(kit_json) = kit.to_canonical_json_string() {
+                                    let _ = s3nomi_download_json_blob(
+                                        "s3nomi-rotation-kit.s3nomi-kit",
+                                        kit_json.as_str(),
+                                    );
+                                }
+                            }
+                            AutoDownloadMode::None => {}
                         }
                         saved_rotated_confirmed.set(false);
                         rotated_creds.set(Some(creds));
@@ -5043,7 +5261,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         name="format"
                                         value="html"
                                         disabled=move || rotate_in_flight.get()
-                                        on:click=move |_| rotate_auto_dl.set(false)
+                                        on:click=move |_| rotate_auto_dl.set(AutoDownloadMode::None)
                                     >
                                         {move || {
                                             let p = pricing_copy(active_locale());
@@ -5060,9 +5278,19 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         name="format"
                                         value="env"
                                         disabled=move || rotate_in_flight.get()
-                                        on:click=move |_| rotate_auto_dl.set(true)
+                                        on:click=move |_| rotate_auto_dl.set(AutoDownloadMode::Env)
                                     >
                                         {move || pricing_copy(active_locale()).rotate_download_btn}
+                                    </button>
+                                    <button
+                                        class="btn btn-ghost btn-lg"
+                                        type="submit"
+                                        name="format"
+                                        value="kit"
+                                        disabled=move || rotate_in_flight.get()
+                                        on:click=move |_| rotate_auto_dl.set(AutoDownloadMode::Kit)
+                                    >
+                                        {move || pricing_copy(active_locale()).rotate_download_kit_btn}
                                     </button>
                                 </div>
                                 {move || {
@@ -5114,6 +5342,7 @@ pub fn CopyButton(
     hydrated: RwSignal<bool>,
     #[prop(optional, into)] button_text: Option<TextProp>,
     #[prop(optional)] btn_class: Option<&'static str>,
+    #[prop(optional)] value_signal: Option<Signal<Zeroizing<String>>>,
 ) -> impl IntoView {
     let class_name = btn_class.unwrap_or("copy-btn");
     let feedback = RwSignal::new(CopyFeedbackState::Idle);
@@ -5135,7 +5364,10 @@ pub fn CopyButton(
     let on_click = move |_| {
         #[cfg(feature = "hydrate")]
         {
-            let text_to_copy = stored_val.with_value(|z| Zeroizing::new(z.as_str().to_owned()));
+            let text_to_copy = match value_signal {
+                Some(sig) => sig.with_untracked(|z| Zeroizing::new(z.as_str().to_owned())),
+                None => stored_val.with_value(|z| Zeroizing::new(z.as_str().to_owned())),
+            };
             let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |ok: bool| {
                 if let Some((old_tid, _)) =
                     reset_timer.try_update_value(|slot| slot.take()).flatten()
@@ -5159,7 +5391,7 @@ pub fn CopyButton(
         }
         #[cfg(not(feature = "hydrate"))]
         {
-            let _ = (&stored_val, &feedback);
+            let _ = (&stored_val, &value_signal, &feedback);
         }
     };
 
@@ -5468,6 +5700,354 @@ pub fn format_gib(bytes: i64) -> String {
 }
 
 #[component]
+pub(crate) fn WelcomeVaultKitPanel(
+    endpoint_url: String,
+    tenant_id: String,
+    bucket: String,
+    access_key: String,
+    secret_key: Zeroizing<String>,
+    local_vk: StoredValue<Option<Zeroizing<[u8; 32]>>>,
+    hydrated: RwSignal<bool>,
+    #[prop(optional)] initial_qr_expanded: bool,
+    #[prop(optional)] initial_bip39_expanded: bool,
+    #[prop(optional)] initial_use_keyless: Option<bool>,
+    #[prop(optional)] initial_path_mode: Option<ProfilePathMode>,
+    #[prop(optional)] use_keyless_signal: Option<RwSignal<bool>>,
+    #[prop(optional)] path_mode_signal: Option<RwSignal<ProfilePathMode>>,
+    #[prop(optional)] qr_expanded_signal: Option<RwSignal<bool>>,
+    #[prop(optional)] bip39_expanded_signal: Option<RwSignal<bool>>,
+    #[prop(optional)] kit_dl_ok_signal: Option<RwSignal<Option<bool>>>,
+) -> impl IntoView {
+    let has_local_vk = local_vk.with_value(|opt| opt.is_some());
+    let use_keyless_mode = use_keyless_signal.unwrap_or_else(|| {
+        RwSignal::new(initial_use_keyless.unwrap_or(has_local_vk) && has_local_vk)
+    });
+    let path_mode = path_mode_signal
+        .unwrap_or_else(|| RwSignal::new(initial_path_mode.unwrap_or(ProfilePathMode::Siv)));
+    let qr_expanded = qr_expanded_signal.unwrap_or_else(|| RwSignal::new(initial_qr_expanded));
+    let bip39_expanded =
+        bip39_expanded_signal.unwrap_or_else(|| RwSignal::new(initial_bip39_expanded));
+    let kit_dl_ok = kit_dl_ok_signal.unwrap_or_else(|| RwSignal::new(None));
+
+    let ep_stored = StoredValue::new(endpoint_url);
+    let tid_stored = StoredValue::new(tenant_id);
+    let bkt_stored = StoredValue::new(bucket);
+    let ak_stored = StoredValue::new(access_key);
+    let sk_stored = StoredValue::new(secret_key);
+
+    let build_kit = move |keyless: bool, pm: ProfilePathMode| -> Option<ParsedRecoveryKitV1> {
+        let vk_opt = if keyless {
+            local_vk.with_value(|opt| opt.as_ref().map(|z| **z))
+        } else {
+            None
+        };
+        let mode = if keyless && vk_opt.is_some() {
+            KitMode::Claim
+        } else {
+            KitMode::Conn
+        };
+        let kit = ParsedRecoveryKitV1 {
+            mode,
+            endpoint: ep_stored.with_value(Clone::clone),
+            tenant: tid_stored.with_value(Clone::clone),
+            bucket: bkt_stored.with_value(Clone::clone),
+            access_key: ak_stored.with_value(Clone::clone),
+            secret_key: sk_stored.with_value(|s| s.as_str().to_owned()),
+            vault_key: if mode == KitMode::Claim { vk_opt } else { None },
+            path_mode: pm,
+        };
+        kit.validate().ok().map(|()| kit)
+    };
+
+    let kit_ready = Signal::derive(move || {
+        let keyless = use_keyless_mode.get() && has_local_vk;
+        let pm = path_mode.get();
+        build_kit(keyless, pm).is_some()
+    });
+    let setup_token_sig: Signal<Zeroizing<String>> = Signal::derive(move || {
+        let keyless = use_keyless_mode.get() && has_local_vk;
+        let pm = path_mode.get();
+        build_kit(keyless, pm)
+            .and_then(|kit| kit.to_setup_token().ok())
+            .unwrap_or_else(|| Zeroizing::new(String::new()))
+    });
+
+    let on_download_kit = move |_| {
+        #[cfg(feature = "hydrate")]
+        {
+            let keyless = use_keyless_mode.get_untracked() && has_local_vk;
+            let pm = path_mode.get_untracked();
+            if let Some(kit) = build_kit(keyless, pm)
+                && let Ok(json_z) = kit.to_canonical_json_string()
+            {
+                let filename = if kit.mode == KitMode::Claim {
+                    "s3nomi-recovery-kit.s3nomi-kit"
+                } else {
+                    "s3nomi-connection-kit.s3nomi-kit"
+                };
+                let ok = s3nomi_download_json_blob(filename, json_z.as_str());
+                kit_dl_ok.set(Some(ok));
+            }
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&use_keyless_mode, &path_mode, &kit_dl_ok, &build_kit);
+        }
+    };
+
+    view! {
+        <div class="creds-card" id="welcome-vault-kit">
+            <h2>{move || welcome_copy(active_locale()).kit_h2}</h2>
+            <fieldset class="kit-mode-fieldset">
+                <legend>{move || welcome_copy(active_locale()).kit_mode_legend}</legend>
+                <div class="kit-radio-group">
+                    <label class="kit-radio-row" for="welcome-kit-mode-claim">
+                        <input
+                            id="welcome-kit-mode-claim"
+                            type="radio"
+                            name="welcome-kit-mode"
+                            value="claim"
+                            disabled=!has_local_vk
+                            checked=move || use_keyless_mode.get() && has_local_vk
+                            prop:checked=move || use_keyless_mode.get() && has_local_vk
+                            on:change=move |_| {
+                                if has_local_vk {
+                                    use_keyless_mode.set(true);
+                                    kit_dl_ok.set(None);
+                                }
+                            }
+                        />
+                        <span>
+                            {move || render_prose_with_ltr_code(welcome_copy(active_locale()).kit_mode_claim_label)}
+                        </span>
+                    </label>
+                    <label class="kit-radio-row" for="welcome-kit-mode-conn">
+                        <input
+                            id="welcome-kit-mode-conn"
+                            type="radio"
+                            name="welcome-kit-mode"
+                            value="conn"
+                            checked=move || !(use_keyless_mode.get() && has_local_vk)
+                            prop:checked=move || !(use_keyless_mode.get() && has_local_vk)
+                            on:change=move |_| {
+                                use_keyless_mode.set(false);
+                                bip39_expanded.set(false);
+                                kit_dl_ok.set(None);
+                            }
+                        />
+                        <span>
+                            {move || render_prose_with_ltr_code(welcome_copy(active_locale()).kit_mode_conn_label)}
+                        </span>
+                    </label>
+                </div>
+            </fieldset>
+            <fieldset class="kit-mode-fieldset">
+                <legend>{move || render_prose_with_ltr_code(welcome_copy(active_locale()).kit_pm_legend)}</legend>
+                <div class="kit-radio-group">
+                    <label class="kit-radio-row" for="welcome-kit-pm-siv">
+                        <input
+                            id="welcome-kit-pm-siv"
+                            type="radio"
+                            name="welcome-kit-pm"
+                            value="siv"
+                            checked=move || path_mode.get() == ProfilePathMode::Siv
+                            prop:checked=move || path_mode.get() == ProfilePathMode::Siv
+                            on:change=move |_| {
+                                path_mode.set(ProfilePathMode::Siv);
+                                kit_dl_ok.set(None);
+                            }
+                        />
+                        <span>
+                            {move || render_prose_with_ltr_code(welcome_copy(active_locale()).kit_pm_siv_label)}
+                        </span>
+                    </label>
+                    <label class="kit-radio-row" for="welcome-kit-pm-cleartext">
+                        <input
+                            id="welcome-kit-pm-cleartext"
+                            type="radio"
+                            name="welcome-kit-pm"
+                            value="cleartext"
+                            checked=move || path_mode.get() == ProfilePathMode::Cleartext
+                            prop:checked=move || path_mode.get() == ProfilePathMode::Cleartext
+                            on:change=move |_| {
+                                path_mode.set(ProfilePathMode::Cleartext);
+                                kit_dl_ok.set(None);
+                            }
+                        />
+                        <span>
+                            {move || render_prose_with_ltr_code(welcome_copy(active_locale()).kit_pm_cleartext_label)}
+                        </span>
+                    </label>
+                </div>
+            </fieldset>
+            {move || {
+                let w = welcome_copy(active_locale());
+                if use_keyless_mode.get() && has_local_vk {
+                    view! {
+                        <p class="fine">{render_prose_with_ltr_code(w.kit_mode_claim_hint)}</p>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <p class="alert" role="note">
+                            {render_prose_with_ltr_code(w.kit_conn_no_vk_warning)}
+                        </p>
+                    }
+                    .into_any()
+                }
+            }}
+            <div class="cta-row" hidden=move || !kit_ready.get()>
+                <button type="button" class="btn btn-primary" on:click=on_download_kit>
+                    {move || {
+                        let w = welcome_copy(active_locale());
+                        if use_keyless_mode.get() && has_local_vk {
+                            w.kit_download_recovery_btn
+                        } else {
+                            w.kit_download_conn_btn
+                        }
+                    }}
+                </button>
+                <CopyButton
+                    value=Zeroizing::new(String::new())
+                    value_signal=setup_token_sig
+                    aria_label=move || welcome_copy(active_locale()).kit_copy_token_aria
+                    button_text=move || welcome_copy(active_locale()).kit_copy_token_btn
+                    btn_class="btn btn-ghost"
+                    hydrated=hydrated
+                />
+                <button
+                    type="button"
+                    class="btn btn-ghost"
+                    aria-expanded=move || if qr_expanded.get() { "true" } else { "false" }
+                    aria-controls="welcome-claim-qr-panel"
+                    on:click=move |_| qr_expanded.update(|v| *v = !*v)
+                >
+                    {move || {
+                        let w = welcome_copy(active_locale());
+                        if qr_expanded.get() {
+                            w.kit_hide_qr_btn
+                        } else {
+                            w.kit_show_qr_btn
+                        }
+                    }}
+                </button>
+                {move || (use_keyless_mode.get() && has_local_vk).then(|| view! {
+                    <button
+                        type="button"
+                        class="btn btn-ghost"
+                        aria-expanded=move || if bip39_expanded.get() { "true" } else { "false" }
+                        aria-controls="welcome-bip39-panel"
+                        on:click=move |_| bip39_expanded.update(|v| *v = !*v)
+                    >
+                        {move || {
+                            let w = welcome_copy(active_locale());
+                            if bip39_expanded.get() {
+                                w.kit_hide_bip39_btn
+                            } else {
+                                w.kit_show_bip39_btn
+                            }
+                        }}
+                    </button>
+                })}
+            </div>
+            {move || kit_dl_ok.get().map(|ok| {
+                let w = welcome_copy(active_locale());
+                view! {
+                    <p class="fine" role="status" aria-live="polite">
+                        {render_prose_with_ltr_code(if ok { w.kit_dl_ok_msg } else { w.kit_dl_blocked_msg })}
+                    </p>
+                }
+            })}
+            <div
+                id="welcome-claim-qr-panel"
+                class="kit-disclosure-panel"
+                hidden=move || !qr_expanded.get()
+            >
+                {move || {
+                    let w = welcome_copy(active_locale());
+                    let keyless = use_keyless_mode.get() && has_local_vk;
+                    let pm = path_mode.get();
+                    qr_expanded.get().then(|| {
+                        let kit = build_kit(keyless, pm)?;
+                        let qr_uri = kit.to_claim_qr_uri().ok()?;
+                        Some(view! {
+                            <QrPairingSvg
+                                payload_uri=qr_uri
+                                svg_id="welcome-claim-qr-svg"
+                                title_id="welcome-claim-qr-title"
+                                title_text=w.kit_qr_title
+                            />
+                            <p class="fine">{render_prose_with_ltr_code(w.kit_qr_caption)}</p>
+                        })
+                    }).flatten()
+                }}
+            </div>
+            {move || (use_keyless_mode.get() && has_local_vk).then(|| view! {
+                <div
+                    id="welcome-bip39-panel"
+                    class="kit-disclosure-panel"
+                    hidden=move || !bip39_expanded.get()
+                >
+                    {move || {
+                        let loc = active_locale();
+                        let w = welcome_copy(loc);
+                        bip39_expanded.get().then(|| {
+                            let vk_copy = local_vk.with_value(|opt| opt.clone())?;
+                            let words = encode_bip39_24_words(&vk_copy).ok()?;
+                            let mut joined_z = Zeroizing::new(String::with_capacity(256));
+                            for (idx, word_z) in words.iter().enumerate() {
+                                if idx > 0 {
+                                    joined_z.push(' ');
+                                }
+                                joined_z.push_str(word_z.as_str());
+                            }
+                            let word_items: Vec<AnyView> = words
+                                .into_iter()
+                                .enumerate()
+                                .map(|(idx, word_z)| {
+                                    let num_prefix = format!("{}.", idx + 1);
+                                    let word_str = word_z.as_str().to_owned();
+                                    view! {
+                                        <li>
+                                            <span class="bip39-idx">{num_prefix}</span>
+                                            " "
+                                            <code>{word_str}</code>
+                                        </li>
+                                    }
+                                    .into_any()
+                                })
+                                .collect();
+                            let tid_now = tid_stored.with_value(Clone::clone);
+                            let bkt_now = bkt_stored.with_value(Clone::clone);
+                            let reminder = format_kit_bip39_meta_reminder(loc, &tid_now, &bkt_now);
+                            Some(view! {
+                                <h3>{w.kit_bip39_heading}</h3>
+                                <p class="fine">{render_prose_with_ltr_code(&reminder)}</p>
+                                <ol class="bip39-list" role="list" dir="ltr" lang="en">
+                                    {word_items.collect_view()}
+                                </ol>
+                                <div class="code-actions">
+                                    <CopyButton
+                                        value=joined_z
+                                        aria_label=w.kit_copy_bip39_aria
+                                        button_text=w.kit_copy_bip39_btn
+                                        btn_class="btn btn-ghost"
+                                        hydrated=hydrated
+                                    />
+                                </div>
+                            })
+                        }).flatten()
+                    }}
+                </div>
+            })}
+            <p class="kit-safety-callout fine">
+                {move || render_prose_with_ltr_code(welcome_copy(active_locale()).kit_safety_net_callout)}
+            </p>
+        </div>
+    }
+}
+
+#[component]
 fn WelcomeRevealedCredentials(
     creds: HydratedClaimedCredentials,
     saved_confirmed: RwSignal<bool>,
@@ -5479,7 +6059,25 @@ fn WelcomeRevealedCredentials(
     }
     #[cfg(feature = "hydrate")]
     s3nomi_set_one_time_secret_live(true);
+
+    // Mint the 256-bit Keyless Vault Key strictly in client-side hydrated WASM RAM (never on SSR).
+    let local_vk: StoredValue<Option<Zeroizing<[u8; 32]>>> = StoredValue::new({
+        #[cfg(feature = "hydrate")]
+        {
+            crate::vault_kit::generate_nonzero_vault_key().ok()
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            None
+        }
+    });
+
     on_cleanup(move || {
+        let _ = local_vk.try_update_value(|slot| {
+            if let Some(mut z) = slot.take() {
+                z.zeroize();
+            }
+        });
         #[cfg(feature = "hydrate")]
         s3nomi_set_one_time_secret_live(false);
         if let Some(flag) = one_time_live {
@@ -5516,167 +6114,192 @@ fn WelcomeRevealedCredentials(
         }
     };
 
-    move || {
-        let loc = active_locale();
-        let w = welcome_copy(loc);
-        let ch = chrome_copy(loc);
+    let kit_ep = creds.endpoint_url.clone();
+    let kit_tid = creds.tenant_id.clone();
+    let kit_bkt = creds.bucket.clone();
+    let kit_ak = creds.access_key.clone();
+    let kit_sk = creds.secret_key.clone();
 
-        let ak_display = creds.access_key.clone();
-        let sk_display = creds.secret_key.as_str().to_owned();
-        let bkt_display = creds.bucket.clone();
-        let ep_display = creds.endpoint_url.clone();
-        let tid_display = creds.tenant_id.clone();
-        let cli_display = cli_snippet.as_str().to_owned();
+    let app_ep = creds.endpoint_url.clone();
+    let app_tid = creds.tenant_id.clone();
+    let app_bkt = creds.bucket.clone();
+    let app_ak = creds.access_key.clone();
+    let app_sk = creds.secret_key.clone();
 
-        let ak_copy = Zeroizing::new(creds.access_key.clone());
-        let sk_copy = creds.secret_key.clone();
-        let bkt_copy = Zeroizing::new(creds.bucket.clone());
-        let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
-        let tid_copy = Zeroizing::new(creds.tenant_id.clone());
+    view! {
+        {move || {
+            let loc = active_locale();
+            let w = welcome_copy(loc);
 
-        let app_ep = creds.endpoint_url.clone();
-        let app_tid = creds.tenant_id.clone();
-        let app_bkt = creds.bucket.clone();
-        let app_ak = creds.access_key.clone();
-        let app_sk = creds.secret_key.clone();
+            let ak_display = creds.access_key.clone();
+            let sk_display = creds.secret_key.as_str().to_owned();
+            let bkt_display = creds.bucket.clone();
+            let ep_display = creds.endpoint_url.clone();
+            let tid_display = creds.tenant_id.clone();
+            let cli_display = cli_snippet.as_str().to_owned();
 
-        view! {
-            <h1>{w.revealed_h1}</h1>
-            <p class="alert" role="alert">
-                {render_prose_with_ltr_code(w.revealed_alert)}
-            </p>
-            <div class="creds-card">
-                <h2>{w.revealed_card_h2}</h2>
-                <dl class="creds-grid">
-                    <dt>{w.field_ak}</dt>
-                    <dd>
-                        <span class="cred-dd-row">
-                            <code dir="ltr">{ak_display}</code>
-                            <CopyButton
-                                value=ak_copy
-                                aria_label=w.copy_ak_aria
-                                hydrated=hydrated
-                            />
-                        </span>
-                    </dd>
-                    <dt>{w.field_sk}</dt>
-                    <dd>
-                        <span class="cred-dd-row">
-                            <code dir="ltr">{sk_display}</code>
-                            <CopyButton
-                                value=sk_copy
-                                aria_label=w.copy_sk_aria
-                                hydrated=hydrated
-                            />
-                        </span>
-                    </dd>
-                    <dt>{w.field_bucket}</dt>
-                    <dd>
-                        <span class="cred-dd-row">
-                            <code dir="ltr">{bkt_display}</code>
-                            <CopyButton
-                                value=bkt_copy
-                                aria_label=w.copy_bucket_aria
-                                hydrated=hydrated
-                            />
-                        </span>
-                    </dd>
-                    <dt>{w.field_endpoint}</dt>
-                    <dd>
-                        <span class="cred-dd-row">
-                            <code dir="ltr">{ep_display}</code>
-                            <CopyButton
-                                value=ep_copy
-                                aria_label=w.copy_endpoint_aria
-                                hydrated=hydrated
-                            />
-                        </span>
-                    </dd>
-                    <dt>{w.field_region}</dt>
-                    <dd><code dir="ltr">"us-east-1"</code></dd>
-                    <dt>{w.field_tid}</dt>
-                    <dd>
-                        <span class="cred-dd-row">
-                            <code dir="ltr">{tid_display}</code>
-                            <CopyButton
-                                value=tid_copy
-                                aria_label=w.copy_tid_aria
-                                hydrated=hydrated
-                            />
-                        </span>
-                    </dd>
-                    {(creds.monthly_quota_bytes > 0).then(|| view! {
-                        <dt>{w.field_monthly_cap}</dt>
-                        <dd>{format_gib_localized(loc, creds.monthly_quota_bytes)}</dd>
+            let ak_copy = Zeroizing::new(creds.access_key.clone());
+            let sk_copy = creds.secret_key.clone();
+            let bkt_copy = Zeroizing::new(creds.bucket.clone());
+            let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
+            let tid_copy = Zeroizing::new(creds.tenant_id.clone());
+
+            view! {
+                <h1>{w.revealed_h1}</h1>
+                <p class="alert" role="alert">
+                    {render_prose_with_ltr_code(w.revealed_alert)}
+                </p>
+                <div class="creds-card">
+                    <h2>{w.revealed_card_h2}</h2>
+                    <dl class="creds-grid">
+                        <dt>{w.field_ak}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{ak_display}</code>
+                                <CopyButton
+                                    value=ak_copy
+                                    aria_label=w.copy_ak_aria
+                                    hydrated=hydrated
+                                />
+                            </span>
+                        </dd>
+                        <dt>{w.field_sk}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{sk_display}</code>
+                                <CopyButton
+                                    value=sk_copy
+                                    aria_label=w.copy_sk_aria
+                                    hydrated=hydrated
+                                />
+                            </span>
+                        </dd>
+                        <dt>{w.field_bucket}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{bkt_display}</code>
+                                <CopyButton
+                                    value=bkt_copy
+                                    aria_label=w.copy_bucket_aria
+                                    hydrated=hydrated
+                                />
+                            </span>
+                        </dd>
+                        <dt>{w.field_endpoint}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{ep_display}</code>
+                                <CopyButton
+                                    value=ep_copy
+                                    aria_label=w.copy_endpoint_aria
+                                    hydrated=hydrated
+                                />
+                            </span>
+                        </dd>
+                        <dt>{w.field_region}</dt>
+                        <dd><code dir="ltr">"us-east-1"</code></dd>
+                        <dt>{w.field_tid}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{tid_display}</code>
+                                <CopyButton
+                                    value=tid_copy
+                                    aria_label=w.copy_tid_aria
+                                    hydrated=hydrated
+                                />
+                            </span>
+                        </dd>
+                        {(creds.monthly_quota_bytes > 0).then(|| view! {
+                            <dt>{w.field_monthly_cap}</dt>
+                            <dd>{format_gib_localized(loc, creds.monthly_quota_bytes)}</dd>
+                        })}
+                        {(creds.yearly_quota_bytes > 0).then(|| view! {
+                            <dt>{w.field_annual_cap}</dt>
+                            <dd>{format_gib_localized(loc, creds.yearly_quota_bytes)}</dd>
+                        })}
+                    </dl>
+                    <div class="cta-row">
+                        <button
+                            type="button"
+                            class="btn btn-primary"
+                            on:click=on_download_env
+                        >
+                            {w.download_env_btn}
+                        </button>
+                        <CopyButton
+                            value=env_file.clone()
+                            aria_label=w.copy_env_aria
+                            button_text=w.copy_env_btn
+                            btn_class="btn btn-ghost"
+                            hydrated=hydrated
+                        />
+                    </div>
+                    {dl_ok.get().map(|ok| view! {
+                        <p class="fine" role="status" aria-live="polite">
+                            {if ok { w.dl_ok_msg } else { w.dl_blocked_msg }}
+                        </p>
                     })}
-                    {(creds.yearly_quota_bytes > 0).then(|| view! {
-                        <dt>{w.field_annual_cap}</dt>
-                        <dd>{format_gib_localized(loc, creds.yearly_quota_bytes)}</dd>
-                    })}
-                </dl>
-                <div class="cta-row">
-                    <button
-                        type="button"
-                        class="btn btn-primary"
-                        on:click=on_download_env
-                    >
-                        {w.download_env_btn}
-                    </button>
-                    <CopyButton
-                        value=env_file.clone()
-                        aria_label=w.copy_env_aria
-                        button_text=w.copy_env_btn
-                        btn_class="btn btn-ghost"
-                        hydrated=hydrated
-                    />
+                    <h3>{w.quickstart_cli_h3}</h3>
+                    <pre tabindex="0" aria-label=w.cli_pre_aria lang="en" dir="ltr">
+                        <code>{cli_display}</code>
+                    </pre>
+                    <div class="code-actions">
+                        <CopyButton
+                            value=cli_snippet.clone()
+                            aria_label=w.copy_cli_aria
+                            button_text=w.copy_cli_btn
+                            btn_class="btn btn-ghost"
+                            hydrated=hydrated
+                        />
+                    </div>
                 </div>
-                {dl_ok.get().map(|ok| view! {
-                    <p class="fine" role="status" aria-live="polite">
-                        {if ok { w.dl_ok_msg } else { w.dl_blocked_msg }}
-                    </p>
-                })}
-                <h3>{w.quickstart_cli_h3}</h3>
-                <pre tabindex="0" aria-label=w.cli_pre_aria lang="en" dir="ltr">
-                    <code>{cli_display}</code>
-                </pre>
-                <div class="code-actions">
-                    <CopyButton
-                        value=cli_snippet.clone()
-                        aria_label=w.copy_cli_aria
-                        button_text=w.copy_cli_btn
-                        btn_class="btn btn-ghost"
-                        hydrated=hydrated
-                    />
-                </div>
-            </div>
-            <WelcomeAppQuickstart
-                endpoint_url=app_ep
-                tenant_id=app_tid
-                bucket=app_bkt
-                access_key=app_ak
-                secret_claimable=false
-                revealed_secret=app_sk
-                hydrated=hydrated
-            />
-            <div class="creds-confirm-box">
-                <label class="checkbox-row" for="confirm-secret-saved">
-                    <input
-                        id="confirm-secret-saved"
-                        type="checkbox"
-                        prop:checked=move || saved_confirmed.get()
-                        on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
-                    />
-                    <span>{render_prose_with_ltr_code(w.confirm_saved_checkbox)}</span>
-                </label>
-                <p id="confirm-secret-hint" class="fine">
-                    {if saved_confirmed.get() {
+            }
+            .into_any()
+        }}
+        <WelcomeVaultKitPanel
+            endpoint_url=kit_ep
+            tenant_id=kit_tid
+            bucket=kit_bkt
+            access_key=kit_ak
+            secret_key=kit_sk
+            local_vk=local_vk
+            hydrated=hydrated
+        />
+        <WelcomeAppQuickstart
+            endpoint_url=app_ep
+            tenant_id=app_tid
+            bucket=app_bkt
+            access_key=app_ak
+            secret_claimable=false
+            revealed_secret=app_sk
+            hydrated=hydrated
+        />
+        <div class="creds-confirm-box">
+            <label class="checkbox-row" for="confirm-secret-saved">
+                <input
+                    id="confirm-secret-saved"
+                    type="checkbox"
+                    prop:checked=move || saved_confirmed.get()
+                    on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
+                />
+                <span>{move || render_prose_with_ltr_code(welcome_copy(active_locale()).confirm_saved_checkbox)}</span>
+            </label>
+            <p id="confirm-secret-hint" class="fine">
+                {move || {
+                    let w = welcome_copy(active_locale());
+                    if saved_confirmed.get() {
                         w.confirm_saved_recorded
                     } else {
                         w.confirm_saved_guard_active
-                    }}
-                </p>
-            </div>
-            {if saved_confirmed.get() {
+                    }
+                }}
+            </p>
+        </div>
+        {move || {
+            let loc = active_locale();
+            let w = welcome_copy(loc);
+            let ch = chrome_copy(loc);
+            if saved_confirmed.get() {
                 view! {
                     <p><A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{ch.back_to_home}</A></p>
                 }
@@ -5695,8 +6318,8 @@ fn WelcomeRevealedCredentials(
                     </p>
                 }
                 .into_any()
-            }}
-        }
+            }
+        }}
     }
 }
 
@@ -5793,7 +6416,7 @@ fn Welcome() -> impl IntoView {
     });
 
     let claim_in_flight = RwSignal::new(false);
-    let want_auto_download_env = RwSignal::new(false);
+    let want_auto_download_env = RwSignal::new(AutoDownloadMode::None);
     let claim_error = RwSignal::new(Option::<String>::None);
     let claimed_creds = RwSignal::new(Option::<HydratedClaimedCredentials>::None);
     let saved_confirmed = RwSignal::new(false);
@@ -6254,19 +6877,45 @@ fn Welcome() -> impl IntoView {
                                             ) {
                                                 WireClaimOutcome::Claimed(creds_box) => {
                                                     let creds = *creds_box;
-                                                    if auto_dl {
-                                                        let env_buf =
-                                                            build_credentials_env_file_zeroizing(
-                                                                &creds.access_key,
-                                                                creds.secret_key.as_str(),
-                                                                &creds.endpoint_url,
-                                                                &creds.bucket,
-                                                                &creds.tenant_id,
+                                                    match auto_dl {
+                                                        AutoDownloadMode::Env => {
+                                                            let env_buf =
+                                                                build_credentials_env_file_zeroizing(
+                                                                    &creds.access_key,
+                                                                    creds.secret_key.as_str(),
+                                                                    &creds.endpoint_url,
+                                                                    &creds.bucket,
+                                                                    &creds.tenant_id,
+                                                                );
+                                                            let _ = s3nomi_download_env_blob(
+                                                                "s3nomi-credentials.env",
+                                                                env_buf.as_str(),
                                                             );
-                                                        let _ = s3nomi_download_env_blob(
-                                                            "s3nomi-credentials.env",
-                                                            env_buf.as_str(),
-                                                        );
+                                                        }
+                                                        AutoDownloadMode::Kit => {
+                                                            let kit = ParsedRecoveryKitV1 {
+                                                                mode: KitMode::Conn,
+                                                                endpoint: creds.endpoint_url.clone(),
+                                                                tenant: creds.tenant_id.clone(),
+                                                                bucket: creds.bucket.clone(),
+                                                                access_key: creds.access_key.clone(),
+                                                                secret_key: creds
+                                                                    .secret_key
+                                                                    .as_str()
+                                                                    .to_owned(),
+                                                                vault_key: None,
+                                                                path_mode: ProfilePathMode::Siv,
+                                                            };
+                                                            if let Ok(kit_json) =
+                                                                kit.to_canonical_json_string()
+                                                            {
+                                                                let _ = s3nomi_download_json_blob(
+                                                                    "s3nomi-connection-kit.s3nomi-kit",
+                                                                    kit_json.as_str(),
+                                                                );
+                                                            }
+                                                        }
+                                                        AutoDownloadMode::None => {}
                                                     }
                                                     saved_confirmed.set(false);
                                                     s3nomi_clear_pending_claim_session(&creds.session_id);
@@ -6391,7 +7040,7 @@ fn Welcome() -> impl IntoView {
                                                         .get()
                                                         .map(|_| "welcome-claim-error-alert")
                                                 }
-                                                on:click=move |_| want_auto_download_env.set(false)
+                                                on:click=move |_| want_auto_download_env.set(AutoDownloadMode::None)
                                             >
                                                 {move || {
                                                     let w = welcome_copy(active_locale());
@@ -6413,13 +7062,31 @@ fn Welcome() -> impl IntoView {
                                                         .get()
                                                         .map(|_| "welcome-claim-error-alert")
                                                 }
-                                                on:click=move |_| want_auto_download_env.set(true)
+                                                on:click=move |_| want_auto_download_env.set(AutoDownloadMode::Env)
                                             >
                                                 {w.download_env_btn}
+                                            </button>
+                                            <button
+                                                class="btn btn-ghost btn-lg"
+                                                type="submit"
+                                                name="format"
+                                                value="kit"
+                                                disabled=move || claim_in_flight.get()
+                                                aria-describedby=move || {
+                                                    claim_error
+                                                        .get()
+                                                        .map(|_| "welcome-claim-error-alert")
+                                                }
+                                                on:click=move |_| want_auto_download_env.set(AutoDownloadMode::Kit)
+                                            >
+                                                {w.download_kit_btn}
                                             </button>
                                         </div>
                                         <p class="fine">
                                             {render_prose_with_ltr_code(w.one_time_secret_ready_note)}
+                                        </p>
+                                        <p class="fine" role="note">
+                                            {render_prose_with_ltr_code(w.preclaim_zerojs_kit_note)}
                                         </p>
                                     </form>
                                 </div>
@@ -9318,7 +9985,11 @@ mod tests {
             let idx = html
                 .find(marker)
                 .unwrap_or_else(|| panic!("missing tag marker {marker:?}"));
-            let start = html[..idx].rfind('<').expect("opening <");
+            let start = if marker.starts_with('<') {
+                idx
+            } else {
+                html[..idx].rfind('<').expect("opening <")
+            };
             let end = html[idx..].find('>').expect("closing >") + idx;
             &html[start..=end]
         }
@@ -9878,5 +10549,442 @@ mod tests {
                 None,
             ));
         });
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn vault_kit_ui_welcome_and_rotate_ssr_and_accessibility_6_7() {
+        use crate::vault_kit::{
+            KitMode, ParsedRecoveryKitV1, ProfilePathMode, encode_bip39_24_words,
+            qr::test_decoder::decode_svg_path_qr,
+        };
+
+        fn find_opening_tag_with<'a>(html: &'a str, marker: &str) -> &'a str {
+            let idx = html
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing tag marker {marker:?}"));
+            let start = if marker.starts_with('<') {
+                idx
+            } else {
+                html[..idx].rfind('<').expect("opening <")
+            };
+            let end = html[idx..].find('>').expect("closing >") + idx;
+            &html[start..=end]
+        }
+
+        fn extract_svg_slice<'a>(html: &'a str, svg_id: &str) -> &'a str {
+            let marker = format!("id=\"{svg_id}\"");
+            let idx = html
+                .find(&marker)
+                .unwrap_or_else(|| panic!("missing svg {svg_id}"));
+            let start = html[..idx].rfind("<svg").expect("opening <svg");
+            let end = html[idx..].find("</svg>").expect("closing </svg>") + idx + "</svg>".len();
+            &html[start..end]
+        }
+
+        fn assert_single_path_wcag_aaa_qr_svg(svg: &str, title_id: &str) {
+            let svg_tag = find_opening_tag_with(svg, "<svg");
+            assert!(svg_tag.contains("role=\"img\""));
+            assert!(svg_tag.contains(&format!("aria-labelledby=\"{title_id}\"")));
+            assert!(svg_tag.contains("focusable=\"false\""));
+            assert!(svg_tag.contains("class=\"qr-svg\""));
+            assert!(svg.contains(&format!("<title id=\"{title_id}\">")));
+            assert_eq!(svg.matches("<rect ").count(), 1, "only 1 quiet-zone rect");
+            assert_eq!(svg.matches("<path ").count(), 1, "must use single <path>");
+            let rect_tag = find_opening_tag_with(svg, "<rect ");
+            assert!(rect_tag.contains("fill=\"#ffffff\""));
+            assert!(rect_tag.contains("aria-hidden=\"true\""));
+            let path_tag = find_opening_tag_with(svg, "<path ");
+            assert!(path_tag.contains("fill=\"#000000\""));
+            assert!(path_tag.contains("shape-rendering=\"crispEdges\""));
+            assert!(path_tag.contains("aria-hidden=\"true\""));
+        }
+
+        let vk_bytes = [0x7fu8; 32];
+        let expected_words = encode_bip39_24_words(&vk_bytes).expect("0x7f vector valid");
+
+        let owner = Owner::new();
+        owner.with(|| {
+            provide_context(InMemoryLocaleOverride(RwSignal::new(None)));
+            provide_context(OneTimeSecretLiveFlag(RwSignal::new(false)));
+            provide_context(SiteLocale::En);
+            provide_context(crate::legal::LegalConfig::default());
+            provide_context(crate::legal::SiteOrigin("https://s3nomi.net".to_string()));
+            provide_context(crate::download::AppReleaseConfig::default());
+
+            let hydrated = RwSignal::new(true);
+            let local_vk = StoredValue::new(Some(Zeroizing::new(vk_bytes)));
+            let w_en = crate::i18n::welcome::welcome_copy(SiteLocale::En);
+
+            // 1. Collapsed default on WelcomeVaultKitPanel: Keyless Claim + SIV selected, QR & BIP-39 hidden.
+            let collapsed_html = view! {
+                <WelcomeVaultKitPanel
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_67_welcome".to_string()
+                    bucket="sn-67-welcome".to_string()
+                    access_key="AKIA67WELCOME0000001".to_string()
+                    secret_key=Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string())
+                    local_vk=local_vk
+                    hydrated=hydrated
+                />
+            }
+            .to_html();
+            let claim_radio =
+                find_opening_tag_with(&collapsed_html, "id=\"welcome-kit-mode-claim\"");
+            assert!(claim_radio.contains("checked"));
+            let siv_radio = find_opening_tag_with(&collapsed_html, "id=\"welcome-kit-pm-siv\"");
+            assert!(siv_radio.contains("checked"));
+            let qr_btn =
+                find_opening_tag_with(&collapsed_html, "aria-controls=\"welcome-claim-qr-panel\"");
+            assert!(qr_btn.contains("aria-expanded=\"false\""));
+            let bip_btn =
+                find_opening_tag_with(&collapsed_html, "aria-controls=\"welcome-bip39-panel\"");
+            assert!(bip_btn.contains("aria-expanded=\"false\""));
+            let qr_panel = find_opening_tag_with(&collapsed_html, "id=\"welcome-claim-qr-panel\"");
+            assert!(qr_panel.contains("hidden"));
+            let bip_panel = find_opening_tag_with(&collapsed_html, "id=\"welcome-bip39-panel\"");
+            assert!(bip_panel.contains("hidden"));
+            assert!(!collapsed_html.contains("id=\"welcome-claim-qr-svg\""));
+            assert!(!collapsed_html.contains("<ol class=\"bip39-list\""));
+            assert!(collapsed_html.contains(w_en.kit_copy_token_btn));
+            assert!(collapsed_html.contains("Set Up 2-of-3 Family Safety Net"));
+            assert!(collapsed_html.contains("S3G\\x01"));
+
+            // 2. Expanded Claim mode (SIV): single-<path> QR decodes back cleanly + 24-word BIP-39 list renders.
+            let expanded_claim_html = view! {
+                <WelcomeVaultKitPanel
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_67_welcome".to_string()
+                    bucket="sn-67-welcome".to_string()
+                    access_key="AKIA67WELCOME0000001".to_string()
+                    secret_key=Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string())
+                    local_vk=local_vk
+                    hydrated=hydrated
+                    initial_qr_expanded=true
+                    initial_bip39_expanded=true
+                />
+            }
+            .to_html();
+            let qr_btn_open = find_opening_tag_with(
+                &expanded_claim_html,
+                "aria-controls=\"welcome-claim-qr-panel\"",
+            );
+            assert!(qr_btn_open.contains("aria-expanded=\"true\""));
+            let bip_btn_open = find_opening_tag_with(
+                &expanded_claim_html,
+                "aria-controls=\"welcome-bip39-panel\"",
+            );
+            assert!(bip_btn_open.contains("aria-expanded=\"true\""));
+            let claim_svg = extract_svg_slice(&expanded_claim_html, "welcome-claim-qr-svg");
+            assert_single_path_wcag_aaa_qr_svg(claim_svg, "welcome-claim-qr-title");
+            let claim_uri = decode_svg_path_qr(claim_svg).expect("decode claim SVG QR");
+            assert!(claim_uri.as_str().starts_with("s3nomi://claim/v1#"));
+            let parsed_claim =
+                ParsedRecoveryKitV1::parse_str(claim_uri.as_str()).expect("valid claim QR URI");
+            assert_eq!(parsed_claim.mode, KitMode::Claim);
+            assert_eq!(parsed_claim.endpoint, "https://s3.s3nomi.net");
+            assert_eq!(parsed_claim.tenant, "cus_67_welcome");
+            assert_eq!(parsed_claim.bucket, "sn-67-welcome");
+            assert_eq!(parsed_claim.access_key, "AKIA67WELCOME0000001");
+            assert_eq!(
+                parsed_claim.secret_key,
+                "SECRET_67_WELCOME_0123456789ABCDEFGHIJ"
+            );
+            assert_eq!(parsed_claim.vault_key, Some(vk_bytes));
+            assert_eq!(parsed_claim.path_mode, ProfilePathMode::Siv);
+
+            let ol_tag = find_opening_tag_with(&expanded_claim_html, "class=\"bip39-list\"");
+            assert!(ol_tag.starts_with("<ol "));
+            assert!(ol_tag.contains("role=\"list\""));
+            assert!(ol_tag.contains("dir=\"ltr\""));
+            assert!(ol_tag.contains("lang=\"en\""));
+            assert!(expanded_claim_html.contains("cus_67_welcome"));
+            assert!(expanded_claim_html.contains("sn-67-welcome"));
+            for (idx, word) in expected_words.iter().enumerate() {
+                assert!(
+                    expanded_claim_html
+                        .contains(&format!("<span class=\"bip39-idx\">{}.</span>", idx + 1)),
+                    "missing word index {}",
+                    idx + 1
+                );
+                assert!(
+                    expanded_claim_html.contains(&format!("<code>{}</code>", word.as_str())),
+                    "missing BIP-39 word {}",
+                    word.as_str()
+                );
+            }
+
+            // 3. Expanded Claim mode (Cleartext path mode): QR round-trips with ProfilePathMode::Cleartext.
+            let cleartext_claim_html = view! {
+                <WelcomeVaultKitPanel
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_67_welcome".to_string()
+                    bucket="sn-67-welcome".to_string()
+                    access_key="AKIA67WELCOME0000001".to_string()
+                    secret_key=Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string())
+                    local_vk=local_vk
+                    hydrated=hydrated
+                    initial_qr_expanded=true
+                    initial_path_mode=ProfilePathMode::Cleartext
+                />
+            }
+            .to_html();
+            let cleartext_radio =
+                find_opening_tag_with(&cleartext_claim_html, "id=\"welcome-kit-pm-cleartext\"");
+            assert!(cleartext_radio.contains("checked"));
+            let cleartext_uri = decode_svg_path_qr(extract_svg_slice(
+                &cleartext_claim_html,
+                "welcome-claim-qr-svg",
+            ))
+            .expect("decode cleartext SVG QR");
+            assert!(cleartext_uri.as_str().starts_with("s3nomi://claim/v1#"));
+            let parsed_cleartext = ParsedRecoveryKitV1::parse_str(cleartext_uri.as_str())
+                .expect("valid cleartext QR URI");
+            assert_eq!(parsed_cleartext.mode, KitMode::Claim);
+            assert_eq!(parsed_cleartext.path_mode, ProfilePathMode::Cleartext);
+
+            // 4. Conn mode (Passphrase / External S3 CLI): omits vk, renders alert warning, hides BIP-39 UI.
+            let conn_html = view! {
+                <WelcomeVaultKitPanel
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_67_welcome".to_string()
+                    bucket="sn-67-welcome".to_string()
+                    access_key="AKIA67WELCOME0000001".to_string()
+                    secret_key=Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string())
+                    local_vk=local_vk
+                    hydrated=hydrated
+                    initial_qr_expanded=true
+                    initial_bip39_expanded=true
+                    initial_use_keyless=false
+                />
+            }
+            .to_html();
+            let conn_radio = find_opening_tag_with(&conn_html, "id=\"welcome-kit-mode-conn\"");
+            assert!(conn_radio.contains("checked"));
+            let conn_alert = find_opening_tag_with(&conn_html, "class=\"alert\"");
+            assert!(conn_alert.starts_with("<p "));
+            assert!(conn_alert.contains("role=\"note\""));
+            assert!(!conn_html.contains("id=\"welcome-bip39-panel\""));
+            assert!(!conn_html.contains("<ol class=\"bip39-list\""));
+            let conn_uri =
+                decode_svg_path_qr(extract_svg_slice(&conn_html, "welcome-claim-qr-svg"))
+                    .expect("decode conn SVG QR");
+            assert!(conn_uri.as_str().starts_with("s3nomi://claim/v1#"));
+            let parsed_conn =
+                ParsedRecoveryKitV1::parse_str(conn_uri.as_str()).expect("valid conn QR");
+            assert_eq!(parsed_conn.mode, KitMode::Conn);
+            assert_eq!(parsed_conn.vault_key, None);
+
+            // 5. RotationVaultKitPanel with empty bucket MUST emit bkt == "" (NEVER "your-existing-bucket").
+            let rot_html = view! {
+                <RotationVaultKitPanel
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_67_rot".to_string()
+                    bucket=String::new()
+                    access_key="AKIA67ROTATE00000001".to_string()
+                    secret_key=Zeroizing::new("SECRET_67_ROTATE_0123456789ABCDEFGHIJK".to_string())
+                    hydrated=hydrated
+                    initial_qr_expanded=true
+                />
+            }
+            .to_html();
+            let rot_svg = extract_svg_slice(&rot_html, "rotate-claim-qr-svg");
+            assert_single_path_wcag_aaa_qr_svg(rot_svg, "rotate-claim-qr-title");
+            let rot_uri = decode_svg_path_qr(rot_svg).expect("decode rotate SVG QR");
+            assert!(rot_uri.as_str().starts_with("s3nomi://claim/v1#"));
+            let parsed_rot =
+                ParsedRecoveryKitV1::parse_str(rot_uri.as_str()).expect("valid rotate QR");
+            assert_eq!(parsed_rot.mode, KitMode::Rotate);
+            assert_eq!(parsed_rot.bucket, "");
+            assert_eq!(parsed_rot.vault_key, None);
+            assert_eq!(parsed_rot.path_mode, ProfilePathMode::Siv);
+            assert!(!rot_html.contains("your-existing-bucket"));
+
+            // 6. WelcomeAppQuickstart renders the 2-of-3 Family Safety Net (`S3G\x01`) callout.
+            let quickstart_html = view! {
+                <crate::download::WelcomeAppQuickstart
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_67_welcome".to_string()
+                    bucket="sn-67-welcome".to_string()
+                    access_key="AKIA67WELCOME0000001".to_string()
+                    secret_claimable=false
+                    revealed_secret=Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string())
+                    hydrated=hydrated
+                />
+            }
+            .to_html();
+            assert!(quickstart_html.contains("Set Up 2-of-3 Family Safety Net"));
+            assert!(quickstart_html.contains("S3G\\x01"));
+
+            // 7. WelcomeRevealedCredentials renders #welcome-vault-kit ONLY — never #rotate-vault-kit;
+            //    RotatedCredentialsReveal renders #rotate-vault-kit ONLY — never #welcome-vault-kit.
+            let saved_confirmed = RwSignal::new(false);
+            let revealed_html = view! {
+                <WelcomeRevealedCredentials
+                    creds=HydratedClaimedCredentials {
+                        session_id: "cs_live_67_welcome_only_0001".to_string(),
+                        order_type: "new".to_string(),
+                        tenant_id: "cus_67_welcome".to_string(),
+                        bucket: "sn-67-welcome".to_string(),
+                        access_key: "AKIA67WELCOME0000001".to_string(),
+                        secret_key: Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string()),
+                        endpoint_url: "https://s3.s3nomi.net".to_string(),
+                        quota_gb: 100,
+                        monthly_quota_bytes: 9_019_431_321,
+                        yearly_quota_bytes: 107_374_182_400,
+                    }
+                    saved_confirmed=saved_confirmed
+                    hydrated=hydrated
+                />
+            }
+            .to_html();
+            assert!(revealed_html.contains("id=\"welcome-vault-kit\""));
+            assert!(!revealed_html.contains("id=\"rotate-vault-kit\""));
+            assert!(!revealed_html.contains("s3nomi-rotation-kit.s3nomi-kit"));
+
+            let rotated_reveal_html = view! {
+                <RotatedCredentialsReveal
+                    creds=HydratedRotatedCredentials {
+                        old_access_key: "AKIA67ROTOLD00000001".to_string(),
+                        tenant_id: "cus_67_rot".to_string(),
+                        bucket: "sn-67-rot".to_string(),
+                        access_key: "AKIA67ROTNEW00000002".to_string(),
+                        secret_key: Zeroizing::new("SECRET_67_ROTATE_0123456789ABCDEFGHIJK".to_string()),
+                        endpoint_url: "https://s3.s3nomi.net".to_string(),
+                        monthly_quota_bytes: 9_019_431_321,
+                        yearly_quota_bytes: 107_374_182_400,
+                    }
+                    saved_confirmed=RwSignal::new(false)
+                    hydrated=hydrated
+                />
+            }
+            .to_html();
+            assert!(rotated_reveal_html.contains("id=\"rotate-vault-kit\""));
+            assert!(!rotated_reveal_html.contains("id=\"welcome-vault-kit\""));
+
+            // 8. Reactive Owner probe: toggling InMemoryLocaleOverride (`En -> Es -> Ar -> En`) while
+            //    WelcomeVaultKitPanel & RotationVaultKitPanel are mounted preserves all user-toggled
+            //    kit signals (`use_keyless_mode`, `path_mode`, `qr_expanded`, `bip39_expanded`) and
+            //    `kit_dl_ok` never tears down `.cta-row` or remounts the child Owner.
+            let in_mem_ctx = use_context::<InMemoryLocaleOverride>().expect("InMemoryLocaleOverride");
+            let use_keyless_sig = RwSignal::new(true);
+            let path_mode_sig = RwSignal::new(ProfilePathMode::Siv);
+            let qr_expanded_sig = RwSignal::new(false);
+            let bip39_expanded_sig = RwSignal::new(false);
+            let kit_dl_ok_sig = RwSignal::new(Option::<bool>::None);
+            let rot_qr_expanded_sig = RwSignal::new(false);
+            let rot_dl_ok_sig = RwSignal::new(Option::<bool>::None);
+
+            let cleanup_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let cleanup_clone = std::sync::Arc::clone(&cleanup_count);
+            let mounted_owner = Owner::current().map(|p| p.child()).unwrap_or_default();
+            mounted_owner.with(|| {
+                on_cleanup(move || {
+                    cleanup_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                });
+                let _mounted_welcome_panel = view! {
+                    <WelcomeVaultKitPanel
+                        endpoint_url="https://s3.s3nomi.net".to_string()
+                        tenant_id="cus_67_welcome".to_string()
+                        bucket="sn-67-welcome".to_string()
+                        access_key="AKIA67WELCOME0000001".to_string()
+                        secret_key=Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string())
+                        local_vk=local_vk
+                        hydrated=hydrated
+                        use_keyless_signal=use_keyless_sig
+                        path_mode_signal=path_mode_sig
+                        qr_expanded_signal=qr_expanded_sig
+                        bip39_expanded_signal=bip39_expanded_sig
+                        kit_dl_ok_signal=kit_dl_ok_sig
+                    />
+                };
+                let _mounted_rot_panel = view! {
+                    <RotationVaultKitPanel
+                        endpoint_url="https://s3.s3nomi.net".to_string()
+                        tenant_id="cus_67_rot".to_string()
+                        bucket=String::new()
+                        access_key="AKIA67ROTATE00000001".to_string()
+                        secret_key=Zeroizing::new("SECRET_67_ROTATE_0123456789ABCDEFGHIJK".to_string())
+                        hydrated=hydrated
+                        qr_expanded_signal=rot_qr_expanded_sig
+                        kit_dl_ok_signal=rot_dl_ok_sig
+                    />
+                };
+            });
+
+            // Simulate user interactions prior to switching language.
+            use_keyless_sig.set(false);
+            use_keyless_sig.set(true);
+            path_mode_sig.set(ProfilePathMode::Cleartext);
+            qr_expanded_sig.set(true);
+            bip39_expanded_sig.set(true);
+            kit_dl_ok_sig.set(Some(true));
+            rot_qr_expanded_sig.set(true);
+            rot_dl_ok_sig.set(Some(true));
+
+            let locale_observer = Memo::new(move |_| active_locale());
+            assert_eq!(locale_observer.get(), SiteLocale::En);
+            for next_loc in [SiteLocale::Es, SiteLocale::Ar, SiteLocale::En] {
+                let override_val = if next_loc == SiteLocale::En {
+                    None
+                } else {
+                    Some(next_loc)
+                };
+                in_mem_ctx.0.set(override_val);
+                assert_eq!(locale_observer.get(), next_loc);
+                assert_eq!(
+                    cleanup_count.load(std::sync::atomic::Ordering::SeqCst),
+                    0,
+                    "locale switch {next_loc:?} must NOT unmount kit panels"
+                );
+                assert!(use_keyless_sig.get_untracked());
+                assert_eq!(path_mode_sig.get_untracked(), ProfilePathMode::Cleartext);
+                assert!(qr_expanded_sig.get_untracked());
+                assert!(bip39_expanded_sig.get_untracked());
+                assert_eq!(kit_dl_ok_sig.get_untracked(), Some(true));
+                assert!(rot_qr_expanded_sig.get_untracked());
+                assert_eq!(rot_dl_ok_sig.get_untracked(), Some(true));
+
+                // Also verify rendering in the new locale retains live state + localized status copy.
+                let probe_html = view! {
+                    <WelcomeVaultKitPanel
+                        endpoint_url="https://s3.s3nomi.net".to_string()
+                        tenant_id="cus_67_welcome".to_string()
+                        bucket="sn-67-welcome".to_string()
+                        access_key="AKIA67WELCOME0000001".to_string()
+                        secret_key=Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string())
+                        local_vk=local_vk
+                        hydrated=hydrated
+                        use_keyless_signal=use_keyless_sig
+                        path_mode_signal=path_mode_sig
+                        qr_expanded_signal=qr_expanded_sig
+                        bip39_expanded_signal=bip39_expanded_sig
+                        kit_dl_ok_signal=kit_dl_ok_sig
+                    />
+                }
+                .to_html();
+                let w_loc = crate::i18n::welcome::welcome_copy(next_loc);
+                let expected_h2 = w_loc.kit_h2.replace('&', "&amp;");
+                assert!(
+                    probe_html.contains(&expected_h2),
+                    "locale {next_loc:?} missing kit_h2 {expected_h2:?}"
+                );
+                assert!(probe_html.contains("role=\"status\""));
+                assert!(probe_html.contains("id=\"welcome-claim-qr-svg\""));
+                assert!(probe_html.contains("class=\"bip39-list\""));
+                assert!(find_opening_tag_with(&probe_html, "id=\"welcome-kit-pm-cleartext\"").contains("checked"));
+            }
+            drop(mounted_owner);
+        });
+
+        // 9. SSR /pricing emits Zero-JS `format=kit` download button in `#rotate-keys` and `/download` renders OK.
+        let legal = crate::legal::LegalConfig::default();
+        let (pr_status, pr_html) =
+            render_ssr_for_test("/pricing", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(pr_status, axum::http::StatusCode::OK);
+        assert!(pr_html.contains("name=\"format\" value=\"kit\""));
+        let (dl_status, _dl_html) =
+            render_ssr_for_test("/download", legal, "https://s3nomi.net").await;
+        assert_eq!(dl_status, axum::http::StatusCode::OK);
     }
 }

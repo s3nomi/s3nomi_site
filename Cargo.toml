@@ -24,6 +24,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-post-quantum = { version = "0.2", optional = true }
 webpki-roots = { version = "1.0.10", optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }
 hmac = { version = "0.12", optional = true }
 sha2 = { version = "0.10", optional = true }
@@ -32,14 +33,25 @@ subtle = { version = "2", optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 libc = { version = "0.2", optional = true }
-getrandom = { version = "0.2", optional = true }
+getrandom = { version = "0.2" }
 blake3 = { version = "1.8", features = ["zeroize"] }
-zeroize = "1"
+zeroize = { version = "1", features = ["derive"] }
+chacha20poly1305 = "0.10.1"
+fips203 = { version = "0.4.3", default-features = false, features = ["ml-kem-768"] }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
 wasm-bindgen = "0.2"
 console_error_panic_hook = "0.1"
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+
 [features]
-hydrate = ["leptos/hydrate"]
+hydrate = [
+    "leptos/hydrate",
+    "dep:serde_json",
+    "dep:subtle",
+    "dep:sha2",
+]
 ssr = [
     "dep:axum",
     "dep:tokio",
@@ -62,7 +74,6 @@ ssr = [
     "dep:tracing",
     "dep:tracing-subscriber",
     "dep:libc",
-    "dep:getrandom",
     "leptos/nonce",
     "leptos/ssr",
     "leptos_meta/ssr",
