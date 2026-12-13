@@ -242,6 +242,12 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             "format_rate_limit_body",
             &chrome::format_rate_limit_body(loc, 5),
         );
+        check_catalog_str(
+            "chrome",
+            loc,
+            "format_route_announced",
+            &chrome::format_route_announced(loc, "Pricing — S3nomi"),
+        );
 
         let h = home::home_copy(loc);
         for (f, v) in [
@@ -282,6 +288,12 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             check_catalog_str("home", loc, &format!("feature_cards[{i}].0"), title);
             check_catalog_str("home", loc, &format!("feature_cards[{i}].1"), body);
         }
+        check_catalog_str(
+            "home_helpers",
+            loc,
+            "format_price_sr_annual",
+            &home::format_price_sr_annual(loc, 100),
+        );
 
         let p = pricing::pricing_copy(loc);
         for (f, v) in [
@@ -314,6 +326,10 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("rotated_h1", p.rotated_h1),
             ("guard_page_title", p.guard_page_title),
             ("guard_waiver_h1", p.guard_waiver_h1),
+            ("secret_show_btn", p.secret_show_btn),
+            ("secret_hide_btn", p.secret_hide_btn),
+            ("secret_show_aria", p.secret_show_aria),
+            ("secret_hide_aria", p.secret_hide_aria),
         ] {
             check_catalog_str("pricing", loc, f, v);
         }
@@ -359,6 +375,9 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             pricing::format_guard_rate_rotate_no_revoke_msg(loc, 5),
             pricing::format_guard_rate_status_target_msg(loc, 5),
             pricing::format_claim_ticket_txt(loc, "cs_test", "https://s3nomi.net/welcome"),
+            pricing::format_annual_price_sr(loc, 100),
+            pricing::format_topup_price_sr(loc, 10, 10, 10),
+            pricing::format_topup_live_summary(loc, 2, 20, 20),
         ] {
             check_catalog_str("pricing_helpers", loc, "helper", &helper_val);
         }
@@ -406,6 +425,24 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             welcome::format_claim_err_zerojs_rate_limited(loc, 15),
             welcome::format_app_quickstart_salt_warning(loc, "cus_Test123"),
             welcome::format_app_quickstart_grover_note(loc, "https://app.s3nomi.net"),
+            welcome::format_welcome_poll_milestone(loc, welcome::WelcomePollMilestone::Entry)
+                .to_string(),
+            welcome::format_welcome_poll_milestone(loc, welcome::WelcomePollMilestone::Elapsed15s)
+                .to_string(),
+            welcome::format_welcome_poll_milestone(loc, welcome::WelcomePollMilestone::Elapsed30s)
+                .to_string(),
+            welcome::format_welcome_poll_milestone(
+                loc,
+                welcome::WelcomePollMilestone::ReadyToReveal,
+            )
+            .to_string(),
+            welcome::format_welcome_poll_milestone(
+                loc,
+                welcome::WelcomePollMilestone::AwaitingPayment,
+            )
+            .to_string(),
+            welcome::format_welcome_poll_milestone(loc, welcome::WelcomePollMilestone::Paused60s)
+                .to_string(),
         ] {
             check_catalog_str("welcome_helpers", loc, "helper", &helper_val);
         }

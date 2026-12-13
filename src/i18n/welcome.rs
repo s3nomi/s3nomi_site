@@ -1350,3 +1350,96 @@ pub fn format_app_quickstart_grover_note(locale: SiteLocale, web_app_url: &str) 
         ),
     }
 }
+
+/// Throttled milestone states announced via `#welcome-status-announcer` without 1-second timer chatter (`6.17.3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WelcomePollMilestone {
+    Entry,
+    Elapsed15s,
+    Elapsed30s,
+    ReadyToReveal,
+    AwaitingPayment,
+    Paused60s,
+}
+
+/// Localized polite live-region milestone text for `/welcome` polling and terminal transitions (`6.17.3`).
+pub fn format_welcome_poll_milestone(
+    locale: SiteLocale,
+    milestone: WelcomePollMilestone,
+) -> &'static str {
+    match (locale, milestone) {
+        (SiteLocale::En, WelcomePollMilestone::Entry) => "Provisioning your S3nomi account…",
+        (SiteLocale::En, WelcomePollMilestone::Elapsed15s) => {
+            "Still provisioning (15 seconds elapsed)…"
+        }
+        (SiteLocale::En, WelcomePollMilestone::Elapsed30s) => {
+            "Still provisioning (30 seconds elapsed)…"
+        }
+        (SiteLocale::En, WelcomePollMilestone::ReadyToReveal) => "Credentials ready to reveal.",
+        (SiteLocale::En, WelcomePollMilestone::AwaitingPayment) => "Waiting for bank settlement.",
+        (SiteLocale::En, WelcomePollMilestone::Paused60s) => {
+            "Provisioning paused after 60 seconds."
+        }
+
+        (SiteLocale::Es, WelcomePollMilestone::Entry) => "Aprovisionando tu cuenta de S3nomi…",
+        (SiteLocale::Es, WelcomePollMilestone::Elapsed15s) => {
+            "Aprovisionando todavía (15 segundos transcurridos)…"
+        }
+        (SiteLocale::Es, WelcomePollMilestone::Elapsed30s) => {
+            "Aprovisionando todavía (30 segundos transcurridos)…"
+        }
+        (SiteLocale::Es, WelcomePollMilestone::ReadyToReveal) => {
+            "Credenciales listas para revelar."
+        }
+        (SiteLocale::Es, WelcomePollMilestone::AwaitingPayment) => {
+            "Esperando confirmación bancaria."
+        }
+        (SiteLocale::Es, WelcomePollMilestone::Paused60s) => {
+            "Aprovisionamiento en pausa tras 60 segundos."
+        }
+
+        (SiteLocale::Ar, WelcomePollMilestone::Entry) => "جارٍ تهيئة حساب S3nomi الخاص بك…",
+        (SiteLocale::Ar, WelcomePollMilestone::Elapsed15s) => {
+            "لا تزال التهيئة جارية (انقضت 15 ثانية)…"
+        }
+        (SiteLocale::Ar, WelcomePollMilestone::Elapsed30s) => {
+            "لا تزال التهيئة جارية (انقضت 30 ثانية)…"
+        }
+        (SiteLocale::Ar, WelcomePollMilestone::ReadyToReveal) => "بيانات الاعتماد جاهزة للكشف.",
+        (SiteLocale::Ar, WelcomePollMilestone::AwaitingPayment) => "بانتظار تسوية التحويل المصرفي.",
+        (SiteLocale::Ar, WelcomePollMilestone::Paused60s) => "توقفت التهيئة مؤقتاً بعد 60 ثانية.",
+
+        (SiteLocale::Zh, WelcomePollMilestone::Entry) => "正在开通您的 S3nomi 账户…",
+        (SiteLocale::Zh, WelcomePollMilestone::Elapsed15s) => "仍在开通中（已过去 15 秒）…",
+        (SiteLocale::Zh, WelcomePollMilestone::Elapsed30s) => "仍在开通中（已过去 30 秒）…",
+        (SiteLocale::Zh, WelcomePollMilestone::ReadyToReveal) => "凭据已准备好显示。",
+        (SiteLocale::Zh, WelcomePollMilestone::AwaitingPayment) => "正在等待银行结算。",
+        (SiteLocale::Zh, WelcomePollMilestone::Paused60s) => "60 秒后已暂停自动开通检查。",
+
+        (SiteLocale::Ru, WelcomePollMilestone::Entry) => "Настройка вашего аккаунта S3nomi…",
+        (SiteLocale::Ru, WelcomePollMilestone::Elapsed15s) => {
+            "Настройка продолжается (прошло 15 секунд)…"
+        }
+        (SiteLocale::Ru, WelcomePollMilestone::Elapsed30s) => {
+            "Настройка продолжается (прошло 30 секунд)…"
+        }
+        (SiteLocale::Ru, WelcomePollMilestone::ReadyToReveal) => "Учётные данные готовы к показу.",
+        (SiteLocale::Ru, WelcomePollMilestone::AwaitingPayment) => "Ожидание банковского расчёта.",
+        (SiteLocale::Ru, WelcomePollMilestone::Paused60s) => {
+            "Автопроверка настройки приостановлена через 60 секунд."
+        }
+
+        (SiteLocale::Hi, WelcomePollMilestone::Entry) => "आपका S3nomi खाता प्रोविज़न किया जा रहा है…",
+        (SiteLocale::Hi, WelcomePollMilestone::Elapsed15s) => {
+            "अभी भी प्रोविज़निंग जारी है (15 सेकंड बीते)…"
+        }
+        (SiteLocale::Hi, WelcomePollMilestone::Elapsed30s) => {
+            "अभी भी प्रोविज़निंग जारी है (30 सेकंड बीते)…"
+        }
+        (SiteLocale::Hi, WelcomePollMilestone::ReadyToReveal) => "क्रेडेंशियल दिखाने के लिए तैयार हैं।",
+        (SiteLocale::Hi, WelcomePollMilestone::AwaitingPayment) => {
+            "बैंक सेटलमेंट की प्रतीक्षा की जा रही है।"
+        }
+        (SiteLocale::Hi, WelcomePollMilestone::Paused60s) => "60 सेकंड के बाद प्रोविज़निंग रोकी गई।",
+    }
+}

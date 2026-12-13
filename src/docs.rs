@@ -162,7 +162,7 @@ pub fn slice_container_object(
 #[component]
 fn Code(label: &'static str, code: &'static str) -> impl IntoView {
     view! {
-        <pre tabindex="0" aria-label=label dir="ltr"><code>{code}</code></pre>
+        <pre tabindex="0" aria-label=label lang="en" dir="ltr"><code>{code}</code></pre>
     }
 }
 
@@ -174,7 +174,7 @@ fn DocsIntroAndCoords(loc: SiteLocale) -> impl IntoView {
         <p>{render_prose_with_ltr_code(d.why_body)}</p>
 
         <h2 id="coords">{d.coords_h2}</h2>
-        <div class="table-scroll">
+        <div class="table-scroll" tabindex="0" role="region" aria-labelledby="coords">
             <table>
                 <caption class="visually-hidden">{d.table_caption}</caption>
                 <thead>

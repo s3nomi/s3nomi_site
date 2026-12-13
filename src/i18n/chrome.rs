@@ -240,3 +240,25 @@ pub fn format_rate_limit_body(locale: SiteLocale, retry_secs: u64) -> String {
         }
     }
 }
+
+/// Prefix/suffix split around `{page_title}` for `#s3nomi-route-announcer` (`6.17.2`).
+pub const fn route_announced_parts(
+    locale: SiteLocale,
+) -> (Option<&'static str>, Option<&'static str>) {
+    match locale {
+        SiteLocale::En => (Some("Navigated to "), None),
+        SiteLocale::Es => (Some("Navegado a "), None),
+        SiteLocale::Ar => (Some("تم الانتقال إلى "), None),
+        SiteLocale::Zh => (Some("已导航至 "), None),
+        SiteLocale::Ru => (Some("Выполнен переход на страницу: "), None),
+        SiteLocale::Hi => (None, Some(" पर नेविगेट किया गया")),
+    }
+}
+
+/// Formats the localized SPA route-change announcement for `#s3nomi-route-announcer` (`6.17.2`).
+pub fn format_route_announced(locale: SiteLocale, page_title: &str) -> String {
+    let (prefix, suffix) = route_announced_parts(locale);
+    let pre = prefix.unwrap_or_default();
+    let suf = suffix.unwrap_or_default();
+    format!("{pre}{page_title}{suf}")
+}

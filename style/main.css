@@ -161,14 +161,14 @@ details.lang-menu[open] > summary { border-color: var(--accent); border-bottom: 
 }
 .btn:disabled, .btn[aria-disabled="true"] { opacity: 0.62; cursor: not-allowed; }
 .btn-lg { min-height: 3.5rem; padding-inline: 2rem; font-size: 1.125rem; }
-.btn-sm { min-height: 2.25rem; padding: 0.3rem 0.85rem; font-size: 0.9rem; }
+.btn-sm { min-height: 2.75rem; padding: 0.35rem 0.95rem; font-size: 0.9rem; }
 .btn-primary { background: var(--accent); color: var(--on-accent); }
 .btn-primary:not(:disabled):not([aria-disabled="true"]):hover { background: var(--accent-hover); }
 .btn-ghost { background: transparent; color: var(--text); border-color: var(--ui-border); }
 .btn-ghost:not(:disabled):not([aria-disabled="true"]):hover { border-color: var(--accent); }
 .copy-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  min-height: 2.15rem; padding: 0.2rem 0.75rem; border-radius: 999px;
+  min-height: 2.75rem; min-width: 2.75rem; padding: 0.25rem 0.85rem; border-radius: 999px;
   font: 600 0.85rem/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--text); background: var(--surface-2);
   border: 1.5px solid var(--accent); cursor: pointer; white-space: nowrap;
@@ -236,6 +236,20 @@ details.confirm-leave-gate[open] > summary { border-bottom: 0; margin-bottom: 0.
 }
 .text-input::placeholder { color: var(--muted); opacity: 1; }
 .text-input:focus { border-color: var(--accent); }
+.secret-input-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.secret-input-row .text-input { flex: 1 1 14rem; min-width: 0; }
+.bip39-list {
+  list-style: none; display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  gap: 0.5rem 0.75rem; padding: 0; margin: 1rem 0;
+}
+.bip39-list li {
+  display: flex; align-items: baseline; gap: 0.45rem;
+  padding: 0.45rem 0.65rem; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 0.5rem;
+}
+.bip39-idx { color: var(--muted); font-weight: 700; min-width: 1.75ch; }
+.qr-svg { max-width: 100%; height: auto; display: block; border: 1px solid var(--border); border-radius: 0.5rem; }
 select.text-input { font-family: inherit; cursor: pointer; }
 .creds-card {
   background: var(--surface); border: 1px solid var(--border);
@@ -323,6 +337,8 @@ details p:last-child { margin-bottom: 1rem; }
   .card, .panel, .price-card, .creds-card, .toc, details, .checkout-waiver-box, .eligibility-note { border: 1px solid CanvasText; }
   .status-rescue-card, .status-notice-card, meter.status-meter { border: 1px solid CanvasText; }
   meter.status-meter { forced-color-adjust: auto; }
+  .bip39-list li { border: 1px solid CanvasText; }
+  .qr-svg { border: 1px solid CanvasText; forced-color-adjust: none; }
   .docs th, .docs td, .legal th, .legal td { border-color: CanvasText; }
   details.lang-menu > summary, .lang-menu-list, .lang-menu-list a[aria-current="true"] { border: 1px solid CanvasText; }
 }

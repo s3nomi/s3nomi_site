@@ -56,6 +56,10 @@ pub struct PricingCopy {
     pub ak_hint: &'static str,
     pub sk_optional_label: &'static str,
     pub sk_optional_hint: &'static str,
+    pub secret_show_btn: &'static str,
+    pub secret_hide_btn: &'static str,
+    pub secret_show_aria: &'static str,
+    pub secret_hide_aria: &'static str,
     pub qty_label: &'static str,
     pub topup_submitting_label: &'static str,
     pub topup_err_waiver_required: &'static str,
@@ -303,6 +307,10 @@ static PRICING_EN: PricingCopy = PricingCopy {
     ak_hint: "Enter your active `AKIA...` access key ID.",
     sk_optional_label: "Optional S3 Secret Access Key (`AWS_SECRET_ACCESS_KEY`, to verify key ownership)",
     sk_optional_hint: "Optional 40-character secret key",
+    secret_show_btn: "Show",
+    secret_hide_btn: "Hide",
+    secret_show_aria: "Show secret key",
+    secret_hide_aria: "Hide secret key",
     qty_label: "Top-up size (10 GiB packs)",
     topup_submitting_label: "Redirecting to Stripe…",
     topup_err_waiver_required: "Please check the required non-EEA and immediate-provisioning confirmation box below before purchasing a top-up. Nothing was charged.",
@@ -550,6 +558,10 @@ static PRICING_ES: PricingCopy = PricingCopy {
     ak_hint: "Ingresa tu ID de clave de acceso activo `AKIA...`.",
     sk_optional_label: "Clave secreta de acceso S3 opcional (`AWS_SECRET_ACCESS_KEY`, para verificar titularidad)",
     sk_optional_hint: "Clave secreta opcional de 40 caracteres",
+    secret_show_btn: "Mostrar",
+    secret_hide_btn: "Ocultar",
+    secret_show_aria: "Mostrar clave secreta",
+    secret_hide_aria: "Ocultar clave secreta",
     qty_label: "Tamaño de recarga (paquetes de 10 GiB)",
     topup_submitting_label: "Redirigiendo a Stripe…",
     topup_err_waiver_required: "Marca la casilla obligatoria de confirmación fuera del EEE y aprovisionamiento inmediato abajo antes de comprar una recarga. No se realizó ningún cargo.",
@@ -797,6 +809,10 @@ static PRICING_AR: PricingCopy = PricingCopy {
     ak_hint: "أدخل معرّف مفتاح الوصول النشط `AKIA...`.",
     sk_optional_label: "مفتاح الوصول السري S3 الاختياري (`AWS_SECRET_ACCESS_KEY`، للتحقق من ملكية المفتاح)",
     sk_optional_hint: "مفتاح سري اختياري من 40 حرفاً",
+    secret_show_btn: "إظهار",
+    secret_hide_btn: "إخفاء",
+    secret_show_aria: "إظهار المفتاح السري",
+    secret_hide_aria: "إخفاء المفتاح السري",
     qty_label: "حجم الشحن (حزم 10 GiB)",
     topup_submitting_label: "جارٍ التحويل إلى Stripe…",
     topup_err_waiver_required: "يرجى تحديد مربع التأكيد الإلزامي أدناه للشراء خارج المنطقة الاقتصادية الأوروبية والتهيئة الفورية قبل شراء الشحن. لم يُخصم أي مبلغ.",
@@ -1044,6 +1060,10 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     ak_hint: "请输入您当前有效的 `AKIA...` 访问密钥 ID。",
     sk_optional_label: "可选 S3 秘密访问密钥（`AWS_SECRET_ACCESS_KEY`，用于验证密钥所有权）",
     sk_optional_hint: "可选 40 位秘密密钥",
+    secret_show_btn: "显示",
+    secret_hide_btn: "隐藏",
+    secret_show_aria: "显示秘密密钥",
+    secret_hide_aria: "隐藏秘密密钥",
     qty_label: "扩容大小（10 GiB 份数）",
     topup_submitting_label: "正在跳转至 Stripe…",
     topup_err_waiver_required: "购买扩容包前请勾选下方必需的非 EEA 及立即开通确认框。尚未产生任何扣款。",
@@ -1291,6 +1311,10 @@ static PRICING_RU: PricingCopy = PricingCopy {
     ak_hint: "Введите ваш действующий идентификатор ключа доступа `AKIA...`.",
     sk_optional_label: "Необязательный секретный ключ S3 (`AWS_SECRET_ACCESS_KEY`, для подтверждения владения ключом)",
     sk_optional_hint: "Необязательный 40-символьный секретный ключ",
+    secret_show_btn: "Показать",
+    secret_hide_btn: "Скрыть",
+    secret_show_aria: "Показать секретный ключ",
+    secret_hide_aria: "Скрыть секретный ключ",
     qty_label: "Размер пополнения (пакеты по 10 GiB)",
     topup_submitting_label: "Перенаправление в Stripe…",
     topup_err_waiver_required: "Отметьте обязательный флажок подтверждения покупки вне ЕЭЗ и немедленного предоставления доступа ниже перед покупкой пакета. Списания не было.",
@@ -1538,6 +1562,10 @@ static PRICING_HI: PricingCopy = PricingCopy {
     ak_hint: "अपना सक्रिय `AKIA...` एक्सेस कुंजी ID दर्ज करें।",
     sk_optional_label: "वैकल्पिक S3 सीक्रेट एक्सेस कुंजी (`AWS_SECRET_ACCESS_KEY`, कुंजी स्वामित्व सत्यापित करने हेतु)",
     sk_optional_hint: "वैकल्पिक 40-अक्षर की सीक्रेट कुंजी",
+    secret_show_btn: "दिखाएँ",
+    secret_hide_btn: "छिपाएँ",
+    secret_show_aria: "सीक्रेट कुंजी दिखाएँ",
+    secret_hide_aria: "सीक्रेट कुंजी छिपाएँ",
     qty_label: "टॉप-अप आकार (10 GiB पैक)",
     topup_submitting_label: "Stripe पर रीडायरेक्ट किया जा रहा है…",
     topup_err_waiver_required: "टॉप-अप खरीदने से पहले कृपया नीचे दिया गया अनिवार्य गैर-EEA और तत्काल प्रोविज़निंग पुष्टिकरण बॉक्स चुनें। कोई शुल्क नहीं काटा गया है।",
@@ -2537,5 +2565,73 @@ pub fn format_claim_ticket_txt(locale: SiteLocale, sid: &str, claim_url: &str) -
              सत्र ID:   {sid}\n\
              क्लेम URL: {claim_url}\n"
         ),
+    }
+}
+
+/// Cohesive localized screen-reader annual price phrase (`6.17.1`).
+pub fn format_annual_price_sr(locale: SiteLocale, price_usd: u32) -> String {
+    match locale {
+        SiteLocale::En => format!("${price_usd} USD per year"),
+        SiteLocale::Es => format!("${price_usd} USD por año"),
+        SiteLocale::Ar => format!("{price_usd} دولار أمريكي سنوياً"),
+        SiteLocale::Zh => format!("每年 {price_usd} 美元"),
+        SiteLocale::Ru => format!("{price_usd} долларов США в год"),
+        SiteLocale::Hi => format!("{price_usd} अमेरिकी डॉलर प्रति वर्ष"),
+    }
+}
+
+/// Cohesive localized screen-reader top-up price phrase (`6.17.1`).
+pub fn format_topup_price_sr(locale: SiteLocale, price_usd: u32, gib: u32, max_qty: u32) -> String {
+    match locale {
+        SiteLocale::En => format!("${price_usd} USD per {gib} GiB top-up (1 to {max_qty} packs)"),
+        SiteLocale::Es => {
+            format!("${price_usd} USD por recarga de {gib} GiB (1 a {max_qty} paquetes)")
+        }
+        SiteLocale::Ar => {
+            format!("{price_usd} دولار أمريكي لكل شحنة {gib} GiB (من 1 إلى {max_qty} حزم)")
+        }
+        SiteLocale::Zh => format!("每份 {gib} GiB 扩容包 {price_usd} 美元（1 至 {max_qty} 份）"),
+        SiteLocale::Ru => {
+            format!("{price_usd} долларов США за пакет {gib} GiB (от 1 до {max_qty} пакетов)")
+        }
+        SiteLocale::Hi => {
+            format!("प्रति {gib} GiB टॉप-अप {price_usd} अमेरिकी डॉलर (1 से {max_qty} पैक)")
+        }
+    }
+}
+
+/// Polite live-region summary when `#topup-quantity` selection changes (`6.17.4`).
+pub fn format_topup_live_summary(locale: SiteLocale, qty: u32, gib: u32, usd: u32) -> String {
+    match locale {
+        SiteLocale::En => {
+            let unit = if qty == 1 { "pack" } else { "packs" };
+            format!("Selected: {qty} {unit} — +{gib} GiB (${usd} USD)")
+        }
+        SiteLocale::Es => {
+            let unit = if qty == 1 { "paquete" } else { "paquetes" };
+            format!("Seleccionado: {qty} {unit} — +{gib} GiB (${usd} USD)")
+        }
+        SiteLocale::Ar => {
+            let pack_phrase = if qty == 1 {
+                "حزمة واحدة".to_string()
+            } else if qty == 2 {
+                "حزمتان".to_string()
+            } else {
+                format!("{qty} حزم")
+            };
+            format!("المحدد: {pack_phrase} — +{gib} GiB ({usd} دولار أمريكي)")
+        }
+        SiteLocale::Zh => format!("已选择：{qty} 份 — +{gib} GiB（{usd} 美元）"),
+        SiteLocale::Ru => {
+            let word = if qty % 10 == 1 && qty % 100 != 11 {
+                "пакет"
+            } else if (2..=4).contains(&(qty % 10)) && !(12..=14).contains(&(qty % 100)) {
+                "пакета"
+            } else {
+                "пакетов"
+            };
+            format!("Выбрано: {qty} {word} — +{gib} GiB ({usd} долларов США)")
+        }
+        SiteLocale::Hi => format!("चयनित: {qty} पैक — +{gib} GiB ({usd} अमेरिकी डॉलर)"),
     }
 }

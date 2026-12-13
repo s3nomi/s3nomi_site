@@ -439,3 +439,15 @@ pub const fn home_copy(locale: SiteLocale) -> &'static HomeCopy {
         SiteLocale::Hi => &HI,
     }
 }
+
+/// Cohesive localized screen-reader annual price phrase (`6.17.1`).
+pub fn format_price_sr_annual(locale: SiteLocale, price_usd: u32) -> String {
+    match locale {
+        SiteLocale::En => format!("${price_usd} USD per year"),
+        SiteLocale::Es => format!("${price_usd} USD al año"),
+        SiteLocale::Ar => format!("{price_usd} دولار أمريكي سنوياً"),
+        SiteLocale::Zh => format!("每年 {price_usd} 美元"),
+        SiteLocale::Ru => format!("{price_usd} долларов США в год"),
+        SiteLocale::Hi => format!("{price_usd} अमेरिकी डॉलर प्रति वर्ष"),
+    }
+}

@@ -1117,7 +1117,7 @@ fn LeScaSection(loc: SiteLocale) -> impl IntoView {
         <section>
             <h2 id="sca">{le.h2_3}</h2>
             <p>{render_prose_with_ltr_code(le.s3_intro)}</p>
-            <div class="table-scroll">
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="sca">
                 <table>
                     <thead>
                         <tr>
@@ -1636,7 +1636,15 @@ mod tests {
         assert!(!html.contains("s3nomi.com"));
         assert!(!html.contains("s3nomi.io"));
 
-        assert!(html.contains("<div class=\"table-scroll\">"));
+        let ts_idx = html
+            .find("class=\"table-scroll\"")
+            .expect("/law-enforcement table must be wrapped in .table-scroll");
+        let ts_start = html[..ts_idx].rfind('<').unwrap();
+        let ts_end = html[ts_idx..].find('>').unwrap() + ts_idx;
+        let ts_tag = &html[ts_start..=ts_end];
+        assert!(ts_tag.contains("tabindex=\"0\""));
+        assert!(ts_tag.contains("role=\"region\""));
+        assert!(ts_tag.contains("aria-labelledby=\"sca\""));
         assert!(html.contains("<th scope=\"col\">CLI Scope</th>"));
         assert_eq!(html.matches("<th scope=\"row\">").count(), 3);
 

@@ -1,21 +1,23 @@
 use crate::docs::Docs;
 use crate::download::{Download, WelcomeAppQuickstart};
-use crate::i18n::chrome::chrome_copy;
+use crate::i18n::chrome::{chrome_copy, route_announced_parts};
 use crate::i18n::faq::{faq_copy, format_faq_web_vault_paragraph};
-use crate::i18n::home::home_copy;
+use crate::i18n::home::{format_price_sr_annual, home_copy};
 use crate::i18n::mission::{format_mission_web_vault_clause, mission_copy};
 use crate::i18n::pricing::{
-    account_status_state_label, format_annual_submit_label, format_checkout_error_unavailable,
-    format_checkout_fine_before_terms, format_meter_fallback_localized,
-    format_meter_readout_localized, format_notices_heading, format_rotate_rate_limited_secs,
-    format_rotated_alert, format_status_rate_limited_secs, format_topup_fine, format_topup_h2,
-    format_topup_invalid_qty, format_topup_pack_option, format_topup_per_pack,
-    format_topup_qty_label, format_topup_secret_mismatch, format_topup_submit_label, pricing_copy,
+    account_status_state_label, format_annual_price_sr, format_annual_submit_label,
+    format_checkout_error_unavailable, format_checkout_fine_before_terms,
+    format_meter_fallback_localized, format_meter_readout_localized, format_notices_heading,
+    format_rotate_rate_limited_secs, format_rotated_alert, format_status_rate_limited_secs,
+    format_topup_fine, format_topup_h2, format_topup_invalid_qty, format_topup_live_summary,
+    format_topup_pack_option, format_topup_per_pack, format_topup_price_sr, format_topup_qty_label,
+    format_topup_secret_mismatch, format_topup_submit_label, pricing_copy,
 };
 use crate::i18n::welcome::{
-    format_added_topup_value, format_claim_err_rate_limited, format_gib_localized,
-    format_poll_progress, format_rate_limited_lead, format_secretless_topup_h1,
-    format_secretless_topup_lead, format_topup_added_lead, welcome_copy,
+    WelcomePollMilestone, format_added_topup_value, format_claim_err_rate_limited,
+    format_gib_localized, format_poll_progress, format_rate_limited_lead,
+    format_secretless_topup_h1, format_secretless_topup_lead, format_topup_added_lead,
+    format_welcome_poll_milestone, welcome_copy,
 };
 use crate::i18n::{
     ALL_LOCALES, InMemoryLocaleOverride, META_SITE_LOCALE, OneTimeSecretLiveFlag, SiteLocale,
@@ -330,21 +332,57 @@ fn RouteHashSync() -> impl IntoView {
         let location = leptos_router::hooks::use_location();
         let in_mem = use_context::<InMemoryLocaleOverride>();
         let prev_path: StoredValue<Option<String>> = StoredValue::new(None);
+        let prev_hash: StoredValue<Option<String>> = StoredValue::new(None);
         Effect::new(move |_| {
             let path = location.pathname.get();
-            let changed = prev_path.with_value(|prev| match prev {
-                None => false,
-                Some(p) => p != &path,
+            let (is_initial, changed) = prev_path.with_value(|prev| match prev {
+                None => (true, false),
+                Some(p) => (false, p != &path),
             });
-            prev_path.set_value(Some(path));
+            prev_path.set_value(Some(path.clone()));
             if changed && let Some(ovr) = in_mem {
                 ovr.0.set(None);
             }
             let hash = location.hash.get();
+            let is_initial_or_path_change = is_initial || changed;
+            let hash_changed_same_page = !is_initial_or_path_change
+                && prev_hash.with_value(|ph| ph.as_deref() != Some(hash.as_str()));
+            prev_hash.set_value(Some(hash.clone()));
+
+            let search = location.search.get();
+            let has_post_redirect_error = [
+                "topup_error=",
+                "billing_error=",
+                "rotate_error=",
+                "status_error=",
+                "checkout_error=",
+            ]
+            .iter()
+            .any(|k| search.contains(k));
             if !hash.is_empty() {
-                s3nomi_sync_hash_target(&hash);
+                if hash_changed_same_page {
+                    s3nomi_sync_hash_target(&hash, true);
+                } else if is_initial_or_path_change {
+                    s3nomi_sync_hash_target(&hash, !has_post_redirect_error);
+                }
+                if changed {
+                    s3nomi_clear_route_announcer();
+                }
+            } else if changed {
+                let path_loc =
+                    crate::i18n::resolve_locale_from_path_and_query(&path, Some(&search));
+                let (prefix, suffix) = route_announced_parts(path_loc);
+                s3nomi_announce_route_and_focus_main(
+                    prefix.unwrap_or_default(),
+                    suffix.unwrap_or_default(),
+                    !has_post_redirect_error,
+                );
             }
         });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = route_announced_parts;
     }
 }
 
@@ -374,6 +412,13 @@ pub fn App() -> impl IntoView {
             <a class="skip-link" href="#main" on:click=on_skip_link_click>
                 {move || chrome_copy(active_locale()).skip_to_main}
             </a>
+            <div
+                id="s3nomi-route-announcer"
+                class="visually-hidden"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+            ></div>
             <RouteHashSync />
             <SiteHeader />
             <main id="main" tabindex="-1">
@@ -848,10 +893,49 @@ fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
 /// upload, and zero-knowledge key handling (`6.13.2`).
 pub const IMMEDIATE_PROVISIONING_WAIVER_COPY: &str = "I confirm I am purchasing outside the European Economic Area (EEA), request immediate storage provisioning, and acknowledge that claiming credentials or uploading data waives any 14-day statutory cancellation right and that S3nomi holds zero copy of my encryption keys.";
 
+#[component]
+fn SecretKeyToggleButton(
+    hydrated: RwSignal<bool>,
+    revealed: RwSignal<bool>,
+    controls_id: &'static str,
+) -> impl IntoView {
+    view! {
+        <Show when=move || hydrated.get()>
+            <button
+                type="button"
+                class="btn btn-ghost copy-btn secret-toggle-btn"
+                aria-pressed=move || if revealed.get() { "true" } else { "false" }
+                aria-controls=controls_id
+                aria-label=move || {
+                    let p = pricing_copy(active_locale());
+                    if revealed.get() {
+                        p.secret_hide_aria
+                    } else {
+                        p.secret_show_aria
+                    }
+                }
+                on:click=move |_| revealed.update(|v| *v = !*v)
+            >
+                {move || {
+                    let p = pricing_copy(active_locale());
+                    if revealed.get() {
+                        p.secret_hide_btn
+                    } else {
+                        p.secret_show_btn
+                    }
+                }}
+            </button>
+        </Show>
+    }
+}
+
 /// Plain HTML form: works without JavaScript (`POST /checkout` -> `200 OK` Claim Ticket page),
 /// and enhances progressively when hydrated to save a `sessionStorage` Claim Ticket backup in-place.
 #[component]
-fn CheckoutForm() -> impl IntoView {
+fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
+    let query = use_query_map();
+    let query_waiver_err =
+        move || query.read().get("checkout_error").as_deref() == Some("waiver_required");
     let submitting = RwSignal::new(false);
     let anonymous_checked = RwSignal::new(false);
     let anon_input_ref = NodeRef::<leptos::html::Input>::new();
@@ -859,6 +943,13 @@ fn CheckoutForm() -> impl IntoView {
     let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
     let checkout_ticket = RwSignal::new(Option::<HydratedCheckoutTicket>::None);
     let checkout_error = RwSignal::new(Option::<String>::None);
+    let inline_waiver_err = RwSignal::new(false);
+    let is_waiver_invalid = move || {
+        !waiver_checked.get()
+            && ((has_page_error_alert && query_waiver_err()) || inline_waiver_err.get())
+    };
+    #[cfg(feature = "hydrate")]
+    let did_focus_query_err = StoredValue::new(false);
     #[cfg(feature = "hydrate")]
     let checkout_cb_slot: StoredValue<JsStringCallback, LocalStorage> =
         StoredValue::new_local(None);
@@ -872,6 +963,13 @@ fn CheckoutForm() -> impl IntoView {
             }
             if let Some(el) = waiver_input_ref.get() {
                 waiver_checked.set(el.checked());
+            }
+            if has_page_error_alert
+                && query_waiver_err()
+                && !did_focus_query_err.with_value(|done| *done)
+            {
+                did_focus_query_err.set_value(true);
+                s3nomi_focus_element_by_id("checkout-waiver");
             }
         });
         let ps_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
@@ -916,12 +1014,14 @@ fn CheckoutForm() -> impl IntoView {
                 .unwrap_or_else(|| waiver_checked.get_untracked());
             waiver_checked.set(is_waiver_ok);
             if !is_waiver_ok {
+                inline_waiver_err.set(true);
                 checkout_error.set(Some(
                     pricing_copy(req_loc).checkout_error_waiver.to_string(),
                 ));
                 s3nomi_focus_element_by_id("checkout-waiver");
                 return;
             }
+            inline_waiver_err.set(false);
             submitting.set(true);
             checkout_error.set(None);
             let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
@@ -942,6 +1042,7 @@ fn CheckoutForm() -> impl IntoView {
                     }
                     WireCheckoutOutcome::Error(msg) => {
                         checkout_error.set(Some(msg));
+                        s3nomi_focus_element_by_id("checkout-inline-error-alert");
                     }
                 }
             }) as Box<dyn FnMut(String)>);
@@ -959,6 +1060,7 @@ fn CheckoutForm() -> impl IntoView {
                 &waiver_input_ref,
                 &checkout_ticket,
                 &checkout_error,
+                &inline_waiver_err,
             );
         }
     };
@@ -993,8 +1095,29 @@ fn CheckoutForm() -> impl IntoView {
                             name="confirm_immediate_provisioning"
                             value="1"
                             required=true
-                            aria-describedby="checkout-waiver-hint"
-                            on:change=move |ev| waiver_checked.set(event_target_checked(&ev))
+                            aria-invalid=move || is_waiver_invalid().then_some("true")
+                            aria-describedby=move || {
+                                match (
+                                    has_page_error_alert && query_waiver_err() && !waiver_checked.get(),
+                                    inline_waiver_err.get() && !waiver_checked.get(),
+                                ) {
+                                    (true, true) => {
+                                        "checkout-error-alert checkout-inline-error-alert checkout-waiver-hint"
+                                    }
+                                    (true, false) => "checkout-error-alert checkout-waiver-hint",
+                                    (false, true) => {
+                                        "checkout-inline-error-alert checkout-waiver-hint"
+                                    }
+                                    (false, false) => "checkout-waiver-hint",
+                                }
+                            }
+                            on:change=move |ev| {
+                                let checked = event_target_checked(&ev);
+                                waiver_checked.set(checked);
+                                if checked {
+                                    inline_waiver_err.set(false);
+                                }
+                            }
                         />
                         <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
                     </label>
@@ -1037,7 +1160,18 @@ fn CheckoutForm() -> impl IntoView {
             {move || {
                 checkout_error
                     .get()
-                    .map(|err_msg| view! { <p class="alert" role="alert">{err_msg}</p> })
+                    .map(|err_msg| {
+                        view! {
+                            <p
+                                id="checkout-inline-error-alert"
+                                class="alert"
+                                role="alert"
+                                tabindex="-1"
+                            >
+                                {err_msg}
+                            </p>
+                        }
+                    })
             }}
             {move || {
                 checkout_ticket
@@ -1055,8 +1189,60 @@ fn TopupCheckoutForm(
     #[prop(optional)] initial_ak: String,
     #[prop(default = 1)] initial_qty: u32,
 ) -> impl IntoView {
+    let query = use_query_map();
+    let topup_err_code = move || {
+        query
+            .read()
+            .get("topup_error")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let ak_invalid = move || {
+        matches!(
+            topup_err_code().as_deref(),
+            Some("invalid_key" | "deactivated_key" | "expired_subscription" | "inactive_account")
+        )
+    };
+    let sk_invalid = move || topup_err_code().as_deref() == Some("secret_mismatch");
+    let qty_invalid = move || topup_err_code().as_deref() == Some("invalid_quantity");
+    let inline_waiver_err = RwSignal::new(false);
+    let topup_waiver_checked = RwSignal::new(false);
+    let waiver_invalid = move || {
+        !topup_waiver_checked.get()
+            && (topup_err_code().as_deref() == Some("waiver_required") || inline_waiver_err.get())
+    };
+    let hydrated = RwSignal::new(false);
+    let sk_revealed = RwSignal::new(false);
+
     let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
     let (submitting, dom_disabled, lock_on_submit) = use_redirect_submit_lock();
+    #[cfg(feature = "hydrate")]
+    let did_focus_query_err = StoredValue::new(false);
+    #[cfg(feature = "hydrate")]
+    {
+        Effect::new(move |_| {
+            hydrated.set(true);
+            if let Some(el) = waiver_input_ref.get() {
+                topup_waiver_checked.set(el.checked());
+            }
+            if !did_focus_query_err.with_value(|done| *done)
+                && let Some(code) = topup_err_code()
+            {
+                did_focus_query_err.set_value(true);
+                let target_id = match code.as_str() {
+                    "invalid_key"
+                    | "deactivated_key"
+                    | "expired_subscription"
+                    | "inactive_account" => "topup-access-key-id",
+                    "secret_mismatch" => "topup-secret-access-key",
+                    "invalid_quantity" => "topup-quantity",
+                    "waiver_required" => "topup-waiver",
+                    _ => "topup-error-alert",
+                };
+                s3nomi_focus_element_by_id(target_id);
+            }
+        });
+    }
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         #[cfg(feature = "hydrate")]
         {
@@ -1064,13 +1250,22 @@ fn TopupCheckoutForm(
                 && !el.checked()
             {
                 ev.prevent_default();
+                inline_waiver_err.set(true);
                 s3nomi_focus_element_by_id("topup-waiver");
                 return;
             }
+            inline_waiver_err.set(false);
+            sk_revealed.set(false);
         }
         #[cfg(not(feature = "hydrate"))]
         {
-            let _ = &waiver_input_ref;
+            let _ = (
+                &waiver_input_ref,
+                &inline_waiver_err,
+                &topup_waiver_checked,
+                &hydrated,
+                &sk_revealed,
+            );
         }
         lock_on_submit(ev);
     };
@@ -1098,6 +1293,8 @@ fn TopupCheckoutForm(
                     placeholder="AKIA..."
                     autocomplete="off"
                     spellcheck="false"
+                    aria-invalid=move || ak_invalid().then_some("true")
+                    aria-describedby=move || ak_invalid().then_some("topup-error-alert")
                     value=move || topup_ak.get()
                     prop:value=move || topup_ak.get()
                     on:input=move |ev| {
@@ -1113,6 +1310,14 @@ fn TopupCheckoutForm(
                     id="topup-quantity"
                     class="text-input"
                     name="quantity"
+                    aria-invalid=move || qty_invalid().then_some("true")
+                    aria-describedby=move || {
+                        if qty_invalid() {
+                            "topup-error-alert topup-quantity-live"
+                        } else {
+                            "topup-quantity-live"
+                        }
+                    }
                     prop:value=move || topup_qty.get().to_string()
                     on:change=move |ev| {
                         topup_qty.set(parse_prefill_topup_quantity(Some(&event_target_value(&ev))));
@@ -1131,22 +1336,48 @@ fn TopupCheckoutForm(
                         })
                         .collect_view()}
                 </select>
+                <p
+                    id="topup-quantity-live"
+                    class="fine"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {move || {
+                        let q = topup_qty.get();
+                        format_topup_live_summary(
+                            active_locale(),
+                            q,
+                            q * TOPUP_QUOTA_GB,
+                            q * TOPUP_PRICE_USD,
+                        )
+                    }}
+                </p>
             </div>
             <div class="field-group">
                 <label class="field-label" for="topup-secret-access-key">
                     {move || render_prose_with_ltr_code(pricing_copy(active_locale()).sk_optional_label)}
                 </label>
-                <input
-                    id="topup-secret-access-key"
-                    class="text-input"
-                    type="password"
-                    name="secret_access_key"
-                    dir="ltr"
-                    minlength="32"
-                    maxlength="128"
-                    placeholder=move || pricing_copy(active_locale()).sk_optional_hint
-                    autocomplete="off"
-                />
+                <div class="secret-input-row">
+                    <input
+                        id="topup-secret-access-key"
+                        class="text-input"
+                        type=move || if hydrated.get() && sk_revealed.get() { "text" } else { "password" }
+                        name="secret_access_key"
+                        dir="ltr"
+                        minlength="32"
+                        maxlength="128"
+                        placeholder=move || pricing_copy(active_locale()).sk_optional_hint
+                        autocomplete="off"
+                        aria-invalid=move || sk_invalid().then_some("true")
+                        aria-describedby=move || sk_invalid().then_some("topup-error-alert")
+                    />
+                    <SecretKeyToggleButton
+                        hydrated=hydrated
+                        revealed=sk_revealed
+                        controls_id="topup-secret-access-key"
+                    />
+                </div>
             </div>
             <div class="checkout-waiver-box">
                 <label class="checkbox-row waiver-checkbox-row" for="topup-waiver">
@@ -1157,7 +1388,27 @@ fn TopupCheckoutForm(
                         name="confirm_immediate_provisioning"
                         value="1"
                         required=true
-                        aria-describedby="topup-waiver-hint"
+                        aria-invalid=move || waiver_invalid().then_some("true")
+                        aria-describedby=move || {
+                            let q_err = !topup_waiver_checked.get()
+                                && topup_err_code().as_deref() == Some("waiver_required");
+                            let i_err = !topup_waiver_checked.get() && inline_waiver_err.get();
+                            match (q_err, i_err) {
+                                (true, true) => {
+                                    "topup-error-alert topup-inline-error-alert topup-waiver-hint"
+                                }
+                                (true, false) => "topup-error-alert topup-waiver-hint",
+                                (false, true) => "topup-inline-error-alert topup-waiver-hint",
+                                (false, false) => "topup-waiver-hint",
+                            }
+                        }
+                        on:change=move |ev| {
+                            let checked = event_target_checked(&ev);
+                            topup_waiver_checked.set(checked);
+                            if checked {
+                                inline_waiver_err.set(false);
+                            }
+                        }
                     />
                     <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
                 </label>
@@ -1165,6 +1416,16 @@ fn TopupCheckoutForm(
                     {move || pricing_copy(active_locale()).waiver_required_hint}
                 </p>
             </div>
+            <Show when=move || inline_waiver_err.get()>
+                <p
+                    id="topup-inline-error-alert"
+                    class="alert"
+                    role="alert"
+                    tabindex="-1"
+                >
+                    {move || pricing_copy(active_locale()).topup_err_waiver_required}
+                </p>
+            </Show>
             <button
                 class="btn btn-ghost btn-lg"
                 type="submit"
@@ -1248,9 +1509,10 @@ fn Home() -> impl IntoView {
                         <aside class="price-card" aria-labelledby="price-card-title">
                             <h2 id="price-card-title" class="visually-hidden">{h.plan_summary_sr_h2}</h2>
                             <p class="price">
+                                <span class="visually-hidden">{format_price_sr_annual(loc, PRICE_USD)}</span>
                                 <span class="currency" aria-hidden="true">"$"</span>
-                                <span class="amount">{PRICE_USD}</span>
-                                <span class="per">{h.price_per_year}</span>
+                                <span class="amount" aria-hidden="true">{PRICE_USD}</span>
+                                <span class="per" aria-hidden="true">{h.price_per_year}</span>
                             </p>
                             <ul class="ticks">{ticks_list}</ul>
                             <p class="fine">{h.plan_fine_print}</p>
@@ -1271,7 +1533,7 @@ fn Home() -> impl IntoView {
                         <article class="panel">
                             <h3>{h.how_s3_h3}</h3>
                             <p>{render_prose_with_ltr_code(h.how_s3_body)}</p>
-                            <pre tabindex="0" aria-label=h.how_s3_pre_aria dir="ltr"><code>{HOME_CLI_SNIPPET}</code></pre>
+                            <pre tabindex="0" aria-label=h.how_s3_pre_aria lang="en" dir="ltr"><code>{HOME_CLI_SNIPPET}</code></pre>
                             <p class="fine">
                                 {render_prose_with_ltr_code(h.how_s3_fine_before_link)}
                                 <A href=loc.localize_path("/docs")>{h.how_s3_docs_link_label}</A>
@@ -1400,9 +1662,12 @@ fn Pricing() -> impl IntoView {
             <div class="price-card standalone">
                 <h2>{move || pricing_copy(active_locale()).annual_h2}</h2>
                 <p class="price">
+                    <span class="visually-hidden">
+                        {move || format_annual_price_sr(active_locale(), PRICE_USD)}
+                    </span>
                     <span class="currency" aria-hidden="true">"$"</span>
-                    <span class="amount">{PRICE_USD}</span>
-                    <span class="per">{move || pricing_copy(active_locale()).per_year}</span>
+                    <span class="amount" aria-hidden="true">{PRICE_USD}</span>
+                    <span class="per" aria-hidden="true">{move || pricing_copy(active_locale()).per_year}</span>
                 </p>
                 {move || {
                     let loc = active_locale();
@@ -1437,19 +1702,24 @@ fn Pricing() -> impl IntoView {
                         .filter(|c| c == "waiver_required")
                         .map(|_| {
                             view! {
-                                <p class="alert" role="alert">{p.waiver_required_alert}</p>
+                                <p id="checkout-error-alert" class="alert" role="alert" tabindex="-1">
+                                    {p.waiver_required_alert}
+                                </p>
                             }
                         })
                 }}
-                <CheckoutForm />
+                <CheckoutForm has_page_error_alert=true />
             </div>
 
             <div class="price-card standalone" id="topup">
                 <h2>{move || format_topup_h2(active_locale(), TOPUP_PRICE_USD, TOPUP_QUOTA_GB)}</h2>
                 <p class="price">
+                    <span class="visually-hidden">
+                        {move || format_topup_price_sr(active_locale(), TOPUP_PRICE_USD, TOPUP_QUOTA_GB, MAX_TOPUP_QUANTITY)}
+                    </span>
                     <span class="currency" aria-hidden="true">"$"</span>
-                    <span class="amount">{TOPUP_PRICE_USD}</span>
-                    <span class="per">
+                    <span class="amount" aria-hidden="true">{TOPUP_PRICE_USD}</span>
+                    <span class="per" aria-hidden="true">
                         {move || format_topup_per_pack(active_locale(), TOPUP_QUOTA_GB, MAX_TOPUP_QUANTITY)}
                     </span>
                 </p>
@@ -1477,7 +1747,7 @@ fn Pricing() -> impl IntoView {
                             .filter(|s| !s.is_empty());
                         match code.as_str() {
                             "invalid_key" => view! {
-                                <p class="alert" role="alert">
+                                <p id="topup-error-alert" class="alert" role="alert" tabindex="-1">
                                     {render_prose_with_ltr_code(p.topup_err_invalid_key)}
                                 </p>
                             }
@@ -1485,14 +1755,14 @@ fn Pricing() -> impl IntoView {
                             "secret_mismatch" => {
                                 let msg = format_topup_secret_mismatch(loc, ak_opt.as_deref());
                                 view! {
-                                    <p class="alert" role="alert">
+                                    <p id="topup-error-alert" class="alert" role="alert" tabindex="-1">
                                         {render_prose_with_ltr_code(&msg)}
                                     </p>
                                 }
                                 .into_any()
                             }
                             "expired_subscription" => view! {
-                                <p class="alert" role="alert">
+                                <p id="topup-error-alert" class="alert" role="alert" tabindex="-1">
                                     {render_prose_with_ltr_code(p.topup_err_expired_before_link)}
                                     <a href="#manage-billing">{p.topup_err_expired_link}</a>
                                     {render_prose_with_ltr_code(p.topup_err_expired_after_link)}
@@ -1500,7 +1770,7 @@ fn Pricing() -> impl IntoView {
                             }
                             .into_any(),
                             "deactivated_key" => view! {
-                                <p class="alert" role="alert">
+                                <p id="topup-error-alert" class="alert" role="alert" tabindex="-1">
                                     {render_prose_with_ltr_code(p.topup_err_deactivated_before_email)}
                                     <a href=mailto_href>{email_label}</a>
                                     {render_prose_with_ltr_code(p.topup_err_deactivated_after_email)}
@@ -1508,7 +1778,7 @@ fn Pricing() -> impl IntoView {
                             }
                             .into_any(),
                             "inactive_account" => view! {
-                                <p class="alert" role="alert">
+                                <p id="topup-error-alert" class="alert" role="alert" tabindex="-1">
                                     {render_prose_with_ltr_code(p.topup_err_inactive_before_link)}
                                     <a href="#manage-billing">{p.topup_err_inactive_link}</a>
                                     {render_prose_with_ltr_code(p.topup_err_inactive_after_link)}
@@ -1516,7 +1786,7 @@ fn Pricing() -> impl IntoView {
                             }
                             .into_any(),
                             "invalid_quantity" => view! {
-                                <p class="alert" role="alert">
+                                <p id="topup-error-alert" class="alert" role="alert" tabindex="-1">
                                     {format_topup_invalid_qty(
                                         loc,
                                         MAX_TOPUP_QUANTITY,
@@ -1527,13 +1797,13 @@ fn Pricing() -> impl IntoView {
                             }
                             .into_any(),
                             "waiver_required" => view! {
-                                <p class="alert" role="alert">
+                                <p id="topup-error-alert" class="alert" role="alert" tabindex="-1">
                                     {p.topup_err_waiver_required}
                                 </p>
                             }
                             .into_any(),
                             _ => view! {
-                                <p class="alert" role="alert">
+                                <p id="topup-error-alert" class="alert" role="alert" tabindex="-1">
                                     {p.topup_err_unavailable}
                                     {ref_opt.map(|r| view! {
                                         {p.quote_ref_prefix}
@@ -1925,6 +2195,122 @@ pub fn format_unix_ms_utc(ms: i64) -> Option<String> {
     Some(format!(
         "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC"
     ))
+}
+
+/// Formats a `SLOT4-SAS4-PIN4` pairing code (e.g. `"K7M4-9R2W-T8X3"`) with explicit per-character
+/// spaces and em-dash group separators (`"K 7 M 4 — 9 R 2 W — T 8 X 3"`) so screen readers never
+/// pronounce segments as nonsense words (`6.17.5`).
+pub fn format_pairing_code_for_screen_reader(code: &str) -> String {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let space_chars = |seg: &str| -> String {
+        seg.chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_uppercase().to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if trimmed.contains('-') {
+        trimmed
+            .split('-')
+            .map(space_chars)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" \u{2014} ")
+    } else {
+        let clean: Vec<char> = trimmed
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if clean.len() == 12 {
+            clean
+                .chunks(4)
+                .map(|chunk| {
+                    chunk
+                        .iter()
+                        .map(|c| c.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect::<Vec<_>>()
+                .join(" \u{2014} ")
+        } else {
+            space_chars(trimmed)
+        }
+    }
+}
+
+/// Renders an accessible single-`<path>` QR SVG shell (`role="img"`, `aria-labelledby`,
+/// `focusable="false"`, one `<title>`, one quiet-zone `<rect aria-hidden="true">`, and one
+/// compound `<path aria-hidden="true">` with zero module `<rect>`s) (`6.17.5`).
+pub fn render_accessible_single_path_svg_shell(
+    svg_id: &str,
+    title_id: &str,
+    title_text: &str,
+    view_box_dim: u32,
+    compound_path_d: &str,
+) -> String {
+    let dim = view_box_dim.max(1);
+    let mut id_esc = String::new();
+    crate::i18n::push_html_escaped(&mut id_esc, svg_id);
+    let mut tid_esc = String::new();
+    crate::i18n::push_html_escaped(&mut tid_esc, title_id);
+    let mut title_esc = String::new();
+    crate::i18n::push_html_escaped(&mut title_esc, title_text);
+    let mut path_esc = String::new();
+    crate::i18n::push_html_escaped(&mut path_esc, compound_path_d);
+    format!(
+        "<svg id=\"{id_esc}\" class=\"qr-svg\" viewBox=\"0 0 {dim} {dim}\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-labelledby=\"{tid_esc}\" focusable=\"false\"><title id=\"{tid_esc}\">{title_esc}</title><rect width=\"{dim}\" height=\"{dim}\" fill=\"#ffffff\" aria-hidden=\"true\"/><path d=\"{path_esc}\" fill=\"#000000\" aria-hidden=\"true\"/></svg>"
+    )
+}
+
+/// Renders an accessible `<ol class="bip39-list" dir="ltr" lang="en">` recovery phrase list with
+/// explicit inline `1..N` numbering (never CSS-only `::before` counters) (`6.17.5`).
+pub fn render_accessible_bip39_list_html(words: &[&str]) -> String {
+    let mut out = String::from("<ol class=\"bip39-list\" role=\"list\" dir=\"ltr\" lang=\"en\">");
+    for (idx, word) in words.iter().enumerate() {
+        let num = idx + 1;
+        out.push_str("<li><span class=\"bip39-idx\">");
+        out.push_str(&num.to_string());
+        out.push_str(".</span> <code>");
+        crate::i18n::push_html_escaped(&mut out, word.trim());
+        out.push_str("</code></li>");
+    }
+    out.push_str("</ol>");
+    out
+}
+
+/// Computes the throttled live-region milestone for `/welcome` polling (`0s` entry, `15s`/`30s`
+/// milestones, and terminal transitions) so per-tick elapsed seconds never spam `aria-live` (`6.17.3`).
+pub fn compute_welcome_poll_milestone(
+    status: &str,
+    secret_claimable: bool,
+    elapsed_secs: u64,
+    timed_out: bool,
+) -> Option<WelcomePollMilestone> {
+    match status {
+        "provisioned" if secret_claimable => Some(WelcomePollMilestone::ReadyToReveal),
+        "awaiting_payment" => Some(WelcomePollMilestone::AwaitingPayment),
+        "pending" | "rate_limited" | "temporarily_unavailable" => {
+            if timed_out || elapsed_secs >= MAX_AUTO_POLL_ELAPSED_SECS {
+                Some(WelcomePollMilestone::Paused60s)
+            } else if status == "pending" {
+                if elapsed_secs >= 30 {
+                    Some(WelcomePollMilestone::Elapsed30s)
+                } else if elapsed_secs >= 15 {
+                    Some(WelcomePollMilestone::Elapsed15s)
+                } else {
+                    Some(WelcomePollMilestone::Entry)
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Formats a byte count cleanly in IEC `GiB` or `MiB` units for human-readable status meters.
@@ -2577,36 +2963,116 @@ export function s3nomi_off_pageshow(id) {
 
 export function s3nomi_focus_element_by_id(id) {
   if (typeof document === 'undefined' || !id) return;
+  const focusNow = (el) => {
+    try {
+      el.focus({ preventScroll: false });
+      el.scrollIntoView();
+    } catch (_) {
+      try { el.focus(); } catch (_) {}
+    }
+  };
   const el = document.getElementById(id);
-  if (!el) return;
-  try {
-    el.focus({ preventScroll: false });
-    el.scrollIntoView();
-  } catch (_) {
-    try { el.focus(); } catch (_) {}
+  if (el) {
+    focusNow(el);
+  } else if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => {
+      const el2 = document.getElementById(id);
+      if (el2 && typeof el2.focus === 'function') focusNow(el2);
+    });
   }
 }
 
-export function s3nomi_sync_hash_target(rawHash) {
+export function s3nomi_sync_hash_target(rawHash, focusTarget) {
   if (typeof window === 'undefined' || typeof document === 'undefined' || !rawHash) return;
   let id = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
   if (!id) return;
   try {
     id = decodeURIComponent(id);
   } catch (_) {}
-  const apply = () => {
+  const allowFocus = focusTarget !== false;
+  const apply = (shouldFocus) => {
     const el = document.getElementById(id);
     if (!el) return;
-    if (el.tagName && el.tagName.toUpperCase() === 'DETAILS') {
+    let anc = el.parentElement;
+    while (anc) {
+      if (anc.tagName && anc.tagName.toUpperCase() === 'DETAILS') {
+        anc.open = true;
+      }
+      anc = anc.parentElement;
+    }
+    const tag = el.tagName ? el.tagName.toUpperCase() : '';
+    if (tag === 'DETAILS') {
       el.open = true;
     }
     try {
       el.scrollIntoView();
     } catch (_) {}
+    if (shouldFocus) {
+      let target = el;
+      if (tag === 'DETAILS') {
+        const summary = el.querySelector(':scope > summary') || el.querySelector('summary');
+        if (summary) target = summary;
+      } else if (
+        !el.hasAttribute('tabindex') &&
+        tag !== 'A' &&
+        tag !== 'BUTTON' &&
+        tag !== 'INPUT' &&
+        tag !== 'SELECT' &&
+        tag !== 'TEXTAREA' &&
+        tag !== 'SUMMARY'
+      ) {
+        el.setAttribute('tabindex', '-1');
+      }
+      try {
+        target.focus({ preventScroll: false });
+      } catch (_) {
+        try { target.focus(); } catch (_) {}
+      }
+    }
   };
-  apply();
+  apply(false);
   if (typeof window.requestAnimationFrame === 'function') {
-    window.requestAnimationFrame(apply);
+    window.requestAnimationFrame(() => apply(allowFocus));
+  } else {
+    apply(allowFocus);
+  }
+}
+
+export function s3nomi_clear_route_announcer() {
+  if (typeof document === 'undefined') return;
+  const el = document.getElementById('s3nomi-route-announcer');
+  if (el) el.textContent = '';
+}
+
+export function s3nomi_announce_route_and_focus_main(prefix, suffix, focusMain) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const allowFocus = focusMain !== false;
+  const announcer = document.getElementById('s3nomi-route-announcer');
+  if (announcer) announcer.textContent = '';
+  const run = () => {
+    if (allowFocus) {
+      const main = document.getElementById('main');
+      if (main) {
+        try {
+          main.focus({ preventScroll: true });
+        } catch (_) {
+          try { main.focus(); } catch (_) {}
+        }
+      }
+      try {
+        window.scrollTo(0, 0);
+      } catch (_) {}
+    }
+    const live = document.getElementById('s3nomi-route-announcer');
+    if (live) {
+      const title = (document.title || '').trim();
+      live.textContent = title ? (String(prefix || '') + title + String(suffix || '')) : '';
+    }
+  };
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(run);
+  } else {
+    run();
   }
 }
 
@@ -2702,7 +3168,9 @@ extern "C" {
     fn s3nomi_on_pageshow(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>) -> i32;
     fn s3nomi_off_pageshow(id: i32);
     fn s3nomi_focus_element_by_id(id: &str);
-    fn s3nomi_sync_hash_target(raw_hash: &str);
+    fn s3nomi_sync_hash_target(raw_hash: &str, focus_target: bool);
+    fn s3nomi_clear_route_announcer();
+    fn s3nomi_announce_route_and_focus_main(prefix: &str, suffix: &str, focus_main: bool);
     fn s3nomi_save_pending_claim_session(session_id: &str, claim_url: &str);
     fn s3nomi_load_pending_claim_session() -> String;
     fn s3nomi_clear_pending_claim_session(matching_session_id: &str);
@@ -2855,7 +3323,10 @@ pub struct HydratedRotatedCredentials {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WireRotateOutcome {
     Rotated(Box<HydratedRotatedCredentials>),
-    ActionError(String),
+    ActionError {
+        message: String,
+        creds_invalid: bool,
+    },
 }
 
 /// Parses the `\x1f`-delimited response from `s3nomi_rotate_key_json` without requiring
@@ -2910,20 +3381,28 @@ pub fn parse_wire_rotate_response_zeroizing_for_locale(
     }
 
     let p = pricing_copy(loc);
-    let msg = match (http_status, json_status) {
+    let (msg, creds_invalid) = match (http_status, json_status) {
         (400, "confirm_required") | (_, "confirm_required") => {
-            p.rotate_err_confirm_required.to_string()
+            (p.rotate_err_confirm_required.to_string(), false)
         }
-        (400 | 401, _) | (_, "invalid_credentials") => p.rotate_err_invalid_creds.to_string(),
+        (400 | 401, _) | (_, "invalid_credentials") => {
+            (p.rotate_err_invalid_creds.to_string(), true)
+        }
         (403, "inactive_account") | (_, "inactive_account") => {
-            p.rotate_err_inactive_account.to_string()
+            (p.rotate_err_inactive_account.to_string(), false)
         }
-        (403, _) | (_, "csrf_rejected") => p.rotate_err_csrf.to_string(),
-        (429, _) | (_, "rate_limited") => format_rotate_rate_limited_secs(loc, retry_after.max(1)),
-        (0, _) | (_, "network_error") => p.rotate_err_network.to_string(),
-        _ => p.rotate_err_unavailable.to_string(),
+        (403, _) | (_, "csrf_rejected") => (p.rotate_err_csrf.to_string(), false),
+        (429, _) | (_, "rate_limited") => (
+            format_rotate_rate_limited_secs(loc, retry_after.max(1)),
+            false,
+        ),
+        (0, _) | (_, "network_error") => (p.rotate_err_network.to_string(), false),
+        _ => (p.rotate_err_unavailable.to_string(), false),
     };
-    WireRotateOutcome::ActionError(msg)
+    WireRotateOutcome::ActionError {
+        message: msg,
+        creds_invalid,
+    }
 }
 
 #[component]
@@ -3086,7 +3565,7 @@ fn RotatedCredentialsReveal(
                 </p>
             })}
             {(!creds.bucket.is_empty()).then(|| view! {
-                <pre tabindex="0" aria-label=p.rotated_cli_aria dir="ltr">
+                <pre tabindex="0" aria-label=p.rotated_cli_aria lang="en" dir="ltr">
                     <code>{cli_display}</code>
                 </pre>
             })}
@@ -3110,7 +3589,10 @@ fn RotatedCredentialsReveal(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WireAccountStatusOutcome {
     Snapshot(Box<AccountStatusSnapshot>),
-    ActionError(String),
+    ActionError {
+        message: String,
+        creds_invalid: bool,
+    },
 }
 
 fn opt_non_empty(s: Option<&str>) -> Option<String> {
@@ -3231,14 +3713,22 @@ pub fn parse_wire_account_status_response_for_locale(
     }
 
     let p = pricing_copy(loc);
-    let msg = match (http_status, json_status) {
-        (400 | 401, _) | (_, "invalid_credentials") => p.status_err_invalid_creds.to_string(),
-        (403, _) | (_, "csrf_rejected") => p.status_err_csrf.to_string(),
-        (429, _) | (_, "rate_limited") => format_status_rate_limited_secs(loc, retry_after.max(1)),
-        (0, _) | (_, "network_error") => p.status_err_network.to_string(),
-        _ => p.status_err_unavailable.to_string(),
+    let (msg, creds_invalid) = match (http_status, json_status) {
+        (400 | 401, _) | (_, "invalid_credentials") => {
+            (p.status_err_invalid_creds.to_string(), true)
+        }
+        (403, _) | (_, "csrf_rejected") => (p.status_err_csrf.to_string(), false),
+        (429, _) | (_, "rate_limited") => (
+            format_status_rate_limited_secs(loc, retry_after.max(1)),
+            false,
+        ),
+        (0, _) | (_, "network_error") => (p.status_err_network.to_string(), false),
+        _ => (p.status_err_unavailable.to_string(), false),
     };
-    WireAccountStatusOutcome::ActionError(msg)
+    WireAccountStatusOutcome::ActionError {
+        message: msg,
+        creds_invalid,
+    }
 }
 
 #[component]
@@ -3354,7 +3844,7 @@ fn AccountStatusRescueSection(snapshot: AccountStatusSnapshot) -> impl IntoView 
                 >
                     <h3>{render_prose_with_ltr_code(p.rescue_h3)}</h3>
                     <p>{render_prose_with_ltr_code(p.rescue_body)}</p>
-                    <pre tabindex="0" aria-label=p.rescue_cmd_aria dir="ltr">
+                    <pre tabindex="0" aria-label=p.rescue_cmd_aria lang="en" dir="ltr">
                         <code>{rescue_cmd}</code>
                     </pre>
                     <p class="fine">
@@ -3405,7 +3895,7 @@ fn AccountStatusMeterRow(
     let label_id = format!("status-meter-lbl-{id_slug}");
     let meter_id = format!("status-meter-{id_slug}");
     view! {
-        <dt id=label_id.clone()>{label}</dt>
+        <dt id=label_id>{label}</dt>
         <dd>
             {match used {
                 Some(u) => {
@@ -3414,6 +3904,7 @@ fn AccountStatusMeterRow(
                     let used_str = format_iec_amount(u, force_mib);
                     let max_str = format_iec_amount(max, force_mib);
                     let readout = format_meter_readout_localized(loc, &used_str, &max_str, meter_kind);
+                    let meter_aria = format!("{label}: {readout}");
                     view! {
                         <div class="status-meter-wrap">
                             <meter
@@ -3425,7 +3916,7 @@ fn AccountStatusMeterRow(
                                 high=high_v
                                 optimum=0
                                 value=val_v
-                                aria-labelledby=label_id
+                                aria-label=meter_aria
                             ></meter>
                             <span class="meter-readout">{readout}</span>
                         </div>
@@ -3627,6 +4118,36 @@ fn AccountStatusReadout(
     .into_any()
 }
 
+fn compute_status_fields_invalid(
+    inline_touched: bool,
+    inline_creds_invalid: bool,
+    query_err: Option<&str>,
+) -> bool {
+    let active_query = if inline_touched { None } else { query_err };
+    inline_creds_invalid || active_query == Some("invalid_credentials")
+}
+
+fn compute_rotate_creds_invalid(
+    inline_touched: bool,
+    inline_creds_invalid: bool,
+    query_err: Option<&str>,
+) -> bool {
+    let active_query = if inline_touched { None } else { query_err };
+    inline_creds_invalid || active_query == Some("invalid_credentials")
+}
+
+fn compute_rotate_confirm_invalid(
+    confirmed_revoke: bool,
+    inline_touched: bool,
+    inline_has_err: bool,
+    inline_is_confirm_err: bool,
+    query_err: Option<&str>,
+) -> bool {
+    let active_query = if inline_touched { None } else { query_err };
+    !confirmed_revoke
+        && ((inline_has_err && inline_is_confirm_err) || active_query == Some("confirm_required"))
+}
+
 /// Key-authenticated read-only account status, quota/bandwidth `<meter>` readout, `LapsedNaturalExpiry`
 /// 64 MiB manifest rescue instructions, and statutory/DMCA notice panel (`POST /account/status`).
 #[component]
@@ -3650,8 +4171,27 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
     let status_ak_ref = NodeRef::<leptos::html::Input>::new();
     let status_sk_ref = NodeRef::<leptos::html::Input>::new();
     let status_in_flight = RwSignal::new(false);
+    let status_inline_touched = RwSignal::new(false);
     let status_inline_error = RwSignal::new(Option::<String>::None);
+    let status_inline_creds_invalid = RwSignal::new(false);
     let status_snapshot = RwSignal::new(Option::<AccountStatusSnapshot>::None);
+    let status_sk_revealed = RwSignal::new(false);
+    let active_status_query_error = move || {
+        if status_inline_touched.get() {
+            None
+        } else {
+            status_query_error()
+        }
+    };
+    let status_fields_invalid = move || {
+        compute_status_fields_invalid(
+            status_inline_touched.get(),
+            status_inline_creds_invalid.get(),
+            status_query_error().as_deref(),
+        )
+    };
+    #[cfg(feature = "hydrate")]
+    let did_focus_status_query_err = StoredValue::new(false);
 
     #[cfg(feature = "hydrate")]
     let status_cb_slot: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
@@ -3669,11 +4209,23 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                     status_ak.set(norm);
                 }
             }
+            if !did_focus_status_query_err.with_value(|done| *done)
+                && let Some(code) = status_query_error()
+            {
+                did_focus_status_query_err.set_value(true);
+                let target_id = if code == "invalid_credentials" {
+                    "status-access-key-id"
+                } else {
+                    "status-error-alert"
+                };
+                s3nomi_focus_element_by_id(target_id);
+            }
         });
 
         on_cleanup(move || {
             let _ = status_cb_slot.try_update_value(|slot| slot.take());
             status_sk.update(|z| z.zeroize());
+            status_sk_revealed.set(false);
             if let Some(el) = status_sk_ref.get_untracked() {
                 el.set_value("");
             }
@@ -3684,6 +4236,8 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
         #[cfg(feature = "hydrate")]
         {
             ev.prevent_default();
+            status_inline_touched.set(true);
+            status_sk_revealed.set(false);
             if status_in_flight.get_untracked() {
                 return;
             }
@@ -3713,22 +4267,34 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
 
             status_in_flight.set(true);
             status_inline_error.set(None);
+            status_inline_creds_invalid.set(false);
 
             let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
                 status_in_flight.set(false);
                 match parse_wire_account_status_response_for_locale(req_loc, &raw) {
                     WireAccountStatusOutcome::Snapshot(snap_box) => {
                         status_sk.update(|z| z.zeroize());
+                        status_sk_revealed.set(false);
                         if let Some(el) = status_sk_ref.get_untracked() {
                             el.set_value("");
                         }
                         s3nomi_clear_input_by_id("status-secret-access-key");
                         status_inline_error.set(None);
+                        status_inline_creds_invalid.set(false);
                         status_snapshot.set(Some(*snap_box));
                     }
-                    WireAccountStatusOutcome::ActionError(msg) => {
+                    WireAccountStatusOutcome::ActionError {
+                        message,
+                        creds_invalid,
+                    } => {
                         status_snapshot.set(None);
-                        status_inline_error.set(Some(msg));
+                        status_inline_creds_invalid.set(creds_invalid);
+                        status_inline_error.set(Some(message));
+                        s3nomi_focus_element_by_id(if creds_invalid {
+                            "status-access-key-id"
+                        } else {
+                            "status-error-alert"
+                        });
                     }
                 }
             }) as Box<dyn FnMut(String)>);
@@ -3744,15 +4310,19 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                 &status_ak_ref,
                 &status_sk_ref,
                 &status_in_flight,
+                &status_inline_touched,
                 &status_inline_error,
+                &status_inline_creds_invalid,
                 &status_snapshot,
             );
         }
     };
 
     let on_reset = Callback::new(move |()| {
+        status_inline_touched.set(true);
         status_snapshot.set(None);
         status_inline_error.set(None);
+        status_inline_creds_invalid.set(false);
         status_sk.update(|z| z.zeroize());
     });
 
@@ -3765,31 +4335,31 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                 let p = pricing_copy(loc);
                 if let Some(msg) = status_inline_error.get() {
                     return Some(view! {
-                        <p class="alert" role="alert">{msg}</p>
+                        <p id="status-error-alert" class="alert" role="alert" tabindex="-1">{msg}</p>
                     }.into_any());
                 }
                 if status_snapshot.with(|opt| opt.is_some()) {
                     return None;
                 }
-                status_query_error().map(|code| {
+                active_status_query_error().map(|code| {
                     let legal = crate::legal::active_legal_config();
                     let mailto_href = format!("mailto:{}", legal.contact_email);
                     let email_label = legal.contact_email;
                     let ref_opt = error_ref_param();
                     match code.as_str() {
                         "invalid_credentials" => view! {
-                            <p class="alert" role="alert">
+                            <p id="status-error-alert" class="alert" role="alert" tabindex="-1">
                                 {render_prose_with_ltr_code(p.status_err_invalid_creds)}
                             </p>
                         }.into_any(),
                         "rate_limited" => view! {
-                            <p class="alert" role="alert">{p.status_err_rate_limited}</p>
+                            <p id="status-error-alert" class="alert" role="alert" tabindex="-1">{p.status_err_rate_limited}</p>
                         }.into_any(),
                         "invalid_request" => view! {
-                            <p class="alert" role="alert">{p.status_err_invalid_request}</p>
+                            <p id="status-error-alert" class="alert" role="alert" tabindex="-1">{p.status_err_invalid_request}</p>
                         }.into_any(),
                         _ => view! {
-                            <p class="alert" role="alert">
+                            <p id="status-error-alert" class="alert" role="alert" tabindex="-1">
                                 {p.status_err_unavailable}
                                 {ref_opt.map(|r| view! {
                                     <span>
@@ -3845,6 +4415,8 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                                 placeholder="AKIA..."
                                 autocomplete="off"
                                 spellcheck="false"
+                                aria-invalid=move || status_fields_invalid().then_some("true")
+                                aria-describedby=move || status_fields_invalid().then_some("status-error-alert")
                                 on:input=move |ev| {
                                     let norm = normalize_topup_access_key_input(&event_target_value(&ev));
                                     #[cfg(feature = "hydrate")]
@@ -3861,25 +4433,34 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                             <label class="field-label" for="status-secret-access-key">
                                 {move || render_prose_with_ltr_code(pricing_copy(active_locale()).status_sk_label)}
                             </label>
-                            <input
-                                id="status-secret-access-key"
-                                node_ref=status_sk_ref
-                                class="text-input"
-                                type="password"
-                                name="secret_access_key"
-                                dir="ltr"
-                                required=true
-                                minlength="32"
-                                maxlength="128"
-                                placeholder=move || pricing_copy(active_locale()).status_sk_placeholder
-                                autocomplete="off"
-                                on:input=move |ev| {
-                                    status_sk.update(|z| {
-                                        z.zeroize();
-                                        **z = event_target_value(&ev);
-                                    });
-                                }
-                            />
+                            <div class="secret-input-row">
+                                <input
+                                    id="status-secret-access-key"
+                                    node_ref=status_sk_ref
+                                    class="text-input"
+                                    type=move || if hydrated.get() && status_sk_revealed.get() { "text" } else { "password" }
+                                    name="secret_access_key"
+                                    dir="ltr"
+                                    required=true
+                                    minlength="32"
+                                    maxlength="128"
+                                    placeholder=move || pricing_copy(active_locale()).status_sk_placeholder
+                                    autocomplete="off"
+                                    aria-invalid=move || status_fields_invalid().then_some("true")
+                                    aria-describedby=move || status_fields_invalid().then_some("status-error-alert")
+                                    on:input=move |ev| {
+                                        status_sk.update(|z| {
+                                            z.zeroize();
+                                            **z = event_target_value(&ev);
+                                        });
+                                    }
+                                />
+                                <SecretKeyToggleButton
+                                    hydrated=hydrated
+                                    revealed=status_sk_revealed
+                                    controls_id="status-secret-access-key"
+                                />
+                            </div>
                         </div>
                         <div class="cta-row">
                             <button
@@ -3933,18 +4514,54 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
         })
     };
 
-    let (billing_submitting, billing_dom_disabled, on_billing_submit) = use_redirect_submit_lock();
+    let (billing_submitting, billing_dom_disabled, on_billing_submit_inner) =
+        use_redirect_submit_lock();
     let billing_ak = RwSignal::new(String::new());
+    let billing_sk_revealed = RwSignal::new(false);
+    let on_billing_submit = move |ev: leptos::ev::SubmitEvent| {
+        billing_sk_revealed.set(false);
+        on_billing_submit_inner(ev);
+    };
+    let billing_fields_invalid = move || billing_error().as_deref() == Some("invalid_credentials");
     let hydrated = RwSignal::new(false);
     let rotate_ak = RwSignal::new(String::new());
     let rotate_sk = RwSignal::new(Zeroizing::new(String::new()));
+    let rotate_sk_revealed = RwSignal::new(false);
     let rotate_confirmed_revoke = RwSignal::new(false);
     let rotate_in_flight = RwSignal::new(false);
     let rotate_auto_dl = RwSignal::new(false);
+    let rotate_inline_touched = RwSignal::new(false);
     let rotate_inline_error = RwSignal::new(Option::<String>::None);
+    let rotate_inline_is_confirm_err = RwSignal::new(false);
+    let rotate_inline_creds_invalid = RwSignal::new(false);
+    let active_rotate_query_error = move || {
+        if rotate_inline_touched.get() {
+            None
+        } else {
+            rotate_query_error()
+        }
+    };
+    let rotate_creds_invalid = move || {
+        compute_rotate_creds_invalid(
+            rotate_inline_touched.get(),
+            rotate_inline_creds_invalid.get(),
+            rotate_query_error().as_deref(),
+        )
+    };
+    let rotate_confirm_invalid = move || {
+        compute_rotate_confirm_invalid(
+            rotate_confirmed_revoke.get(),
+            rotate_inline_touched.get(),
+            rotate_inline_error.with(|o| o.is_some()),
+            rotate_inline_is_confirm_err.get(),
+            rotate_query_error().as_deref(),
+        )
+    };
     let rotated_creds = RwSignal::new(Option::<HydratedRotatedCredentials>::None);
     let saved_rotated_confirmed = RwSignal::new(false);
 
+    #[cfg(feature = "hydrate")]
+    let did_focus_mgmt_query_err = StoredValue::new(false);
     #[cfg(feature = "hydrate")]
     let rotate_cb_slot: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
 
@@ -3954,6 +4571,8 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
             s3nomi_set_unsaved_secret_guard(false);
             let _ = rotate_cb_slot.try_update_value(|slot| slot.take());
             rotate_sk.update(|z| z.zeroize());
+            rotate_sk_revealed.set(false);
+            billing_sk_revealed.set(false);
             rotated_creds.update(|opt| {
                 if let Some(mut c) = opt.take() {
                     c.secret_key.zeroize();
@@ -3963,6 +4582,25 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
 
         Effect::new(move |_| {
             hydrated.set(true);
+            if !did_focus_mgmt_query_err.with_value(|done| *done) {
+                if let Some(code) = billing_error() {
+                    did_focus_mgmt_query_err.set_value(true);
+                    let target = if code == "invalid_credentials" {
+                        "billing-access-key-id"
+                    } else {
+                        "billing-error-alert"
+                    };
+                    s3nomi_focus_element_by_id(target);
+                } else if let Some(code) = rotate_query_error() {
+                    did_focus_mgmt_query_err.set_value(true);
+                    let target = match code.as_str() {
+                        "confirm_required" => "confirm-rotate-key",
+                        "invalid_credentials" => "rotate-access-key-id",
+                        _ => "rotate-error-alert",
+                    };
+                    s3nomi_focus_element_by_id(target);
+                }
+            }
         });
 
         Effect::new(move |_| {
@@ -3976,18 +4614,25 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
         #[cfg(feature = "hydrate")]
         {
             ev.prevent_default();
+            rotate_inline_touched.set(true);
+            rotate_sk_revealed.set(false);
             if rotate_in_flight.get_untracked() {
                 return;
             }
             let req_loc = active_locale();
             if !rotate_confirmed_revoke.get_untracked() {
+                rotate_inline_is_confirm_err.set(true);
+                rotate_inline_creds_invalid.set(false);
                 rotate_inline_error.set(Some(
                     pricing_copy(req_loc)
                         .rotate_err_confirm_required
                         .to_string(),
                 ));
+                s3nomi_focus_element_by_id("confirm-rotate-key");
                 return;
             }
+            rotate_inline_is_confirm_err.set(false);
+            rotate_inline_creds_invalid.set(false);
             let ak_val = rotate_ak.get_untracked().trim().to_ascii_uppercase();
             let sk_val = rotate_sk.with_untracked(|z| Zeroizing::new(z.trim().to_owned()));
             let auto_dl = rotate_auto_dl.get_untracked();
@@ -4004,6 +4649,8 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                     WireRotateOutcome::Rotated(creds_box) => {
                         let creds = *creds_box;
                         rotate_sk.update(|z| z.zeroize());
+                        rotate_sk_revealed.set(false);
+                        rotate_inline_creds_invalid.set(false);
                         if auto_dl {
                             let env_buf = build_credentials_env_file_zeroizing(
                                 &creds.access_key,
@@ -4020,8 +4667,18 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         saved_rotated_confirmed.set(false);
                         rotated_creds.set(Some(creds));
                     }
-                    WireRotateOutcome::ActionError(msg) => {
-                        rotate_inline_error.set(Some(msg));
+                    WireRotateOutcome::ActionError {
+                        message,
+                        creds_invalid,
+                    } => {
+                        rotate_inline_is_confirm_err.set(false);
+                        rotate_inline_creds_invalid.set(creds_invalid);
+                        rotate_inline_error.set(Some(message));
+                        s3nomi_focus_element_by_id(if creds_invalid {
+                            "rotate-access-key-id"
+                        } else {
+                            "rotate-error-alert"
+                        });
                     }
                 }
             }) as Box<dyn FnMut(String)>);
@@ -4034,10 +4691,15 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                 &ev,
                 &rotate_ak,
                 &rotate_sk,
+                &rotate_sk_revealed,
+                &billing_sk_revealed,
                 &rotate_confirmed_revoke,
                 &rotate_in_flight,
                 &rotate_auto_dl,
+                &rotate_inline_touched,
                 &rotate_inline_error,
+                &rotate_inline_is_confirm_err,
+                &rotate_inline_creds_invalid,
             );
         }
     };
@@ -4059,13 +4721,13 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         let ref_opt = error_ref_param();
                         match code.as_str() {
                             "invalid_credentials" => view! {
-                                <p class="alert" role="alert">
+                                <p id="billing-error-alert" class="alert" role="alert" tabindex="-1">
                                     {render_prose_with_ltr_code(p.billing_err_invalid_creds)}
                                 </p>
                             }
                             .into_any(),
                             "inactive_account" => view! {
-                                <p class="alert" role="alert">
+                                <p id="billing-error-alert" class="alert" role="alert" tabindex="-1">
                                     {p.billing_err_inactive_prefix}
                                     {match portal_login {
                                         Some(login_url) => view! {
@@ -4093,7 +4755,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             }
                             .into_any(),
                             "no_stripe_customer" => view! {
-                                <p class="alert" role="alert">
+                                <p id="billing-error-alert" class="alert" role="alert" tabindex="-1">
                                     {p.billing_err_no_customer_before_email}
                                     <a href=mailto_href>{email_label}</a>
                                     {render_prose_with_ltr_code(p.billing_err_no_customer_after_email)}
@@ -4101,11 +4763,11 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             }
                             .into_any(),
                             "rate_limited" => view! {
-                                <p class="alert" role="alert">{p.billing_err_rate_limited}</p>
+                                <p id="billing-error-alert" class="alert" role="alert" tabindex="-1">{p.billing_err_rate_limited}</p>
                             }
                             .into_any(),
                             _ => view! {
-                                <p class="alert" role="alert">
+                                <p id="billing-error-alert" class="alert" role="alert" tabindex="-1">
                                     {p.billing_err_unavailable}
                                     {ref_opt.map(|r| view! {
                                         <span>
@@ -4147,6 +4809,8 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             placeholder="AKIA..."
                             autocomplete="off"
                             spellcheck="false"
+                            aria-invalid=move || billing_fields_invalid().then_some("true")
+                            aria-describedby=move || billing_fields_invalid().then_some("billing-error-alert")
                             prop:value=move || billing_ak.get()
                             on:input=move |ev| {
                                 billing_ak.set(normalize_topup_access_key_input(&event_target_value(&ev)));
@@ -4157,18 +4821,27 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         <label class="field-label" for="billing-secret-access-key">
                             {move || render_prose_with_ltr_code(pricing_copy(active_locale()).sk_required_label)}
                         </label>
-                        <input
-                            id="billing-secret-access-key"
-                            class="text-input"
-                            type="password"
-                            name="secret_access_key"
-                            dir="ltr"
-                            required=true
-                            minlength="32"
-                            maxlength="128"
-                            placeholder=move || pricing_copy(active_locale()).status_sk_placeholder
-                            autocomplete="off"
-                        />
+                        <div class="secret-input-row">
+                            <input
+                                id="billing-secret-access-key"
+                                class="text-input"
+                                type=move || if hydrated.get() && billing_sk_revealed.get() { "text" } else { "password" }
+                                name="secret_access_key"
+                                dir="ltr"
+                                required=true
+                                minlength="32"
+                                maxlength="128"
+                                placeholder=move || pricing_copy(active_locale()).status_sk_placeholder
+                                autocomplete="off"
+                                aria-invalid=move || billing_fields_invalid().then_some("true")
+                                aria-describedby=move || billing_fields_invalid().then_some("billing-error-alert")
+                            />
+                            <SecretKeyToggleButton
+                                hydrated=hydrated
+                                revealed=billing_sk_revealed
+                                controls_id="billing-secret-access-key"
+                            />
+                        </div>
                     </div>
                     <div class="cta-row">
                         <button
@@ -4240,31 +4913,31 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                 let p = pricing_copy(active_locale());
                                 if let Some(msg) = rotate_inline_error.get() {
                                     return Some(view! {
-                                        <p class="alert" role="alert">{msg}</p>
+                                        <p id="rotate-error-alert" class="alert" role="alert" tabindex="-1">{msg}</p>
                                     }.into_any());
                                 }
-                                rotate_query_error().map(|code| {
+                                active_rotate_query_error().map(|code| {
                                     let legal = crate::legal::active_legal_config();
                                     let mailto_href = format!("mailto:{}", legal.contact_email);
                                     let email_label = legal.contact_email;
                                     let ref_opt = error_ref_param();
                                     match code.as_str() {
                                         "confirm_required" => view! {
-                                            <p class="alert" role="alert">{p.rotate_err_confirm_required}</p>
+                                            <p id="rotate-error-alert" class="alert" role="alert" tabindex="-1">{p.rotate_err_confirm_required}</p>
                                         }.into_any(),
                                         "invalid_credentials" => view! {
-                                            <p class="alert" role="alert">
+                                            <p id="rotate-error-alert" class="alert" role="alert" tabindex="-1">
                                                 {render_prose_with_ltr_code(p.rotate_err_invalid_creds)}
                                             </p>
                                         }.into_any(),
                                         "inactive_account" => view! {
-                                            <p class="alert" role="alert">{p.rotate_err_inactive_account}</p>
+                                            <p id="rotate-error-alert" class="alert" role="alert" tabindex="-1">{p.rotate_err_inactive_account}</p>
                                         }.into_any(),
                                         "rate_limited" => view! {
-                                            <p class="alert" role="alert">{p.rotate_err_rate_limited}</p>
+                                            <p id="rotate-error-alert" class="alert" role="alert" tabindex="-1">{p.rotate_err_rate_limited}</p>
                                         }.into_any(),
                                         _ => view! {
-                                            <p class="alert" role="alert">
+                                            <p id="rotate-error-alert" class="alert" role="alert" tabindex="-1">
                                                 {p.rotate_err_unavailable_before_email}
                                                 <a href=mailto_href>{email_label}</a>
                                                 {ref_opt.map(|r| view! {
@@ -4301,6 +4974,8 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         placeholder="AKIA..."
                                         autocomplete="off"
                                         spellcheck="false"
+                                        aria-invalid=move || rotate_creds_invalid().then_some("true")
+                                        aria-describedby=move || rotate_creds_invalid().then_some("rotate-error-alert")
                                         value=move || rotate_ak.get()
                                         prop:value=move || rotate_ak.get()
                                         on:input=move |ev| {
@@ -4312,24 +4987,33 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                     <label class="field-label" for="rotate-secret-access-key">
                                         {move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotate_current_sk_label)}
                                     </label>
-                                    <input
-                                        id="rotate-secret-access-key"
-                                        class="text-input"
-                                        type="password"
-                                        name="secret_access_key"
-                                        dir="ltr"
-                                        required=true
-                                        minlength="32"
-                                        maxlength="128"
-                                        placeholder=move || pricing_copy(active_locale()).rotate_current_sk_placeholder
-                                        autocomplete="off"
-                                        on:input=move |ev| {
-                                            rotate_sk.update(|z| {
-                                                z.zeroize();
-                                                **z = event_target_value(&ev);
-                                            });
-                                        }
-                                    />
+                                    <div class="secret-input-row">
+                                        <input
+                                            id="rotate-secret-access-key"
+                                            class="text-input"
+                                            type=move || if hydrated.get() && rotate_sk_revealed.get() { "text" } else { "password" }
+                                            name="secret_access_key"
+                                            dir="ltr"
+                                            required=true
+                                            minlength="32"
+                                            maxlength="128"
+                                            placeholder=move || pricing_copy(active_locale()).rotate_current_sk_placeholder
+                                            autocomplete="off"
+                                            aria-invalid=move || rotate_creds_invalid().then_some("true")
+                                            aria-describedby=move || rotate_creds_invalid().then_some("rotate-error-alert")
+                                            on:input=move |ev| {
+                                                rotate_sk.update(|z| {
+                                                    z.zeroize();
+                                                    **z = event_target_value(&ev);
+                                                });
+                                            }
+                                        />
+                                        <SecretKeyToggleButton
+                                            hydrated=hydrated
+                                            revealed=rotate_sk_revealed
+                                            controls_id="rotate-secret-access-key"
+                                        />
+                                    </div>
                                 </div>
                                 <label class="checkbox-row" for="confirm-rotate-key">
                                     <input
@@ -4338,9 +5022,16 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         name="confirm_rotate"
                                         value="1"
                                         required=true
+                                        aria-invalid=move || rotate_confirm_invalid().then_some("true")
+                                        aria-describedby=move || rotate_confirm_invalid().then_some("rotate-error-alert")
                                         prop:checked=move || rotate_confirmed_revoke.get()
                                         on:change=move |ev| {
-                                            rotate_confirmed_revoke.set(event_target_checked(&ev));
+                                            let checked = event_target_checked(&ev);
+                                            rotate_confirmed_revoke.set(checked);
+                                            if checked && rotate_inline_is_confirm_err.get_untracked() {
+                                                rotate_inline_is_confirm_err.set(false);
+                                                rotate_inline_error.set(None);
+                                            }
                                         }
                                     />
                                     <span>{move || render_prose_with_ltr_code(pricing_copy(active_locale()).confirm_rotate_checkbox)}</span>
@@ -4945,7 +5636,7 @@ fn WelcomeRevealedCredentials(
                     </p>
                 })}
                 <h3>{w.quickstart_cli_h3}</h3>
-                <pre tabindex="0" aria-label=w.cli_pre_aria dir="ltr">
+                <pre tabindex="0" aria-label=w.cli_pre_aria lang="en" dir="ltr">
                     <code>{cli_display}</code>
                 </pre>
                 <div class="code-actions">
@@ -4953,7 +5644,7 @@ fn WelcomeRevealedCredentials(
                         value=cli_snippet.clone()
                         aria_label=w.copy_cli_aria
                         button_text=w.copy_cli_btn
-                        btn_class="btn btn-ghost btn-sm"
+                        btn_class="btn btn-ghost"
                         hydrated=hydrated
                     />
                 </div>
@@ -5006,6 +5697,60 @@ fn WelcomeRevealedCredentials(
                 .into_any()
             }}
         }
+    }
+}
+
+#[component]
+fn WelcomeStatusAnnouncer(
+    session_id: Signal<String>,
+    order_res: Resource<Result<Vec<String>, ServerFnError>>,
+    claimed_creds: RwSignal<Option<HydratedClaimedCredentials>>,
+    auto_poll_elapsed_secs: RwSignal<u64>,
+    auto_poll_attempts: RwSignal<usize>,
+    poll_from_query: Signal<usize>,
+) -> impl IntoView {
+    let welcome_milestone = Memo::new(move |_| {
+        let sid = session_id.get();
+        if sid.is_empty()
+            || claimed_creds.with(|opt| opt.as_ref().is_some_and(|c| c.session_id == sid))
+        {
+            return None;
+        }
+        let elapsed = auto_poll_elapsed_secs.get();
+        let timed_out = poll_from_query.get() >= NOJS_POLL_BACKOFF_SECS.len()
+            || auto_poll_attempts.get() >= PENDING_POLL_BACKOFF_SECS.len()
+            || elapsed >= MAX_AUTO_POLL_ELAPSED_SECS;
+        match order_res.get()? {
+            Ok(v) => {
+                let ord = WelcomeOrderView::from_vec(&v);
+                compute_welcome_poll_milestone(
+                    &ord.status,
+                    ord.secret_claimable,
+                    elapsed,
+                    timed_out,
+                )
+            }
+            Err(_) => {
+                compute_welcome_poll_milestone("temporarily_unavailable", false, elapsed, timed_out)
+            }
+        }
+    });
+
+    view! {
+        <div
+            id="welcome-status-announcer"
+            class="visually-hidden"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+        >
+            {move || {
+                let loc = active_locale();
+                welcome_milestone
+                    .get()
+                    .map(|m| format_welcome_poll_milestone(loc, m))
+            }}
+        </div>
     }
 }
 
@@ -5233,6 +5978,8 @@ fn Welcome() -> impl IntoView {
 
     let is_refreshing =
         move || manual_refresh_pending.get() || (hydrated.get() && refetch_in_flight.get());
+    let session_id_sig = Signal::derive(session_id);
+    let poll_from_query_sig = Signal::derive(poll_from_query);
 
     view! {
         <NoIndexPageMeta
@@ -5247,6 +5994,14 @@ fn Welcome() -> impl IntoView {
                     <p class="lead">{w.suspense_lead}</p>
                 }
             }>
+                <WelcomeStatusAnnouncer
+                    session_id=session_id_sig
+                    order_res=order_res
+                    claimed_creds=claimed_creds
+                    auto_poll_elapsed_secs=auto_poll_elapsed_secs
+                    auto_poll_attempts=auto_poll_attempts
+                    poll_from_query=poll_from_query_sig
+                />
                 {move || {
                     let sid = session_id();
                     if let Some(creds) = claimed_creds.get().filter(|c| c.session_id == sid) {
@@ -5523,6 +6278,9 @@ fn Welcome() -> impl IntoView {
                                                 }
                                                 WireClaimOutcome::RetryableError(msg) => {
                                                     claim_error.set(Some(msg));
+                                                    s3nomi_focus_element_by_id(
+                                                        "welcome-claim-error-alert",
+                                                    );
                                                 }
                                             }
                                         },
@@ -5603,7 +6361,14 @@ fn Welcome() -> impl IntoView {
                                     <h3>{w.one_time_claim_h3}</h3>
                                     {move || {
                                         claim_error.get().map(|err_msg| view! {
-                                            <p class="alert" role="alert">{err_msg}</p>
+                                            <p
+                                                id="welcome-claim-error-alert"
+                                                class="alert"
+                                                role="alert"
+                                                tabindex="-1"
+                                            >
+                                                {err_msg}
+                                            </p>
                                         })
                                     }}
                                     <form
@@ -5621,6 +6386,11 @@ fn Welcome() -> impl IntoView {
                                                 name="format"
                                                 value="html"
                                                 disabled=move || claim_in_flight.get()
+                                                aria-describedby=move || {
+                                                    claim_error
+                                                        .get()
+                                                        .map(|_| "welcome-claim-error-alert")
+                                                }
                                                 on:click=move |_| want_auto_download_env.set(false)
                                             >
                                                 {move || {
@@ -5638,6 +6408,11 @@ fn Welcome() -> impl IntoView {
                                                 name="format"
                                                 value="env"
                                                 disabled=move || claim_in_flight.get()
+                                                aria-describedby=move || {
+                                                    claim_error
+                                                        .get()
+                                                        .map(|_| "welcome-claim-error-alert")
+                                                }
                                                 on:click=move |_| want_auto_download_env.set(true)
                                             >
                                                 {w.download_env_btn}
@@ -5678,7 +6453,7 @@ fn Welcome() -> impl IntoView {
                             let tid_copy = Zeroizing::new(order.tenant_id.clone());
                             view! {
                                 <h1>{w.active_h1}</h1>
-                                <p class="alert" role="alert">
+                                <p class="alert" role="note">
                                     {render_prose_with_ltr_code(wipe_note)}
                                 </p>
                                 <div class="creds-card">
@@ -5782,7 +6557,7 @@ fn Welcome() -> impl IntoView {
                         Some(order) if order.status == "awaiting_payment" => {
                             view! {
                                 <h1>{w.awaiting_h1}</h1>
-                                <p class="alert" role="alert">
+                                <p class="alert" role="note">
                                     {w.awaiting_part1}
                                     <code dir="ltr">{sid.clone()}</code>
                                     {render_prose_with_ltr_code(w.awaiting_part2)}
@@ -5902,8 +6677,10 @@ fn Welcome() -> impl IntoView {
                                             NOJS_POLL_BACKOFF_SECS.len()
                                         };
                                         (checks > 0).then(|| view! {
-                                            <p class="fine" role="status" aria-live="polite">
-                                                {format_poll_progress(cur_loc, elapsed, checks, total_checks)}
+                                            <p class="fine">
+                                                <span aria-hidden="true">
+                                                    {format_poll_progress(cur_loc, elapsed, checks, total_checks)}
+                                                </span>
                                             </p>
                                         }).into_any()
                                     }
@@ -6805,23 +7582,38 @@ mod tests {
         }
         assert!(matches!(
             parse_wire_rotate_response_zeroizing("400\x1fconfirm_required\x1f0"),
-            WireRotateOutcome::ActionError(ref m) if m.contains("confirmation box")
+            WireRotateOutcome::ActionError {
+                message: ref m,
+                creds_invalid: false,
+            } if m.contains("confirmation box")
         ));
         assert!(matches!(
             parse_wire_rotate_response_zeroizing("401\x1finvalid_credentials\x1f0"),
-            WireRotateOutcome::ActionError(ref m) if m.contains("NOT revoked")
+            WireRotateOutcome::ActionError {
+                message: ref m,
+                creds_invalid: true,
+            } if m.contains("NOT revoked")
         ));
         assert!(matches!(
             parse_wire_rotate_response_zeroizing("403\x1finactive_account\x1f0"),
-            WireRotateOutcome::ActionError(ref m) if m.contains("inactive or expired")
+            WireRotateOutcome::ActionError {
+                message: ref m,
+                creds_invalid: false,
+            } if m.contains("inactive or expired")
         ));
         assert!(matches!(
             parse_wire_rotate_response_zeroizing("429\x1frate_limited\x1f22"),
-            WireRotateOutcome::ActionError(ref m) if m.contains("22 seconds") && m.contains("NOT revoked")
+            WireRotateOutcome::ActionError {
+                message: ref m,
+                creds_invalid: false,
+            } if m.contains("22 seconds") && m.contains("NOT revoked")
         ));
         assert!(matches!(
             parse_wire_rotate_response_zeroizing("503\x1fservice_unavailable\x1f0"),
-            WireRotateOutcome::ActionError(ref m) if m.contains("temporarily unavailable") && m.contains("NOT revoked")
+            WireRotateOutcome::ActionError {
+                message: ref m,
+                creds_invalid: false,
+            } if m.contains("temporarily unavailable") && m.contains("NOT revoked")
         ));
     }
 
@@ -7293,16 +8085,23 @@ mod tests {
             );
         }
 
-        // 3. `/docs` wraps `<table>` in `<div class="table-scroll">` with intact `<th scope="col">` & `<th scope="row">`
+        // 3. `/docs` wraps `<table>` in keyboard-focusable `<div class="table-scroll" tabindex="0" role="region" aria-labelledby="coords">`
+        //    with intact `<th scope="col">` & `<th scope="row">`
         let (_, docs_html) =
             render_ssr_for_test("/docs", legal.clone(), "https://s3nomi.net").await;
-        let wrap_idx = docs_html
-            .find("<div class=\"table-scroll\">")
+        let wrap_attr_idx = docs_html
+            .find("class=\"table-scroll\"")
             .expect("/docs table must be wrapped in .table-scroll");
+        let wrap_idx = docs_html[..wrap_attr_idx].rfind("<div ").unwrap();
+        let wrap_end = docs_html[wrap_idx..].find('>').unwrap() + wrap_idx;
+        let wrap_tag = &docs_html[wrap_idx..=wrap_end];
+        assert!(wrap_tag.contains("tabindex=\"0\""));
+        assert!(wrap_tag.contains("role=\"region\""));
+        assert!(wrap_tag.contains("aria-labelledby=\"coords\""));
         let table_idx = docs_html[wrap_idx..]
             .find("<table>")
             .expect("<table> inside .table-scroll");
-        assert!(table_idx < 64);
+        assert!(table_idx < 128);
         assert!(docs_html.contains("<th scope=\"col\">Field</th><th scope=\"col\">Meaning</th>"));
         assert_eq!(docs_html.matches("<th scope=\"row\">").count(), 4);
     }
@@ -8179,15 +8978,24 @@ mod tests {
         }
         assert!(matches!(
             parse_wire_account_status_response(&format!("401{sep}invalid_credentials{sep}0")),
-            WireAccountStatusOutcome::ActionError(ref m) if m.contains("Could not verify")
+            WireAccountStatusOutcome::ActionError {
+                message: ref m,
+                creds_invalid: true,
+            } if m.contains("Could not verify")
         ));
         assert!(matches!(
             parse_wire_account_status_response(&format!("429{sep}rate_limited{sep}19")),
-            WireAccountStatusOutcome::ActionError(ref m) if m.contains("19 seconds")
+            WireAccountStatusOutcome::ActionError {
+                message: ref m,
+                creds_invalid: false,
+            } if m.contains("19 seconds")
         ));
         assert!(matches!(
             parse_wire_account_status_response(&format!("0{sep}network_error{sep}0")),
-            WireAccountStatusOutcome::ActionError(ref m) if m.contains("interrupted")
+            WireAccountStatusOutcome::ActionError {
+                message: ref m,
+                creds_invalid: false,
+            } if m.contains("interrupted")
         ));
         let _ = nsep;
 
@@ -8474,6 +9282,601 @@ mod tests {
             drop(rot_child);
             assert!(!one_time_live.0.get_untracked());
             assert_eq!(in_mem.0.get_untracked(), Some(SiteLocale::Zh));
+        });
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wcag_2_1_aaa_screen_reader_hardening_suite_6_17() {
+        use http_body_util::BodyExt;
+        let legal = crate::legal::LegalConfig::default();
+        let css = include_str!("../style/main.css");
+
+        // Helper: extract every `<nav ...>` `aria-label="..."` from rendered HTML.
+        fn extract_nav_aria_labels(html: &str) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut rest = html;
+            while let Some(pos) = rest.find("<nav ") {
+                let after = &rest[pos + 5..];
+                let tag_end = after.find('>').expect("closing > on <nav>");
+                let attrs = &after[..tag_end];
+                let lbl_pos = attrs
+                    .find("aria-label=\"")
+                    .expect("every <nav> must have aria-label");
+                let lbl_after = &attrs[lbl_pos + "aria-label=\"".len()..];
+                let lbl_end = lbl_after.find('"').expect("closing quote on aria-label");
+                let lbl = &lbl_after[..lbl_end];
+                assert!(!lbl.trim().is_empty(), "<nav aria-label> must be non-empty");
+                out.push(lbl.to_string());
+                rest = &after[tag_end + 1..];
+            }
+            out
+        }
+
+        // Helper: find opening tag containing `marker` and return its slice `<tag ...>`.
+        fn find_opening_tag<'a>(html: &'a str, marker: &str) -> &'a str {
+            let idx = html
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing tag marker {marker:?}"));
+            let start = html[..idx].rfind('<').expect("opening <");
+            let end = html[idx..].find('>').expect("closing >") + idx;
+            &html[start..=end]
+        }
+
+        // Helper: verify every `<p class="price">...</p>` marks visual currency spans `aria-hidden="true"`
+        // and pairs them with a `<span class="visually-hidden">...</span>` full-currency phrase.
+        fn assert_price_blocks_accessible(html: &str, path: &str, expected_sr_substrings: &[&str]) {
+            let mut rest = html;
+            let mut count = 0usize;
+            while let Some(pos) = rest.find("<p class=\"price\">") {
+                let after = &rest[pos + "<p class=\"price\">".len()..];
+                let end = after.find("</p>").expect("closing </p> for .price");
+                let block = &after[..end];
+                assert!(
+                    block.contains("<span class=\"visually-hidden\">"),
+                    "{path} price block missing .visually-hidden readout: {block}"
+                );
+                for cls in ["class=\"currency\"", "class=\"amount\"", "class=\"per\""] {
+                    let span_tag = find_opening_tag(block, cls);
+                    assert!(
+                        span_tag.contains("aria-hidden=\"true\""),
+                        "{path} price block missing aria-hidden on {cls}: {span_tag}"
+                    );
+                }
+                if let Some(expected) = expected_sr_substrings.get(count) {
+                    assert!(
+                        block.contains(expected),
+                        "{path} price block #{count} missing expected SR phrase {expected:?}: {block}"
+                    );
+                }
+                count += 1;
+                rest = &after[end + 4..];
+            }
+            assert_eq!(
+                count,
+                expected_sr_substrings.len(),
+                "unexpected <p class=\"price\"> count on {path}"
+            );
+        }
+
+        // (a) + (b) Cross-locale checks across all 6 `SiteLocale`s: cohesive price SR readouts,
+        //     `#s3nomi-route-announcer`, distinct `<nav aria-label=...>` landmarks, `.table-scroll`
+        //     keyboard region, and `lang="en" dir="ltr"` on `<pre>` technical blocks.
+        for loc in ALL_LOCALES {
+            let home_path = loc.localize_path("/");
+            let (_, home_html) =
+                render_ssr_for_test(&home_path, legal.clone(), "https://s3nomi.net").await;
+            let announcer_tag = find_opening_tag(&home_html, "id=\"s3nomi-route-announcer\"");
+            assert!(announcer_tag.contains("class=\"visually-hidden\""));
+            assert!(announcer_tag.contains("role=\"status\""));
+            assert!(announcer_tag.contains("aria-live=\"polite\""));
+            assert!(announcer_tag.contains("aria-atomic=\"true\""));
+            let expected_home_price = format_price_sr_annual(loc, PRICE_USD);
+            assert_price_blocks_accessible(&home_html, &home_path, &[&expected_home_price]);
+            assert!(home_html.contains("lang=\"en\" dir=\"ltr\""));
+
+            let pricing_path = loc.localize_path("/pricing");
+            let (_, pricing_html) =
+                render_ssr_for_test(&pricing_path, legal.clone(), "https://s3nomi.net").await;
+            let expected_annual_sr = format_annual_price_sr(loc, PRICE_USD);
+            let expected_topup_sr =
+                format_topup_price_sr(loc, TOPUP_PRICE_USD, TOPUP_QUOTA_GB, MAX_TOPUP_QUANTITY);
+            assert_price_blocks_accessible(
+                &pricing_html,
+                &pricing_path,
+                &[&expected_annual_sr, &expected_topup_sr],
+            );
+            let topup_live_tag = find_opening_tag(&pricing_html, "id=\"topup-quantity-live\"");
+            assert!(topup_live_tag.contains("class=\"fine\""));
+            assert!(topup_live_tag.contains("role=\"status\""));
+            assert!(topup_live_tag.contains("aria-live=\"polite\""));
+            assert!(topup_live_tag.contains("aria-atomic=\"true\""));
+
+            for sub_path in ["/", "/docs", "/terms", "/privacy", "/law-enforcement"] {
+                let localized = loc.localize_path(sub_path);
+                let (_, page_html) =
+                    render_ssr_for_test(&localized, legal.clone(), "https://s3nomi.net").await;
+                let navs = extract_nav_aria_labels(&page_html);
+                let expected_nav_count = if sub_path == "/" { 2 } else { 3 };
+                assert_eq!(
+                    navs.len(),
+                    expected_nav_count,
+                    "unexpected <nav> count on {localized}: {navs:?}"
+                );
+                let unique: std::collections::HashSet<&str> =
+                    navs.iter().map(|s| s.as_str()).collect();
+                assert_eq!(
+                    unique.len(),
+                    navs.len(),
+                    "duplicate <nav aria-label> values on {localized}: {navs:?}"
+                );
+                if sub_path == "/docs" {
+                    let ts_tag = find_opening_tag(&page_html, "class=\"table-scroll\"");
+                    assert!(ts_tag.contains("tabindex=\"0\""));
+                    assert!(ts_tag.contains("role=\"region\""));
+                    assert!(ts_tag.contains("aria-labelledby=\"coords\""));
+                    assert_eq!(
+                        page_html
+                            .matches("<pre tabindex=\"0\" aria-label=\"")
+                            .count(),
+                        5
+                    );
+                    assert_eq!(page_html.matches("\" lang=\"en\" dir=\"ltr\">").count(), 5);
+                }
+                if sub_path == "/law-enforcement" {
+                    let ts_tag = find_opening_tag(&page_html, "class=\"table-scroll\"");
+                    assert!(ts_tag.contains("tabindex=\"0\""));
+                    assert!(ts_tag.contains("role=\"region\""));
+                    assert!(ts_tag.contains("aria-labelledby=\"sca\""));
+                }
+            }
+        }
+
+        // Verify English exact phrases & `/download` `<pre>` `lang="en" dir="ltr"`
+        let (_, dl_html) =
+            render_ssr_for_test("/download", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(dl_html.matches("\" lang=\"en\" dir=\"ltr\">").count(), 3);
+        let (_, en_home) = render_ssr_for_test("/", legal.clone(), "https://s3nomi.net").await;
+        assert!(en_home.contains("<span class=\"visually-hidden\">$100 USD per year</span>"));
+        let (_, en_pricing) =
+            render_ssr_for_test("/pricing", legal.clone(), "https://s3nomi.net").await;
+        assert!(en_pricing.contains("<span class=\"visually-hidden\">$10 USD per 10 GiB top-up"));
+
+        // (c) Programmatic form error binding (`aria-invalid="true"` + matching `aria-describedby` + alert `id`)
+        for (uri, alert_id, expected_controls) in [
+            (
+                "/pricing?checkout_error=waiver_required",
+                "checkout-error-alert",
+                vec!["id=\"checkout-waiver\""],
+            ),
+            (
+                "/pricing?topup_error=invalid_key",
+                "topup-error-alert",
+                vec!["id=\"topup-access-key-id\""],
+            ),
+            (
+                "/pricing?topup_error=secret_mismatch",
+                "topup-error-alert",
+                vec!["id=\"topup-secret-access-key\""],
+            ),
+            (
+                "/pricing?topup_error=invalid_quantity",
+                "topup-error-alert",
+                vec!["id=\"topup-quantity\""],
+            ),
+            (
+                "/pricing?topup_error=waiver_required",
+                "topup-error-alert",
+                vec!["id=\"topup-waiver\""],
+            ),
+            (
+                "/pricing?billing_error=invalid_credentials",
+                "billing-error-alert",
+                vec![
+                    "id=\"billing-access-key-id\"",
+                    "id=\"billing-secret-access-key\"",
+                ],
+            ),
+            (
+                "/pricing?rotate_error=invalid_credentials",
+                "rotate-error-alert",
+                vec![
+                    "id=\"rotate-access-key-id\"",
+                    "id=\"rotate-secret-access-key\"",
+                ],
+            ),
+            (
+                "/pricing?rotate_error=confirm_required",
+                "rotate-error-alert",
+                vec!["id=\"confirm-rotate-key\""],
+            ),
+            (
+                "/pricing?status_error=invalid_credentials",
+                "status-error-alert",
+                vec![
+                    "id=\"status-access-key-id\"",
+                    "id=\"status-secret-access-key\"",
+                ],
+            ),
+        ] {
+            let (_, err_html) = render_ssr_for_test(uri, legal.clone(), "https://s3nomi.net").await;
+            let alert_tag = find_opening_tag(&err_html, &format!("id=\"{alert_id}\""));
+            assert!(
+                alert_tag.contains("class=\"alert\"") && alert_tag.contains("role=\"alert\""),
+                "{uri} missing alert id={alert_id}: {alert_tag}"
+            );
+            for ctrl_marker in expected_controls {
+                let attrs = find_opening_tag(&err_html, ctrl_marker);
+                assert!(
+                    attrs.contains("aria-invalid=\"true\""),
+                    "{uri} control {ctrl_marker} missing aria-invalid=\"true\": {attrs}"
+                );
+                assert!(
+                    attrs.contains("aria-describedby=\"") && attrs.contains(alert_id),
+                    "{uri} control {ctrl_marker} missing aria-describedby referencing {alert_id}: {attrs}"
+                );
+            }
+        }
+
+        // Non-credential / post-authentication query errors must render `#*-error-alert` WITHOUT
+        // setting `aria-invalid="true"` on credential inputs
+        for (uri, alert_id, cred_controls) in [
+            (
+                "/pricing?rotate_error=inactive_account",
+                "rotate-error-alert",
+                [
+                    "id=\"rotate-access-key-id\"",
+                    "id=\"rotate-secret-access-key\"",
+                ],
+            ),
+            (
+                "/pricing?billing_error=no_stripe_customer",
+                "billing-error-alert",
+                [
+                    "id=\"billing-access-key-id\"",
+                    "id=\"billing-secret-access-key\"",
+                ],
+            ),
+            (
+                "/pricing?status_error=rate_limited",
+                "status-error-alert",
+                [
+                    "id=\"status-access-key-id\"",
+                    "id=\"status-secret-access-key\"",
+                ],
+            ),
+        ] {
+            let (_, non_cred_html) =
+                render_ssr_for_test(uri, legal.clone(), "https://s3nomi.net").await;
+            let alert_tag = find_opening_tag(&non_cred_html, &format!("id=\"{alert_id}\""));
+            assert!(
+                alert_tag.contains("class=\"alert\"") && alert_tag.contains("role=\"alert\""),
+                "{uri} missing alert id={alert_id}: {alert_tag}"
+            );
+            for ctrl_marker in cred_controls {
+                let attrs = find_opening_tag(&non_cred_html, ctrl_marker);
+                assert!(
+                    !attrs.contains("aria-invalid=\"true\""),
+                    "{uri} control {ctrl_marker} must NOT set aria-invalid=\"true\" on non-credential error: {attrs}"
+                );
+            }
+        }
+
+        // Confirm Home (`/`) never emits dangling `checkout-error-alert` references in `aria-describedby`
+        let (_, home_waiver_query_html) = render_ssr_for_test(
+            "/?checkout_error=waiver_required",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(!home_waiver_query_html.contains("id=\"checkout-error-alert\""));
+        let home_waiver_attrs = find_opening_tag(&home_waiver_query_html, "id=\"checkout-waiver\"");
+        assert!(
+            !home_waiver_attrs.contains("checkout-error-alert"),
+            "Home CheckoutForm must not reference missing #checkout-error-alert: {home_waiver_attrs}"
+        );
+        assert!(!home_waiver_attrs.contains("aria-invalid=\"true\""));
+
+        // (d) Cryptographic widget speech helpers + single-`<path>` QR SVG shell + `<ol dir="ltr" lang="en">` BIP-39
+        assert_eq!(
+            format_pairing_code_for_screen_reader("K7M4-9R2W-T8X3"),
+            "K 7 M 4 \u{2014} 9 R 2 W \u{2014} T 8 X 3"
+        );
+        assert_eq!(
+            format_pairing_code_for_screen_reader("k7m49r2wt8x3"),
+            "K 7 M 4 \u{2014} 9 R 2 W \u{2014} T 8 X 3"
+        );
+        let qr_svg = render_accessible_single_path_svg_shell(
+            "qr-vault",
+            "qr-vault-title",
+            "S3nomi Recovery Kit QR",
+            29,
+            "M0 0h7v7H0z",
+        );
+        assert!(qr_svg.contains("role=\"img\""));
+        assert!(qr_svg.contains("aria-labelledby=\"qr-vault-title\""));
+        assert!(qr_svg.contains("focusable=\"false\""));
+        assert!(qr_svg.contains("<title id=\"qr-vault-title\">S3nomi Recovery Kit QR</title>"));
+        assert_eq!(qr_svg.matches("<path ").count(), 1);
+        assert_eq!(qr_svg.matches("<rect ").count(), 1);
+        assert!(qr_svg.contains("aria-hidden=\"true\""));
+
+        let words = [
+            "abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract",
+            "absurd", "abuse", "access", "accident", "account", "accuse", "achieve", "acid",
+            "acoustic", "acquire", "across", "act", "action", "actor", "actress", "actual",
+        ];
+        let bip39_html = render_accessible_bip39_list_html(&words);
+        assert!(
+            bip39_html
+                .starts_with("<ol class=\"bip39-list\" role=\"list\" dir=\"ltr\" lang=\"en\">")
+        );
+        assert!(bip39_html.contains("<span class=\"bip39-idx\">1.</span> <code>abandon</code>"));
+        assert!(bip39_html.contains("<span class=\"bip39-idx\">24.</span> <code>actual</code>"));
+
+        // (e) `.copy-btn` & `.btn-sm` `min-height: 2.75rem` (44px WCAG 2.5.5 AAA) & `.bip39-list` / `.qr-svg` CSS
+        assert!(
+            css.contains(".copy-btn {") && css.contains("min-height: 2.75rem; min-width: 2.75rem;"),
+            ".copy-btn must enforce >= 2.75rem x 2.75rem (44x44px) touch target"
+        );
+        assert!(
+            css.contains(".btn-sm { min-height: 2.75rem;")
+                && !css.contains(".btn-sm { min-height: 2.25rem;"),
+            ".btn-sm must enforce >= 2.75rem (44px) touch target"
+        );
+        assert!(css.contains(".bip39-list {"));
+        assert!(css.contains(".qr-svg {"));
+        assert!(css.contains(".secret-input-row {"));
+
+        // (f) `/welcome` pending polling does not embed 1-second ticking counters inside `aria-live`,
+        //     throttles milestones (`0s`, `15s`, `30s`, `60s`, terminal), and downgrades `already_claimed`
+        //     from `role="alert"` to `role="note"`.
+        assert_eq!(
+            compute_welcome_poll_milestone("pending", false, 0, false),
+            Some(WelcomePollMilestone::Entry)
+        );
+        assert_eq!(
+            compute_welcome_poll_milestone("pending", false, 2, false),
+            Some(WelcomePollMilestone::Entry)
+        );
+        assert_eq!(
+            compute_welcome_poll_milestone("pending", false, 10, false),
+            Some(WelcomePollMilestone::Entry)
+        );
+        assert_eq!(
+            compute_welcome_poll_milestone("pending", false, 18, false),
+            Some(WelcomePollMilestone::Elapsed15s)
+        );
+        assert_eq!(
+            compute_welcome_poll_milestone("pending", false, 30, false),
+            Some(WelcomePollMilestone::Elapsed30s)
+        );
+        assert_eq!(
+            compute_welcome_poll_milestone("pending", false, 45, false),
+            Some(WelcomePollMilestone::Elapsed30s)
+        );
+        assert_eq!(
+            compute_welcome_poll_milestone("pending", false, 60, true),
+            Some(WelcomePollMilestone::Paused60s)
+        );
+        assert_eq!(
+            compute_welcome_poll_milestone("provisioned", true, 5, false),
+            Some(WelcomePollMilestone::ReadyToReveal)
+        );
+        assert_eq!(
+            compute_welcome_poll_milestone("awaiting_payment", false, 5, false),
+            Some(WelcomePollMilestone::AwaitingPayment)
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_site_app_wcag_6_17_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+        let sid_pending = "cs_live_617_pending_00001";
+        let sid_claimed = "cs_live_617_claimed_00001";
+        let sid_awaiting = "cs_live_617_awaiting_00001";
+        let queue = crate::orders::OrderQueue::spawn(&orders_path)
+            .await
+            .unwrap();
+        crate::orders::record_awaiting_async_order(
+            &orders_path,
+            sid_awaiting,
+            "subscription",
+            "awaiting_payment",
+        )
+        .unwrap();
+        queue
+            .append(
+                "evt_617_pending".into(),
+                &serde_json::json!({
+                    "event_id": "evt_617_pending",
+                    "session_id": sid_pending,
+                    "order_type": "subscription",
+                }),
+            )
+            .await
+            .unwrap();
+        queue
+            .append(
+                "evt_617_claimed".into(),
+                &serde_json::json!({
+                    "event_id": "evt_617_claimed",
+                    "session_id": sid_claimed,
+                    "order_type": "subscription",
+                }),
+            )
+            .await
+            .unwrap();
+        let now_u64 = crate::orders::current_unix_secs();
+        std::fs::write(
+            &results_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_617_claimed",
+                    "session_id": sid_claimed,
+                    "order_type": "subscription",
+                    "tenant_id": "cus_617",
+                    "bucket": "sn-617claimed00001",
+                    "access_key": "AKIA617CLAIMED00001",
+                    "endpoint_url": "https://s3.s3nomi.net",
+                    "monthly_quota_bytes": 9_019_431_321_i64,
+                    "yearly_quota_bytes": 107_374_182_400_i64,
+                    "secret_key_claimed": true,
+                    "provisioned_at": now_u64,
+                })
+            ),
+        )
+        .unwrap();
+
+        let mut stripe_cfg = crate::stripe::StripeConfig::from_env_with(|_| Ok(None));
+        stripe_cfg.orders_path = orders_path.clone();
+        stripe_cfg.site_url = "https://s3nomi.net".into();
+        let lookup_guard = crate::stripe::StripeLookupGuard::new();
+        let app_rel = crate::download::AppReleaseConfig::default();
+        let origin = crate::legal::SiteOrigin("https://s3nomi.net".into());
+        let _ = cached_leptos_route_list();
+        let options = LeptosOptions::builder()
+            .output_name("s3nomi_site")
+            .site_root("target/site")
+            .build();
+        let handler = leptos_axum::render_app_async_with_context(
+            move || {
+                provide_context(stripe_cfg.clone());
+                provide_context(queue.clone());
+                provide_context(lookup_guard.clone());
+                provide_context(crate::orders::WelcomeAdminRecoveryCap(false));
+                provide_context(legal.clone());
+                provide_context(app_rel.clone());
+                provide_context(origin.clone());
+            },
+            move || shell(options.clone()),
+        );
+
+        let render_welcome = |uri: String| {
+            let h = &handler;
+            async move {
+                let req = axum::http::Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("accept", "text/html")
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                let resp = h(req).await;
+                assert_eq!(resp.status(), axum::http::StatusCode::OK);
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                String::from_utf8(bytes.to_vec()).unwrap()
+            }
+        };
+
+        let pending_html =
+            render_welcome(format!("/welcome?session_id={sid_pending}&poll=1")).await;
+        assert!(pending_html.contains("id=\"welcome-status-announcer\""));
+        assert!(pending_html.contains("Provisioning your S3nomi account…"));
+        assert!(pending_html.contains("automatic check 1 of"));
+        // Visual poll progress span must be aria-hidden="true" and NOT role="status" aria-live="polite"
+        assert!(
+            !pending_html.contains("<p class=\"fine\" role=\"status\" aria-live=\"polite\">"),
+            "elapsed counter must NOT sit inside aria-live"
+        );
+        assert!(pending_html.contains("<p class=\"fine\"><span aria-hidden=\"true\">"));
+
+        let claimed_html = render_welcome(format!("/welcome?session_id={sid_claimed}")).await;
+        assert!(claimed_html.contains("Your S3nomi Account Is Active"));
+        assert!(claimed_html.contains("already been claimed and permanently wiped"));
+        assert!(
+            !claimed_html.contains("role=\"alert\""),
+            "already_claimed informational banner on /welcome must NOT use assertive role=\"alert\""
+        );
+        let note_tag = find_opening_tag(&claimed_html, "role=\"note\"");
+        assert!(note_tag.contains("class=\"alert\""));
+        assert!(!note_tag.contains("aria-label=\"S3 Account Metadata\""));
+
+        let awaiting_html = render_welcome(format!("/welcome?session_id={sid_awaiting}")).await;
+        assert!(awaiting_html.contains("Bank Payment Processing — Bookmark This Page"));
+        assert!(
+            !awaiting_html.contains("role=\"alert\""),
+            "awaiting_payment status banner on /welcome must NOT use assertive role=\"alert\""
+        );
+        let awaiting_note_tag = find_opening_tag(&awaiting_html, "role=\"note\"");
+        assert!(awaiting_note_tag.contains("class=\"alert\""));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Verify reactive `*_inline_touched` gating clears stale URL query `aria-invalid` immediately
+        // on in-place retry / reset / non-credential failure / success.
+        let owner = Owner::new();
+        owner.with(|| {
+            let status_touched = RwSignal::new(false);
+            let status_inline_creds = RwSignal::new(false);
+            assert!(compute_status_fields_invalid(
+                status_touched.get_untracked(),
+                status_inline_creds.get_untracked(),
+                Some("invalid_credentials"),
+            ));
+            status_touched.set(true);
+            assert!(!compute_status_fields_invalid(
+                status_touched.get_untracked(),
+                status_inline_creds.get_untracked(),
+                Some("invalid_credentials"),
+            ));
+            status_inline_creds.set(true);
+            assert!(compute_status_fields_invalid(
+                status_touched.get_untracked(),
+                status_inline_creds.get_untracked(),
+                Some("invalid_credentials"),
+            ));
+            status_inline_creds.set(false);
+            assert!(!compute_status_fields_invalid(
+                status_touched.get_untracked(),
+                status_inline_creds.get_untracked(),
+                Some("invalid_credentials"),
+            ));
+
+            let rotate_touched = RwSignal::new(false);
+            let rotate_inline_creds = RwSignal::new(false);
+            let rotate_confirmed = RwSignal::new(false);
+            assert!(compute_rotate_creds_invalid(
+                rotate_touched.get_untracked(),
+                rotate_inline_creds.get_untracked(),
+                Some("invalid_credentials"),
+            ));
+            assert!(compute_rotate_confirm_invalid(
+                rotate_confirmed.get_untracked(),
+                rotate_touched.get_untracked(),
+                false,
+                false,
+                Some("confirm_required"),
+            ));
+            rotate_touched.set(true);
+            assert!(!compute_rotate_creds_invalid(
+                rotate_touched.get_untracked(),
+                rotate_inline_creds.get_untracked(),
+                Some("invalid_credentials"),
+            ));
+            assert!(!compute_rotate_confirm_invalid(
+                rotate_confirmed.get_untracked(),
+                rotate_touched.get_untracked(),
+                false,
+                false,
+                Some("confirm_required"),
+            ));
+            assert!(compute_rotate_confirm_invalid(
+                rotate_confirmed.get_untracked(),
+                rotate_touched.get_untracked(),
+                true,
+                true,
+                None,
+            ));
+            rotate_confirmed.set(true);
+            assert!(!compute_rotate_confirm_invalid(
+                rotate_confirmed.get_untracked(),
+                rotate_touched.get_untracked(),
+                true,
+                true,
+                None,
+            ));
         });
     }
 }

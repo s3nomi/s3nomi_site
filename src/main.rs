@@ -4596,7 +4596,7 @@ mod server {
                              <dt>{}</dt><dd>{}</dd>\
                          </dl>\
                          <h3>{}</h3>\
-                         <pre dir=\"ltr\" tabindex=\"0\" aria-label=\"{}\"><code>{}</code></pre>\
+                         <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>{}</code></pre>\
                      </div>\
                      <div class=\"creds-card\" id=\"app-quickstart\">\
                          <h2>{}</h2>\
@@ -4796,7 +4796,7 @@ mod server {
                              <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                          </dl>\
                          <h3>{}</h3>\
-                         <pre dir=\"ltr\" tabindex=\"0\" aria-label=\"{}\"><code>{}</code></pre>\
+                         <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>{}</code></pre>\
                      </div>\
                      <div class=\"creds-card\" id=\"app-quickstart\">\
                          <h2>{}</h2>\
@@ -5310,10 +5310,12 @@ mod server {
                 format!(
                     "<dt id=\"status-meter-lbl-{id_slug}\">{}</dt>\
                      <dd><div class=\"status-meter-wrap\">\
-                     <meter id=\"status-meter-{id_slug}\" class=\"status-meter\" min=\"{min_v}\" max=\"{max_v}\" low=\"0\" high=\"{high_v}\" optimum=\"0\" value=\"{val_v}\" aria-labelledby=\"status-meter-lbl-{id_slug}\"></meter>\
+                     <meter id=\"status-meter-{id_slug}\" class=\"status-meter\" min=\"{min_v}\" max=\"{max_v}\" low=\"0\" high=\"{high_v}\" optimum=\"0\" value=\"{val_v}\" aria-label=\"{}: {}\"></meter>\
                      <span class=\"meter-readout\">{}</span>\
                      </div></dd>",
                     lbl_esc.as_str(),
+                    lbl_esc.as_str(),
+                    readout_esc.as_str(),
                     readout_esc.as_str(),
                 )
             }
@@ -5443,7 +5445,7 @@ mod server {
                     "<div class=\"creds-card status-rescue-card\" role=\"region\" aria-label=\"{}\">\
                          <h2>{}</h2>\
                          <p>{}</p>\
-                         <pre dir=\"ltr\" tabindex=\"0\" aria-label=\"{}\"><code>printf 'x-api-key: %s:%s\\n' \"$AWS_ACCESS_KEY_ID\" \"$AWS_SECRET_ACCESS_KEY\" | \\\n  curl -fsS -H @- 'https://s3.s3nomi.net/_s3nomi/manifest/{}' &gt; s3nomi-manifest.json</code></pre>\
+                         <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>printf 'x-api-key: %s:%s\\n' \"$AWS_ACCESS_KEY_ID\" \"$AWS_SECRET_ACCESS_KEY\" | \\\n  curl -fsS -H @- 'https://s3.s3nomi.net/_s3nomi/manifest/{}' &gt; s3nomi-manifest.json</code></pre>\
                          <p class=\"fine\">{}<a href=\"{}\">{}</a>{}<a href=\"{}\">{}</a>{}</p>\
                      </div>",
                     escape_html_zeroizing(p.rescue_region_aria).as_str(),

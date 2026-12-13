@@ -1111,15 +1111,15 @@ pub fn Download() -> impl IntoView {
                             })}
                         </dl>
                         <h3>{dl.h3_pq_cli}</h3>
-                        <pre tabindex="0" aria-label=dl.pre_pq_cli_aria dir="ltr">
+                        <pre tabindex="0" aria-label=dl.pre_pq_cli_aria lang="en" dir="ltr">
                             <code>{verify_pq_cli_snippet}</code>
                         </pre>
                         <h3>{dl.h3_posix}</h3>
-                        <pre tabindex="0" aria-label=dl.pre_posix_aria dir="ltr">
+                        <pre tabindex="0" aria-label=dl.pre_posix_aria lang="en" dir="ltr">
                             <code>{verify_posix_snippet}</code>
                         </pre>
                         <h3>{dl.h3_windows}</h3>
-                        <pre tabindex="0" aria-label=dl.pre_windows_aria dir="ltr">
+                        <pre tabindex="0" aria-label=dl.pre_windows_aria lang="en" dir="ltr">
                             <code>{verify_windows_snippet}</code>
                         </pre>
                         <p class="fine">{render_prose_with_ltr_code(&trust_notice)}</p>
