@@ -2939,7 +2939,7 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
                     .extensions
                     .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
                     .map(|c| c.0);
-                crate::stripe::extract_client_rate_key(&parts.headers, peer)
+                crate::stripe::extract_canonical_client_ip(&parts.headers, peer)
             })
     });
 
@@ -2949,7 +2949,7 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
         &lookup_guard,
         allow_admin_recovery,
         &session_id,
-        client_rate_key.as_deref(),
+        client_rate_key.as_ref(),
     )
     .await
     {

@@ -1152,7 +1152,7 @@ mod server {
         }
     }
 
-    fn extract_request_rate_key(req: &Request) -> String {
+    fn extract_request_rate_key(req: &Request) -> stripe::CanonicalClientIp {
         req.extensions()
             .get::<stripe::ClientRateKey>()
             .map(|k| k.0.clone())
@@ -1161,7 +1161,7 @@ mod server {
                     .extensions()
                     .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
                     .map(|c| c.0);
-                stripe::extract_client_rate_key(req.headers(), peer)
+                stripe::extract_canonical_client_ip(req.headers(), peer)
             })
     }
 
@@ -2222,6 +2222,189 @@ mod server {
     /// - `Strict-Transport-Security` when `st.is_production()` is `true`,
     /// - `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Permissions-Policy`, and
     /// - `Cache-Control: no-store`, `Pragma: no-cache`, and `Referrer-Policy: no-referrer` on all sensitive paths.
+    fn strip_locale_prefix(path: &str) -> (&str, bool) {
+        for prefix in ["/es", "/ar", "/zh", "/ru", "/hi"] {
+            if let Some(rest) = path.strip_prefix(prefix) {
+                if rest.is_empty() || rest == "/" {
+                    return ("/", true);
+                }
+                if rest.starts_with('/') {
+                    return (rest, true);
+                }
+            }
+        }
+        (path, false)
+    }
+
+    fn is_safe_pkg_asset_path(path: &str) -> bool {
+        let Some(asset) = path.strip_prefix("/pkg/") else {
+            return false;
+        };
+        if asset.is_empty()
+            || asset.len() > 128
+            || asset.contains("..")
+            || !asset.as_bytes()[0].is_ascii_alphanumeric()
+            || !asset
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return false;
+        }
+        asset.ends_with(".js") || asset.ends_with(".wasm") || asset.ends_with(".css")
+    }
+
+    /// Classifies known `GET`/`HEAD` routes and static assets pre-permit (`6.9.2`), stripping an
+    /// optional `6.16` locale prefix (`/(es|ar|zh|ru|hi)(/|$)`) before matching known public routes.
+    /// Returns `false` for unknown `404` scanner paths (`/.env`, `/wp-admin`, `/phpmyadmin`, etc.).
+    pub(crate) fn is_known_get_route_or_asset(path: &str) -> bool {
+        let (normalized, had_locale_prefix) = strip_locale_prefix(path);
+        if matches!(
+            normalized,
+            "/" | "/pricing"
+                | "/pricing/"
+                | "/download"
+                | "/download/"
+                | "/app"
+                | "/app/"
+                | "/docs"
+                | "/docs/"
+                | "/mission"
+                | "/mission/"
+                | "/faq"
+                | "/faq/"
+                | "/welcome"
+                | "/welcome/"
+                | "/terms"
+                | "/terms/"
+                | "/privacy"
+                | "/privacy/"
+                | "/law-enforcement"
+                | "/law-enforcement/"
+        ) {
+            return true;
+        }
+        if had_locale_prefix {
+            return false;
+        }
+        matches!(
+            normalized,
+            "/healthz"
+                | "/healthz/"
+                | "/api/order-status"
+                | "/api/pair/lookup"
+                | "/favicon.svg"
+                | "/robots.txt"
+        ) || is_safe_pkg_asset_path(normalized)
+    }
+
+    fn render_ssr_rate_limited_response(
+        path: &str,
+        is_known: bool,
+        is_head: bool,
+        retry_secs: u64,
+        req_headers: &HeaderMap,
+        legal: &LegalConfig,
+    ) -> Response {
+        let retry_secs = retry_secs.max(1);
+        let is_api = path == "/api" || path.starts_with("/api/");
+        let is_non_html_asset = matches!(
+            path,
+            "/healthz" | "/healthz/" | "/favicon.svg" | "/robots.txt"
+        ) || path.starts_with("/pkg/");
+
+        let mut resp = if is_api || prefers_json_response(req_headers) {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                axum::Json(serde_json::json!({
+                    "status": "rate_limited",
+                    "retry_after_secs": retry_secs,
+                })),
+            )
+                .into_response()
+        } else if is_known && !is_non_html_asset {
+            let inner = format!(
+                "<h1>Too Many Requests</h1>\
+                 <p class=\"alert\" role=\"alert\">Too many requests from this address. Please wait {retry_secs} seconds and try again.</p>\
+                 <p><a class=\"btn btn-primary\" href=\"/\">Back to home</a></p>"
+            );
+            let page = build_standalone_welcome_page_zeroizing(
+                "Too Many Requests — S3nomi",
+                &inner,
+                legal,
+            );
+            let mut r = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Html(page.as_str().to_owned()),
+            )
+                .into_response();
+            r.extensions_mut().insert(StandaloneZeroJsHtml);
+            r
+        } else {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many requests. Please try again later.\n",
+            )
+                .into_response()
+        };
+
+        if let Ok(hv) = HeaderValue::from_str(&retry_secs.to_string()) {
+            resp.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, hv);
+        }
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        if is_head {
+            let (mut parts, _) = resp.into_parts();
+            parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+            resp = Response::from_parts(parts, Body::empty());
+        }
+        resp
+    }
+
+    /// Pre-permit per-IP `GET`/`HEAD` rate limiter positioned ahead of `concurrency_sem` and
+    /// `GlobalConcurrencyLimitLayer` (and inside `apply_outer_security_headers`) so SSR floods and
+    /// `404` scanner probes receive `429 Too Many Requests` + full CSP/HSTS/`no-store` headers
+    /// without starving SSR concurrency permits or logging client IPs.
+    async fn pre_permit_ssr_rate_limit(
+        State(st): State<AppState>,
+        mut req: Request,
+        next: Next,
+    ) -> Response {
+        let peer_addr = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|c| c.0);
+        let rate_key = stripe::extract_canonical_client_ip(req.headers(), peer_addr);
+        req.extensions_mut()
+            .insert(stripe::ClientRateKey(rate_key.clone()));
+
+        let is_get = *req.method() == axum::http::Method::GET;
+        let is_head = *req.method() == axum::http::Method::HEAD;
+        if is_get || is_head {
+            let path = req.uri().path();
+            let is_healthz = matches!(path, "/healthz" | "/healthz/");
+            let has_forwarded_ip = req.headers().contains_key("x-real-ip")
+                || req.headers().contains_key("x-forwarded-for");
+            let is_direct_loopback = peer_addr.is_none_or(|p| p.ip().to_canonical().is_loopback());
+            let exempt_healthz = is_healthz && is_direct_loopback && !has_forwarded_ip;
+
+            if !exempt_healthz {
+                let is_known = is_known_get_route_or_asset(path);
+                if let Err(retry_secs) = st.rate_limiter.check_ssr_get(&rate_key) {
+                    return render_ssr_rate_limited_response(
+                        path,
+                        is_known,
+                        is_head,
+                        retry_secs,
+                        req.headers(),
+                        &st.legal,
+                    );
+                }
+            }
+        }
+
+        next.run(req).await
+    }
+
     fn is_query_bearing_feedback_page(path: &str, has_query: bool) -> bool {
         if !has_query {
             return false;
@@ -2257,6 +2440,7 @@ mod server {
             &content_type,
         );
 
+        let is_rate_limited = resp.status() == StatusCode::TOO_MANY_REQUESTS;
         let headers = resp.headers_mut();
         headers
             .entry(HeaderName::from_static("content-security-policy"))
@@ -2287,7 +2471,7 @@ mod server {
         }
         if is_sensitive_no_store_path(&path) {
             insert_no_store_no_referrer_headers(headers);
-        } else if is_query_bearing_feedback_page(&path, has_non_empty_query) {
+        } else if !is_rate_limited && is_query_bearing_feedback_page(&path, has_non_empty_query) {
             // Query-bearing feedback/prefill pages (`/pricing?topup_error=...&ak=AKIA...`,
             // `/pricing?billing_error=...`, `/faq?...`) must never be cached by proxies/browsers,
             // indexed by search engines, or leaked via cross-origin `Referer`, while keeping
@@ -2321,13 +2505,18 @@ mod server {
         mut req: Request,
         next: Next,
     ) -> Response {
-        let peer_addr = req
-            .extensions()
-            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .map(|c| c.0);
-        let rate_key = stripe::extract_client_rate_key(req.headers(), peer_addr);
-        req.extensions_mut()
-            .insert(stripe::ClientRateKey(rate_key.clone()));
+        let rate_key = if let Some(existing) = req.extensions().get::<stripe::ClientRateKey>() {
+            existing.0.clone()
+        } else {
+            let peer_addr = req
+                .extensions()
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|c| c.0);
+            let extracted = stripe::extract_canonical_client_ip(req.headers(), peer_addr);
+            req.extensions_mut()
+                .insert(stripe::ClientRateKey(extracted.clone()));
+            extracted
+        };
 
         let req_method = req.method().clone();
         let path = req.uri().path().to_owned();
@@ -4031,6 +4220,7 @@ mod server {
         let acquire_timeout = state.server_limits.concurrency_acquire_timeout;
         let request_timeout = state.server_limits.request_timeout;
         let concurrency_sem = Arc::new(tokio::sync::Semaphore::new(max_concurrent));
+        let rate_limit_state = state.clone();
         let outer_state = state.clone();
 
         Router::new()
@@ -4140,6 +4330,10 @@ mod server {
                     next.run(req).await
                 }
             }))
+            .layer(middleware::from_fn_with_state(
+                rate_limit_state,
+                pre_permit_ssr_rate_limit,
+            ))
             .layer(middleware::from_fn_with_state(
                 outer_state,
                 apply_outer_security_headers,
@@ -6493,6 +6687,8 @@ mod server {
                     order_status_per_ip_refill_per_sec: 0.1,
                     claim_secret_per_ip_burst: 2.0,
                     claim_secret_per_ip_refill_per_sec: 0.1,
+                    ssr_get_per_ip_burst: 60.0,
+                    ssr_get_per_ip_refill_per_sec: 2.0,
                     invalid_key_base_backoff: Duration::from_secs(2),
                     invalid_key_max_backoff: Duration::from_secs(60),
                 });
@@ -9793,6 +9989,391 @@ mod server {
             );
 
             srv.abort();
+        }
+
+        #[test]
+        fn is_known_get_route_or_asset_handles_locales_assets_and_rejects_scanners_6_9() {
+            for known in [
+                "/",
+                "/pricing",
+                "/pricing/",
+                "/download",
+                "/download/",
+                "/app",
+                "/app/",
+                "/docs",
+                "/docs/",
+                "/mission",
+                "/mission/",
+                "/faq",
+                "/faq/",
+                "/welcome",
+                "/welcome/",
+                "/terms",
+                "/terms/",
+                "/privacy",
+                "/privacy/",
+                "/law-enforcement",
+                "/law-enforcement/",
+                "/healthz",
+                "/healthz/",
+                "/api/order-status",
+                "/api/pair/lookup",
+                "/favicon.svg",
+                "/robots.txt",
+                "/pkg/s3nomi_site.css",
+                "/pkg/s3nomi_site.js",
+                "/pkg/s3nomi_site_bg.wasm",
+                "/es",
+                "/es/",
+                "/es/pricing",
+                "/es/pricing/",
+                "/ar",
+                "/ar/download",
+                "/zh/docs",
+                "/ru/law-enforcement",
+                "/hi/welcome",
+                "/hi/terms/",
+            ] {
+                assert!(
+                    is_known_get_route_or_asset(known),
+                    "expected known GET route/asset to match: {known}"
+                );
+            }
+
+            for unknown in [
+                "/.env",
+                "/wp-admin",
+                "/wp-login.php",
+                "/phpmyadmin",
+                "/random-404",
+                "/escape",
+                "/arduino",
+                "/zhuang",
+                "/rust",
+                "/hindi",
+                "/es/wp-admin",
+                "/ar/.env",
+                "/es/healthz",
+                "/es/api/order-status",
+                "/es/favicon.svg",
+                "/pkg/",
+                "/pkg/.js",
+                "/pkg/_bg.wasm",
+                "/pkg/.env",
+                "/pkg/../etc/passwd",
+                "/pkg/sub/s3nomi_site.js",
+                "/pkg/evil.php",
+            ] {
+                assert!(
+                    !is_known_get_route_or_asset(unknown),
+                    "expected scanner/unknown path to return false: {unknown}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn pre_permit_ssr_and_scanner_404_rate_limit_prevents_503_starvation_enforces_headers_and_spoof_guards_6_9()
+         {
+            use axum::routing::get;
+            use tower::ServiceExt;
+
+            // Slow mock Stripe endpoint so an independent IP can hold the single concurrency_sem
+            // permit while we prove rate-limited scanner requests fail fast with `429` pre-permit!
+            let slow_stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let slow_stripe_addr = slow_stripe_listener.local_addr().unwrap();
+            let slow_stripe_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/v1/checkout/sessions/{id}",
+                    get(|| async {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        StatusCode::NOT_FOUND
+                    }),
+                );
+                let _ = axum::serve(slow_stripe_listener, app).await;
+            });
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_6_9_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", Some("tok_6_9")).await;
+            st.leptos.env = Env::PROD;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.api_base = format!("http://{slow_stripe_addr}");
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_6_9_test_key"));
+            st.stripe.webhook_secret = Some(stripe::shared_secret("whsec_6_9_test_secret"));
+            st.server_limits.max_concurrent_requests = 1;
+            st.server_limits.concurrency_acquire_timeout = Duration::from_millis(80);
+            st.rate_limiter =
+                stripe::EndpointRateLimiter::with_limits(stripe::EndpointRateLimits {
+                    ssr_get_per_ip_burst: 3.0,
+                    ssr_get_per_ip_refill_per_sec: 0.01,
+                    ..Default::default()
+                });
+
+            let router_for_oneshot = build_app_router(st.clone());
+            let router = build_app_router(st.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (_stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+            let limits = st.server_limits;
+            let srv = tokio::spawn(async move {
+                let _ = serve_http_with_limits(listener, router, limits, async move {
+                    let _ = stop_rx.await;
+                })
+                .await;
+            });
+
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+
+            // 1. Scanner IP `198.51.100.50` burns its 3-token burst on unknown 404 scanner paths.
+            for p in ["/.env", "/wp-admin", "/phpmyadmin"] {
+                let r = client
+                    .get(format!("http://{addr}{p}"))
+                    .header("x-real-ip", "198.51.100.50")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::NOT_FOUND);
+            }
+
+            // Hold the single `concurrency_sem` permit in flight from independent IP `203.0.113.10`.
+            let client_holder = client.clone();
+            let holder_task = tokio::spawn(async move {
+                client_holder
+                    .get(format!(
+                        "http://{addr}/api/order-status?session_id=cs_live_69_permit_holder_123456"
+                    ))
+                    .header("x-real-ip", "203.0.113.10")
+                    .send()
+                    .await
+                    .unwrap()
+            });
+            tokio::time::sleep(Duration::from_millis(35)).await;
+
+            // While the sole concurrency permit is held (acquire timeout = 80ms), rate-limited
+            // requests from `198.51.100.50` MUST still fail fast with `429` (NEVER `503`) AND carry
+            // full outermost CSP, HSTS, COOP, CORP, X-Frame-Options, Retry-After, and no-store!
+            for (path, expect_html, expect_json) in [
+                ("/wp-admin", false, false),
+                ("/pricing?foo=bar", true, false),
+                ("/api/order-status?session_id=cs_live_x", false, true),
+            ] {
+                let r = client
+                    .get(format!("http://{addr}{path}"))
+                    .header("x-real-ip", "198.51.100.50")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    r.status(),
+                    reqwest::StatusCode::TOO_MANY_REQUESTS,
+                    "pre-permit check_ssr_get must return 429 before touching concurrency_sem on {path}"
+                );
+                let hdrs = r.headers().clone();
+                assert!(
+                    hdrs.get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .is_some_and(|s| s >= 1),
+                    "expected numeric Retry-After >= 1 on {path}"
+                );
+                assert_eq!(
+                    hdrs.get("cache-control").unwrap(),
+                    "no-store, no-cache, must-revalidate"
+                );
+                assert_eq!(hdrs.get("pragma").unwrap(), "no-cache");
+                assert_eq!(hdrs.get("referrer-policy").unwrap(), "no-referrer");
+                assert_eq!(hdrs.get("x-frame-options").unwrap(), "DENY");
+                assert_eq!(hdrs.get("x-content-type-options").unwrap(), "nosniff");
+                assert_eq!(
+                    hdrs.get("cross-origin-opener-policy").unwrap(),
+                    "same-origin"
+                );
+                assert_eq!(
+                    hdrs.get("cross-origin-resource-policy").unwrap(),
+                    "same-origin"
+                );
+                assert_eq!(
+                    hdrs.get("strict-transport-security").unwrap(),
+                    "max-age=31536000; includeSubDomains; preload"
+                );
+                let csp = hdrs
+                    .get("content-security-policy")
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                assert!(
+                    csp.contains("script-src 'none'") && csp.contains("frame-ancestors 'none'"),
+                    "429 CSP on {path} must enforce script-src 'none': {csp}"
+                );
+
+                let body = r.text().await.unwrap();
+                if expect_json {
+                    let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(j["status"], "rate_limited");
+                    assert!(j["retry_after_secs"].as_u64().is_some_and(|s| s >= 1));
+                } else if expect_html {
+                    assert!(
+                        body.contains("Too Many Requests") && !body.contains("<script"),
+                        "Zero-JS HTML 429 must have zero <script> tags"
+                    );
+                }
+            }
+
+            // `HEAD` rate-limited response carries `429` + headers and empty body.
+            let head_429 = client
+                .head(format!("http://{addr}/es/pricing"))
+                .header("x-real-ip", "198.51.100.50")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(head_429.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert!(head_429.headers().get("retry-after").is_some());
+            assert!(head_429.text().await.unwrap().is_empty());
+
+            // Wait for the slow holder request to finish and verify an independent legitimate
+            // visitor IP (`203.0.113.88`) is never starved and receives `200 OK`!
+            let holder_resp = holder_task.await.unwrap();
+            assert_eq!(holder_resp.status(), reqwest::StatusCode::OK);
+            let legit_home = client
+                .get(format!("http://{addr}/"))
+                .header("x-real-ip", "203.0.113.88")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(legit_home.status(), reqwest::StatusCode::OK);
+
+            // 2. IPv6 `/64` grouping: rotating interface IDs inside `2001:db8:cafe:42::/64` shares 1 bucket,
+            //    while `2001:db8:cafe:43::1` has its own bucket.
+            for iface in ["1", "2", "dead:beef"] {
+                let r = client
+                    .get(format!("http://{addr}/robots.txt"))
+                    .header("x-real-ip", format!("2001:db8:cafe:42::{iface}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::OK);
+            }
+            let v6_blocked = client
+                .get(format!("http://{addr}/robots.txt"))
+                .header("x-real-ip", "2001:db8:cafe:42::9999")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(v6_blocked.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+            let v6_other_subnet = client
+                .get(format!("http://{addr}/robots.txt"))
+                .header("x-real-ip", "2001:db8:cafe:43::1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(v6_other_subnet.status(), reqwest::StatusCode::OK);
+
+            // 3. Direct non-forwarded loopback `/healthz` (and `/healthz/`) bypasses `check_ssr_get`,
+            //    while forwarded `X-Real-IP` / `X-Forwarded-For` `/healthz` is NOT exempt!
+            for _ in 0..8 {
+                let hz = client
+                    .get(format!("http://{addr}/healthz"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(hz.status(), reqwest::StatusCode::OK);
+            }
+            let hz_slash = client
+                .get(format!("http://{addr}/healthz/"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(hz_slash.status(), reqwest::StatusCode::PERMANENT_REDIRECT);
+
+            for _ in 0..3 {
+                let hz_fwd = client
+                    .get(format!("http://{addr}/healthz"))
+                    .header("x-real-ip", "198.51.100.77")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(hz_fwd.status(), reqwest::StatusCode::OK);
+            }
+            let hz_fwd_blocked = client
+                .get(format!("http://{addr}/healthz"))
+                .header("x-real-ip", "198.51.100.77")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                hz_fwd_blocked.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                "forwarded X-Real-IP /healthz must NOT be exempt from check_ssr_get"
+            );
+            for _ in 0..3 {
+                let hz_xff = client
+                    .get(format!("http://{addr}/healthz"))
+                    .header("x-forwarded-for", "198.51.100.78")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(hz_xff.status(), reqwest::StatusCode::OK);
+            }
+            let hz_xff_blocked = client
+                .get(format!("http://{addr}/healthz"))
+                .header("x-forwarded-for", "198.51.100.78")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                hz_xff_blocked.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                "forwarded X-Forwarded-For /healthz must NOT be exempt from check_ssr_get"
+            );
+
+            // 4. Direct non-loopback `ConnectInfo` peer cannot spoof `X-Real-IP` / `X-Forwarded-For`
+            //    to evade `check_ssr_get` (and is NOT exempt on `/healthz`).
+            let non_loopback_peer: std::net::SocketAddr = "203.0.113.99:55555".parse().unwrap();
+            for i in 1..=3 {
+                let mut req = Request::builder()
+                    .method(axum::http::Method::GET)
+                    .uri("/healthz")
+                    .header("x-real-ip", format!("198.51.100.{i}"))
+                    .header("x-forwarded-for", format!("192.0.2.{i}"))
+                    .body(Body::empty())
+                    .unwrap();
+                req.extensions_mut()
+                    .insert(axum::extract::ConnectInfo(non_loopback_peer));
+                let resp = router_for_oneshot.clone().oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+            }
+            let mut spoof_blocked_req = Request::builder()
+                .method(axum::http::Method::GET)
+                .uri("/healthz")
+                .header("x-real-ip", "198.51.100.250")
+                .header("x-forwarded-for", "192.0.2.250")
+                .body(Body::empty())
+                .unwrap();
+            spoof_blocked_req
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(non_loopback_peer));
+            let spoof_blocked_resp = router_for_oneshot.oneshot(spoof_blocked_req).await.unwrap();
+            assert_eq!(
+                spoof_blocked_resp.status(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "non-loopback ConnectInfo peer must ignore spoofed X-Real-IP / X-Forwarded-For and enforce rate limit even on /healthz"
+            );
+
+            srv.abort();
+            slow_stripe_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
 }

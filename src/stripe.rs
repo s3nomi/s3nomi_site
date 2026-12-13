@@ -11,7 +11,7 @@ use axum::http::HeaderMap;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::app::{
     MAX_TOPUP_QUANTITY, MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB,
@@ -38,6 +38,9 @@ const MINTED_SESSION_TTL: Duration = Duration::from_secs(48 * 60 * 60);
 const MAX_NEGATIVE_CACHE_ENTRIES: usize = 16_384;
 const MAX_IP_BUCKETS: usize = 8_192;
 const IP_BUCKET_IDLE_TTL: Duration = Duration::from_secs(600);
+pub const EPHEMERAL_IP_KEY_ROTATION_INTERVAL: Duration = Duration::from_secs(3600);
+pub const EPHEMERAL_IP_KEY_OVERLAP_TTL: Duration = Duration::from_secs(300);
+pub const IP_BUCKET_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Verifies that `provider` offers hybrid post-quantum `X25519MLKEM768` (`0x11ec`) as its
 /// highest-priority key exchange group ahead of classical curves.
@@ -586,44 +589,208 @@ pub fn is_valid_stripe_checkout_session_id(cfg: &StripeConfig, session_id: &str)
     true
 }
 
-/// Canonical per-client rate-limit key injected by Axum middleware (IPv4 or `/64`-masked IPv6).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClientRateKey(pub String);
+/// Fixed stack-allocated canonical representation of a client IP prefix (`ZeroizeOnDrop`),
+/// ensuring zero plaintext client IP `String` allocations persist on the heap or in rate-limit maps:
+/// - `0x00` (`len = 1`): fallback `"global"` bucket when no client IP is provided,
+/// - `0x01` (`len = 1`): loopback (`127.0.0.0/8`, `::1`, or `::ffff:127.0.0.0/104`),
+/// - `0x04 || ipv4_4B` (`len = 5`): canonical IPv4 `/32` (including IPv4-mapped IPv6),
+/// - `0x06 || ipv6_net64_8B` (`len = 9`): non-loopback IPv6 `/64` prefix,
+/// - `0x02 || blake3_8B` (`len = 9`): unparseable non-empty label isolated from all IP families.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CanonicalClientIp {
+    buf: [u8; 9],
+    len: u8,
+}
 
-/// Normalizes an `IpAddr` into a rate-limiting bucket key, collapsing IPv4-mapped IPv6 addresses
-/// and masking global IPv6 addresses to `/64` so attackers cannot rotate interface IDs within a `/64`.
-pub fn normalize_rate_limit_ip(ip: IpAddr) -> String {
-    match ip.to_canonical() {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => {
-            if v6.is_loopback() {
-                "::1".to_string()
-            } else {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
-        }
+impl Zeroize for CanonicalClientIp {
+    fn zeroize(&mut self) {
+        self.buf.zeroize();
+        self.len.zeroize();
     }
 }
 
-/// Extracts a spoof-resistant client rate-limit key: `X-Real-IP` / `X-Forwarded-For` are trusted
+impl Drop for CanonicalClientIp {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for CanonicalClientIp {}
+
+impl std::fmt::Debug for CanonicalClientIp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CanonicalClientIp")
+            .field(&"[REDACTED]")
+            .finish()
+    }
+}
+
+impl CanonicalClientIp {
+    /// Canonical fallback bucket when no client IP key is supplied.
+    pub fn global() -> Self {
+        let mut buf = [0u8; 9];
+        buf[0] = 0x00;
+        Self { buf, len: 1 }
+    }
+
+    /// Canonical loopback representation (`127.0.0.1` / `::1`).
+    pub fn loopback() -> Self {
+        let mut buf = [0u8; 9];
+        buf[0] = 0x01;
+        Self { buf, len: 1 }
+    }
+
+    /// Normalizes an `IpAddr` into a fixed stack prefix: collapses IPv4-mapped IPv6 via
+    /// `to_canonical()`, unifies loopback to `0x01`, preserves IPv4 `/32`, and masks non-loopback
+    /// IPv6 addresses to `/64` so attackers cannot rotate interface IDs within a `/64`.
+    pub fn from_ip(ip: IpAddr) -> Self {
+        match ip.to_canonical() {
+            IpAddr::V4(v4) => {
+                if v4.is_loopback() {
+                    Self::loopback()
+                } else {
+                    let mut buf = [0u8; 9];
+                    buf[0] = 0x04;
+                    buf[1..5].copy_from_slice(&v4.octets());
+                    Self { buf, len: 5 }
+                }
+            }
+            IpAddr::V6(v6) => {
+                if v6.is_loopback() {
+                    Self::loopback()
+                } else {
+                    let mut buf = [0u8; 9];
+                    buf[0] = 0x06;
+                    buf[1..9].copy_from_slice(&v6.octets()[..8]);
+                    Self { buf, len: 9 }
+                }
+            }
+        }
+    }
+
+    /// Parses a client IP literal or normalized `/64` IPv6 CIDR string on the stack without
+    /// allocating a `String`.
+    pub fn parse_str(raw: &str) -> Self {
+        let s = raw.trim();
+        if s.is_empty() || s.eq_ignore_ascii_case("global") {
+            return Self::global();
+        }
+        if let Some(prefix) = s.strip_suffix("/64")
+            && let Ok(v6) = prefix.trim().parse::<std::net::Ipv6Addr>()
+            && v6.to_ipv4_mapped().is_none()
+        {
+            return Self::from_ip(IpAddr::V6(v6));
+        }
+        if let Ok(ip) = s.parse::<IpAddr>() {
+            return Self::from_ip(ip);
+        }
+        let mut hash = blake3::hash(s.as_bytes());
+        let mut buf = [0u8; 9];
+        buf[0] = 0x02;
+        buf[1..9].copy_from_slice(&hash.as_bytes()[..8]);
+        hash.zeroize();
+        Self { buf, len: 9 }
+    }
+
+    /// Returns the exact canonical byte slice (`1`, `5`, or `9` bytes).
+    pub fn as_bytes(&self) -> &[u8] {
+        let n = (self.len as usize).min(self.buf.len());
+        &self.buf[..n]
+    }
+
+    /// Returns `true` when this canonical key represents a loopback peer (`127.0.0.0/8` / `::1`).
+    pub fn is_loopback(&self) -> bool {
+        self.len == 1 && self.buf[0] == 0x01
+    }
+}
+
+impl From<IpAddr> for CanonicalClientIp {
+    fn from(ip: IpAddr) -> Self {
+        Self::from_ip(ip)
+    }
+}
+
+impl From<&str> for CanonicalClientIp {
+    fn from(raw: &str) -> Self {
+        Self::parse_str(raw)
+    }
+}
+
+/// Accepts `&CanonicalClientIp`, `CanonicalClientIp`, `IpAddr`, or `&str` cleanly without forcing
+/// callers to allocate plaintext IP strings.
+pub trait IntoCanonicalClientIp {
+    fn into_canonical_client_ip(self) -> CanonicalClientIp;
+}
+
+impl IntoCanonicalClientIp for CanonicalClientIp {
+    fn into_canonical_client_ip(self) -> CanonicalClientIp {
+        self
+    }
+}
+
+impl IntoCanonicalClientIp for &CanonicalClientIp {
+    fn into_canonical_client_ip(self) -> CanonicalClientIp {
+        self.clone()
+    }
+}
+
+impl IntoCanonicalClientIp for IpAddr {
+    fn into_canonical_client_ip(self) -> CanonicalClientIp {
+        CanonicalClientIp::from_ip(self)
+    }
+}
+
+impl IntoCanonicalClientIp for &str {
+    fn into_canonical_client_ip(self) -> CanonicalClientIp {
+        CanonicalClientIp::parse_str(self)
+    }
+}
+
+/// Canonical per-client rate-limit key injected by Axum middleware (stack `CanonicalClientIp`,
+/// zeroized on drop with redacted `Debug`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientRateKey(pub CanonicalClientIp);
+
+impl Zeroize for ClientRateKey {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for ClientRateKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for ClientRateKey {}
+
+/// Normalizes an `IpAddr` into a canonical fixed-byte prefix without allocating a `String`.
+pub fn normalize_canonical_client_ip(ip: IpAddr) -> CanonicalClientIp {
+    CanonicalClientIp::from_ip(ip)
+}
+
+/// Extracts a spoof-resistant canonical client IP: `X-Real-IP` / `X-Forwarded-For` are trusted
 /// **only** when the TCP peer is loopback (e.g. local Caddy reverse proxy with `trusted_proxies_strict`)
 /// or absent in unit tests. Direct non-loopback peers always use their socket IP.
 ///
 /// Defends against HTTP multi-header rate-limit bypass (`HeaderMap::get` reading an attacker-injected
 /// first header ahead of a proxy-appended second header) by inspecting only the **last** header
 /// instance and strictly parsing only the immediate rightmost `X-Forwarded-For` hop.
-pub fn extract_client_rate_key(headers: &HeaderMap, peer_addr: Option<SocketAddr>) -> String {
+pub fn extract_canonical_client_ip(
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+) -> CanonicalClientIp {
     if let Some(peer) = peer_addr
-        && !peer.ip().is_loopback()
+        && !peer.ip().to_canonical().is_loopback()
     {
-        return normalize_rate_limit_ip(peer.ip());
+        return CanonicalClientIp::from_ip(peer.ip());
     }
     if let Some(last_real_ip) = headers.get_all("x-real-ip").iter().next_back()
         && let Ok(raw) = last_real_ip.to_str()
         && let Ok(real_ip) = raw.trim().parse::<IpAddr>()
     {
-        return normalize_rate_limit_ip(real_ip);
+        return CanonicalClientIp::from_ip(real_ip);
     }
     if let Some(last_xff) = headers
         .get_all("x-forwarded-for")
@@ -635,11 +802,111 @@ pub fn extract_client_rate_key(headers: &HeaderMap, peer_addr: Option<SocketAddr
         && let Some(rightmost_hop) = last_xff.rsplit(',').next()
         && let Ok(ip) = rightmost_hop.trim().parse::<IpAddr>()
     {
-        return normalize_rate_limit_ip(ip);
+        return CanonicalClientIp::from_ip(ip);
     }
     peer_addr
-        .map(|a| normalize_rate_limit_ip(a.ip()))
-        .unwrap_or_else(|| "127.0.0.1".to_string())
+        .map(|a| CanonicalClientIp::from_ip(a.ip()))
+        .unwrap_or_else(CanonicalClientIp::loopback)
+}
+
+fn generate_ephemeral_ip_key() -> Zeroizing<[u8; 32]> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(key.as_mut())
+        .expect("OS CSPRNG getrandom failed while generating ephemeral IP rate-limit key");
+    key
+}
+
+fn keyed_blake3_digest_16(key: &[u8; 32], canonical_bytes: &[u8]) -> [u8; 16] {
+    let mut hash = blake3::keyed_hash(key, canonical_bytes);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&hash.as_bytes()[..16]);
+    hash.zeroize();
+    out
+}
+
+struct EphemeralIpHasher {
+    current_key: Zeroizing<[u8; 32]>,
+    rotated_at: Instant,
+    prev_key: Option<(Zeroizing<[u8; 32]>, Instant)>,
+}
+
+impl Drop for EphemeralIpHasher {
+    fn drop(&mut self) {
+        self.current_key.zeroize();
+        if let Some((ref mut pk, _)) = self.prev_key {
+            pk.zeroize();
+        }
+        self.prev_key = None;
+    }
+}
+
+impl EphemeralIpHasher {
+    fn new_at(now: Instant) -> Self {
+        Self {
+            current_key: generate_ephemeral_ip_key(),
+            rotated_at: now,
+            prev_key: None,
+        }
+    }
+
+    fn expire_prev_if_needed(&mut self, now: Instant) {
+        if let Some((ref mut old_k, prev_rotated_at)) = self.prev_key
+            && now.saturating_duration_since(prev_rotated_at) >= EPHEMERAL_IP_KEY_OVERLAP_TTL
+        {
+            old_k.zeroize();
+            self.prev_key = None;
+        }
+    }
+
+    fn rotate_with_key_at(&mut self, fresh_key: Zeroizing<[u8; 32]>, now: Instant) {
+        if let Some((ref mut stale, _)) = self.prev_key {
+            stale.zeroize();
+        }
+        let old = std::mem::replace(&mut self.current_key, fresh_key);
+        self.prev_key = Some((old, now));
+        self.rotated_at = now;
+    }
+
+    fn maybe_rotate(&mut self, now: Instant) {
+        self.expire_prev_if_needed(now);
+        if now.saturating_duration_since(self.rotated_at) >= EPHEMERAL_IP_KEY_ROTATION_INTERVAL {
+            self.rotate_with_key_at(generate_ephemeral_ip_key(), now);
+        }
+    }
+
+    fn hash_pair(&mut self, ip: &CanonicalClientIp, now: Instant) -> ([u8; 16], Option<[u8; 16]>) {
+        self.maybe_rotate(now);
+        let bytes = ip.as_bytes();
+        let curr = keyed_blake3_digest_16(&self.current_key, bytes);
+        let prev = self
+            .prev_key
+            .as_ref()
+            .map(|(k, _)| keyed_blake3_digest_16(k, bytes));
+        (curr, prev)
+    }
+}
+
+fn spawn_periodic_idle_sweep<T: Send + 'static>(
+    inner: &Arc<Mutex<T>>,
+    sweep_fn: fn(&mut T, Instant),
+) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let weak = Arc::downgrade(inner);
+    handle.spawn(async move {
+        let mut interval = tokio::time::interval(IP_BUCKET_SWEEP_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let Some(strong) = weak.upgrade() else {
+                break;
+            };
+            let mut guard = strong.lock().unwrap_or_else(|e| e.into_inner());
+            sweep_fn(&mut *guard, Instant::now());
+        }
+    });
 }
 
 /// Configurable token-bucket rate limits for outbound `GET /v1/checkout/sessions/{id}` fallback calls.
@@ -714,38 +981,76 @@ struct StripeLookupGuardInner {
     limits: StripeLookupRateLimits,
     local_probe_burst: f64,
     local_probe_refill_per_sec: f64,
+    ip_hasher: EphemeralIpHasher,
     minted_sessions: HashMap<String, Instant>,
     negative_cache: HashMap<String, Instant>,
-    local_probe_ip_buckets: HashMap<String, TokenBucket>,
-    per_ip_buckets: HashMap<String, TokenBucket>,
+    local_probe_ip_buckets: HashMap<[u8; 16], TokenBucket>,
+    per_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     minted_global: TokenBucket,
     unminted_global: TokenBucket,
 }
 
-fn evict_ip_bucket_map_if_needed(map: &mut HashMap<String, TokenBucket>, key: &str, now: Instant) {
+impl StripeLookupGuardInner {
+    fn sweep_idle_at(&mut self, now: Instant) {
+        self.ip_hasher.maybe_rotate(now);
+        self.minted_sessions.retain(|_, exp| *exp > now);
+        self.negative_cache.retain(|_, exp| *exp > now);
+        sweep_token_buckets(&mut self.local_probe_ip_buckets, now);
+        sweep_token_buckets(&mut self.per_ip_buckets, now);
+    }
+}
+
+fn sweep_token_buckets<K: Eq + std::hash::Hash>(map: &mut HashMap<K, TokenBucket>, now: Instant) {
+    map.retain(|_, b| now.saturating_duration_since(b.last_refill) < IP_BUCKET_IDLE_TTL);
+}
+
+fn evict_bucket_map_if_needed<K: Eq + std::hash::Hash + Clone>(
+    map: &mut HashMap<K, TokenBucket>,
+    key: &K,
+    now: Instant,
+) {
     if map.len() >= MAX_IP_BUCKETS && !map.contains_key(key) {
-        map.retain(|_, b| now.saturating_duration_since(b.last_refill) < IP_BUCKET_IDLE_TTL);
+        sweep_token_buckets(map, now);
         if map.len() >= MAX_IP_BUCKETS
-            && let Some(oldest_ip) = map
+            && let Some(oldest_key) = map
                 .iter()
                 .min_by_key(|(_, b)| b.last_refill)
                 .map(|(k, _)| k.clone())
         {
-            map.remove(&oldest_ip);
+            map.remove(&oldest_key);
         }
     }
 }
 
-fn try_consume_ip_bucket(
-    map: &mut HashMap<String, TokenBucket>,
-    key: &str,
+fn migrate_token_bucket_if_needed(
+    map: &mut HashMap<[u8; 16], TokenBucket>,
+    curr_key: [u8; 16],
+    prev_key: Option<[u8; 16]>,
+    burst: f64,
+    refill_per_sec: f64,
+    now: Instant,
+) {
+    if !map.contains_key(&curr_key)
+        && let Some(prev_k) = prev_key
+        && let Some(mut prev_bucket) = map.remove(&prev_k)
+    {
+        prev_bucket.refill(burst, refill_per_sec, now);
+        if prev_bucket.tokens < burst {
+            map.insert(curr_key, prev_bucket);
+        }
+    }
+}
+
+fn try_consume_bucket<K: Eq + std::hash::Hash + Clone>(
+    map: &mut HashMap<K, TokenBucket>,
+    key: K,
     burst: f64,
     refill_per_sec: f64,
     now: Instant,
 ) -> Result<(), u64> {
-    evict_ip_bucket_map_if_needed(map, key, now);
+    evict_bucket_map_if_needed(map, &key, now);
     let b = map
-        .entry(key.to_owned())
+        .entry(key)
         .or_insert_with(|| TokenBucket::new(burst, now));
     b.refill(burst, refill_per_sec, now);
     let retry = b.retry_after_secs(refill_per_sec);
@@ -760,9 +1065,10 @@ fn try_consume_ip_bucket(
 /// from unauthenticated `GET /api/order-status` and `/welcome` amplification:
 /// 1. Tracks locally-minted `cs_*` IDs from `POST /checkout` & `POST /checkout/topup` in a bounded TTL map,
 /// 2. Caches `404` (`300s`) and `"open"`/foreign (`5s`) negative lookups in a bounded TTL map,
-/// 3. Enforces per-IP token buckets on both local order-status probes and outbound Stripe lookups, plus
-///    isolated global buckets for minted vs un-minted sessions so a distributed botnet probing random
-///    `cs_live_*` IDs can never starve legitimate checkouts.
+/// 3. Enforces keyed-BLAKE3 `[u8; 16]` per-IP token buckets on both local order-status probes and
+///    outbound Stripe lookups (with `1h` key rotation, `5m` overlap carryover, and `60s` idle sweep),
+///    plus isolated global buckets for minted vs un-minted sessions so a distributed botnet probing
+///    random `cs_live_*` IDs can never starve legitimate checkouts.
 #[derive(Clone)]
 pub struct StripeLookupGuard {
     inner: Arc<Mutex<StripeLookupGuardInner>>,
@@ -780,20 +1086,24 @@ impl StripeLookupGuard {
     }
 
     pub fn with_limits(limits: StripeLookupRateLimits) -> Self {
-        let now = Instant::now();
-        Self {
-            inner: Arc::new(Mutex::new(StripeLookupGuardInner {
-                limits,
-                local_probe_burst: 30.0,
-                local_probe_refill_per_sec: 1.0,
-                minted_sessions: HashMap::new(),
-                negative_cache: HashMap::new(),
-                local_probe_ip_buckets: HashMap::new(),
-                per_ip_buckets: HashMap::new(),
-                minted_global: TokenBucket::new(limits.minted_burst, now),
-                unminted_global: TokenBucket::new(limits.unminted_burst, now),
-            })),
-        }
+        Self::with_limits_at(limits, Instant::now())
+    }
+
+    pub fn with_limits_at(limits: StripeLookupRateLimits, now: Instant) -> Self {
+        let inner = Arc::new(Mutex::new(StripeLookupGuardInner {
+            limits,
+            local_probe_burst: 30.0,
+            local_probe_refill_per_sec: 1.0,
+            ip_hasher: EphemeralIpHasher::new_at(now),
+            minted_sessions: HashMap::new(),
+            negative_cache: HashMap::new(),
+            local_probe_ip_buckets: HashMap::new(),
+            per_ip_buckets: HashMap::new(),
+            minted_global: TokenBucket::new(limits.minted_burst, now),
+            unminted_global: TokenBucket::new(limits.unminted_burst, now),
+        }));
+        spawn_periodic_idle_sweep(&inner, StripeLookupGuardInner::sweep_idle_at);
+        Self { inner }
     }
 
     pub fn with_local_probe_limits(self, burst: f64, refill_per_sec: f64) -> Self {
@@ -806,17 +1116,50 @@ impl StripeLookupGuard {
         self
     }
 
+    /// Deterministic idle sweep & key rotation hook (also invoked every `60s` in background).
+    pub fn sweep_idle_at(&self, now: Instant) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.sweep_idle_at(now);
+    }
+
+    /// Forces an ephemeral keyed-BLAKE3 key rotation at `now` (retaining `prev_key` for `5m`).
+    pub fn rotate_ephemeral_key_at(&self, now: Instant) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.ip_hasher.expire_prev_if_needed(now);
+        g.ip_hasher
+            .rotate_with_key_at(generate_ephemeral_ip_key(), now);
+    }
+
     /// Enforces per-IP HTTP rate limiting before `resolve_order_status` acquires any blocking queue I/O
     /// permit (`Semaphore(8)`) on `GET /api/order-status`, `GET /welcome`, or `POST /api/get_welcome_order_view`.
-    pub fn check_local_probe_rate(&self, client_key: Option<&str>) -> Result<(), u64> {
-        let Some(ip_key) = client_key.map(str::trim).filter(|s| !s.is_empty()) else {
+    pub fn check_local_probe_rate(
+        &self,
+        client_key: Option<&CanonicalClientIp>,
+    ) -> Result<(), u64> {
+        self.check_local_probe_rate_at(client_key, Instant::now())
+    }
+
+    pub fn check_local_probe_rate_at(
+        &self,
+        client_key: Option<&CanonicalClientIp>,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let Some(ip) = client_key else {
             return Ok(());
         };
-        let now = Instant::now();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let burst = g.local_probe_burst;
         let refill = g.local_probe_refill_per_sec;
-        try_consume_ip_bucket(&mut g.local_probe_ip_buckets, ip_key, burst, refill, now)
+        let (curr, prev) = g.ip_hasher.hash_pair(ip, now);
+        migrate_token_bucket_if_needed(
+            &mut g.local_probe_ip_buckets,
+            curr,
+            prev,
+            burst,
+            refill,
+            now,
+        );
+        try_consume_bucket(&mut g.local_probe_ip_buckets, curr, burst, refill, now)
     }
 
     pub fn record_minted_session(&self, session_id: &str) {
@@ -884,10 +1227,18 @@ impl StripeLookupGuard {
     pub fn check_before_stripe_lookup(
         &self,
         session_id: &str,
-        client_key: Option<&str>,
+        client_key: Option<&CanonicalClientIp>,
+    ) -> StripeLookupGate {
+        self.check_before_stripe_lookup_at(session_id, client_key, Instant::now())
+    }
+
+    pub fn check_before_stripe_lookup_at(
+        &self,
+        session_id: &str,
+        client_key: Option<&CanonicalClientIp>,
+        now: Instant,
     ) -> StripeLookupGate {
         let sid = session_id.trim();
-        let now = Instant::now();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(&exp) = g.negative_cache.get(sid) {
@@ -907,29 +1258,23 @@ impl StripeLookupGuard {
         };
 
         let limits = g.limits;
-        let ip_key = client_key
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("global");
-
-        if g.per_ip_buckets.len() >= MAX_IP_BUCKETS && !g.per_ip_buckets.contains_key(ip_key) {
-            g.per_ip_buckets
-                .retain(|_, b| now.saturating_duration_since(b.last_refill) < IP_BUCKET_IDLE_TTL);
-            if g.per_ip_buckets.len() >= MAX_IP_BUCKETS
-                && let Some(oldest_ip) = g
-                    .per_ip_buckets
-                    .iter()
-                    .min_by_key(|(_, b)| b.last_refill)
-                    .map(|(k, _)| k.clone())
-            {
-                g.per_ip_buckets.remove(&oldest_ip);
-            }
-        }
+        let fallback_ip = CanonicalClientIp::global();
+        let ip = client_key.unwrap_or(&fallback_ip);
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(ip, now);
+        migrate_token_bucket_if_needed(
+            &mut g.per_ip_buckets,
+            curr_key,
+            prev_key,
+            limits.per_ip_burst,
+            limits.per_ip_refill_per_sec,
+            now,
+        );
+        evict_bucket_map_if_needed(&mut g.per_ip_buckets, &curr_key, now);
 
         let ip_retry = {
             let ip_b = g
                 .per_ip_buckets
-                .entry(ip_key.to_owned())
+                .entry(curr_key)
                 .or_insert_with(|| TokenBucket::new(limits.per_ip_burst, now));
             ip_b.refill(limits.per_ip_burst, limits.per_ip_refill_per_sec, now);
             ip_b.retry_after_secs(limits.per_ip_refill_per_sec)
@@ -953,7 +1298,7 @@ impl StripeLookupGuard {
             };
         }
 
-        if let Some(ip_b) = g.per_ip_buckets.get_mut(ip_key) {
+        if let Some(ip_b) = g.per_ip_buckets.get_mut(&curr_key) {
             ip_b.tokens -= 1.0;
         }
         if is_minted {
@@ -967,7 +1312,7 @@ impl StripeLookupGuard {
 
 /// Configurable token-bucket and exponential-backoff parameters for public HTTP endpoints
 /// (`POST /checkout`, `POST /checkout/topup`, `POST /billing-portal`, `POST /account/rotate-key`,
-/// `GET /api/order-status`, `POST /welcome/claim-secret`, and `POST /api/*`).
+/// `GET /api/order-status`, `POST /welcome/claim-secret`, `POST /api/*`, and pre-permit `GET`/`HEAD`).
 #[derive(Clone, Copy, Debug)]
 pub struct EndpointRateLimits {
     pub checkout_per_ip_burst: f64,
@@ -988,6 +1333,8 @@ pub struct EndpointRateLimits {
     pub order_status_per_ip_refill_per_sec: f64,
     pub claim_secret_per_ip_burst: f64,
     pub claim_secret_per_ip_refill_per_sec: f64,
+    pub ssr_get_per_ip_burst: f64,
+    pub ssr_get_per_ip_refill_per_sec: f64,
     pub invalid_key_base_backoff: Duration,
     pub invalid_key_max_backoff: Duration,
 }
@@ -1021,6 +1368,9 @@ impl Default for EndpointRateLimits {
             // 15 req/min sustained (burst 10) per IP on `POST /welcome/claim-secret` (protects `.results.lock` LOCK_EX)
             claim_secret_per_ip_burst: 10.0,
             claim_secret_per_ip_refill_per_sec: 0.25,
+            // Pre-permit SSR GET/HEAD & scanner-404 rate cap: burst 60, sustained 2.0 req/s per IP (/32 IPv4, /64 IPv6)
+            ssr_get_per_ip_burst: 60.0,
+            ssr_get_per_ip_refill_per_sec: 2.0,
             // Exponential backoff on `InvalidKey`: 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, 300s max
             invalid_key_base_backoff: Duration::from_secs(2),
             invalid_key_max_backoff: Duration::from_secs(300),
@@ -1049,16 +1399,22 @@ impl ExponentialBackoffEntry {
     }
 }
 
-fn evict_backoff_map_if_needed(
-    map: &mut HashMap<String, ExponentialBackoffEntry>,
-    key: &str,
+fn sweep_backoff_entries<K: Eq + std::hash::Hash>(
+    map: &mut HashMap<K, ExponentialBackoffEntry>,
+    now: Instant,
+) {
+    map.retain(|_, b| {
+        b.backoff_until > now || now.saturating_duration_since(b.last_updated) < IP_BUCKET_IDLE_TTL
+    });
+}
+
+fn evict_backoff_map_if_needed<K: Eq + std::hash::Hash + Clone>(
+    map: &mut HashMap<K, ExponentialBackoffEntry>,
+    key: &K,
     now: Instant,
 ) {
     if map.len() >= MAX_IP_BUCKETS && !map.contains_key(key) {
-        map.retain(|_, b| {
-            b.backoff_until > now
-                || now.saturating_duration_since(b.last_updated) < IP_BUCKET_IDLE_TTL
-        });
+        sweep_backoff_entries(map, now);
         if map.len() >= MAX_IP_BUCKETS
             && let Some(oldest) = map
                 .iter()
@@ -1070,9 +1426,28 @@ fn evict_backoff_map_if_needed(
     }
 }
 
-fn record_backoff_failure(
-    map: &mut HashMap<String, ExponentialBackoffEntry>,
-    key: &str,
+fn migrate_backoff_if_needed(
+    map: &mut HashMap<[u8; 16], ExponentialBackoffEntry>,
+    curr_key: [u8; 16],
+    prev_key: Option<[u8; 16]>,
+    now: Instant,
+) {
+    if !map.contains_key(&curr_key)
+        && let Some(prev_k) = prev_key
+        && let Some(prev_entry) = map.remove(&prev_k)
+    {
+        let has_active_backoff = prev_entry.backoff_until > now
+            || (prev_entry.failures > 0
+                && now.saturating_duration_since(prev_entry.last_updated) < IP_BUCKET_IDLE_TTL);
+        if has_active_backoff {
+            map.insert(curr_key, prev_entry);
+        }
+    }
+}
+
+fn record_backoff_failure<K: Eq + std::hash::Hash + Clone>(
+    map: &mut HashMap<K, ExponentialBackoffEntry>,
+    key: K,
     base: Duration,
     max_backoff: Duration,
     now: Instant,
@@ -1080,8 +1455,8 @@ fn record_backoff_failure(
     if base.is_zero() || max_backoff.is_zero() {
         return Duration::ZERO;
     }
-    evict_backoff_map_if_needed(map, key, now);
-    let next_failures = match map.get(key) {
+    evict_backoff_map_if_needed(map, &key, now);
+    let next_failures = match map.get(&key) {
         Some(prev) if now.saturating_duration_since(prev.last_updated) < IP_BUCKET_IDLE_TTL => {
             prev.failures.saturating_add(1)
         }
@@ -1094,7 +1469,7 @@ fn record_backoff_failure(
         .unwrap_or(max_backoff)
         .min(max_backoff);
     map.insert(
-        key.to_owned(),
+        key,
         ExponentialBackoffEntry {
             failures: next_failures,
             backoff_until: now + delay,
@@ -1106,24 +1481,44 @@ fn record_backoff_failure(
 
 struct EndpointRateLimiterInner {
     limits: EndpointRateLimits,
-    checkout_ip_buckets: HashMap<String, TokenBucket>,
-    topup_ip_buckets: HashMap<String, TokenBucket>,
+    ip_hasher: EphemeralIpHasher,
+    checkout_ip_buckets: HashMap<[u8; 16], TokenBucket>,
+    topup_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     topup_key_buckets: HashMap<String, TokenBucket>,
-    topup_ip_backoff: HashMap<String, ExponentialBackoffEntry>,
+    topup_ip_backoff: HashMap<[u8; 16], ExponentialBackoffEntry>,
     topup_key_secret_backoff: HashMap<String, ExponentialBackoffEntry>,
     topup_validate_global: TokenBucket,
-    account_mgmt_ip_buckets: HashMap<String, TokenBucket>,
+    account_mgmt_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     account_mgmt_key_buckets: HashMap<String, TokenBucket>,
-    account_mgmt_ip_backoff: HashMap<String, ExponentialBackoffEntry>,
+    account_mgmt_ip_backoff: HashMap<[u8; 16], ExponentialBackoffEntry>,
     billing_portal_global: TokenBucket,
-    order_status_ip_buckets: HashMap<String, TokenBucket>,
-    claim_secret_ip_buckets: HashMap<String, TokenBucket>,
+    order_status_ip_buckets: HashMap<[u8; 16], TokenBucket>,
+    claim_secret_ip_buckets: HashMap<[u8; 16], TokenBucket>,
+    ssr_get_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     checkout_global: TokenBucket,
+}
+
+impl EndpointRateLimiterInner {
+    fn sweep_idle_at(&mut self, now: Instant) {
+        self.ip_hasher.maybe_rotate(now);
+        sweep_token_buckets(&mut self.checkout_ip_buckets, now);
+        sweep_token_buckets(&mut self.topup_ip_buckets, now);
+        sweep_token_buckets(&mut self.topup_key_buckets, now);
+        sweep_backoff_entries(&mut self.topup_ip_backoff, now);
+        sweep_backoff_entries(&mut self.topup_key_secret_backoff, now);
+        sweep_token_buckets(&mut self.account_mgmt_ip_buckets, now);
+        sweep_token_buckets(&mut self.account_mgmt_key_buckets, now);
+        sweep_backoff_entries(&mut self.account_mgmt_ip_backoff, now);
+        sweep_token_buckets(&mut self.order_status_ip_buckets, now);
+        sweep_token_buckets(&mut self.claim_secret_ip_buckets, now);
+        sweep_token_buckets(&mut self.ssr_get_ip_buckets, now);
+    }
 }
 
 /// Bounded in-memory HTTP rate limiter and brute-force backoff guard protecting `/checkout`,
 /// `/checkout/topup`, `/billing-portal`, `/account/rotate-key`, `/api/order-status`, `/api/*`,
-/// and `/welcome/claim-secret`.
+/// `/welcome/claim-secret`, and pre-permit `GET`/`HEAD` routes using keyed-BLAKE3 `[u8; 16]`
+/// ephemeral IP keys (`1h` rotation, `5m` overlap carryover, and `60s` idle sweep).
 #[derive(Clone)]
 pub struct EndpointRateLimiter {
     inner: Arc<Mutex<EndpointRateLimiterInner>>,
@@ -1141,43 +1536,108 @@ impl EndpointRateLimiter {
     }
 
     pub fn with_limits(limits: EndpointRateLimits) -> Self {
-        let now = Instant::now();
-        Self {
-            inner: Arc::new(Mutex::new(EndpointRateLimiterInner {
-                limits,
-                checkout_ip_buckets: HashMap::new(),
-                topup_ip_buckets: HashMap::new(),
-                topup_key_buckets: HashMap::new(),
-                topup_ip_backoff: HashMap::new(),
-                topup_key_secret_backoff: HashMap::new(),
-                topup_validate_global: TokenBucket::new(
-                    (limits.checkout_global_burst * 2.0).max(10.0),
-                    now,
-                ),
-                account_mgmt_ip_buckets: HashMap::new(),
-                account_mgmt_key_buckets: HashMap::new(),
-                account_mgmt_ip_backoff: HashMap::new(),
-                billing_portal_global: TokenBucket::new(limits.billing_portal_global_burst, now),
-                order_status_ip_buckets: HashMap::new(),
-                claim_secret_ip_buckets: HashMap::new(),
-                checkout_global: TokenBucket::new(limits.checkout_global_burst, now),
-            })),
-        }
+        Self::with_limits_at(limits, Instant::now())
+    }
+
+    pub fn with_limits_at(limits: EndpointRateLimits, now: Instant) -> Self {
+        let inner = Arc::new(Mutex::new(EndpointRateLimiterInner {
+            limits,
+            ip_hasher: EphemeralIpHasher::new_at(now),
+            checkout_ip_buckets: HashMap::new(),
+            topup_ip_buckets: HashMap::new(),
+            topup_key_buckets: HashMap::new(),
+            topup_ip_backoff: HashMap::new(),
+            topup_key_secret_backoff: HashMap::new(),
+            topup_validate_global: TokenBucket::new(
+                (limits.checkout_global_burst * 2.0).max(10.0),
+                now,
+            ),
+            account_mgmt_ip_buckets: HashMap::new(),
+            account_mgmt_key_buckets: HashMap::new(),
+            account_mgmt_ip_backoff: HashMap::new(),
+            billing_portal_global: TokenBucket::new(limits.billing_portal_global_burst, now),
+            order_status_ip_buckets: HashMap::new(),
+            claim_secret_ip_buckets: HashMap::new(),
+            ssr_get_ip_buckets: HashMap::new(),
+            checkout_global: TokenBucket::new(limits.checkout_global_burst, now),
+        }));
+        spawn_periodic_idle_sweep(&inner, EndpointRateLimiterInner::sweep_idle_at);
+        Self { inner }
+    }
+
+    /// Deterministic idle sweep & key rotation hook (also invoked every `60s` in background).
+    pub fn sweep_idle_at(&self, now: Instant) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.sweep_idle_at(now);
+    }
+
+    /// Forces an ephemeral keyed-BLAKE3 key rotation at `now` (retaining `prev_key` for `5m`).
+    pub fn rotate_ephemeral_key_at(&self, now: Instant) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.ip_hasher.expire_prev_if_needed(now);
+        g.ip_hasher
+            .rotate_with_key_at(generate_ephemeral_ip_key(), now);
+    }
+
+    /// Gates `GET`/`HEAD` SSR routes and `404` scanner paths per canonical IP ahead of `concurrency_sem`.
+    pub fn check_ssr_get(&self, client_key: impl IntoCanonicalClientIp) -> Result<(), u64> {
+        self.check_ssr_get_at(client_key, Instant::now())
+    }
+
+    pub fn check_ssr_get_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let lim = g.limits;
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_token_bucket_if_needed(
+            &mut g.ssr_get_ip_buckets,
+            curr_key,
+            prev_key,
+            lim.ssr_get_per_ip_burst,
+            lim.ssr_get_per_ip_refill_per_sec,
+            now,
+        );
+        try_consume_bucket(
+            &mut g.ssr_get_ip_buckets,
+            curr_key,
+            lim.ssr_get_per_ip_burst,
+            lim.ssr_get_per_ip_refill_per_sec,
+            now,
+        )
     }
 
     /// Gates `POST /checkout` against both per-IP (`5 req/min`) and global outbound Stripe session creation budgets.
-    pub fn check_checkout(&self, client_key: &str) -> Result<(), u64> {
-        let ip = client_key.trim();
-        let ip_key = if ip.is_empty() { "global" } else { ip };
-        let now = Instant::now();
+    pub fn check_checkout(&self, client_key: impl IntoCanonicalClientIp) -> Result<(), u64> {
+        self.check_checkout_at(client_key, Instant::now())
+    }
+
+    pub fn check_checkout_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let lim = g.limits;
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_token_bucket_if_needed(
+            &mut g.checkout_ip_buckets,
+            curr_key,
+            prev_key,
+            lim.checkout_per_ip_burst,
+            lim.checkout_per_ip_refill_per_sec,
+            now,
+        );
+        evict_bucket_map_if_needed(&mut g.checkout_ip_buckets, &curr_key, now);
 
-        evict_ip_bucket_map_if_needed(&mut g.checkout_ip_buckets, ip_key, now);
         let ip_retry = {
             let b = g
                 .checkout_ip_buckets
-                .entry(ip_key.to_owned())
+                .entry(curr_key)
                 .or_insert_with(|| TokenBucket::new(lim.checkout_per_ip_burst, now));
             b.refill(
                 lim.checkout_per_ip_burst,
@@ -1197,7 +1657,7 @@ impl EndpointRateLimiter {
         if ip_retry > 0 || global_retry > 0 {
             return Err(ip_retry.max(global_retry).max(1));
         }
-        if let Some(b) = g.checkout_ip_buckets.get_mut(ip_key) {
+        if let Some(b) = g.checkout_ip_buckets.get_mut(&curr_key) {
             b.tokens -= 1.0;
         }
         g.checkout_global.tokens -= 1.0;
@@ -1207,20 +1667,36 @@ impl EndpointRateLimiter {
     /// Pre-body gate for `POST /checkout/topup`: rejects callers currently under `InvalidKey`
     /// exponential backoff or exceeding the strict per-IP `5 req/min` token bucket before reading
     /// the form body or contacting local `s3nomi`.
-    pub fn check_topup_pre_body(&self, client_key: &str) -> Result<(), u64> {
-        let ip = client_key.trim();
-        let ip_key = if ip.is_empty() { "global" } else { ip };
-        let now = Instant::now();
+    pub fn check_topup_pre_body(&self, client_key: impl IntoCanonicalClientIp) -> Result<(), u64> {
+        self.check_topup_pre_body_at(client_key, Instant::now())
+    }
+
+    pub fn check_topup_pre_body_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = g.topup_ip_backoff.get(ip_key)
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_backoff_if_needed(&mut g.topup_ip_backoff, curr_key, prev_key, now);
+        if let Some(entry) = g.topup_ip_backoff.get(&curr_key)
             && let Some(retry) = entry.active_retry_after_secs(now)
         {
             return Err(retry);
         }
         let lim = g.limits;
-        try_consume_ip_bucket(
+        migrate_token_bucket_if_needed(
             &mut g.topup_ip_buckets,
-            ip_key,
+            curr_key,
+            prev_key,
+            lim.topup_per_ip_burst,
+            lim.topup_per_ip_refill_per_sec,
+            now,
+        );
+        try_consume_bucket(
+            &mut g.topup_ip_buckets,
+            curr_key,
             lim.topup_per_ip_burst,
             lim.topup_per_ip_refill_per_sec,
             now,
@@ -1232,7 +1708,7 @@ impl EndpointRateLimiter {
     ///    multi-IP `secret_access_key` brute-forcing (without locking out secretless top-ups!),
     /// 2. Enforces per-`AKIA` top-up rate limiting (`3/min`) + an isolated `topup_validate_global`
     ///    loopback budget so fake/unvalidated `AKIA...` probes NEVER consume `checkout_global`
-    ///    tokens or starve legitimate `$89` `POST /checkout` subscriptions.
+    ///    tokens or starve legitimate `POST /checkout` subscriptions.
     pub fn check_topup_target_rate(
         &self,
         access_key_id: &str,
@@ -1250,7 +1726,7 @@ impl EndpointRateLimiter {
         let lim = g.limits;
         let validate_burst = (lim.checkout_global_burst * 2.0).max(10.0);
         let validate_refill = (lim.checkout_global_refill_per_sec * 2.0).max(2.0);
-        evict_ip_bucket_map_if_needed(&mut g.topup_key_buckets, &ak_key, now);
+        evict_bucket_map_if_needed(&mut g.topup_key_buckets, &ak_key, now);
         let key_retry = {
             let b = g
                 .topup_key_buckets
@@ -1312,17 +1788,26 @@ impl EndpointRateLimiter {
     /// per target `AKIA...` secret-verification key.
     pub fn record_topup_invalid_key(
         &self,
-        client_key: &str,
+        client_key: impl IntoCanonicalClientIp,
         secret_failed_access_key: Option<&str>,
     ) -> Duration {
-        let ip = client_key.trim();
-        let ip_key = if ip.is_empty() { "global" } else { ip };
-        let now = Instant::now();
+        self.record_topup_invalid_key_at(client_key, secret_failed_access_key, Instant::now())
+    }
+
+    pub fn record_topup_invalid_key_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        secret_failed_access_key: Option<&str>,
+        now: Instant,
+    ) -> Duration {
+        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let lim = g.limits;
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_backoff_if_needed(&mut g.topup_ip_backoff, curr_key, prev_key, now);
         let ip_delay = record_backoff_failure(
             &mut g.topup_ip_backoff,
-            ip_key,
+            curr_key,
             lim.invalid_key_base_backoff,
             lim.invalid_key_max_backoff,
             now,
@@ -1334,7 +1819,7 @@ impl EndpointRateLimiter {
             let ak_upper = ak.to_ascii_uppercase();
             let _ = record_backoff_failure(
                 &mut g.topup_key_secret_backoff,
-                &ak_upper,
+                ak_upper,
                 lim.invalid_key_base_backoff,
                 lim.invalid_key_max_backoff,
                 now,
@@ -1346,13 +1831,25 @@ impl EndpointRateLimiter {
     /// Clears `InvalidKey` exponential backoff state upon a successful key validation.
     pub fn record_topup_valid_key(
         &self,
-        client_key: &str,
+        client_key: impl IntoCanonicalClientIp,
         secret_verified_access_key: Option<&str>,
     ) {
-        let ip = client_key.trim();
-        let ip_key = if ip.is_empty() { "global" } else { ip };
+        self.record_topup_valid_key_at(client_key, secret_verified_access_key, Instant::now())
+    }
+
+    pub fn record_topup_valid_key_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        secret_verified_access_key: Option<&str>,
+        now: Instant,
+    ) {
+        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.topup_ip_backoff.remove(ip_key);
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        g.topup_ip_backoff.remove(&curr_key);
+        if let Some(prev_k) = prev_key {
+            g.topup_ip_backoff.remove(&prev_k);
+        }
         if let Some(ak) = secret_verified_access_key
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1362,15 +1859,30 @@ impl EndpointRateLimiter {
     }
 
     /// Gates `GET /api/order-status` and `POST /api/*` per client IP.
-    pub fn check_order_status(&self, client_key: &str) -> Result<(), u64> {
-        let ip = client_key.trim();
-        let ip_key = if ip.is_empty() { "global" } else { ip };
-        let now = Instant::now();
+    pub fn check_order_status(&self, client_key: impl IntoCanonicalClientIp) -> Result<(), u64> {
+        self.check_order_status_at(client_key, Instant::now())
+    }
+
+    pub fn check_order_status_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let lim = g.limits;
-        try_consume_ip_bucket(
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_token_bucket_if_needed(
             &mut g.order_status_ip_buckets,
-            ip_key,
+            curr_key,
+            prev_key,
+            lim.order_status_per_ip_burst,
+            lim.order_status_per_ip_refill_per_sec,
+            now,
+        );
+        try_consume_bucket(
+            &mut g.order_status_ip_buckets,
+            curr_key,
             lim.order_status_per_ip_burst,
             lim.order_status_per_ip_refill_per_sec,
             now,
@@ -1379,15 +1891,30 @@ impl EndpointRateLimiter {
 
     /// Gates `POST /welcome/claim-secret` per client IP so a single IP cannot starve exclusive
     /// `flock(LOCK_EX)` acquisition on `<orders_path>.results.lock`.
-    pub fn check_claim_secret(&self, client_key: &str) -> Result<(), u64> {
-        let ip = client_key.trim();
-        let ip_key = if ip.is_empty() { "global" } else { ip };
-        let now = Instant::now();
+    pub fn check_claim_secret(&self, client_key: impl IntoCanonicalClientIp) -> Result<(), u64> {
+        self.check_claim_secret_at(client_key, Instant::now())
+    }
+
+    pub fn check_claim_secret_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let lim = g.limits;
-        try_consume_ip_bucket(
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_token_bucket_if_needed(
             &mut g.claim_secret_ip_buckets,
-            ip_key,
+            curr_key,
+            prev_key,
+            lim.claim_secret_per_ip_burst,
+            lim.claim_secret_per_ip_refill_per_sec,
+            now,
+        );
+        try_consume_bucket(
+            &mut g.claim_secret_ip_buckets,
+            curr_key,
             lim.claim_secret_per_ip_burst,
             lim.claim_secret_per_ip_refill_per_sec,
             now,
@@ -1397,25 +1924,45 @@ impl EndpointRateLimiter {
     /// Pre-body gate for `POST /billing-portal` and `POST /account/rotate-key`: blocks callers
     /// under exponential credential-failure backoff (either from account-mgmt or top-up probes)
     /// and enforces the strict per-IP `5 req/min` token bucket before reading body bytes.
-    pub fn check_account_mgmt_pre_body(&self, client_key: &str) -> Result<(), u64> {
-        let ip = client_key.trim();
-        let ip_key = if ip.is_empty() { "global" } else { ip };
-        let now = Instant::now();
+    pub fn check_account_mgmt_pre_body(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+    ) -> Result<(), u64> {
+        self.check_account_mgmt_pre_body_at(client_key, Instant::now())
+    }
+
+    pub fn check_account_mgmt_pre_body_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = g.account_mgmt_ip_backoff.get(ip_key)
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_backoff_if_needed(&mut g.account_mgmt_ip_backoff, curr_key, prev_key, now);
+        migrate_backoff_if_needed(&mut g.topup_ip_backoff, curr_key, prev_key, now);
+        if let Some(entry) = g.account_mgmt_ip_backoff.get(&curr_key)
             && let Some(retry) = entry.active_retry_after_secs(now)
         {
             return Err(retry);
         }
-        if let Some(entry) = g.topup_ip_backoff.get(ip_key)
+        if let Some(entry) = g.topup_ip_backoff.get(&curr_key)
             && let Some(retry) = entry.active_retry_after_secs(now)
         {
             return Err(retry);
         }
         let lim = g.limits;
-        try_consume_ip_bucket(
+        migrate_token_bucket_if_needed(
             &mut g.account_mgmt_ip_buckets,
-            ip_key,
+            curr_key,
+            prev_key,
+            lim.account_mgmt_per_ip_burst,
+            lim.account_mgmt_per_ip_refill_per_sec,
+            now,
+        );
+        try_consume_bucket(
+            &mut g.account_mgmt_ip_buckets,
+            curr_key,
             lim.account_mgmt_per_ip_burst,
             lim.account_mgmt_per_ip_refill_per_sec,
             now,
@@ -1435,7 +1982,7 @@ impl EndpointRateLimiter {
             return Err(retry);
         }
         let lim = g.limits;
-        evict_ip_bucket_map_if_needed(&mut g.account_mgmt_key_buckets, &ak_key, now);
+        evict_bucket_map_if_needed(&mut g.account_mgmt_key_buckets, &ak_key, now);
         let key_retry = {
             let b = g
                 .account_mgmt_key_buckets
@@ -1478,9 +2025,9 @@ impl EndpointRateLimiter {
             return Err(retry);
         }
         let lim = g.limits;
-        try_consume_ip_bucket(
+        try_consume_bucket(
             &mut g.account_mgmt_key_buckets,
-            &ak_key,
+            ak_key,
             lim.account_mgmt_per_key_burst,
             lim.account_mgmt_per_key_refill_per_sec,
             now,
@@ -1493,17 +2040,30 @@ impl EndpointRateLimiter {
     /// multiply secret guesses across `/checkout/topup`, `/billing-portal`, and `/account/rotate-key`.
     pub fn record_account_mgmt_invalid_credentials(
         &self,
-        client_key: &str,
+        client_key: impl IntoCanonicalClientIp,
         target_access_key: Option<&str>,
     ) -> Duration {
-        let ip = client_key.trim();
-        let ip_key = if ip.is_empty() { "global" } else { ip };
-        let now = Instant::now();
+        self.record_account_mgmt_invalid_credentials_at(
+            client_key,
+            target_access_key,
+            Instant::now(),
+        )
+    }
+
+    pub fn record_account_mgmt_invalid_credentials_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        target_access_key: Option<&str>,
+        now: Instant,
+    ) -> Duration {
+        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let lim = g.limits;
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        migrate_backoff_if_needed(&mut g.account_mgmt_ip_backoff, curr_key, prev_key, now);
         let ip_delay = record_backoff_failure(
             &mut g.account_mgmt_ip_backoff,
-            ip_key,
+            curr_key,
             lim.invalid_key_base_backoff,
             lim.invalid_key_max_backoff,
             now,
@@ -1512,7 +2072,7 @@ impl EndpointRateLimiter {
             let ak_upper = ak.to_ascii_uppercase();
             let _ = record_backoff_failure(
                 &mut g.topup_key_secret_backoff,
-                &ak_upper,
+                ak_upper,
                 lim.invalid_key_base_backoff,
                 lim.invalid_key_max_backoff,
                 now,
@@ -1524,14 +2084,31 @@ impl EndpointRateLimiter {
     /// Clears IP and per-`AKIA` secret-failure exponential backoff after verified credential authentication.
     pub fn record_account_mgmt_valid_credentials(
         &self,
-        client_key: &str,
+        client_key: impl IntoCanonicalClientIp,
         verified_access_key: &str,
     ) {
-        let ip = client_key.trim();
-        let ip_key = if ip.is_empty() { "global" } else { ip };
+        self.record_account_mgmt_valid_credentials_at(
+            client_key,
+            verified_access_key,
+            Instant::now(),
+        )
+    }
+
+    pub fn record_account_mgmt_valid_credentials_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        verified_access_key: &str,
+        now: Instant,
+    ) {
+        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.account_mgmt_ip_backoff.remove(ip_key);
-        g.topup_ip_backoff.remove(ip_key);
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        g.account_mgmt_ip_backoff.remove(&curr_key);
+        g.topup_ip_backoff.remove(&curr_key);
+        if let Some(prev_k) = prev_key {
+            g.account_mgmt_ip_backoff.remove(&prev_k);
+            g.topup_ip_backoff.remove(&prev_k);
+        }
         let ak_trimmed = verified_access_key.trim();
         if !ak_trimmed.is_empty() {
             g.topup_key_secret_backoff
@@ -3929,29 +4506,43 @@ mod tests {
         guard.record_minted_session("cs_live_minted_customer_123456");
 
         assert_eq!(
-            guard.check_before_stripe_lookup("cs_live_bot_guess_00000000001", Some("198.51.100.1")),
+            guard.check_before_stripe_lookup(
+                "cs_live_bot_guess_00000000001",
+                Some(&CanonicalClientIp::from("198.51.100.1")),
+            ),
             StripeLookupGate::Allow { is_minted: false }
         );
         assert_eq!(
-            guard.check_before_stripe_lookup("cs_live_bot_guess_00000000002", Some("198.51.100.2")),
+            guard.check_before_stripe_lookup(
+                "cs_live_bot_guess_00000000002",
+                Some(&CanonicalClientIp::from("198.51.100.2")),
+            ),
             StripeLookupGate::Allow { is_minted: false }
         );
         // 3rd un-minted guess from a fresh IP is blocked by the global un-minted bucket!
         assert!(matches!(
-            guard.check_before_stripe_lookup("cs_live_bot_guess_00000000003", Some("198.51.100.3")),
+            guard.check_before_stripe_lookup(
+                "cs_live_bot_guess_00000000003",
+                Some(&CanonicalClientIp::from("198.51.100.3")),
+            ),
             StripeLookupGate::RateLimited { .. }
         ));
         // Meanwhile, the legitimate customer's locally-minted session from a fresh IP STILL succeeds!
         assert_eq!(
-            guard
-                .check_before_stripe_lookup("cs_live_minted_customer_123456", Some("203.0.113.42")),
+            guard.check_before_stripe_lookup(
+                "cs_live_minted_customer_123456",
+                Some(&CanonicalClientIp::from("203.0.113.42")),
+            ),
             StripeLookupGate::Allow { is_minted: true }
         );
 
         // Negative cache short-circuits repeated lookups without burning tokens
         guard.record_negative_lookup("cs_live_404_cached_1234567890", NEGATIVE_NONEXISTENT_TTL);
         assert_eq!(
-            guard.check_before_stripe_lookup("cs_live_404_cached_1234567890", Some("203.0.113.99")),
+            guard.check_before_stripe_lookup(
+                "cs_live_404_cached_1234567890",
+                Some(&CanonicalClientIp::from("203.0.113.99")),
+            ),
             StripeLookupGate::CachedNotFound
         );
 
@@ -3959,16 +4550,18 @@ mod tests {
         let mut spoof_hdrs = HeaderMap::new();
         spoof_hdrs.insert("x-real-ip", "1.2.3.4".parse().unwrap());
         assert_eq!(
-            extract_client_rate_key(&spoof_hdrs, Some("198.51.100.77:54321".parse().unwrap())),
-            "198.51.100.77"
+            extract_canonical_client_ip(&spoof_hdrs, Some("198.51.100.77:54321".parse().unwrap())),
+            CanonicalClientIp::from("198.51.100.77")
         );
         assert_eq!(
-            extract_client_rate_key(&spoof_hdrs, Some("127.0.0.1:44112".parse().unwrap())),
-            "1.2.3.4"
+            extract_canonical_client_ip(&spoof_hdrs, Some("127.0.0.1:44112".parse().unwrap())),
+            CanonicalClientIp::from("1.2.3.4")
         );
         assert_eq!(
-            normalize_rate_limit_ip("2001:db8:abcd:0012:9999:8888:7777:6666".parse().unwrap()),
-            "2001:db8:abcd:12::/64"
+            normalize_canonical_client_ip(
+                "2001:db8:abcd:0012:9999:8888:7777:6666".parse().unwrap()
+            ),
+            CanonicalClientIp::from("2001:db8:abcd:12::/64")
         );
     }
 
@@ -4651,13 +5244,13 @@ mod tests {
         spoofed.append("x-forwarded-for", HeaderValue::from_static("198.51.100.2"));
         let direct_peer: SocketAddr = "203.0.113.44:54321".parse().unwrap();
         assert_eq!(
-            extract_client_rate_key(&spoofed, Some(direct_peer)),
-            "203.0.113.44"
+            extract_canonical_client_ip(&spoofed, Some(direct_peer)),
+            CanonicalClientIp::from("203.0.113.44")
         );
 
         // 2. Regression test for 2.5.1: When a client sends a spoofed first `X-Forwarded-For`
         //    header and a local loopback proxy appends a second `X-Forwarded-For` header,
-        //    `extract_client_rate_key` MUST use the last header's rightmost hop (NOT the first header)!
+        //    `extract_canonical_client_ip` MUST use the last header's rightmost hop (NOT the first header)!
         let loopback_peer: SocketAddr = "127.0.0.1:41234".parse().unwrap();
         let mut multi_xff = HeaderMap::new();
         multi_xff.append("x-forwarded-for", HeaderValue::from_static("198.51.100.99"));
@@ -4666,8 +5259,8 @@ mod tests {
             HeaderValue::from_static("192.0.2.1, 203.0.113.77"),
         );
         assert_eq!(
-            extract_client_rate_key(&multi_xff, Some(loopback_peer)),
-            "203.0.113.77"
+            extract_canonical_client_ip(&multi_xff, Some(loopback_peer)),
+            CanonicalClientIp::from("203.0.113.77")
         );
 
         // 3. Multi-header `X-Real-IP` also uses the last proxy-set header, not an earlier injected one
@@ -4678,8 +5271,8 @@ mod tests {
             HeaderValue::from_static("2001:db8:abcd:1234:ffff::9"),
         );
         assert_eq!(
-            extract_client_rate_key(&multi_xrip, Some(loopback_peer)),
-            "2001:db8:abcd:1234::/64"
+            extract_canonical_client_ip(&multi_xrip, Some(loopback_peer)),
+            CanonicalClientIp::from("2001:db8:abcd:1234::/64")
         );
 
         // 4. Malformed rightmost `X-Forwarded-For` hop (`unknown`) MUST NOT skip backward to trust
@@ -4690,8 +5283,8 @@ mod tests {
             HeaderValue::from_static("198.51.100.55, unknown"),
         );
         assert_eq!(
-            extract_client_rate_key(&malformed_xff, Some(loopback_peer)),
-            "127.0.0.1"
+            extract_canonical_client_ip(&malformed_xff, Some(loopback_peer)),
+            CanonicalClientIp::loopback()
         );
     }
 
@@ -4716,6 +5309,8 @@ mod tests {
             order_status_per_ip_refill_per_sec: 0.5,
             claim_secret_per_ip_burst: 2.0,
             claim_secret_per_ip_refill_per_sec: 0.2,
+            ssr_get_per_ip_burst: 60.0,
+            ssr_get_per_ip_refill_per_sec: 2.0,
             invalid_key_base_backoff: Duration::from_secs(2),
             invalid_key_max_backoff: Duration::from_secs(16),
         });
@@ -5523,5 +6118,328 @@ mod tests {
         );
 
         srv.abort();
+    }
+
+    #[test]
+    fn ephemeral_keyed_blake3_ip_keys_zero_plaintext_ram_and_ipv6_64_normalization_6_9() {
+        // 1. `CanonicalClientIp` byte encoding, loopback unification, IPv4-mapped collapse,
+        //    IPv6 `/64` prefix masking, `Debug` redaction, and `Zeroize` hygiene.
+        let lo_v4 = CanonicalClientIp::from("127.0.0.1");
+        let lo_v4_other = CanonicalClientIp::from("127.0.0.42");
+        let lo_v6 = CanonicalClientIp::from("::1");
+        let lo_v4_mapped = CanonicalClientIp::from("::ffff:127.0.0.1");
+        assert_eq!(lo_v4.as_bytes(), &[0x01]);
+        assert_eq!(lo_v4_other.as_bytes(), &[0x01]);
+        assert_eq!(lo_v6.as_bytes(), &[0x01]);
+        assert_eq!(lo_v4_mapped.as_bytes(), &[0x01]);
+        assert!(lo_v4.is_loopback());
+
+        let v4 = CanonicalClientIp::from("203.0.113.5");
+        let v4_mapped = CanonicalClientIp::from("::ffff:203.0.113.5");
+        assert_eq!(v4.as_bytes(), &[0x04, 203, 0, 113, 5]);
+        assert_eq!(v4, v4_mapped);
+        assert!(!v4.is_loopback());
+
+        let v6_a = CanonicalClientIp::from("2001:db8:1:2::1");
+        let v6_b = CanonicalClientIp::from("2001:db8:1:2::ffff");
+        let v6_cidr = CanonicalClientIp::from("2001:db8:1:2::/64");
+        let v6_other = CanonicalClientIp::from("2001:db8:1:3::1");
+        assert_eq!(
+            v6_a.as_bytes(),
+            &[0x06, 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x01, 0x00, 0x02]
+        );
+        assert_eq!(v6_a, v6_b);
+        assert_eq!(v6_a, v6_cidr);
+        assert_ne!(v6_a, v6_other);
+
+        let rk = ClientRateKey(v4.clone());
+        assert_eq!(format!("{v4:?}"), "CanonicalClientIp(\"[REDACTED]\")");
+        assert_eq!(
+            format!("{rk:?}"),
+            "ClientRateKey(CanonicalClientIp(\"[REDACTED]\"))"
+        );
+        let mut wiped = v4.clone();
+        wiped.zeroize();
+        assert!(wiped.as_bytes().is_empty());
+
+        // 2. Two independent limiters derive completely different `[u8; 16]` keyed-BLAKE3 digests
+        //    from CSPRNG 32-byte keys, and store ZERO plaintext IP bytes across all 10 IP maps.
+        let now = Instant::now();
+        let limits = EndpointRateLimits {
+            ssr_get_per_ip_burst: 2.0,
+            ssr_get_per_ip_refill_per_sec: 0.01,
+            checkout_per_ip_burst: 2.0,
+            checkout_per_ip_refill_per_sec: 0.01,
+            ..Default::default()
+        };
+        let l1 = EndpointRateLimiter::with_limits_at(limits, now);
+        let l2 = EndpointRateLimiter::with_limits_at(limits, now);
+
+        assert!(l1.check_ssr_get_at("2001:db8:1:2::1", now).is_ok());
+        assert!(l1.check_ssr_get_at("2001:db8:1:2::ffff", now).is_ok());
+        assert!(
+            l1.check_ssr_get_at("2001:db8:1:2::2", now).is_err(),
+            "same /64 IPv6 subnet must share the same keyed-BLAKE3 [u8; 16] bucket"
+        );
+        assert!(
+            l1.check_ssr_get_at("2001:db8:1:3::1", now).is_ok(),
+            "different /64 IPv6 prefix must hash to an independent [u8; 16] bucket"
+        );
+        assert!(l2.check_ssr_get_at("2001:db8:1:2::1", now).is_ok());
+
+        let _ = l1.check_checkout_at("203.0.113.5", now);
+        let _ = l1.check_topup_pre_body_at("203.0.113.5", now);
+        let _ = l1.record_topup_invalid_key_at("203.0.113.5", None, now);
+        // Use distinct IP for `account_mgmt_ip_buckets` since `topup_ip_backoff` intentionally
+        // short-circuits `check_account_mgmt_pre_body_at` before touching `account_mgmt_ip_buckets`.
+        let _ = l1.check_account_mgmt_pre_body_at("203.0.113.6", now);
+        let _ = l1.record_account_mgmt_invalid_credentials_at("203.0.113.5", None, now);
+        let _ = l1.check_order_status_at("203.0.113.5", now);
+        let _ = l1.check_claim_secret_at("203.0.113.5", now);
+
+        let guard = StripeLookupGuard::with_limits_at(StripeLookupRateLimits::default(), now);
+        let _ = guard.check_local_probe_rate_at(Some(&v4), now);
+        let _ = guard.check_before_stripe_lookup_at("cs_live_test_691_0000000001", Some(&v4), now);
+
+        {
+            let g1 = l1.inner.lock().unwrap();
+            let g2 = l2.inner.lock().unwrap();
+            assert_ne!(&*g1.ip_hasher.current_key, &*g2.ip_hasher.current_key);
+            assert_ne!(&*g1.ip_hasher.current_key, &[0u8; 32]);
+            let d1: Vec<[u8; 16]> = g1.ssr_get_ip_buckets.keys().copied().collect();
+            let d2: Vec<[u8; 16]> = g2.ssr_get_ip_buckets.keys().copied().collect();
+            assert_eq!(d1.len(), 2);
+            assert_eq!(d2.len(), 1);
+            assert!(!d1.contains(&d2[0]));
+            let mut raw_v4_padded = [0u8; 16];
+            raw_v4_padded[..5].copy_from_slice(v4.as_bytes());
+            assert!(!g1.checkout_ip_buckets.contains_key(&raw_v4_padded));
+            assert_eq!(g1.checkout_ip_buckets.len(), 1);
+            assert_eq!(g1.topup_ip_buckets.len(), 1);
+            assert_eq!(g1.topup_ip_backoff.len(), 1);
+            assert_eq!(g1.account_mgmt_ip_buckets.len(), 1);
+            assert_eq!(g1.account_mgmt_ip_backoff.len(), 1);
+            assert_eq!(g1.order_status_ip_buckets.len(), 1);
+            assert_eq!(g1.claim_secret_ip_buckets.len(), 1);
+        }
+        {
+            let gg = guard.inner.lock().unwrap();
+            assert_eq!(gg.local_probe_ip_buckets.len(), 1);
+            assert_eq!(gg.per_ip_buckets.len(), 1);
+        }
+    }
+
+    #[test]
+    fn ephemeral_ip_key_rotation_carries_over_deficits_and_lockouts_for_5m_then_zeroizes_6_9() {
+        let t0 = Instant::now();
+        let limits = EndpointRateLimits {
+            ssr_get_per_ip_burst: 2.0,
+            ssr_get_per_ip_refill_per_sec: 0.0001,
+            checkout_per_ip_burst: 2.0,
+            checkout_per_ip_refill_per_sec: 0.0001,
+            invalid_key_base_backoff: Duration::from_secs(15),
+            invalid_key_max_backoff: Duration::from_secs(120),
+            ..Default::default()
+        };
+        let limiter = EndpointRateLimiter::with_limits_at(limits, t0);
+        let guard = StripeLookupGuard::with_limits_at(
+            StripeLookupRateLimits {
+                per_ip_burst: 1.0,
+                per_ip_refill_per_sec: 0.0001,
+                ..Default::default()
+            },
+            t0,
+        )
+        .with_local_probe_limits(1.0, 0.0001);
+
+        let initial_key = *limiter.inner.lock().unwrap().ip_hasher.current_key;
+
+        // Establish exhausted buckets at `t_pre = t0 + 3595s` (just before 1h rotation at t0 + 3600s)
+        let t_pre = t0 + Duration::from_secs(3595);
+        assert!(limiter.check_ssr_get_at("203.0.113.10", t_pre).is_ok());
+        assert!(limiter.check_ssr_get_at("203.0.113.10", t_pre).is_ok());
+        assert!(limiter.check_ssr_get_at("203.0.113.10", t_pre).is_err());
+        assert!(limiter.check_checkout_at("203.0.113.10", t_pre).is_ok());
+        assert!(limiter.check_checkout_at("203.0.113.10", t_pre).is_ok());
+        assert!(limiter.check_checkout_at("203.0.113.10", t_pre).is_err());
+
+        // Active backoff lockouts created at `t_pre` (15s -> until t0 + 3610s)
+        assert_eq!(
+            limiter.record_topup_invalid_key_at("198.51.100.20", None, t_pre),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            limiter.record_account_mgmt_invalid_credentials_at("198.51.100.21", None, t_pre),
+            Duration::from_secs(15)
+        );
+
+        let guard_ip = CanonicalClientIp::from("203.0.113.30");
+        assert!(
+            guard
+                .check_local_probe_rate_at(Some(&guard_ip), t_pre)
+                .is_ok()
+        );
+        assert!(
+            guard
+                .check_local_probe_rate_at(Some(&guard_ip), t_pre)
+                .is_err()
+        );
+        assert_eq!(
+            guard.check_before_stripe_lookup_at(
+                "cs_live_rot_691_0000000001",
+                Some(&guard_ip),
+                t_pre
+            ),
+            StripeLookupGate::Allow { is_minted: false }
+        );
+
+        // Before 1h elapses (`t0 + 3599s`), key must NOT have rotated yet.
+        let t_just_before = t0 + Duration::from_secs(3599);
+        limiter.sweep_idle_at(t_just_before);
+        {
+            let g = limiter.inner.lock().unwrap();
+            assert_eq!(*g.ip_hasher.current_key, initial_key);
+            assert!(g.ip_hasher.prev_key.is_none());
+        }
+
+        // At `t_rot = t0 + 3600s`: automatic 1h key rotation runs and keeps `prev_key` for 5m!
+        let t_rot = t0 + EPHEMERAL_IP_KEY_ROTATION_INTERVAL;
+        assert!(
+            limiter.check_ssr_get_at("203.0.113.10", t_rot).is_err(),
+            "exhausted SSR token deficit must carry over across 1h key rotation"
+        );
+        assert!(
+            limiter
+                .check_checkout_at("203.0.113.10", t_rot + Duration::from_secs(1))
+                .is_err(),
+            "exhausted checkout deficit must carry over across 1h key rotation"
+        );
+        assert!(
+            limiter
+                .check_topup_pre_body_at("198.51.100.20", t_rot + Duration::from_secs(2))
+                .is_err(),
+            "active top-up IP backoff must carry over during 5m overlap window"
+        );
+        assert_eq!(
+            limiter.record_topup_invalid_key_at(
+                "198.51.100.20",
+                None,
+                t_rot + Duration::from_secs(3)
+            ),
+            Duration::from_secs(30),
+            "failure counter must escalate (15s -> 30s) rather than resetting after key rotation"
+        );
+        assert!(
+            limiter
+                .check_account_mgmt_pre_body_at("198.51.100.21", t_rot + Duration::from_secs(2))
+                .is_err(),
+            "active account-mgmt IP backoff must carry over during 5m overlap window"
+        );
+        assert!(
+            guard
+                .check_local_probe_rate_at(Some(&guard_ip), t_rot + Duration::from_secs(2))
+                .is_err(),
+            "StripeLookupGuard local probe deficit must carry over across 1h rotation"
+        );
+        assert!(matches!(
+            guard.check_before_stripe_lookup_at(
+                "cs_live_rot_691_0000000002",
+                Some(&guard_ip),
+                t_rot + Duration::from_secs(2),
+            ),
+            StripeLookupGate::RateLimited { .. }
+        ));
+
+        {
+            let g = limiter.inner.lock().unwrap();
+            assert_ne!(*g.ip_hasher.current_key, initial_key);
+            assert_eq!(
+                g.ip_hasher.prev_key.as_ref().map(|(k, _)| **k),
+                Some(initial_key)
+            );
+            // Migrated `203.0.113.10` must leave 1 entry (not 2) in `ssr_get_ip_buckets`
+            assert_eq!(g.ssr_get_ip_buckets.len(), 1);
+            assert_eq!(g.checkout_ip_buckets.len(), 1);
+        }
+
+        // At `t_rot + 299s`: `prev_key` is still alive. At `t_rot + 300s`: `prev_key` is zeroized & cleared!
+        limiter.sweep_idle_at(t_rot + Duration::from_secs(299));
+        assert!(limiter.inner.lock().unwrap().ip_hasher.prev_key.is_some());
+
+        limiter.sweep_idle_at(t_rot + EPHEMERAL_IP_KEY_OVERLAP_TTL);
+        assert!(limiter.inner.lock().unwrap().ip_hasher.prev_key.is_none());
+
+        // `guard` rotated at `t_rot + 2s`, so at `t_rot + 300s` (298s elapsed) `prev_key` is still
+        // alive, and at `t_rot + 2s + 300s` it is zeroized & cleared.
+        guard.sweep_idle_at(t_rot + EPHEMERAL_IP_KEY_OVERLAP_TTL);
+        assert!(guard.inner.lock().unwrap().ip_hasher.prev_key.is_some());
+        guard.sweep_idle_at(t_rot + Duration::from_secs(2) + EPHEMERAL_IP_KEY_OVERLAP_TTL);
+        assert!(guard.inner.lock().unwrap().ip_hasher.prev_key.is_none());
+    }
+
+    #[tokio::test]
+    async fn idle_sweep_purges_buckets_below_8192_while_preserving_active_lockouts_and_drops_sweeper_cleanly_6_9()
+     {
+        let t0 = Instant::now();
+        let limiter = EndpointRateLimiter::with_limits_at(
+            EndpointRateLimits {
+                invalid_key_base_backoff: Duration::from_secs(700),
+                invalid_key_max_backoff: Duration::from_secs(700),
+                ..Default::default()
+            },
+            t0,
+        );
+        let guard = StripeLookupGuard::with_limits_at(StripeLookupRateLimits::default(), t0);
+
+        // Populate only 2 IP entries (well below MAX_IP_BUCKETS = 8,192) + 1 long active lockout (700s)
+        assert!(limiter.check_ssr_get_at("203.0.113.1", t0).is_ok());
+        assert!(limiter.check_checkout_at("203.0.113.2", t0).is_ok());
+        assert_eq!(
+            limiter.record_topup_invalid_key_at("198.51.100.77", None, t0),
+            Duration::from_secs(700)
+        );
+        let guard_ip = CanonicalClientIp::from("203.0.113.3");
+        assert!(guard.check_local_probe_rate_at(Some(&guard_ip), t0).is_ok());
+        assert_eq!(
+            guard.check_before_stripe_lookup_at("cs_live_idle_691_00000001", Some(&guard_ip), t0),
+            StripeLookupGate::Allow { is_minted: false }
+        );
+
+        // At +599s (< 600s IP_BUCKET_IDLE_TTL): entries remain
+        limiter.sweep_idle_at(t0 + Duration::from_secs(599));
+        guard.sweep_idle_at(t0 + Duration::from_secs(599));
+        assert_eq!(limiter.inner.lock().unwrap().ssr_get_ip_buckets.len(), 1);
+        assert_eq!(limiter.inner.lock().unwrap().checkout_ip_buckets.len(), 1);
+        assert_eq!(limiter.inner.lock().unwrap().topup_ip_backoff.len(), 1);
+        assert_eq!(guard.inner.lock().unwrap().local_probe_ip_buckets.len(), 1);
+
+        // At +600s (>= 600s IP_BUCKET_IDLE_TTL): idle token buckets are purged even with len < 8192,
+        // while the active 700s lockout (backoff_until > now) is PRESERVED!
+        limiter.sweep_idle_at(t0 + Duration::from_secs(600));
+        guard.sweep_idle_at(t0 + Duration::from_secs(600));
+        {
+            let g = limiter.inner.lock().unwrap();
+            assert_eq!(g.ssr_get_ip_buckets.len(), 0);
+            assert_eq!(g.checkout_ip_buckets.len(), 0);
+            assert_eq!(
+                g.topup_ip_backoff.len(),
+                1,
+                "active lockout (backoff_until > now) must survive 600s idle sweep"
+            );
+        }
+        {
+            let gg = guard.inner.lock().unwrap();
+            assert_eq!(gg.local_probe_ip_buckets.len(), 0);
+            assert_eq!(gg.per_ip_buckets.len(), 0);
+        }
+
+        // At +700s: lockout has expired and is >= 600s idle -> purged cleanly!
+        limiter.sweep_idle_at(t0 + Duration::from_secs(700));
+        assert_eq!(limiter.inner.lock().unwrap().topup_ip_backoff.len(), 0);
+
+        // Background 60s Tokio sweeper holds ONLY a Weak pointer, so dropping `limiter`/`guard`
+        // leaves strong_count == 1 (never leaks background Arc references).
+        assert_eq!(Arc::strong_count(&limiter.inner), 1);
+        assert_eq!(Arc::strong_count(&guard.inner), 1);
     }
 }

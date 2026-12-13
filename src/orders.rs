@@ -23,7 +23,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub use crate::stripe::is_valid_checkout_session_id;
 use crate::stripe::{
-    self, CheckoutSessionLookup, StripeConfig, StripeLookupGate, StripeLookupGuard,
+    self, CanonicalClientIp, CheckoutSessionLookup, StripeConfig, StripeLookupGate,
+    StripeLookupGuard,
 };
 
 /// Minimum allowed time-to-live (60 seconds) before unclaimed plaintext `secret_key` fields
@@ -5057,7 +5058,7 @@ pub async fn resolve_order_status(
     lookup_guard: &StripeLookupGuard,
     allow_admin_recovery: bool,
     session_id: &str,
-    client_rate_key: Option<&str>,
+    client_rate_key: Option<&CanonicalClientIp>,
 ) -> OrderStatusResolution {
     let sid = session_id.trim();
     if sid.is_empty() {
@@ -5756,7 +5757,7 @@ mod tests {
                 &guard,
                 false,
                 "cs_live_429_rate_limited_123456",
-                Some("203.0.113.10"),
+                Some(&CanonicalClientIp::from("203.0.113.10")),
             )
             .await,
             OrderStatusResolution::TemporaryError
@@ -5770,7 +5771,7 @@ mod tests {
                 &guard,
                 false,
                 "cs_live_404_nonexistent_1234567",
-                Some("203.0.113.11"),
+                Some(&CanonicalClientIp::from("203.0.113.11")),
             )
             .await,
             OrderStatusResolution::NotFound
@@ -5786,7 +5787,7 @@ mod tests {
                 &guard,
                 false,
                 "cs_live_404_nonexistent_1234567",
-                Some("203.0.113.12"),
+                Some(&CanonicalClientIp::from("203.0.113.12")),
             )
             .await,
             OrderStatusResolution::NotFound
@@ -5804,7 +5805,7 @@ mod tests {
                 &guard,
                 false,
                 "cs_live_foreign_product_1234567",
-                Some("203.0.113.13"),
+                Some(&CanonicalClientIp::from("203.0.113.13")),
             )
             .await,
             OrderStatusResolution::NotFound
@@ -5824,7 +5825,7 @@ mod tests {
                 &guard,
                 false,
                 "cs_live_append_fail_12345678901",
-                Some("203.0.113.14"),
+                Some(&CanonicalClientIp::from("203.0.113.14")),
             )
             .await,
             OrderStatusResolution::TemporaryError
@@ -5848,7 +5849,7 @@ mod tests {
                 &guard,
                 false,
                 "cs_live_sepa_stale_123456789012",
-                Some("203.0.113.15"),
+                Some(&CanonicalClientIp::from("203.0.113.15")),
             )
             .await,
             OrderStatusResolution::AwaitingAsyncPayment
@@ -5883,7 +5884,7 @@ mod tests {
                 &guard,
                 false,
                 "cs_live_sepa_stale_123456789012",
-                Some("203.0.113.15"),
+                Some(&CanonicalClientIp::from("203.0.113.15")),
             )
             .await,
             OrderStatusResolution::Pending
@@ -5907,7 +5908,7 @@ mod tests {
                 &guard,
                 false,
                 "cs_live_topup_expired_123456789",
-                Some("203.0.113.16"),
+                Some(&CanonicalClientIp::from("203.0.113.16")),
             )
             .await,
             OrderStatusResolution::Failed
@@ -7466,7 +7467,15 @@ mod tests {
         guard.record_minted_session(rotated_sid);
 
         assert_eq!(
-            resolve_order_status(&cfg, &q, &guard, false, rotated_sid, Some("203.0.113.55")).await,
+            resolve_order_status(
+                &cfg,
+                &q,
+                &guard,
+                false,
+                rotated_sid,
+                Some(&CanonicalClientIp::from("203.0.113.55"))
+            )
+            .await,
             OrderStatusResolution::Failed,
             "rotated .failed.1 session must resolve as Failed without falling back to Stripe Paid"
         );
