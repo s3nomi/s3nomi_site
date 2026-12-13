@@ -656,7 +656,9 @@ mod server {
         static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
         CLIENT
             .get_or_init(|| {
+                let tls_config = stripe::build_pq_rustls_client_config()?;
                 reqwest::Client::builder()
+                    .use_preconfigured_tls(tls_config)
                     .connect_timeout(Duration::from_secs(3))
                     .timeout(Duration::from_secs(5))
                     .redirect(reqwest::redirect::Policy::none())
@@ -4642,6 +4644,11 @@ mod server {
         use hmac::{Hmac, Mac};
         use sha2::Sha256;
 
+        fn test_reqwest_builder() -> reqwest::ClientBuilder {
+            reqwest::Client::builder()
+                .use_preconfigured_tls(stripe::build_pq_rustls_client_config().unwrap())
+        }
+
         fn sign_webhook(secret: &str, ts: i64, body: &[u8]) -> String {
             let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
             mac.update(format!("{ts}.").as_bytes());
@@ -4845,7 +4852,7 @@ mod server {
             let api_srv = tokio::spawn(async move {
                 let _ = axum::serve(api_listener, router).await;
             });
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap();
@@ -5238,7 +5245,7 @@ mod server {
                 )
                 .await;
             });
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap();
@@ -5488,7 +5495,7 @@ mod server {
             let site_srv = tokio::spawn(async move {
                 let _ = axum::serve(site_listener, router).await;
             });
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap();
@@ -6252,7 +6259,7 @@ mod server {
                 let _ = axum::serve(site_listener, router).await;
             });
 
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -6504,7 +6511,7 @@ mod server {
                 .await;
             });
 
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -6908,7 +6915,7 @@ mod server {
 
             // 3. `POST /stripe/webhook` rejects missing/invalid `Stripe-Signature` with `400 Bad Request`
             //    BEFORE reading a stalled body, and times out stalled validly-signed bodies with `408`!
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -7067,7 +7074,7 @@ mod server {
                 .await;
             });
 
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))
@@ -7241,7 +7248,7 @@ mod server {
                 }
             });
 
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -7758,7 +7765,7 @@ mod server {
                 .await;
             });
 
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))
@@ -8274,7 +8281,7 @@ mod server {
                     let _ = axum::serve(listener, r).await;
                 }
             });
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap();
@@ -8788,7 +8795,7 @@ mod server {
                     let _ = axum::serve(listener, r).await;
                 }
             });
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -9254,7 +9261,7 @@ mod server {
                 .await;
             });
 
-            let client = reqwest::Client::builder()
+            let client = test_reqwest_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -9619,6 +9626,173 @@ mod server {
                     "README.md §3 Environment Variables Reference is missing `{var}`"
                 );
             }
+        }
+
+        #[test]
+        fn gitignore_ignores_root_sidecar_patterns_while_tracking_cargo_lock_6_6() {
+            let gitignore = include_str!("../.gitignore");
+            let lines: Vec<&str> = gitignore.lines().map(str::trim).collect();
+            for required in [
+                "/target",
+                "/data",
+                "*.jsonl",
+                "*.jsonl.*",
+                "*.lock",
+                "!Cargo.lock",
+            ] {
+                assert!(
+                    lines.contains(&required),
+                    ".gitignore must contain `{required}` rule"
+                );
+            }
+            let lock_idx = lines
+                .iter()
+                .position(|&l| l == "*.lock")
+                .expect("*.lock rule");
+            let unignore_idx = lines
+                .iter()
+                .position(|&l| l == "!Cargo.lock")
+                .expect("!Cargo.lock rule");
+            assert!(
+                unignore_idx > lock_idx,
+                "!Cargo.lock must appear after *.lock so Cargo.lock remains tracked"
+            );
+
+            // Negative assertions: ensure no negation override re-exposes sidecars.
+            for line in &lines {
+                if let Some(negated) = line.strip_prefix('!') {
+                    assert_eq!(
+                        negated, "Cargo.lock",
+                        ".gitignore must not contain sidecar negation override `{line}`"
+                    );
+                }
+            }
+
+            let eval_ignored = |filename: &str| -> bool {
+                let mut ignored = false;
+                for &rule in &lines {
+                    if rule.is_empty() || rule.starts_with('#') || rule.starts_with('/') {
+                        continue;
+                    }
+                    let (is_neg, pat) = match rule.strip_prefix('!') {
+                        Some(rest) => (true, rest),
+                        None => (false, rule),
+                    };
+                    let matches = if pat == "*.jsonl" {
+                        filename.ends_with(".jsonl")
+                    } else if pat == "*.jsonl.*" {
+                        filename.contains(".jsonl.")
+                    } else if pat == "*.lock" {
+                        filename.ends_with(".lock")
+                    } else {
+                        filename == pat
+                    };
+                    if matches {
+                        ignored = !is_neg;
+                    }
+                }
+                ignored
+            };
+
+            for sidecar in [
+                "orders.jsonl",
+                "orders.jsonl.results.jsonl",
+                "orders.jsonl.results.lock",
+                ".results.lock",
+                "orders.jsonl.failed.1",
+                "orders.jsonl.processed",
+            ] {
+                assert!(
+                    eval_ignored(sidecar),
+                    "sidecar `{sidecar}` must be ignored by .gitignore"
+                );
+            }
+            assert!(
+                !eval_ignored("Cargo.lock"),
+                "`Cargo.lock` must NOT be ignored by .gitignore"
+            );
+            assert!(
+                !eval_ignored("Cargo.toml"),
+                "`Cargo.toml` must NOT be ignored by .gitignore"
+            );
+        }
+
+        #[tokio::test]
+        async fn pq_rustls_admin_http_client_works_on_loopback_and_refuses_redirects_6_11() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            // Positive: repeated config + client builds succeed with X25519MLKEM768 first
+            // and never install a process-global CryptoProvider.
+            for _ in 0..3 {
+                let cfg = stripe::build_pq_rustls_client_config().expect("PQ TLS config");
+                assert_eq!(
+                    cfg.crypto_provider().kx_groups[0].name(),
+                    rustls::NamedGroup::X25519MLKEM768
+                );
+                assert_eq!(u16::from(cfg.crypto_provider().kx_groups[0].name()), 0x11ec);
+                assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+            }
+
+            let c1 = admin_http_client().expect("first admin_http_client()");
+            let c2 = admin_http_client().expect("second admin_http_client()");
+            assert!(std::ptr::eq(c1, c2));
+            assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+
+            let target_hits = Arc::new(AtomicUsize::new(0));
+            let target_hits_clone = Arc::clone(&target_hits);
+            let app = Router::new()
+                .route("/_s3nomi/admin/ping", get(|| async { "admin_ok" }))
+                .route(
+                    "/_s3nomi/admin/redir",
+                    get(|| async { Redirect::temporary("/_s3nomi/admin/target") }),
+                )
+                .route(
+                    "/_s3nomi/admin/target",
+                    get(move || {
+                        let hits = Arc::clone(&target_hits_clone);
+                        async move {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            "should_not_follow"
+                        }
+                    }),
+                );
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            let ok_resp = c1
+                .get(format!("http://{addr}/_s3nomi/admin/ping"))
+                .send()
+                .await
+                .expect("loopback admin HTTP GET");
+            assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(ok_resp.text().await.unwrap(), "admin_ok");
+
+            // Negative: redirect responses are never followed and wrong preconfigured TLS type fails cleanly.
+            let redir_resp = c1
+                .get(format!("http://{addr}/_s3nomi/admin/redir"))
+                .send()
+                .await
+                .expect("admin redirect response");
+            assert_eq!(redir_resp.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(
+                target_hits.load(Ordering::SeqCst),
+                0,
+                "admin_http_client Policy::none() must not follow redirects"
+            );
+
+            assert!(
+                reqwest::Client::builder()
+                    .use_preconfigured_tls("invalid_tls_config_type")
+                    .build()
+                    .is_err(),
+                "mismatched preconfigured TLS type must error cleanly rather than panicking"
+            );
+
+            srv.abort();
         }
     }
 }

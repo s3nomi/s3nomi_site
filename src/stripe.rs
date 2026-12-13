@@ -39,11 +39,51 @@ const MAX_NEGATIVE_CACHE_ENTRIES: usize = 16_384;
 const MAX_IP_BUCKETS: usize = 8_192;
 const IP_BUCKET_IDLE_TTL: Duration = Duration::from_secs(600);
 
+/// Verifies that `provider` offers hybrid post-quantum `X25519MLKEM768` (`0x11ec`) as its
+/// highest-priority key exchange group ahead of classical curves.
+pub fn validate_pq_rustls_provider(
+    provider: &rustls::crypto::CryptoProvider,
+) -> Result<(), String> {
+    let first_kx = provider.kx_groups.first().map(|group| group.name());
+    if first_kx != Some(rustls::NamedGroup::X25519MLKEM768) {
+        return Err(format!(
+            "rustls CryptoProvider must prioritize X25519MLKEM768 (0x11ec) first (got {first_kx:?})"
+        ));
+    }
+    Ok(())
+}
+
+/// Builds an explicit post-quantum hybrid (`X25519MLKEM768`) `rustls::ClientConfig` without
+/// installing a process-global `CryptoProvider`, combining Mozilla `webpki-roots` with
+/// best-effort platform/native CAs (`rustls-native-certs`).
+pub fn build_pq_rustls_client_config() -> Result<rustls::ClientConfig, String> {
+    let provider = rustls_post_quantum::provider();
+    validate_pq_rustls_provider(&provider)?;
+
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let native = rustls_native_certs::load_native_certs();
+    if !native.certs.is_empty() {
+        root_store.add_parsable_certificates(native.certs);
+    }
+
+    rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("cannot configure safe TLS protocol versions: {e}"))
+        .map(|builder| {
+            builder
+                .with_root_certificates(root_store)
+                .with_no_client_auth()
+        })
+}
+
 fn http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
+            let tls_config = build_pq_rustls_client_config()?;
             reqwest::Client::builder()
+                .use_preconfigured_tls(tls_config)
                 .connect_timeout(STRIPE_CONNECT_TIMEOUT)
                 .timeout(STRIPE_REQUEST_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
@@ -5375,6 +5415,112 @@ mod tests {
         );
         assert!(limiter.check_checkout("203.0.113.78").is_ok());
         assert!(limiter.check_checkout("203.0.113.79").is_err());
+
+        srv.abort();
+    }
+
+    #[test]
+    fn pq_rustls_provider_prioritizes_x25519mlkem768_and_rejects_classical_only_6_11() {
+        let provider = rustls_post_quantum::provider();
+        assert!(!provider.kx_groups.is_empty());
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+        assert_eq!(u16::from(provider.kx_groups[0].name()), 0x11ec);
+        let x25519_idx = provider
+            .kx_groups
+            .iter()
+            .position(|g| g.name() == rustls::NamedGroup::X25519)
+            .expect("classical X25519 fallback should be present after X25519MLKEM768");
+        assert!(
+            x25519_idx > 0,
+            "X25519MLKEM768 must precede X25519 in kx_groups"
+        );
+        assert!(validate_pq_rustls_provider(&provider).is_ok());
+
+        // Negative: empty or classical-first kx_groups must fail closed rather than silently downgrading.
+        let mut empty_provider = provider.clone();
+        empty_provider.kx_groups.clear();
+        assert!(validate_pq_rustls_provider(&empty_provider).is_err());
+
+        let mut classical_first = provider;
+        classical_first.kx_groups.swap(0, x25519_idx);
+        let err = validate_pq_rustls_provider(&classical_first).unwrap_err();
+        assert!(err.contains("X25519MLKEM768"));
+
+        // Repeated calls succeed without installing a process-global CryptoProvider.
+        for _ in 0..3 {
+            let cfg = build_pq_rustls_client_config().expect("PQ rustls config");
+            assert_eq!(
+                cfg.crypto_provider().kx_groups[0].name(),
+                rustls::NamedGroup::X25519MLKEM768
+            );
+            assert!(
+                rustls::crypto::CryptoProvider::get_default().is_none(),
+                "must not install a process-global CryptoProvider"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pq_rustls_stripe_http_client_works_on_loopback_and_refuses_redirects_6_11() {
+        use axum::{Router, response::Redirect, routing::get};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_hits_clone = Arc::clone(&target_hits);
+        let app = Router::new()
+            .route("/ok", get(|| async { "stripe_ok" }))
+            .route(
+                "/redir",
+                get(|| async { Redirect::temporary("/redirect-target") }),
+            )
+            .route(
+                "/redirect-target",
+                get(move || {
+                    let hits = Arc::clone(&target_hits_clone);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        "should_not_follow"
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let c1 = http_client().expect("first http_client()");
+        let c2 = http_client().expect("second http_client()");
+        assert!(std::ptr::eq(c1, c2));
+        assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+
+        let ok_resp = c1
+            .get(format!("http://{addr}/ok"))
+            .send()
+            .await
+            .expect("loopback HTTP GET");
+        assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(ok_resp.text().await.unwrap(), "stripe_ok");
+
+        let redir_resp = c1
+            .get(format!("http://{addr}/redir"))
+            .send()
+            .await
+            .expect("redirect response");
+        assert_eq!(redir_resp.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            redir_resp.headers().get("location").unwrap(),
+            "/redirect-target"
+        );
+        assert_eq!(
+            target_hits.load(Ordering::SeqCst),
+            0,
+            "Policy::none() must never follow redirects"
+        );
 
         srv.abort();
     }

@@ -337,6 +337,7 @@ async fn dev_startup_logs_warnings_clamps_zero_secret_ttl_to_60s_and_preserves_f
         .expect("spawn s3nomi_site in DEV mode");
 
     let client = reqwest::Client::builder()
+        .use_preconfigured_tls(s3nomi_site::stripe::build_pq_rustls_client_config().unwrap())
         .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
@@ -467,6 +468,7 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
         .expect("spawn s3nomi_site in PROD mode");
 
     let client = reqwest::Client::builder()
+        .use_preconfigured_tls(s3nomi_site::stripe::build_pq_rustls_client_config().unwrap())
         .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
