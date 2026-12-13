@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 
 pub mod bip39;
 pub mod envelope;
+pub mod pairing;
 pub mod qr;
 
 #[cfg(test)]
@@ -24,6 +25,7 @@ pub use envelope::{
     encode_base64url_nopad, ensure_endpoint_secure_transport, validate_bucket_name,
     validate_tenant_name,
 };
+pub use pairing::*;
 pub use qr::{
     QR_ALPHANUMERIC_ALPHABET, QR_QUIET_ZONE_MODULES, QrCodeMatrix, encode_qr_alphanumeric_m,
     encode_qr_byte_m, encode_qr_matrix, encode_qr_svg_path_zeroizing, render_claim_qr_svg_shell,
@@ -43,6 +45,9 @@ pub enum VaultKitErrorCode {
     MalformedInput,
     QrCapacityExceeded,
     CryptoRngError,
+    PairingCodeInvalid,
+    PairingSasMismatch,
+    Internal,
 }
 
 /// Error returned by `vault_kit` validation, encoding, or decoding operations.
@@ -102,6 +107,18 @@ impl VaultKitError {
 
     pub fn crypto_rng_error(message: impl Into<String>) -> Self {
         Self::new(VaultKitErrorCode::CryptoRngError, message)
+    }
+
+    pub fn pairing_code_invalid(message: impl Into<String>) -> Self {
+        Self::new(VaultKitErrorCode::PairingCodeInvalid, message)
+    }
+
+    pub fn pairing_sas_mismatch(message: impl Into<String>) -> Self {
+        Self::new(VaultKitErrorCode::PairingSasMismatch, message)
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(VaultKitErrorCode::Internal, message)
     }
 }
 

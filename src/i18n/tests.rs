@@ -451,6 +451,22 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("kit_safety_net_callout", w.kit_safety_net_callout),
             ("kit_zerojs_conn_h2", w.kit_zerojs_conn_h2),
             ("kit_zerojs_conn_pre_aria", w.kit_zerojs_conn_pre_aria),
+            ("pair_h3", w.pair_h3),
+            ("pair_lead", w.pair_lead),
+            ("pair_code_label", w.pair_code_label),
+            ("pair_code_hint", w.pair_code_hint),
+            ("pair_sr_readout_prefix", w.pair_sr_readout_prefix),
+            ("pair_submit_btn", w.pair_submit_btn),
+            ("pair_submitting_btn", w.pair_submitting_btn),
+            ("pair_status_lookup", w.pair_status_lookup),
+            ("pair_status_sealing", w.pair_status_sealing),
+            ("pair_status_done", w.pair_status_done),
+            ("pair_err_invalid_code", w.pair_err_invalid_code),
+            ("pair_err_sas_mismatch", w.pair_err_sas_mismatch),
+            ("pair_err_slot_unavailable", w.pair_err_slot_unavailable),
+            ("pair_err_network", w.pair_err_network),
+            ("pair_err_csrf", w.pair_err_csrf),
+            ("pair_err_kit_unavailable", w.pair_err_kit_unavailable),
         ] {
             check_catalog_str("welcome", loc, f, v);
         }
@@ -487,6 +503,7 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             welcome::format_welcome_poll_milestone(loc, welcome::WelcomePollMilestone::Paused60s)
                 .to_string(),
             welcome::format_kit_bip39_meta_reminder(loc, "cus_Test123", "sn-bucket-123"),
+            welcome::format_pair_rate_limited(loc, 12),
         ] {
             check_catalog_str("welcome_helpers", loc, "helper", &helper_val);
         }

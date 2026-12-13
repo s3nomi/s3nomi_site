@@ -1422,6 +1422,14 @@ pub struct EndpointRateLimits {
     pub claim_secret_per_ip_refill_per_sec: f64,
     pub ssr_get_per_ip_burst: f64,
     pub ssr_get_per_ip_refill_per_sec: f64,
+    pub pair_init_per_ip_burst: f64,
+    pub pair_init_per_ip_refill_per_sec: f64,
+    pub pair_lookup_per_ip_burst: f64,
+    pub pair_lookup_per_ip_refill_per_sec: f64,
+    pub pair_seal_per_ip_burst: f64,
+    pub pair_seal_per_ip_refill_per_sec: f64,
+    pub pair_consume_per_ip_burst: f64,
+    pub pair_consume_per_ip_refill_per_sec: f64,
     pub invalid_key_base_backoff: Duration,
     pub invalid_key_max_backoff: Duration,
     pub rotate_key_tenant_cooldown: Duration,
@@ -1459,6 +1467,15 @@ impl Default for EndpointRateLimits {
             // Pre-permit SSR GET/HEAD & scanner-404 rate cap: burst 60, sustained 2.0 req/s per IP (/32 IPv4, /64 IPv6)
             ssr_get_per_ip_burst: 60.0,
             ssr_get_per_ip_refill_per_sec: 2.0,
+            // Pairing relay limits (`6.8`): 5/min init, 10/min lookup, 5/min seal, 30/min consume per /64 IP
+            pair_init_per_ip_burst: 5.0,
+            pair_init_per_ip_refill_per_sec: 5.0 / 60.0,
+            pair_lookup_per_ip_burst: 10.0,
+            pair_lookup_per_ip_refill_per_sec: 10.0 / 60.0,
+            pair_seal_per_ip_burst: 5.0,
+            pair_seal_per_ip_refill_per_sec: 5.0 / 60.0,
+            pair_consume_per_ip_burst: 30.0,
+            pair_consume_per_ip_refill_per_sec: 30.0 / 60.0,
             // Exponential backoff on `InvalidKey`: 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, 300s max
             invalid_key_base_backoff: Duration::from_secs(2),
             invalid_key_max_backoff: Duration::from_secs(300),
@@ -1605,6 +1622,10 @@ struct EndpointRateLimiterInner {
     order_status_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     claim_secret_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     ssr_get_ip_buckets: HashMap<[u8; 16], TokenBucket>,
+    pair_init_ip_buckets: HashMap<[u8; 16], TokenBucket>,
+    pair_lookup_ip_buckets: HashMap<[u8; 16], TokenBucket>,
+    pair_seal_ip_buckets: HashMap<[u8; 16], TokenBucket>,
+    pair_consume_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     checkout_global: TokenBucket,
 }
 
@@ -1624,6 +1645,10 @@ impl EndpointRateLimiterInner {
         sweep_token_buckets(&mut self.order_status_ip_buckets, now);
         sweep_token_buckets(&mut self.claim_secret_ip_buckets, now);
         sweep_token_buckets(&mut self.ssr_get_ip_buckets, now);
+        sweep_token_buckets(&mut self.pair_init_ip_buckets, now);
+        sweep_token_buckets(&mut self.pair_lookup_ip_buckets, now);
+        sweep_token_buckets(&mut self.pair_seal_ip_buckets, now);
+        sweep_token_buckets(&mut self.pair_consume_ip_buckets, now);
     }
 }
 
@@ -1673,6 +1698,10 @@ impl EndpointRateLimiter {
             order_status_ip_buckets: HashMap::new(),
             claim_secret_ip_buckets: HashMap::new(),
             ssr_get_ip_buckets: HashMap::new(),
+            pair_init_ip_buckets: HashMap::new(),
+            pair_lookup_ip_buckets: HashMap::new(),
+            pair_seal_ip_buckets: HashMap::new(),
+            pair_consume_ip_buckets: HashMap::new(),
             checkout_global: TokenBucket::new(limits.checkout_global_burst, now),
         }));
         spawn_periodic_idle_sweep(&inner, EndpointRateLimiterInner::sweep_idle_at);
@@ -2000,6 +2029,104 @@ impl EndpointRateLimiter {
             lim.order_status_per_ip_burst,
             lim.order_status_per_ip_refill_per_sec,
             now,
+        )
+    }
+
+    fn check_ip_bucket_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+        select_map: impl FnOnce(&mut EndpointRateLimiterInner) -> &mut HashMap<[u8; 16], TokenBucket>,
+        select_limits: impl FnOnce(&EndpointRateLimits) -> (f64, f64),
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (burst, refill_per_sec) = select_limits(&g.limits);
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        let map = select_map(&mut g);
+        migrate_token_bucket_if_needed(map, curr_key, prev_key, burst, refill_per_sec, now);
+        try_consume_bucket(map, curr_key, burst, refill_per_sec, now)
+    }
+
+    /// Gates `POST /api/pair/init` (`5/min` per `/64`-normalized IP).
+    pub fn check_pair_init(&self, client_key: impl IntoCanonicalClientIp) -> Result<(), u64> {
+        self.check_pair_init_at(client_key, Instant::now())
+    }
+
+    pub fn check_pair_init_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        self.check_ip_bucket_at(
+            client_key,
+            now,
+            |g| &mut g.pair_init_ip_buckets,
+            |l| (l.pair_init_per_ip_burst, l.pair_init_per_ip_refill_per_sec),
+        )
+    }
+
+    /// Gates `GET /api/pair/lookup` (`10/min` per `/64`-normalized IP).
+    pub fn check_pair_lookup(&self, client_key: impl IntoCanonicalClientIp) -> Result<(), u64> {
+        self.check_pair_lookup_at(client_key, Instant::now())
+    }
+
+    pub fn check_pair_lookup_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        self.check_ip_bucket_at(
+            client_key,
+            now,
+            |g| &mut g.pair_lookup_ip_buckets,
+            |l| {
+                (
+                    l.pair_lookup_per_ip_burst,
+                    l.pair_lookup_per_ip_refill_per_sec,
+                )
+            },
+        )
+    }
+
+    /// Gates `POST /api/pair/seal` (`5/min` per `/64`-normalized IP).
+    pub fn check_pair_seal(&self, client_key: impl IntoCanonicalClientIp) -> Result<(), u64> {
+        self.check_pair_seal_at(client_key, Instant::now())
+    }
+
+    pub fn check_pair_seal_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        self.check_ip_bucket_at(
+            client_key,
+            now,
+            |g| &mut g.pair_seal_ip_buckets,
+            |l| (l.pair_seal_per_ip_burst, l.pair_seal_per_ip_refill_per_sec),
+        )
+    }
+
+    /// Gates `POST /api/pair/consume` (`30/min` per `/64`-normalized IP).
+    pub fn check_pair_consume(&self, client_key: impl IntoCanonicalClientIp) -> Result<(), u64> {
+        self.check_pair_consume_at(client_key, Instant::now())
+    }
+
+    pub fn check_pair_consume_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        self.check_ip_bucket_at(
+            client_key,
+            now,
+            |g| &mut g.pair_consume_ip_buckets,
+            |l| {
+                (
+                    l.pair_consume_per_ip_burst,
+                    l.pair_consume_per_ip_refill_per_sec,
+                )
+            },
         )
     }
 
@@ -6756,6 +6883,7 @@ mod tests {
             invalid_key_base_backoff: Duration::from_secs(2),
             invalid_key_max_backoff: Duration::from_secs(16),
             rotate_key_tenant_cooldown: Duration::from_secs(300),
+            ..Default::default()
         });
 
         // 1. Per-IP `POST /checkout` bucket allows 2, rejects 3rd without blocking other IPs
@@ -7640,6 +7768,10 @@ mod tests {
         let _ = l1.record_account_mgmt_invalid_credentials_at("203.0.113.5", None, now);
         let _ = l1.check_order_status_at("203.0.113.5", now);
         let _ = l1.check_claim_secret_at("203.0.113.5", now);
+        let _ = l1.check_pair_init_at("203.0.113.5", now);
+        let _ = l1.check_pair_lookup_at("203.0.113.5", now);
+        let _ = l1.check_pair_seal_at("203.0.113.5", now);
+        let _ = l1.check_pair_consume_at("203.0.113.5", now);
 
         let guard = StripeLookupGuard::with_limits_at(StripeLookupRateLimits::default(), now);
         let _ = guard.check_local_probe_rate_at(Some(&v4), now);
@@ -7665,6 +7797,10 @@ mod tests {
             assert_eq!(g1.account_mgmt_ip_backoff.len(), 1);
             assert_eq!(g1.order_status_ip_buckets.len(), 1);
             assert_eq!(g1.claim_secret_ip_buckets.len(), 1);
+            assert_eq!(g1.pair_init_ip_buckets.len(), 1);
+            assert_eq!(g1.pair_lookup_ip_buckets.len(), 1);
+            assert_eq!(g1.pair_seal_ip_buckets.len(), 1);
+            assert_eq!(g1.pair_consume_ip_buckets.len(), 1);
         }
         {
             let gg = guard.inner.lock().unwrap();
@@ -8977,5 +9113,66 @@ mod tests {
         }
 
         srv.abort();
+    }
+
+    #[test]
+    fn pairing_relay_rate_limiters_enforce_per_endpoint_caps_ipv6_64_and_sweep_6_8() {
+        let t0 = Instant::now();
+        let t_pre = t0 + Duration::from_secs(3595);
+        let limiter = EndpointRateLimiter::with_limits_at(EndpointRateLimits::default(), t0);
+
+        // /64 IPv6 normalization shares bucket across ::1..::ffff for init (5/min), lookup (10/min),
+        // seal (5/min), consume (30/min)
+        for i in 0..5 {
+            assert!(
+                limiter
+                    .check_pair_init_at(format!("2001:db8:cafe:1::{i:x}").as_str(), t_pre)
+                    .is_ok()
+            );
+        }
+        assert!(
+            limiter
+                .check_pair_init_at("2001:db8:cafe:1::999", t_pre)
+                .is_err()
+        );
+        // Independent /64 subnet gets full fresh burst
+        assert!(
+            limiter
+                .check_pair_init_at("2001:db8:cafe:2::1", t_pre)
+                .is_ok()
+        );
+
+        for _ in 0..10 {
+            assert!(limiter.check_pair_lookup_at("203.0.113.50", t_pre).is_ok());
+        }
+        assert!(limiter.check_pair_lookup_at("203.0.113.50", t_pre).is_err());
+
+        for _ in 0..5 {
+            assert!(limiter.check_pair_seal_at("203.0.113.50", t_pre).is_ok());
+        }
+        assert!(limiter.check_pair_seal_at("203.0.113.50", t_pre).is_err());
+
+        for _ in 0..30 {
+            assert!(limiter.check_pair_consume_at("203.0.113.50", t_pre).is_ok());
+        }
+        assert!(
+            limiter
+                .check_pair_consume_at("203.0.113.50", t_pre)
+                .is_err()
+        );
+
+        // Key rotation at t0 + 3600s carries over exhausted pairing deficits during 5m overlap
+        let t_rot = t0 + EPHEMERAL_IP_KEY_ROTATION_INTERVAL;
+        assert!(
+            limiter
+                .check_pair_init_at("2001:db8:cafe:1::1", t_rot)
+                .is_err()
+        );
+        limiter.sweep_idle_at(t_rot + IP_BUCKET_IDLE_TTL + Duration::from_secs(1));
+        let g = limiter.inner.lock().unwrap();
+        assert!(g.pair_init_ip_buckets.is_empty());
+        assert!(g.pair_lookup_ip_buckets.is_empty());
+        assert!(g.pair_seal_ip_buckets.is_empty());
+        assert!(g.pair_consume_ip_buckets.is_empty());
     }
 }

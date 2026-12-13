@@ -2,10 +2,11 @@
 
 #[cfg(feature = "ssr")]
 mod server {
+    use std::collections::HashMap;
     use std::pin::Pin;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::task::{Context, Poll};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use axum::{
         Router,
@@ -57,13 +58,25 @@ mod server {
             SecretClaimAttempt, WelcomeAdminRecoveryCap,
         },
         stripe::{self, StripeConfig},
+        vault_kit::{
+            MLKEM768_CT_LEN, MLKEM768_EK_LEN, X25519_KEY_LEN, ct_eq_bytes,
+            decode_base64url_nopad_bounded, encode_base64url_nopad, generate_csprng_crockford_4,
+            normalize_crockford_4, validate_mlkem768_ciphertext, validate_mlkem768_encaps_key,
+            validate_x25519_public_key,
+        },
     };
     use tower::limit::GlobalConcurrencyLimitLayer;
     use tower_http::timeout::TimeoutLayer;
-    use zeroize::{Zeroize, Zeroizing};
+    use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
     const MAX_CHECKOUT_FORM_BYTES: usize = 8 * 1024;
     const MAX_STRIPE_WEBHOOK_BYTES: usize = 256 * 1024;
+    pub(crate) const MAX_ACTIVE_PAIR_SLOTS: usize = 1_024;
+    pub(crate) const PAIR_SLOT_TTL: Duration = Duration::from_secs(120);
+    pub(crate) const MAX_PAIR_BODY_BYTES: usize = 16_384;
+    pub(crate) const MAX_PAIR_SEALED_CIPHERTEXT_BYTES: usize =
+        s3nomi_site::vault_kit::MAX_PAIR_SEALED_CIPHERTEXT_BYTES;
+    const MAX_PAIR_TOMBSTONES: usize = 2_048;
     pub(crate) const FAVICON_SVG: &str = include_str!("../public/favicon.svg");
     pub(crate) const ROBOTS_TXT: &str = include_str!("../public/robots.txt");
     pub(crate) const MAIN_CSS: &str = include_str!("../style/main.css");
@@ -652,12 +665,317 @@ mod server {
         }
     }
 
+    struct SealedSlotPayload {
+        sender_x25519_pk: [u8; X25519_KEY_LEN],
+        mlkem768_ct: Box<[u8; MLKEM768_CT_LEN]>,
+        ciphertext: Vec<u8>,
+    }
+
+    impl Zeroize for SealedSlotPayload {
+        fn zeroize(&mut self) {
+            self.sender_x25519_pk.zeroize();
+            self.mlkem768_ct.as_mut().zeroize();
+            self.ciphertext.zeroize();
+        }
+    }
+
+    impl Drop for SealedSlotPayload {
+        fn drop(&mut self) {
+            self.zeroize();
+        }
+    }
+
+    struct ActivePairSlot {
+        app_x25519_pk: [u8; X25519_KEY_LEN],
+        app_mlkem768_ek: Box<[u8; MLKEM768_EK_LEN]>,
+        consume_token_hash: [u8; 32],
+        created_at: Instant,
+        sealed: Option<SealedSlotPayload>,
+    }
+
+    impl Zeroize for ActivePairSlot {
+        fn zeroize(&mut self) {
+            self.app_x25519_pk.zeroize();
+            self.app_mlkem768_ek.as_mut().zeroize();
+            self.consume_token_hash.zeroize();
+            if let Some(ref mut s) = self.sealed {
+                s.zeroize();
+            }
+        }
+    }
+
+    impl Drop for ActivePairSlot {
+        fn drop(&mut self) {
+            self.zeroize();
+        }
+    }
+
+    struct PairingRelayInner {
+        slots: HashMap<[u8; 4], ActivePairSlot>,
+        tombstones: HashMap<[u8; 4], Instant>,
+    }
+
+    impl PairingRelayInner {
+        fn record_tombstone_at(&mut self, slot4: [u8; 4], now: Instant) {
+            if self.tombstones.len() >= MAX_PAIR_TOMBSTONES && !self.tombstones.contains_key(&slot4)
+            {
+                self.tombstones
+                    .retain(|_, ts| now.saturating_duration_since(*ts) < PAIR_SLOT_TTL);
+                if self.tombstones.len() >= MAX_PAIR_TOMBSTONES
+                    && let Some(oldest) = self
+                        .tombstones
+                        .iter()
+                        .min_by_key(|(_, ts)| *ts)
+                        .map(|(k, _)| *k)
+                {
+                    self.tombstones.remove(&oldest);
+                }
+            }
+            self.tombstones.insert(slot4, now);
+        }
+
+        fn sweep_expired_at(&mut self, now: Instant) {
+            let expired: Vec<[u8; 4]> = self
+                .slots
+                .iter()
+                .filter(|(_, s)| now.saturating_duration_since(s.created_at) >= PAIR_SLOT_TTL)
+                .map(|(k, _)| *k)
+                .collect();
+            for k in expired {
+                let _dropped_and_zeroized = self.slots.remove(&k);
+                self.record_tombstone_at(k, now);
+            }
+            self.tombstones
+                .retain(|_, ts| now.saturating_duration_since(*ts) < PAIR_SLOT_TTL);
+        }
+    }
+
+    #[derive(Debug)]
+    pub(crate) enum PairInitError {
+        RelayBusy,
+        CryptoRng,
+    }
+
+    pub(crate) enum PairLookupOutcome {
+        Found {
+            app_x25519_pk: [u8; X25519_KEY_LEN],
+            app_mlkem768_ek: Box<[u8; MLKEM768_EK_LEN]>,
+            expires_in: u64,
+        },
+        AlreadySealed,
+        Gone,
+        NotFound,
+    }
+
+    pub(crate) enum PairSealOutcome {
+        Sealed,
+        AlreadySealed,
+        Gone,
+        NotFound,
+    }
+
+    pub(crate) enum PairConsumeOutcome {
+        Consumed {
+            sender_x25519_pk: [u8; X25519_KEY_LEN],
+            mlkem768_ct: Box<Zeroizing<[u8; MLKEM768_CT_LEN]>>,
+            ciphertext: Zeroizing<Vec<u8>>,
+        },
+        Pending {
+            expires_in: u64,
+        },
+        Unauthorized,
+        Gone,
+        NotFound,
+    }
+
+    /// Ephemeral RAM-only (`0` disk writes) `SLOT4-SAS4-PIN4` `X-Wing` rendezvous store (`6.8`).
+    #[derive(Clone)]
+    pub(crate) struct PairingRelayStore {
+        inner: Arc<Mutex<PairingRelayInner>>,
+    }
+
+    impl PairingRelayStore {
+        pub(crate) fn new() -> Self {
+            let inner = Arc::new(Mutex::new(PairingRelayInner {
+                slots: HashMap::new(),
+                tombstones: HashMap::new(),
+            }));
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let weak = Arc::downgrade(&inner);
+                handle.spawn(async move {
+                    let mut tick = tokio::time::interval(Duration::from_secs(30));
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    tick.tick().await;
+                    loop {
+                        tick.tick().await;
+                        let Some(strong) = weak.upgrade() else {
+                            break;
+                        };
+                        let mut g = strong.lock().unwrap_or_else(|e| e.into_inner());
+                        g.sweep_expired_at(Instant::now());
+                    }
+                });
+            }
+            Self { inner }
+        }
+
+        pub(crate) fn init_slot_at(
+            &self,
+            app_x25519_pk: [u8; X25519_KEY_LEN],
+            app_mlkem768_ek: Box<[u8; MLKEM768_EK_LEN]>,
+            now: Instant,
+        ) -> Result<([u8; 4], Zeroizing<String>, u64), PairInitError> {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.sweep_expired_at(now);
+            if g.slots.len() >= MAX_ACTIVE_PAIR_SLOTS {
+                return Err(PairInitError::RelayBusy);
+            }
+
+            let mut chosen_slot = None;
+            for _ in 0..64 {
+                let cand = generate_csprng_crockford_4().map_err(|_| PairInitError::CryptoRng)?;
+                if !g.slots.contains_key(&*cand) && !g.tombstones.contains_key(&*cand) {
+                    chosen_slot = Some(*cand);
+                    break;
+                }
+            }
+            let Some(slot4) = chosen_slot else {
+                return Err(PairInitError::RelayBusy);
+            };
+
+            let mut raw_token = Zeroizing::new([0u8; 32]);
+            if getrandom::getrandom(&mut raw_token[..]).is_err() {
+                return Err(PairInitError::CryptoRng);
+            }
+            let consume_token_hash = *blake3::hash(&*raw_token).as_bytes();
+            let consume_token_b64 =
+                encode_base64url_nopad(&*raw_token).map_err(|_| PairInitError::CryptoRng)?;
+
+            g.slots.insert(
+                slot4,
+                ActivePairSlot {
+                    app_x25519_pk,
+                    app_mlkem768_ek,
+                    consume_token_hash,
+                    created_at: now,
+                    sealed: None,
+                },
+            );
+            Ok((slot4, consume_token_b64, PAIR_SLOT_TTL.as_secs()))
+        }
+
+        pub(crate) fn lookup_slot_at(&self, slot4: &[u8; 4], now: Instant) -> PairLookupOutcome {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.sweep_expired_at(now);
+            if let Some(slot) = g.slots.get(slot4) {
+                if slot.sealed.is_some() {
+                    return PairLookupOutcome::AlreadySealed;
+                }
+                let rem = PAIR_SLOT_TTL
+                    .saturating_sub(now.saturating_duration_since(slot.created_at))
+                    .as_secs()
+                    .max(1);
+                return PairLookupOutcome::Found {
+                    app_x25519_pk: slot.app_x25519_pk,
+                    app_mlkem768_ek: slot.app_mlkem768_ek.clone(),
+                    expires_in: rem,
+                };
+            }
+            if g.tombstones.contains_key(slot4) {
+                PairLookupOutcome::Gone
+            } else {
+                PairLookupOutcome::NotFound
+            }
+        }
+
+        pub(crate) fn seal_slot_at(
+            &self,
+            slot4: &[u8; 4],
+            sender_x25519_pk: [u8; X25519_KEY_LEN],
+            mlkem768_ct: Box<[u8; MLKEM768_CT_LEN]>,
+            ciphertext: Vec<u8>,
+            now: Instant,
+        ) -> PairSealOutcome {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.sweep_expired_at(now);
+            if let Some(slot) = g.slots.get_mut(slot4) {
+                if slot.sealed.is_some() {
+                    return PairSealOutcome::AlreadySealed;
+                }
+                slot.sealed = Some(SealedSlotPayload {
+                    sender_x25519_pk,
+                    mlkem768_ct,
+                    ciphertext,
+                });
+                return PairSealOutcome::Sealed;
+            }
+            if g.tombstones.contains_key(slot4) {
+                PairSealOutcome::Gone
+            } else {
+                PairSealOutcome::NotFound
+            }
+        }
+
+        pub(crate) fn consume_slot_at(
+            &self,
+            slot4: &[u8; 4],
+            provided_token_hash: &[u8; 32],
+            now: Instant,
+        ) -> PairConsumeOutcome {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.sweep_expired_at(now);
+            let Some(slot) = g.slots.get(slot4) else {
+                return if g.tombstones.contains_key(slot4) {
+                    PairConsumeOutcome::Gone
+                } else {
+                    PairConsumeOutcome::NotFound
+                };
+            };
+
+            // Constant-time consume_token hash verification BEFORE revealing pending vs sealed state.
+            if !ct_eq_bytes(&slot.consume_token_hash, provided_token_hash) {
+                return PairConsumeOutcome::Unauthorized;
+            }
+            if slot.sealed.is_none() {
+                let rem = PAIR_SLOT_TTL
+                    .saturating_sub(now.saturating_duration_since(slot.created_at))
+                    .as_secs()
+                    .max(1);
+                return PairConsumeOutcome::Pending { expires_in: rem };
+            }
+
+            let mut removed = g.slots.remove(slot4).expect("slot present");
+            g.record_tombstone_at(*slot4, now);
+            let sealed = removed.sealed.as_mut().expect("sealed checked");
+            let sender_x25519_pk = sealed.sender_x25519_pk;
+            let mlkem768_ct = Box::new(Zeroizing::new(*sealed.mlkem768_ct));
+            let ciphertext = Zeroizing::new(std::mem::take(&mut sealed.ciphertext));
+            drop(removed);
+
+            PairConsumeOutcome::Consumed {
+                sender_x25519_pk,
+                mlkem768_ct,
+                ciphertext,
+            }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn active_len(&self) -> usize {
+            self.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .slots
+                .len()
+        }
+    }
+
     #[derive(Clone)]
     pub(crate) struct AppState {
         pub(crate) leptos: LeptosOptions,
         pub(crate) stripe: StripeConfig,
         pub(crate) stripe_lookup_guard: stripe::StripeLookupGuard,
         pub(crate) rate_limiter: stripe::EndpointRateLimiter,
+        pub(crate) pairing_relay: PairingRelayStore,
         pub(crate) server_limits: HttpServerLimits,
         pub(crate) effective_production: bool,
         pub(crate) orders: OrderQueue,
@@ -3710,7 +4028,24 @@ mod server {
         next: Next,
     ) -> Response {
         let path = req.uri().path().to_owned();
+        let req_method = req.method().clone();
         let has_non_empty_query = req.uri().query().is_some_and(|q| !q.trim().is_empty());
+        let single_origin = extract_single_normalized_origin(req.headers())
+            .ok()
+            .flatten();
+        let matched_cors_origin = resolve_matched_pair_cors_origin(req.headers(), &st)
+            .ok()
+            .flatten();
+        let is_json_req = has_json_content_type(req.headers()).unwrap_or(false);
+        let trimmed_path = path.trim_end_matches('/');
+        let is_pair_route = trimmed_path == "/api/pair" || path.starts_with("/api/pair/");
+        let is_rotate_route = trimmed_path == "/account/rotate-key";
+        let web_app_norm = normalize_origin_scheme_authority(&st.app_release.web_app_url);
+        let origin_is_web_app = single_origin.is_some() && single_origin == web_app_norm;
+        let allow_cross_origin_resource = is_pair_route
+            || (is_rotate_route
+                && (req_method == axum::http::Method::OPTIONS || is_json_req || origin_is_web_app));
+
         let csp_nonce = leptos::nonce::Nonce::new();
         req.extensions_mut().insert(csp_nonce.clone());
 
@@ -3739,6 +4074,22 @@ mod server {
         headers
             .entry(HeaderName::from_static("cross-origin-opener-policy"))
             .or_insert(HeaderValue::from_static("same-origin"));
+        if allow_cross_origin_resource {
+            headers.insert(
+                HeaderName::from_static("cross-origin-resource-policy"),
+                HeaderValue::from_static("cross-origin"),
+            );
+            if let Some(ref allow_orig) = matched_cors_origin
+                && let Ok(hv) = HeaderValue::from_str(allow_orig)
+            {
+                headers
+                    .entry(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .or_insert(hv);
+                headers
+                    .entry(axum::http::header::VARY)
+                    .or_insert(HeaderValue::from_static("Origin"));
+            }
+        }
         headers
             .entry(HeaderName::from_static("cross-origin-resource-policy"))
             .or_insert(HeaderValue::from_static("same-origin"));
@@ -3812,11 +4163,32 @@ mod server {
         let req_method = req.method().clone();
         let path = req.uri().path().to_owned();
         let sensitive = is_sensitive_no_store_path(&path);
-        let is_api_mutation = (path.trim_end_matches('/') == "/api" || path.starts_with("/api/"))
+        let trimmed_path = path.trim_end_matches('/');
+        let is_known_pair_route = matches!(
+            trimmed_path,
+            "/api/pair/init" | "/api/pair/lookup" | "/api/pair/seal" | "/api/pair/consume"
+        );
+        let is_pair_or_rotate_options = req_method == axum::http::Method::OPTIONS
+            && (is_known_pair_route || trimmed_path == "/account/rotate-key");
+        let is_pair_api_mutation = (trimmed_path == "/api/pair" || path.starts_with("/api/pair/"))
+            && is_known_pair_route
+            && !matches!(
+                req_method,
+                axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+            );
+        let is_api_mutation = (trimmed_path == "/api" || path.starts_with("/api/"))
+            && !is_known_pair_route
             && !matches!(
                 req_method,
                 axum::http::Method::GET | axum::http::Method::HEAD
-            );
+            )
+            && !is_pair_or_rotate_options;
+
+        if is_pair_api_mutation && content_length_exceeds(req.headers(), MAX_PAIR_BODY_BYTES) {
+            let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
 
         if is_api_mutation {
             if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
@@ -4152,6 +4524,282 @@ mod server {
         }
 
         positive_proof
+    }
+
+    fn single_header_str<'a>(
+        headers: &'a HeaderMap,
+        name: &HeaderName,
+    ) -> Result<Option<&'a str>, ()> {
+        let mut iter = headers.get_all(name).iter();
+        match (iter.next(), iter.next()) {
+            (None, _) => Ok(None),
+            (Some(_), Some(_)) => Err(()),
+            (Some(v), None) => v.to_str().map(str::trim).map(Some).map_err(|_| ()),
+        }
+    }
+
+    fn extract_single_normalized_origin(headers: &HeaderMap) -> Result<Option<String>, ()> {
+        let Some(raw) = single_header_str(headers, &axum::http::header::ORIGIN)? else {
+            return Ok(None);
+        };
+        if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
+            return Err(());
+        }
+        normalize_origin_scheme_authority(raw).map(Some).ok_or(())
+    }
+
+    fn compute_dev_loopback_origin(
+        headers: &HeaderMap,
+        production: bool,
+    ) -> Result<(Option<&str>, Option<String>), ()> {
+        let host_opt = single_header_str(headers, &axum::http::header::HOST)?;
+        let has_proxy_headers = headers.contains_key("forwarded")
+            || headers.contains_key("x-forwarded-for")
+            || headers.contains_key("x-real-ip")
+            || headers.contains_key("x-forwarded-proto");
+        let loopback = if !production && !has_proxy_headers {
+            host_opt
+                .filter(|h| is_loopback_authority(h))
+                .and_then(|h| normalize_origin_scheme_authority(&format!("http://{h}")))
+        } else {
+            None
+        };
+        Ok((host_opt, loopback))
+    }
+
+    fn has_json_content_type(headers: &HeaderMap) -> Result<bool, ()> {
+        let Some(raw) = single_header_str(headers, &axum::http::header::CONTENT_TYPE)? else {
+            return Ok(false);
+        };
+        let lc = raw.to_ascii_lowercase();
+        Ok(lc == "application/json"
+            || lc.starts_with("application/json;")
+            || lc.starts_with("application/json "))
+    }
+
+    fn host_matches_site_url(host_raw: &str, site_url: &str) -> bool {
+        if host_raw.is_empty() {
+            return false;
+        }
+        let Some(site_norm) = normalize_origin_scheme_authority(site_url) else {
+            return false;
+        };
+        let Some((site_scheme, _)) = site_norm.split_once("://") else {
+            return false;
+        };
+        normalize_origin_scheme_authority(&format!("{site_scheme}://{host_raw}")).as_deref()
+            == Some(site_norm.as_str())
+    }
+
+    fn resolve_matched_pair_cors_origin(
+        headers: &HeaderMap,
+        st: &AppState,
+    ) -> Result<Option<String>, ()> {
+        let _host_check = single_header_str(headers, &axum::http::header::HOST)?;
+        let sfs_opt = single_header_str(headers, &HeaderName::from_static("sec-fetch-site"))?;
+        let Some(norm_orig) = extract_single_normalized_origin(headers)? else {
+            return Ok(None);
+        };
+        let site_origin = normalize_origin_scheme_authority(&st.stripe.site_url);
+        let web_app_origin = normalize_origin_scheme_authority(&st.app_release.web_app_url);
+        let (_, loopback_origin) = compute_dev_loopback_origin(headers, st.is_production())?;
+
+        let is_site_or_loopback = site_origin.as_deref() == Some(norm_orig.as_str())
+            || loopback_origin.as_deref() == Some(norm_orig.as_str());
+        let is_web_app = web_app_origin.as_deref() == Some(norm_orig.as_str());
+
+        if !is_site_or_loopback && !is_web_app {
+            return Ok(None);
+        }
+        if let Some(sfs) = sfs_opt {
+            let ok = if is_web_app {
+                sfs.eq_ignore_ascii_case("same-origin") || sfs.eq_ignore_ascii_case("same-site")
+            } else {
+                sfs.eq_ignore_ascii_case("same-origin")
+            };
+            if !ok {
+                return Err(());
+            }
+        }
+        Ok(Some(norm_orig))
+    }
+
+    pub(crate) fn verify_pair_or_json_rotate_origin(
+        headers: &HeaderMap,
+        site_url: &str,
+        web_app_url: &str,
+        production: bool,
+        require_json_for_native: bool,
+    ) -> bool {
+        let Ok(origin_opt) = extract_single_normalized_origin(headers) else {
+            return false;
+        };
+        let Ok(sfs_opt) = single_header_str(headers, &HeaderName::from_static("sec-fetch-site"))
+        else {
+            return false;
+        };
+        let Ok(ref_opt) = single_header_str(headers, &axum::http::header::REFERER) else {
+            return false;
+        };
+        let Ok(claim_opt) = single_header_str(headers, &HeaderName::from_static("x-s3nomi-claim"))
+        else {
+            return false;
+        };
+        let Ok(is_json_ct) = has_json_content_type(headers) else {
+            return false;
+        };
+        let Ok((host_opt, loopback_origin)) = compute_dev_loopback_origin(headers, production)
+        else {
+            return false;
+        };
+
+        let site_origin = normalize_origin_scheme_authority(site_url);
+        let web_app_origin = normalize_origin_scheme_authority(web_app_url);
+
+        if let Some(sfs) = sfs_opt
+            && !sfs.eq_ignore_ascii_case("same-origin")
+            && !sfs.eq_ignore_ascii_case("same-site")
+        {
+            return false;
+        }
+
+        let ref_norm_opt = match ref_opt.filter(|r| !r.is_empty()) {
+            Some(r) => match normalize_origin_scheme_authority(r) {
+                Some(norm) => Some(norm),
+                None => return false,
+            },
+            None => None,
+        };
+
+        if let Some(norm_orig) = origin_opt {
+            let is_site_or_loopback = site_origin.as_deref() == Some(norm_orig.as_str())
+                || loopback_origin.as_deref() == Some(norm_orig.as_str());
+            let is_web_app = web_app_origin.as_deref() == Some(norm_orig.as_str());
+            if is_site_or_loopback {
+                if sfs_opt.is_some_and(|s| !s.eq_ignore_ascii_case("same-origin")) {
+                    return false;
+                }
+                if let Some(ref_norm) = ref_norm_opt
+                    && site_origin.as_deref() != Some(ref_norm.as_str())
+                    && loopback_origin.as_deref() != Some(ref_norm.as_str())
+                {
+                    return false;
+                }
+                true
+            } else if is_web_app {
+                if let Some(ref_norm) = ref_norm_opt
+                    && web_app_origin.as_deref() != Some(ref_norm.as_str())
+                    && site_origin.as_deref() != Some(ref_norm.as_str())
+                {
+                    return false;
+                }
+                true
+            } else {
+                false
+            }
+        } else {
+            if sfs_opt.is_some_and(|s| s.eq_ignore_ascii_case("same-site")) {
+                return false;
+            }
+            if production
+                && let Some(host_val) = host_opt
+                && !host_matches_site_url(host_val, site_url)
+            {
+                return false;
+            }
+            if let Some(ref_norm) = ref_norm_opt.as_deref()
+                && site_origin.as_deref() != Some(ref_norm)
+                && loopback_origin.as_deref() != Some(ref_norm)
+            {
+                return false;
+            }
+            let sfs_same_origin = sfs_opt.is_some_and(|s| s.eq_ignore_ascii_case("same-origin"));
+            let valid_same_origin_ref = ref_norm_opt.is_some();
+            let valid_native = claim_opt == Some("1") && (!require_json_for_native || is_json_ct);
+            sfs_same_origin || valid_same_origin_ref || valid_native
+        }
+    }
+
+    pub(crate) fn verify_pair_lookup_origin(
+        headers: &HeaderMap,
+        site_url: &str,
+        web_app_url: &str,
+        production: bool,
+    ) -> bool {
+        let Ok(origin_opt) = extract_single_normalized_origin(headers) else {
+            return false;
+        };
+        let Ok(sfs_opt) = single_header_str(headers, &HeaderName::from_static("sec-fetch-site"))
+        else {
+            return false;
+        };
+        let Ok(ref_opt) = single_header_str(headers, &axum::http::header::REFERER) else {
+            return false;
+        };
+        let Ok(_claim_opt) = single_header_str(headers, &HeaderName::from_static("x-s3nomi-claim"))
+        else {
+            return false;
+        };
+        let Ok((_host_opt, loopback_origin)) = compute_dev_loopback_origin(headers, production)
+        else {
+            return false;
+        };
+
+        let site_origin = normalize_origin_scheme_authority(site_url);
+        let web_app_origin = normalize_origin_scheme_authority(web_app_url);
+
+        if let Some(sfs) = sfs_opt
+            && !sfs.eq_ignore_ascii_case("same-origin")
+            && !sfs.eq_ignore_ascii_case("same-site")
+        {
+            return false;
+        }
+        let ref_norm_opt = match ref_opt.filter(|r| !r.is_empty()) {
+            Some(r) => match normalize_origin_scheme_authority(r) {
+                Some(norm) => Some(norm),
+                None => return false,
+            },
+            None => None,
+        };
+
+        if let Some(norm_orig) = origin_opt {
+            let is_site_or_loopback = site_origin.as_deref() == Some(norm_orig.as_str())
+                || loopback_origin.as_deref() == Some(norm_orig.as_str());
+            let is_web_app = web_app_origin.as_deref() == Some(norm_orig.as_str());
+            if is_site_or_loopback {
+                if sfs_opt.is_some_and(|s| !s.eq_ignore_ascii_case("same-origin")) {
+                    return false;
+                }
+                if let Some(ref_norm) = ref_norm_opt
+                    && site_origin.as_deref() != Some(ref_norm.as_str())
+                    && loopback_origin.as_deref() != Some(ref_norm.as_str())
+                {
+                    return false;
+                }
+                true
+            } else if is_web_app {
+                if let Some(ref_norm) = ref_norm_opt
+                    && web_app_origin.as_deref() != Some(ref_norm.as_str())
+                    && site_origin.as_deref() != Some(ref_norm.as_str())
+                {
+                    return false;
+                }
+                true
+            } else {
+                false
+            }
+        } else {
+            if sfs_opt.is_some_and(|s| s.eq_ignore_ascii_case("same-site")) {
+                return false;
+            }
+            if let Some(ref_norm) = ref_norm_opt.as_deref()
+                && site_origin.as_deref() != Some(ref_norm)
+                && loopback_origin.as_deref() != Some(ref_norm)
+            {
+                return false;
+            }
+            true
+        }
     }
 
     fn escape_html_zeroizing(val: &str) -> Zeroizing<String> {
@@ -5009,24 +5657,44 @@ mod server {
             insert_no_store_no_referrer_headers(resp.headers_mut());
             return resp;
         }
-        let is_json_body = req
-            .headers()
-            .get(axum::http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .contains("application/json");
-        let prefers_json = prefers_json_response(req.headers());
         let pre_loc = resolve_locale_from_referer_header(req.headers());
         let p_pre = pricing_copy(pre_loc);
         let pre_return_href = format!("{}#rotate-keys", pre_loc.localize_path("/pricing"));
+        let prefers_json = prefers_json_response(req.headers());
+        let is_json_body = match has_json_content_type(req.headers()) {
+            Ok(v) => v,
+            Err(()) => {
+                return render_checkout_guard_error_for_locale(
+                    pre_loc,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    None,
+                    p_pre.guard_invalid_rotate_h1,
+                    &format_backtick_html_escaped(p_pre.guard_dup_form_msg),
+                    prefers_json,
+                    &st.legal,
+                    &pre_return_href,
+                );
+            }
+        };
 
-        if !verify_same_origin_post_ext(
-            req.headers(),
-            &st.stripe.site_url,
-            st.is_production(),
-            true,
-        ) {
+        let origin_ok = if is_json_body {
+            verify_pair_or_json_rotate_origin(
+                req.headers(),
+                &st.stripe.site_url,
+                &st.app_release.web_app_url,
+                st.is_production(),
+                true,
+            )
+        } else {
+            verify_same_origin_post_ext(
+                req.headers(),
+                &st.stripe.site_url,
+                st.is_production(),
+                false,
+            )
+        };
+        if !origin_ok {
             return render_checkout_guard_error_for_locale(
                 pre_loc,
                 StatusCode::FORBIDDEN,
@@ -6802,6 +7470,740 @@ mod server {
         }
     }
 
+    fn pair_json_response(
+        status: StatusCode,
+        body: serde_json::Value,
+        retry_after_secs: Option<u64>,
+    ) -> Response {
+        let mut resp = (status, axum::Json(body)).into_response();
+        if let Some(secs) = retry_after_secs
+            && let Ok(hv) = HeaderValue::from_str(&secs.max(1).to_string())
+        {
+            resp.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, hv);
+        }
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    fn parse_strict_pair_slot_id(raw: &str) -> Option<[u8; 4]> {
+        if raw.len() != 4 || !raw.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        normalize_crockford_4(raw, "slot_id").ok()
+    }
+
+    fn parse_strict_pair_lookup_slot(query: Option<&str>) -> Option<[u8; 4]> {
+        let q = query?.trim();
+        if q.is_empty() {
+            return None;
+        }
+        let mut found: Option<[u8; 4]> = None;
+        for part in q.split('&') {
+            let (k, v) = part.split_once('=')?;
+            if k != "slot" || found.is_some() {
+                return None;
+            }
+            found = Some(parse_strict_pair_slot_id(v)?);
+        }
+        found
+    }
+
+    fn extract_consume_token_zeroizing(
+        headers: &HeaderMap,
+        json_token: Option<&str>,
+    ) -> Result<Zeroizing<[u8; 32]>, StatusCode> {
+        let auth_vals: Vec<_> = headers
+            .get_all(axum::http::header::AUTHORIZATION)
+            .iter()
+            .collect();
+        if auth_vals.len() > 1 {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let header_tok_opt = if let Some(hv) = auth_vals.first() {
+            let Ok(raw) = hv.to_str() else {
+                return Err(StatusCode::UNAUTHORIZED);
+            };
+            let trimmed = raw.trim();
+            let Some((scheme, rest)) = trimmed.split_once(' ') else {
+                return Err(StatusCode::UNAUTHORIZED);
+            };
+            if !scheme.eq_ignore_ascii_case("bearer") {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            let tok = rest.trim();
+            if tok.is_empty() {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            Some(Zeroizing::new(tok.to_owned()))
+        } else {
+            None
+        };
+
+        let body_tok_opt = json_token
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| Zeroizing::new(s.to_owned()));
+
+        let selected = match (header_tok_opt, body_tok_opt) {
+            (Some(h), Some(b)) => {
+                if !ct_eq_bytes(h.as_bytes(), b.as_bytes()) {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                h
+            }
+            (Some(h), None) => h,
+            (None, Some(b)) => b,
+            (None, None) => return Err(StatusCode::UNAUTHORIZED),
+        };
+
+        let Ok(decoded) = decode_base64url_nopad_bounded(selected.as_str(), 32) else {
+            return Err(StatusCode::UNAUTHORIZED);
+        };
+        if decoded.len() != 32 {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let mut arr = Zeroizing::new([0u8; 32]);
+        arr.copy_from_slice(&decoded);
+        Ok(arr)
+    }
+
+    pub(crate) async fn pair_cors_preflight(State(st): State<AppState>, req: Request) -> Response {
+        match resolve_matched_pair_cors_origin(req.headers(), &st) {
+            Ok(Some(matched_orig)) => {
+                let mut resp = StatusCode::NO_CONTENT.into_response();
+                let headers = resp.headers_mut();
+                if let Ok(hv) = HeaderValue::from_str(&matched_orig) {
+                    headers.insert(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, hv);
+                }
+                headers.insert(
+                    axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
+                    HeaderValue::from_static("GET, POST, OPTIONS"),
+                );
+                headers.insert(
+                    axum::http::header::ACCESS_CONTROL_ALLOW_HEADERS,
+                    HeaderValue::from_static("content-type, authorization, x-s3nomi-claim"),
+                );
+                headers.insert(
+                    axum::http::header::ACCESS_CONTROL_MAX_AGE,
+                    HeaderValue::from_static("600"),
+                );
+                headers.insert(axum::http::header::VARY, HeaderValue::from_static("Origin"));
+                insert_no_store_no_referrer_headers(headers);
+                resp
+            }
+            Ok(None) | Err(()) => pair_json_response(
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "status": "csrf_rejected" }),
+                None,
+            ),
+        }
+    }
+
+    pub(crate) async fn pair_init(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_PAIR_BODY_BYTES) {
+            return pair_json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                serde_json::json!({ "status": "payload_too_large" }),
+                None,
+            );
+        }
+        if !verify_pair_or_json_rotate_origin(
+            req.headers(),
+            &st.stripe.site_url,
+            &st.app_release.web_app_url,
+            st.is_production(),
+            true,
+        ) {
+            return pair_json_response(
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "status": "csrf_rejected" }),
+                None,
+            );
+        }
+        let rate_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_pair_init(&rate_key) {
+            return pair_json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                serde_json::json!({
+                    "status": "rate_limited",
+                    "retry_after_secs": retry_secs.max(1),
+                }),
+                Some(retry_secs.max(1)),
+            );
+        }
+
+        let body = match read_bounded_body_with_timeout(
+            req.into_body(),
+            MAX_PAIR_BODY_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                return pair_json_response(
+                    code,
+                    serde_json::json!({ "status": "invalid_request" }),
+                    None,
+                );
+            }
+        };
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PairInitRequest {
+            app_x25519_pk: String,
+            app_mlkem768_ek: String,
+        }
+
+        let Ok(parsed) = serde_json::from_slice::<PairInitRequest>(&body) else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_request" }),
+                None,
+            );
+        };
+
+        let Ok(pk_vec) =
+            decode_base64url_nopad_bounded(parsed.app_x25519_pk.trim(), X25519_KEY_LEN)
+        else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_public_key" }),
+                None,
+            );
+        };
+        let Ok(app_pk): Result<[u8; X25519_KEY_LEN], _> = pk_vec.as_slice().try_into() else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_public_key" }),
+                None,
+            );
+        };
+        if validate_x25519_public_key(&app_pk).is_err() {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_public_key" }),
+                None,
+            );
+        }
+
+        let Ok(ek_vec) =
+            decode_base64url_nopad_bounded(parsed.app_mlkem768_ek.trim(), MLKEM768_EK_LEN)
+        else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_public_key" }),
+                None,
+            );
+        };
+        let Ok(app_ek_arr): Result<[u8; MLKEM768_EK_LEN], _> = ek_vec.as_slice().try_into() else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_public_key" }),
+                None,
+            );
+        };
+        if validate_mlkem768_encaps_key(&app_ek_arr).is_err() {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_public_key" }),
+                None,
+            );
+        }
+
+        match st
+            .pairing_relay
+            .init_slot_at(app_pk, Box::new(app_ek_arr), Instant::now())
+        {
+            Ok((slot4, consume_token_b64, expires_in)) => {
+                #[derive(serde::Serialize)]
+                struct PairInitResp<'a> {
+                    slot_id: &'a str,
+                    consume_token: &'a str,
+                    expires_in: u64,
+                }
+                let slot_str = std::str::from_utf8(&slot4).unwrap_or("????");
+                let payload = Zeroizing::new(
+                    serde_json::to_vec(&PairInitResp {
+                        slot_id: slot_str,
+                        consume_token: consume_token_b64.as_str(),
+                        expires_in,
+                    })
+                    .unwrap_or_default(),
+                );
+                let mut resp = Response::builder()
+                    .status(StatusCode::OK)
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(Bytes::from_owner(payload)))
+                    .unwrap();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                resp
+            }
+            Err(PairInitError::RelayBusy) => pair_json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({
+                    "status": "relay_busy",
+                    "retry_after_secs": 5,
+                }),
+                Some(5),
+            ),
+            Err(PairInitError::CryptoRng) => {
+                tracing::error!("pairing slot initialization failed due to CSPRNG error");
+                pair_json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({ "status": "internal_error" }),
+                    None,
+                )
+            }
+        }
+    }
+
+    pub(crate) async fn pair_lookup(State(st): State<AppState>, req: Request) -> Response {
+        if !verify_pair_lookup_origin(
+            req.headers(),
+            &st.stripe.site_url,
+            &st.app_release.web_app_url,
+            st.is_production(),
+        ) {
+            return pair_json_response(
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "status": "csrf_rejected" }),
+                None,
+            );
+        }
+        let rate_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_pair_lookup(&rate_key) {
+            return pair_json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                serde_json::json!({
+                    "status": "rate_limited",
+                    "retry_after_secs": retry_secs.max(1),
+                }),
+                Some(retry_secs.max(1)),
+            );
+        }
+
+        let Some(slot4) = parse_strict_pair_lookup_slot(req.uri().query()) else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_slot" }),
+                None,
+            );
+        };
+
+        match st.pairing_relay.lookup_slot_at(&slot4, Instant::now()) {
+            PairLookupOutcome::Found {
+                app_x25519_pk,
+                app_mlkem768_ek,
+                expires_in,
+            } => {
+                let Ok(pk_b64) = encode_base64url_nopad(&app_x25519_pk) else {
+                    return pair_json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::json!({ "status": "internal_error" }),
+                        None,
+                    );
+                };
+                let Ok(ek_b64) = encode_base64url_nopad(&*app_mlkem768_ek) else {
+                    return pair_json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::json!({ "status": "internal_error" }),
+                        None,
+                    );
+                };
+                let slot_str = std::str::from_utf8(&slot4).unwrap_or("????");
+                pair_json_response(
+                    StatusCode::OK,
+                    serde_json::json!({
+                        "slot_id": slot_str,
+                        "app_x25519_pk": pk_b64.as_str(),
+                        "app_mlkem768_ek": ek_b64.as_str(),
+                        "expires_in": expires_in,
+                    }),
+                    None,
+                )
+            }
+            PairLookupOutcome::AlreadySealed => pair_json_response(
+                StatusCode::CONFLICT,
+                serde_json::json!({ "status": "already_sealed" }),
+                None,
+            ),
+            PairLookupOutcome::Gone => pair_json_response(
+                StatusCode::GONE,
+                serde_json::json!({ "status": "expired_or_consumed" }),
+                None,
+            ),
+            PairLookupOutcome::NotFound => pair_json_response(
+                StatusCode::NOT_FOUND,
+                serde_json::json!({ "status": "not_found" }),
+                None,
+            ),
+        }
+    }
+
+    pub(crate) async fn pair_seal(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_PAIR_BODY_BYTES) {
+            return pair_json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                serde_json::json!({ "status": "payload_too_large" }),
+                None,
+            );
+        }
+        if !verify_pair_or_json_rotate_origin(
+            req.headers(),
+            &st.stripe.site_url,
+            &st.app_release.web_app_url,
+            st.is_production(),
+            true,
+        ) {
+            return pair_json_response(
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "status": "csrf_rejected" }),
+                None,
+            );
+        }
+        let rate_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_pair_seal(&rate_key) {
+            return pair_json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                serde_json::json!({
+                    "status": "rate_limited",
+                    "retry_after_secs": retry_secs.max(1),
+                }),
+                Some(retry_secs.max(1)),
+            );
+        }
+
+        let body = match read_bounded_body_with_timeout(
+            req.into_body(),
+            MAX_PAIR_BODY_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                return pair_json_response(
+                    code,
+                    serde_json::json!({ "status": "invalid_request" }),
+                    None,
+                );
+            }
+        };
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PairSealRequest {
+            slot_id: String,
+            sender_x25519_pk: String,
+            mlkem768_ct: String,
+            ciphertext: String,
+        }
+
+        let Ok(parsed) = serde_json::from_slice::<PairSealRequest>(&body) else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_request" }),
+                None,
+            );
+        };
+        let Some(slot4) = parse_strict_pair_slot_id(parsed.slot_id.trim()) else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_slot" }),
+                None,
+            );
+        };
+
+        let Ok(spk_vec) =
+            decode_base64url_nopad_bounded(parsed.sender_x25519_pk.trim(), X25519_KEY_LEN)
+        else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_public_key" }),
+                None,
+            );
+        };
+        let Ok(sender_pk): Result<[u8; X25519_KEY_LEN], _> = spk_vec.as_slice().try_into() else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_public_key" }),
+                None,
+            );
+        };
+        if validate_x25519_public_key(&sender_pk).is_err() {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_public_key" }),
+                None,
+            );
+        }
+
+        let Ok(ct_vec) = decode_base64url_nopad_bounded(parsed.mlkem768_ct.trim(), MLKEM768_CT_LEN)
+        else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_ciphertext" }),
+                None,
+            );
+        };
+        let Ok(mlkem_ct): Result<[u8; MLKEM768_CT_LEN], _> = ct_vec.as_slice().try_into() else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_ciphertext" }),
+                None,
+            );
+        };
+        if validate_mlkem768_ciphertext(&mlkem_ct).is_err() {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_ciphertext" }),
+                None,
+            );
+        }
+
+        let mut sealed_ct_z = match decode_base64url_nopad_bounded(
+            parsed.ciphertext.trim(),
+            MAX_PAIR_SEALED_CIPHERTEXT_BYTES,
+        ) {
+            Ok(v) if v.len() >= 17 => v,
+            Ok(_) => {
+                return pair_json_response(
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({ "status": "invalid_ciphertext" }),
+                    None,
+                );
+            }
+            Err(err) if err.code == s3nomi_site::vault_kit::VaultKitErrorCode::PayloadTooLarge => {
+                return pair_json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    serde_json::json!({ "status": "ciphertext_too_large" }),
+                    None,
+                );
+            }
+            Err(_) => {
+                return pair_json_response(
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({ "status": "invalid_ciphertext" }),
+                    None,
+                );
+            }
+        };
+
+        let ciphertext = std::mem::take(&mut *sealed_ct_z);
+        match st.pairing_relay.seal_slot_at(
+            &slot4,
+            sender_pk,
+            Box::new(mlkem_ct),
+            ciphertext,
+            Instant::now(),
+        ) {
+            PairSealOutcome::Sealed => pair_json_response(
+                StatusCode::OK,
+                serde_json::json!({ "status": "sealed" }),
+                None,
+            ),
+            PairSealOutcome::AlreadySealed => pair_json_response(
+                StatusCode::CONFLICT,
+                serde_json::json!({ "status": "already_sealed" }),
+                None,
+            ),
+            PairSealOutcome::Gone => pair_json_response(
+                StatusCode::GONE,
+                serde_json::json!({ "status": "expired_or_consumed" }),
+                None,
+            ),
+            PairSealOutcome::NotFound => pair_json_response(
+                StatusCode::NOT_FOUND,
+                serde_json::json!({ "status": "not_found" }),
+                None,
+            ),
+        }
+    }
+
+    pub(crate) async fn pair_consume(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_PAIR_BODY_BYTES) {
+            return pair_json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                serde_json::json!({ "status": "payload_too_large" }),
+                None,
+            );
+        }
+        if !verify_pair_or_json_rotate_origin(
+            req.headers(),
+            &st.stripe.site_url,
+            &st.app_release.web_app_url,
+            st.is_production(),
+            true,
+        ) {
+            return pair_json_response(
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "status": "csrf_rejected" }),
+                None,
+            );
+        }
+        let rate_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_pair_consume(&rate_key) {
+            return pair_json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                serde_json::json!({
+                    "status": "rate_limited",
+                    "retry_after_secs": retry_secs.max(1),
+                }),
+                Some(retry_secs.max(1)),
+            );
+        }
+
+        if req
+            .headers()
+            .get_all(axum::http::header::AUTHORIZATION)
+            .iter()
+            .nth(1)
+            .is_some()
+        {
+            return pair_json_response(
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({ "status": "unauthorized" }),
+                None,
+            );
+        }
+
+        let (parts, raw_body) = req.into_parts();
+        let body = match read_bounded_body_with_timeout(
+            raw_body,
+            MAX_PAIR_BODY_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                return pair_json_response(
+                    code,
+                    serde_json::json!({ "status": "invalid_request" }),
+                    None,
+                );
+            }
+        };
+
+        #[derive(serde::Deserialize, Zeroize, ZeroizeOnDrop)]
+        #[serde(deny_unknown_fields)]
+        struct PairConsumeRequest {
+            slot_id: String,
+            #[serde(default)]
+            consume_token: Option<String>,
+        }
+
+        let Ok(parsed) = serde_json::from_slice::<PairConsumeRequest>(&body) else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_request" }),
+                None,
+            );
+        };
+        let Some(slot4) = parse_strict_pair_slot_id(parsed.slot_id.trim()) else {
+            return pair_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "status": "invalid_slot" }),
+                None,
+            );
+        };
+
+        let raw_tok = match extract_consume_token_zeroizing(
+            &parts.headers,
+            parsed.consume_token.as_deref(),
+        ) {
+            Ok(t) => t,
+            Err(code) => {
+                return pair_json_response(
+                    code,
+                    serde_json::json!({ "status": "unauthorized" }),
+                    None,
+                );
+            }
+        };
+        let token_hash = Zeroizing::new(*blake3::hash(&*raw_tok).as_bytes());
+
+        match st
+            .pairing_relay
+            .consume_slot_at(&slot4, &token_hash, Instant::now())
+        {
+            PairConsumeOutcome::Consumed {
+                sender_x25519_pk,
+                mlkem768_ct,
+                ciphertext,
+            } => {
+                let Ok(spk_b64) = encode_base64url_nopad(&sender_x25519_pk) else {
+                    return pair_json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::json!({ "status": "internal_error" }),
+                        None,
+                    );
+                };
+                let Ok(ct_b64) = encode_base64url_nopad(&**mlkem768_ct) else {
+                    return pair_json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::json!({ "status": "internal_error" }),
+                        None,
+                    );
+                };
+                let Ok(cipher_b64) = encode_base64url_nopad(&ciphertext) else {
+                    return pair_json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::json!({ "status": "internal_error" }),
+                        None,
+                    );
+                };
+                #[derive(serde::Serialize)]
+                struct PairConsumeResp<'a> {
+                    sender_x25519_pk: &'a str,
+                    mlkem768_ct: &'a str,
+                    ciphertext: &'a str,
+                }
+                let payload = Zeroizing::new(
+                    serde_json::to_vec(&PairConsumeResp {
+                        sender_x25519_pk: spk_b64.as_str(),
+                        mlkem768_ct: ct_b64.as_str(),
+                        ciphertext: cipher_b64.as_str(),
+                    })
+                    .unwrap_or_default(),
+                );
+                let mut resp = Response::builder()
+                    .status(StatusCode::OK)
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(Bytes::from_owner(payload)))
+                    .unwrap();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                resp
+            }
+            PairConsumeOutcome::Pending { expires_in } => pair_json_response(
+                StatusCode::ACCEPTED,
+                serde_json::json!({
+                    "status": "pending",
+                    "expires_in": expires_in,
+                }),
+                None,
+            ),
+            PairConsumeOutcome::Unauthorized => pair_json_response(
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({ "status": "unauthorized" }),
+                None,
+            ),
+            PairConsumeOutcome::Gone => pair_json_response(
+                StatusCode::GONE,
+                serde_json::json!({ "status": "expired_or_consumed" }),
+                None,
+            ),
+            PairConsumeOutcome::NotFound => pair_json_response(
+                StatusCode::NOT_FOUND,
+                serde_json::json!({ "status": "not_found" }),
+                None,
+            ),
+        }
+    }
+
     pub(crate) async fn wait_for_shutdown_signal() {
         #[cfg(unix)]
         {
@@ -6884,7 +8286,10 @@ mod server {
             .route("/checkout/topup", post(checkout_topup))
             .route("/billing-portal", post(billing_portal))
             .route("/account/status", post(account_status))
-            .route("/account/rotate-key", post(rotate_account_key))
+            .route(
+                "/account/rotate-key",
+                post(rotate_account_key).options(pair_cors_preflight),
+            )
             .route("/welcome/claim-secret", post(claim_welcome_secret))
             .route("/welcome/", get(redirect_welcome_trailing_slash))
             .route(
@@ -6955,6 +8360,22 @@ mod server {
             )
             .route("/stripe/webhook", post(webhook_http))
             .route("/api/order-status", get(order_status_api))
+            .route(
+                "/api/pair/init",
+                post(pair_init).options(pair_cors_preflight),
+            )
+            .route(
+                "/api/pair/lookup",
+                get(pair_lookup).options(pair_cors_preflight),
+            )
+            .route(
+                "/api/pair/seal",
+                post(pair_seal).options(pair_cors_preflight),
+            )
+            .route(
+                "/api/pair/consume",
+                post(pair_consume).options(pair_cors_preflight),
+            )
             .route("/healthz", get(|| async { "ok" }));
 
         for loc in PREFIXED_LOCALES {
@@ -7548,6 +8969,7 @@ mod server {
             stripe: stripe_cfg,
             stripe_lookup_guard: stripe::StripeLookupGuard::new(),
             rate_limiter: stripe::EndpointRateLimiter::new(),
+            pairing_relay: PairingRelayStore::new(),
             server_limits,
             effective_production: report.effective_production,
             orders,
@@ -7611,6 +9033,7 @@ mod server {
                 },
                 stripe_lookup_guard: stripe::StripeLookupGuard::new(),
                 rate_limiter: stripe::EndpointRateLimiter::new(),
+                pairing_relay: PairingRelayStore::new(),
                 server_limits: HttpServerLimits::default(),
                 effective_production: false,
                 orders,
@@ -9480,6 +10903,7 @@ mod server {
                     invalid_key_base_backoff: Duration::from_secs(2),
                     invalid_key_max_backoff: Duration::from_secs(60),
                     rotate_key_tenant_cooldown: Duration::from_secs(300),
+                    ..Default::default()
                 });
             st.stripe_lookup_guard =
                 stripe::StripeLookupGuard::new().with_local_probe_limits(3.0, 0.1);
@@ -14396,6 +15820,7 @@ mod server {
                 },
                 stripe_lookup_guard: stripe::StripeLookupGuard::new(),
                 rate_limiter: stripe::EndpointRateLimiter::new(),
+                pairing_relay: PairingRelayStore::new(),
                 server_limits: HttpServerLimits::default(),
                 effective_production: true,
                 orders: OrderQueue::spawn_with_blind_key(&orders_path, blind_key)
@@ -17879,6 +19304,953 @@ mod server {
             assert_eq!(parsed_rot_tok.bucket, "sn-67-rot-known");
             assert_eq!(parsed_rot_tok.vault_key, None);
             assert_eq!(parsed_rot_tok.access_key, "AKIA67ROTNEW00000003");
+
+            admin_srv.abort();
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn pairing_relay_xwing_e2e_claim_guardian_cors_options_rotate_and_rate_limits_6_8() {
+            use axum::routing::post;
+            use fips203::traits::SerDes;
+            use s3nomi_site::vault_kit::{
+                KitMode, ParsedRecoveryKitV1, ProfilePathMode, compute_pair_sas4,
+                generate_csprng_crockford_4, generate_mlkem768_keypair,
+                normalize_crockford_pair_code_12, seal_pair_envelope_local,
+                unseal_pair_ciphertext_local,
+            };
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_pair_6_8_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            // Mock `s3nomi` admin server for JSON + form POST /account/rotate-key CORS/CSRF tests
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move |body: Bytes| async move {
+                        let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        if req["order_type"] == "rotate_key" {
+                            return axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "order_type": "rotate_key",
+                                "tenant_id": "cus_68_rot_tenant",
+                                "bucket": "sn-68-rot-bucket",
+                                "old_access_key": req["access_key_id"],
+                                "access_key": "AKIA68ROTNEW00000009",
+                                "secret_key": "NEW_68_ROT_SECRET_0123456789ABCDEFGHIJKL",
+                                "endpoint_url": "https://s3.s3nomi.net",
+                                "monthly_quota_bytes": 9_019_431_321_i64,
+                                "yearly_quota_bytes": 107_374_182_400_i64
+                            }));
+                        }
+                        axum::Json(serde_json::json!({ "status": "ok", "valid": true }))
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_68"),
+            )
+            .await;
+            st.leptos.env = Env::PROD;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_68_test_key"));
+            st.stripe.webhook_secret = Some(stripe::shared_secret("whsec_68_test_secret"));
+            st.app_release.web_app_url = "https://app.s3nomi.net".into();
+
+            let st_for_relay = st.clone();
+            let router = build_app_router(st);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = serve_http_with_limits(
+                    listener,
+                    router,
+                    HttpServerLimits::default(),
+                    std::future::pending(),
+                )
+                .await;
+            });
+
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+
+            // Helper: generate a fresh ephemeral X25519 + FIPS 203 ML-KEM-768 device keypair + pin4
+            let gen_device = || {
+                let mut sk_raw = [0u8; 32];
+                getrandom::getrandom(&mut sk_raw).unwrap();
+                let sk = x25519_dalek::StaticSecret::from(sk_raw);
+                let pk = x25519_dalek::PublicKey::from(&sk).to_bytes();
+                let (ek, dk) = generate_mlkem768_keypair().unwrap();
+                let ek_bytes = ek.into_bytes();
+                let dk_bytes = dk.into_bytes();
+                let pin4 = *generate_csprng_crockford_4().unwrap();
+                (sk_raw, pk, ek_bytes, dk_bytes, pin4)
+            };
+
+            // 1. OPTIONS preflights across `/api/pair/{init,lookup,seal,consume}` and `/account/rotate-key`
+            for path in [
+                "/api/pair/init",
+                "/api/pair/lookup",
+                "/api/pair/seal",
+                "/api/pair/consume",
+                "/account/rotate-key",
+            ] {
+                let opt_ok = client
+                    .request(
+                        reqwest::Method::OPTIONS,
+                        format!("http://{site_addr}{path}"),
+                    )
+                    .header("origin", "https://app.s3nomi.net")
+                    .header("sec-fetch-site", "same-site")
+                    .header("access-control-request-method", "POST")
+                    .header(
+                        "access-control-request-headers",
+                        "content-type, authorization, x-s3nomi-claim",
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(opt_ok.status(), reqwest::StatusCode::NO_CONTENT, "{path}");
+                assert_eq!(
+                    opt_ok.headers().get("access-control-allow-origin").unwrap(),
+                    "https://app.s3nomi.net"
+                );
+                assert_eq!(
+                    opt_ok
+                        .headers()
+                        .get("cross-origin-resource-policy")
+                        .unwrap(),
+                    "cross-origin"
+                );
+                assert_eq!(opt_ok.headers().get("vary").unwrap(), "Origin");
+                assert!(
+                    opt_ok
+                        .headers()
+                        .get("cache-control")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .contains("no-store")
+                );
+
+                // Untrusted subdomain or external origin returns 403 WITHOUT ACAO
+                for bad_orig in [
+                    "https://evil.s3.s3nomi.net",
+                    "https://attacker.example",
+                    "null",
+                ] {
+                    let opt_bad = client
+                        .request(
+                            reqwest::Method::OPTIONS,
+                            format!("http://{site_addr}{path}"),
+                        )
+                        .header("origin", bad_orig)
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        opt_bad.status(),
+                        reqwest::StatusCode::FORBIDDEN,
+                        "{path} {bad_orig}"
+                    );
+                    assert!(
+                        opt_bad
+                            .headers()
+                            .get("access-control-allow-origin")
+                            .is_none(),
+                        "untrusted origin {bad_orig} must never receive ACAO"
+                    );
+                }
+            }
+
+            // 2. Full /api/pair/init -> lookup -> pending consume -> auth failure -> seal -> conflict ->
+            //    consume -> X-Wing unseal -> 410 Gone (Claim Kit AND app-to-app S3G\x01 Guardian Rescue!)
+            let claim_kit_bytes = ParsedRecoveryKitV1 {
+                mode: KitMode::Claim,
+                endpoint: "https://s3.s3nomi.net".to_string(),
+                tenant: "cus_68_claim".to_string(),
+                bucket: "sn-68-claim".to_string(),
+                access_key: "AKIA68CLAIMKIT000001".to_string(),
+                secret_key: "SECRET_68_CLAIM_KIT_0123456789ABCDEFGHIJ".to_string(),
+                vault_key: Some([0x3Eu8; 32]),
+                path_mode: ProfilePathMode::Siv,
+            }
+            .to_canonical_json_bytes()
+            .unwrap()
+            .to_vec();
+
+            let guardian_wire = b"S3G\x01\x01\x03\x05guardian-share-frame-e2e";
+            let manifest_wire = b"S3N\x03\x00\x02manifest-v3-capsule-e2e";
+            let guardian_payload_bytes = serde_json::json!({
+                "v": 1,
+                "m": "guardian_share",
+                "share_b64": encode_base64url_nopad(guardian_wire).unwrap().as_str(),
+                "manifest_b64": encode_base64url_nopad(manifest_wire).unwrap().as_str(),
+            })
+            .to_string()
+            .into_bytes();
+
+            for (round_idx, (label, payload_plain, from_web_app)) in [
+                ("claim", claim_kit_bytes, false),
+                ("guardian_share", guardian_payload_bytes, true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (app_sk, app_pk, app_ek, app_dk, pin4) = gen_device();
+                let pk_b64 = encode_base64url_nopad(&app_pk).unwrap();
+                let ek_b64 = encode_base64url_nopad(&app_ek).unwrap();
+                let init_ip = format!("198.51.100.{}", 10 + round_idx);
+
+                // Origin-less native s3nomi_app client init (requires Content-Type: application/json + X-S3nomi-Claim: 1 + Host in prod)
+                let init_resp = client
+                    .post(format!("http://{site_addr}/api/pair/init"))
+                    .header("host", "s3nomi.net")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("x-real-ip", &init_ip)
+                    .body(
+                        serde_json::json!({
+                            "app_x25519_pk": pk_b64.as_str(),
+                            "app_mlkem768_ek": ek_b64.as_str(),
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(init_resp.status(), reqwest::StatusCode::OK, "{label}");
+                assert_eq!(
+                    init_resp
+                        .headers()
+                        .get("cross-origin-resource-policy")
+                        .unwrap(),
+                    "cross-origin"
+                );
+                let init_json: serde_json::Value = init_resp.json().await.unwrap();
+                let slot_str = init_json["slot_id"].as_str().unwrap().to_owned();
+                let consume_tok = init_json["consume_token"].as_str().unwrap().to_owned();
+                assert_eq!(slot_str.len(), 4);
+                assert_eq!(init_json["expires_in"], 120);
+
+                let slot4 = normalize_crockford_4(&slot_str, "slot").unwrap();
+                let sas4 = compute_pair_sas4(&pin4, &slot4, &app_pk, &app_ek);
+                let formatted_code = format!(
+                    "{}-{}-{}",
+                    slot_str,
+                    std::str::from_utf8(&sas4).unwrap(),
+                    std::str::from_utf8(&pin4).unwrap()
+                );
+                let parsed_code = normalize_crockford_pair_code_12(&formatted_code).unwrap();
+
+                // Verify lookup rejects full 12-char code, hyphens, `?verify_pin=`, and duplicate `slot` HPP with 400!
+                let lookup_ip = format!("198.51.100.{}", 20 + round_idx);
+                for bad_q in [
+                    format!("slot={formatted_code}"),
+                    format!("slot={slot_str}&verify_pin=1234"),
+                    "slot=K7-4".to_string(),
+                    format!("slot={slot_str}&slot={slot_str}"),
+                    "slot=K7U4".to_string(),
+                ] {
+                    let bad_lookup = client
+                        .get(format!("http://{site_addr}/api/pair/lookup?{bad_q}"))
+                        .header("origin", "https://s3nomi.net")
+                        .header("sec-fetch-site", "same-origin")
+                        .header("x-real-ip", &lookup_ip)
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        bad_lookup.status(),
+                        reqwest::StatusCode::BAD_REQUEST,
+                        "lookup must reject {bad_q}"
+                    );
+                }
+
+                // Untrusted Origin on lookup returns 403 without ACAO
+                let evil_lookup = client
+                    .get(format!(
+                        "http://{site_addr}/api/pair/lookup?slot={slot_str}"
+                    ))
+                    .header("origin", "https://evil.s3.s3nomi.net")
+                    .header("sec-fetch-site", "same-site")
+                    .header("x-real-ip", &lookup_ip)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(evil_lookup.status(), reqwest::StatusCode::FORBIDDEN);
+                assert!(
+                    evil_lookup
+                        .headers()
+                        .get("access-control-allow-origin")
+                        .is_none()
+                );
+
+                // Valid lookup (from either s3nomi.net OR app.s3nomi.net!)
+                let mut l_req = client
+                    .get(format!(
+                        "http://{site_addr}/api/pair/lookup?slot={slot_str}"
+                    ))
+                    .header("x-real-ip", &lookup_ip);
+                if from_web_app {
+                    l_req = l_req
+                        .header("origin", "https://app.s3nomi.net")
+                        .header("sec-fetch-site", "same-site");
+                } else {
+                    l_req = l_req
+                        .header("origin", "https://s3nomi.net")
+                        .header("sec-fetch-site", "same-origin");
+                }
+                let ok_lookup = l_req.send().await.unwrap();
+                assert_eq!(ok_lookup.status(), reqwest::StatusCode::OK);
+                assert_eq!(
+                    ok_lookup
+                        .headers()
+                        .get("access-control-allow-origin")
+                        .unwrap(),
+                    if from_web_app {
+                        "https://app.s3nomi.net"
+                    } else {
+                        "https://s3nomi.net"
+                    }
+                );
+                let l_json: serde_json::Value = ok_lookup.json().await.unwrap();
+                assert_eq!(l_json["slot_id"], slot_str);
+                assert_eq!(l_json["app_x25519_pk"], pk_b64.as_str());
+                assert_eq!(l_json["app_mlkem768_ek"], ek_b64.as_str());
+
+                // Pending consume returns 202 Accepted; wrong consume_token returns 401 WITHOUT burning slot!
+                let consume_ip = format!("198.51.100.{}", 30 + round_idx);
+                let wrong_tok_resp = client
+                    .post(format!("http://{site_addr}/api/pair/consume"))
+                    .header("host", "s3nomi.net")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header(
+                        "authorization",
+                        "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    )
+                    .header("x-real-ip", &consume_ip)
+                    .body(serde_json::json!({ "slot_id": slot_str }).to_string())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(wrong_tok_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+                // Mismatched Bearer vs JSON token returns 401
+                let mismatch_tok_resp = client
+                    .post(format!("http://{site_addr}/api/pair/consume"))
+                    .header("host", "s3nomi.net")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("authorization", format!("Bearer {consume_tok}"))
+                    .header("x-real-ip", &consume_ip)
+                    .body(
+                        serde_json::json!({
+                            "slot_id": slot_str,
+                            "consume_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    mismatch_tok_resp.status(),
+                    reqwest::StatusCode::UNAUTHORIZED
+                );
+
+                // Duplicate Authorization header returns 401
+                let dup_auth_resp = client
+                    .post(format!("http://{site_addr}/api/pair/consume"))
+                    .header("host", "s3nomi.net")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("authorization", format!("Bearer {consume_tok}"))
+                    .header("authorization", format!("Bearer {consume_tok}"))
+                    .header("x-real-ip", &consume_ip)
+                    .body(serde_json::json!({ "slot_id": slot_str }).to_string())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(dup_auth_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+                // Valid pending consume returns 202 Accepted
+                let pending_resp = client
+                    .post(format!("http://{site_addr}/api/pair/consume"))
+                    .header("host", "s3nomi.net")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("authorization", format!("Bearer {consume_tok}"))
+                    .header("x-real-ip", &consume_ip)
+                    .body(
+                        serde_json::json!({
+                            "slot_id": slot_str,
+                            "consume_token": consume_tok,
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(pending_resp.status(), reqwest::StatusCode::ACCEPTED);
+
+                // Seal with X-Wing locally and upload via POST /api/pair/seal
+                let sealed = seal_pair_envelope_local(
+                    &app_pk,
+                    &app_ek,
+                    &parsed_code.slot4,
+                    &parsed_code.sas4,
+                    &parsed_code.pin4,
+                    &payload_plain,
+                )
+                .expect("local X-Wing seal");
+                let spk_b64 = encode_base64url_nopad(&sealed.sender_x25519_pk).unwrap();
+                let ct_b64 = encode_base64url_nopad(&sealed.mlkem768_ct).unwrap();
+                let cipher_b64 = encode_base64url_nopad(&sealed.ciphertext).unwrap();
+
+                let seal_ip = format!("198.51.100.{}", 40 + round_idx);
+                let mut seal_req = client
+                    .post(format!("http://{site_addr}/api/pair/seal"))
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("x-real-ip", &seal_ip)
+                    .body(
+                        serde_json::json!({
+                            "slot_id": slot_str,
+                            "sender_x25519_pk": spk_b64.as_str(),
+                            "mlkem768_ct": ct_b64.as_str(),
+                            "ciphertext": cipher_b64.as_str(),
+                        })
+                        .to_string(),
+                    );
+                if from_web_app {
+                    seal_req = seal_req
+                        .header("origin", "https://app.s3nomi.net")
+                        .header("sec-fetch-site", "same-site");
+                } else {
+                    seal_req = seal_req
+                        .header("origin", "https://s3nomi.net")
+                        .header("sec-fetch-site", "same-origin");
+                }
+                let seal_resp = seal_req.send().await.unwrap();
+                assert_eq!(seal_resp.status(), reqwest::StatusCode::OK);
+
+                // Write-once enforcement: second seal AND lookup on sealed slot return 409 Conflict
+                let second_seal = client
+                    .post(format!("http://{site_addr}/api/pair/seal"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("x-real-ip", &seal_ip)
+                    .body(
+                        serde_json::json!({
+                            "slot_id": slot_str,
+                            "sender_x25519_pk": spk_b64.as_str(),
+                            "mlkem768_ct": ct_b64.as_str(),
+                            "ciphertext": cipher_b64.as_str(),
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(second_seal.status(), reqwest::StatusCode::CONFLICT);
+                let lookup_sealed = client
+                    .get(format!(
+                        "http://{site_addr}/api/pair/lookup?slot={slot_str}"
+                    ))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", &lookup_ip)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(lookup_sealed.status(), reqwest::StatusCode::CONFLICT);
+
+                // Consume sealed slot -> 200 OK & unseal X-Wing ciphertext identically!
+                let consume_ok = client
+                    .post(format!("http://{site_addr}/api/pair/consume"))
+                    .header("host", "s3nomi.net")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("authorization", format!("Bearer {consume_tok}"))
+                    .header("x-real-ip", &consume_ip)
+                    .body(serde_json::json!({ "slot_id": slot_str }).to_string())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(consume_ok.status(), reqwest::StatusCode::OK);
+                let c_json: serde_json::Value = consume_ok.json().await.unwrap();
+                let spk_ret = decode_base64url_nopad_bounded(
+                    c_json["sender_x25519_pk"].as_str().unwrap(),
+                    X25519_KEY_LEN,
+                )
+                .unwrap();
+                let ct_ret = decode_base64url_nopad_bounded(
+                    c_json["mlkem768_ct"].as_str().unwrap(),
+                    MLKEM768_CT_LEN,
+                )
+                .unwrap();
+                let cipher_ret = decode_base64url_nopad_bounded(
+                    c_json["ciphertext"].as_str().unwrap(),
+                    MAX_PAIR_SEALED_CIPHERTEXT_BYTES,
+                )
+                .unwrap();
+                let unsealed = unseal_pair_ciphertext_local(
+                    &app_sk,
+                    &app_pk,
+                    &app_dk,
+                    &app_ek,
+                    &slot4,
+                    &sas4,
+                    &pin4,
+                    spk_ret.as_slice().try_into().unwrap(),
+                    ct_ret.as_slice().try_into().unwrap(),
+                    &cipher_ret,
+                )
+                .unwrap();
+                assert_eq!(unsealed.as_slice(), payload_plain.as_slice(), "{label}");
+
+                // Subsequent consume OR lookup on consumed slot MUST return 410 Gone!
+                let after_consume = client
+                    .post(format!("http://{site_addr}/api/pair/consume"))
+                    .header("host", "s3nomi.net")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("authorization", format!("Bearer {consume_tok}"))
+                    .header("x-real-ip", &consume_ip)
+                    .body(serde_json::json!({ "slot_id": slot_str }).to_string())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(after_consume.status(), reqwest::StatusCode::GONE);
+                let lookup_after = client
+                    .get(format!(
+                        "http://{site_addr}/api/pair/lookup?slot={slot_str}"
+                    ))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", &lookup_ip)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(lookup_after.status(), reqwest::StatusCode::GONE);
+            }
+
+            // Never-existed slot returns 404 Not Found
+            let never_lookup = client
+                .get(format!("http://{site_addr}/api/pair/lookup?slot=ZZZZ"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.55")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(never_lookup.status(), reqwest::StatusCode::NOT_FOUND);
+
+            // 3. Body size (> 16 KiB -> 413) & decoded ciphertext (> 8,192 B -> 413) caps on /api/pair/seal
+            let big_body = "x".repeat(MAX_PAIR_BODY_BYTES + 1);
+            let too_big_http = client
+                .post(format!("http://{site_addr}/api/pair/seal"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .header("x-s3nomi-claim", "1")
+                .header("x-real-ip", "198.51.100.56")
+                .body(big_body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                too_big_http.status(),
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE
+            );
+
+            let (_sk_o, pk_o, ek_o, _dk_o, _) = gen_device();
+            let oversized_ct_b64 =
+                encode_base64url_nopad(&vec![0xAAu8; MAX_PAIR_SEALED_CIPHERTEXT_BYTES + 1])
+                    .unwrap();
+            let ct_dummy_b64 = encode_base64url_nopad(&[0u8; MLKEM768_CT_LEN]).unwrap();
+            let (_, spk_dummy, _, _, _) = gen_device();
+            let spk_dummy_b64 = encode_base64url_nopad(&spk_dummy).unwrap();
+            // Even under 16 KiB HTTP body (~12.5 KiB JSON), decoded ciphertext > 8,192 B fails 413!
+            let (_s4, _, _) = st_for_relay
+                .pairing_relay
+                .init_slot_at(pk_o, Box::new(ek_o), Instant::now())
+                .unwrap();
+            let ct_too_big_resp = client
+                .post(format!("http://{site_addr}/api/pair/seal"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .header("x-s3nomi-claim", "1")
+                .header("x-real-ip", "198.51.100.57")
+                .body(
+                    serde_json::json!({
+                        "slot_id": std::str::from_utf8(&_s4).unwrap(),
+                        "sender_x25519_pk": spk_dummy_b64.as_str(),
+                        "mlkem768_ct": ct_dummy_b64.as_str(),
+                        "ciphertext": oversized_ct_b64.as_str(),
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                ct_too_big_resp.status(),
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE
+            );
+
+            // 4. Cross-origin JSON vs Form POST /account/rotate-key & Origin-less native checks
+            // 4a. JSON POST /account/rotate-key from https://app.s3nomi.net (same-site) SUCCEEDS with ACAO & CORP: cross-origin!
+            let web_app_rotate = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://app.s3nomi.net")
+                .header("sec-fetch-site", "same-site")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-s3nomi-claim", "1")
+                .header("x-real-ip", "198.51.100.60")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIA68ROTWEBAPP00001",
+                        "secret_access_key": "WEB_APP_ROTATE_SECRET_0123456789ABCDEFGH",
+                        "confirm_rotate": "1",
+                        "format": "json",
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(web_app_rotate.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                web_app_rotate
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .unwrap(),
+                "https://app.s3nomi.net"
+            );
+            assert_eq!(
+                web_app_rotate
+                    .headers()
+                    .get("cross-origin-resource-policy")
+                    .unwrap(),
+                "cross-origin"
+            );
+            let rot_json: serde_json::Value = web_app_rotate.json().await.unwrap();
+            assert_eq!(rot_json["access_key"], "AKIA68ROTNEW00000009");
+
+            // 4b. Form-encoded POST /account/rotate-key from https://app.s3nomi.net MUST FAIL with 403!
+            let form_from_app = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://app.s3nomi.net")
+                .header("sec-fetch-site", "same-site")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("x-real-ip", "198.51.100.61")
+                .body("access_key_id=AKIA68FORMFAIL000001&secret_access_key=WEB_APP_ROTATE_SECRET_0123456789ABCDEFGH&confirm_rotate=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(form_from_app.status(), reqwest::StatusCode::FORBIDDEN);
+
+            // 4c. Untrusted subdomain Origin on JSON /account/rotate-key MUST FAIL with 403!
+            let evil_sub_rotate = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://evil.s3.s3nomi.net")
+                .header("sec-fetch-site", "same-site")
+                .header("content-type", "application/json")
+                .header("x-s3nomi-claim", "1")
+                .header("x-real-ip", "198.51.100.62")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIA68EVILSUB0000001",
+                        "secret_access_key": "WEB_APP_ROTATE_SECRET_0123456789ABCDEFGH",
+                        "confirm_rotate": "1",
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(evil_sub_rotate.status(), reqwest::StatusCode::FORBIDDEN);
+
+            // 4d. Origin-less native caller WITHOUT X-S3nomi-Claim: 1, OR with wrong Host in prod, fails 403;
+            //     WITH X-S3nomi-Claim: 1 + Content-Type: application/json + Host: s3nomi.net succeeds!
+            let no_claim_hdr = client
+                .post(format!("http://{site_addr}/api/pair/init"))
+                .header("host", "s3nomi.net")
+                .header("content-type", "application/json")
+                .header("x-real-ip", "198.51.100.63")
+                .body("{}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(no_claim_hdr.status(), reqwest::StatusCode::FORBIDDEN);
+
+            let bad_host_prod = client
+                .post(format!("http://{site_addr}/api/pair/init"))
+                .header("host", "evil.example")
+                .header("content-type", "application/json")
+                .header("x-s3nomi-claim", "1")
+                .header("x-real-ip", "198.51.100.64")
+                .body("{}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_host_prod.status(), reqwest::StatusCode::FORBIDDEN);
+
+            // 5. Per-endpoint /64-IP rate limits (5/min init, 10/min lookup, 5/min seal, 30/min consume)
+            //    enforce 429 + Retry-After + no-store + CORP: cross-origin + ACAO!
+            let (_sk_r, pk_r, ek_r, _, _) = gen_device();
+            let pk_r_b64 = encode_base64url_nopad(&pk_r).unwrap();
+            let ek_r_b64 = encode_base64url_nopad(&ek_r).unwrap();
+            for i in 0..5 {
+                let r = client
+                    .post(format!("http://{site_addr}/api/pair/init"))
+                    .header("origin", "https://app.s3nomi.net")
+                    .header("sec-fetch-site", "same-site")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("x-real-ip", format!("2001:db8:8888:1::{i:x}"))
+                    .body(
+                        serde_json::json!({
+                            "app_x25519_pk": pk_r_b64.as_str(),
+                            "app_mlkem768_ek": ek_r_b64.as_str(),
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::OK);
+            }
+            let init_429 = client
+                .post(format!("http://{site_addr}/api/pair/init"))
+                .header("origin", "https://app.s3nomi.net")
+                .header("sec-fetch-site", "same-site")
+                .header("content-type", "application/json")
+                .header("x-s3nomi-claim", "1")
+                .header("x-real-ip", "2001:db8:8888:1::99")
+                .body(
+                    serde_json::json!({
+                        "app_x25519_pk": pk_r_b64.as_str(),
+                        "app_mlkem768_ek": ek_r_b64.as_str(),
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(init_429.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert!(init_429.headers().get("retry-after").is_some());
+            assert!(
+                init_429
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            assert_eq!(
+                init_429
+                    .headers()
+                    .get("cross-origin-resource-policy")
+                    .unwrap(),
+                "cross-origin"
+            );
+            assert_eq!(
+                init_429
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .unwrap(),
+                "https://app.s3nomi.net"
+            );
+
+            // Verify 10/min lookup, 5/min seal, and 30/min consume also return 429 + Retry-After + no-store + CORP: cross-origin
+            for i in 0..10 {
+                let r = client
+                    .get(format!("http://{site_addr}/api/pair/lookup?slot=ZZZZ"))
+                    .header("origin", "https://app.s3nomi.net")
+                    .header("sec-fetch-site", "same-site")
+                    .header("x-real-ip", format!("2001:db8:8888:2::{i:x}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::NOT_FOUND);
+            }
+            let lookup_429 = client
+                .get(format!("http://{site_addr}/api/pair/lookup?slot=ZZZZ"))
+                .header("origin", "https://app.s3nomi.net")
+                .header("sec-fetch-site", "same-site")
+                .header("x-real-ip", "2001:db8:8888:2::99")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(lookup_429.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert!(lookup_429.headers().get("retry-after").is_some());
+            assert_eq!(
+                lookup_429
+                    .headers()
+                    .get("cross-origin-resource-policy")
+                    .unwrap(),
+                "cross-origin"
+            );
+            assert!(
+                lookup_429
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+
+            for i in 0..5 {
+                let r = client
+                    .post(format!("http://{site_addr}/api/pair/seal"))
+                    .header("origin", "https://app.s3nomi.net")
+                    .header("sec-fetch-site", "same-site")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("x-real-ip", format!("2001:db8:8888:3::{i:x}"))
+                    .body(
+                        serde_json::json!({
+                            "slot_id": "ZZZZ",
+                            "sender_x25519_pk": spk_dummy_b64.as_str(),
+                            "mlkem768_ct": ct_dummy_b64.as_str(),
+                            "ciphertext": encode_base64url_nopad(&[0x11u8; 32]).unwrap().as_str(),
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::NOT_FOUND);
+            }
+            let seal_429 = client
+                .post(format!("http://{site_addr}/api/pair/seal"))
+                .header("origin", "https://app.s3nomi.net")
+                .header("sec-fetch-site", "same-site")
+                .header("content-type", "application/json")
+                .header("x-s3nomi-claim", "1")
+                .header("x-real-ip", "2001:db8:8888:3::99")
+                .body("{}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(seal_429.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert!(seal_429.headers().get("retry-after").is_some());
+            assert_eq!(
+                seal_429
+                    .headers()
+                    .get("cross-origin-resource-policy")
+                    .unwrap(),
+                "cross-origin"
+            );
+            assert!(
+                seal_429
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+
+            for i in 0..30 {
+                let r = client
+                    .post(format!("http://{site_addr}/api/pair/consume"))
+                    .header("origin", "https://app.s3nomi.net")
+                    .header("sec-fetch-site", "same-site")
+                    .header("content-type", "application/json")
+                    .header("x-s3nomi-claim", "1")
+                    .header("x-real-ip", format!("2001:db8:8888:4::{i:x}"))
+                    .body(
+                        serde_json::json!({
+                            "slot_id": "ZZZZ",
+                            "consume_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::NOT_FOUND);
+            }
+            let consume_429 = client
+                .post(format!("http://{site_addr}/api/pair/consume"))
+                .header("origin", "https://app.s3nomi.net")
+                .header("sec-fetch-site", "same-site")
+                .header("content-type", "application/json")
+                .header("x-s3nomi-claim", "1")
+                .header("x-real-ip", "2001:db8:8888:4::99")
+                .body("{}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(consume_429.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert!(consume_429.headers().get("retry-after").is_some());
+            assert_eq!(
+                consume_429
+                    .headers()
+                    .get("cross-origin-resource-policy")
+                    .unwrap(),
+                "cross-origin"
+            );
+            assert!(
+                consume_429
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+
+            // 6. PairingRelayStore unit checks: 1,024 active slot cap -> RelayBusy (503) & 120s TTL expiry -> Gone (410)
+            let now = Instant::now();
+            let cap_store = PairingRelayStore::new();
+            let mut last_slot4 = [0u8; 4];
+            for _ in 0..MAX_ACTIVE_PAIR_SLOTS {
+                let (s4, _, _) = cap_store
+                    .init_slot_at(pk_r, Box::new(ek_r), now)
+                    .expect("slot under 1024 cap");
+                last_slot4 = s4;
+            }
+            assert_eq!(cap_store.active_len(), MAX_ACTIVE_PAIR_SLOTS);
+            assert!(matches!(
+                cap_store.init_slot_at(pk_r, Box::new(ek_r), now),
+                Err(PairInitError::RelayBusy)
+            ));
+            // Advance past 120s TTL -> all slots sweep/zeroize -> lookup returns Gone (410) and store frees RAM!
+            let expired_t = now + PAIR_SLOT_TTL;
+            assert!(matches!(
+                cap_store.lookup_slot_at(&last_slot4, expired_t),
+                PairLookupOutcome::Gone
+            ));
+            assert_eq!(cap_store.active_len(), 0);
 
             admin_srv.abort();
             site_srv.abort();

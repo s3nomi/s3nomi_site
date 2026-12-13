@@ -187,6 +187,22 @@ pub struct WelcomeCopy {
     pub kit_safety_net_callout: &'static str,
     pub kit_zerojs_conn_h2: &'static str,
     pub kit_zerojs_conn_pre_aria: &'static str,
+    pub pair_h3: &'static str,
+    pub pair_lead: &'static str,
+    pub pair_code_label: &'static str,
+    pub pair_code_hint: &'static str,
+    pub pair_sr_readout_prefix: &'static str,
+    pub pair_submit_btn: &'static str,
+    pub pair_submitting_btn: &'static str,
+    pub pair_status_lookup: &'static str,
+    pub pair_status_sealing: &'static str,
+    pub pair_status_done: &'static str,
+    pub pair_err_invalid_code: &'static str,
+    pub pair_err_sas_mismatch: &'static str,
+    pub pair_err_slot_unavailable: &'static str,
+    pub pair_err_network: &'static str,
+    pub pair_err_csrf: &'static str,
+    pub pair_err_kit_unavailable: &'static str,
 }
 
 static WELCOME_EN: WelcomeCopy = WelcomeCopy {
@@ -372,6 +388,22 @@ static WELCOME_EN: WelcomeCopy = WelcomeCopy {
     kit_safety_net_callout: "Household backup tip: after connecting, run `Set Up 2-of-3 Family Safety Net` inside `s3nomi_app` to mint 2-of-3 `S3G\\x01` Family Guardian cards (zero server or guardian custody).",
     kit_zerojs_conn_h2: "1-Click App Connection Kit (No-JS Setup Token)",
     kit_zerojs_conn_pre_aria: "s3nomi-kit-v1 connection setup token",
+    pair_h3: "Pair directly with S3nomi App or CLI (`SLOT4-SAS4-PIN4`)",
+    pair_lead: "Enter the 12-character code shown on your target device. Your browser checks `SAS4` against the private `PIN4` and seals this kit end-to-end with `X25519 + ML-KEM-768` (`X-Wing`).",
+    pair_code_label: "Device pairing code (`SLOT4-SAS4-PIN4`)",
+    pair_code_hint: "12-character code from S3nomi App or CLI (hyphens optional, e.g. K7M4-9R2W-T8X3)",
+    pair_sr_readout_prefix: "Code readout: ",
+    pair_submit_btn: "Verify & Send Encrypted Kit",
+    pair_submitting_btn: "Verifying & Sealing…",
+    pair_status_lookup: "Looking up device pairing slot…",
+    pair_status_sealing: "SAS verified — sealing kit with X25519 + ML-KEM-768 (X-Wing)…",
+    pair_status_done: "Encrypted kit sent — check your S3nomi App or CLI to complete import.",
+    pair_err_invalid_code: "Enter a valid 12-character Crockford Base32 pairing code (e.g. K7M4-9R2W-T8X3).",
+    pair_err_sas_mismatch: "SAS verification failed — aborted before key encapsulation. Check all 12 characters (`SLOT4-SAS4-PIN4`) and retry.",
+    pair_err_slot_unavailable: "This pairing slot expired, was not found, or was already sealed. Generate a fresh code on your device.",
+    pair_err_network: "Network error communicating with the pairing relay. Please try again.",
+    pair_err_csrf: "Pairing request rejected by origin guard. Reload this page from S3nomi and try again.",
+    pair_err_kit_unavailable: "Active recovery kit payload is unavailable to seal.",
 };
 
 static WELCOME_ES: WelcomeCopy = WelcomeCopy {
@@ -557,6 +589,22 @@ static WELCOME_ES: WelcomeCopy = WelcomeCopy {
     kit_safety_net_callout: "Consejo de respaldo familiar: después de conectar, abre `Set Up 2-of-3 Family Safety Net` dentro de `s3nomi_app` para crear tarjetas de Guardianes Familiares `S3G\\x01` 2 de 3 (sin custodia del servidor ni de los guardianes).",
     kit_zerojs_conn_h2: "Kit de Conexión en 1 clic (token sin JS)",
     kit_zerojs_conn_pre_aria: "Token de conexión s3nomi-kit-v1",
+    pair_h3: "Emparejar directamente con S3nomi App o CLI (`SLOT4-SAS4-PIN4`)",
+    pair_lead: "Ingresa el código de 12 caracteres mostrado en tu dispositivo destino. Tu navegador verifica `SAS4` con el `PIN4` privado y sella este kit de extremo a extremo con `X25519 + ML-KEM-768` (`X-Wing`).",
+    pair_code_label: "Código de emparejamiento (`SLOT4-SAS4-PIN4`)",
+    pair_code_hint: "Código de 12 caracteres de S3nomi App o CLI (guiones opcionales, p. ej. K7M4-9R2W-T8X3)",
+    pair_sr_readout_prefix: "Lectura del código: ",
+    pair_submit_btn: "Verificar y enviar kit cifrado",
+    pair_submitting_btn: "Verificando y sellando…",
+    pair_status_lookup: "Consultando ranura de emparejamiento…",
+    pair_status_sealing: "SAS verificado — sellando kit con X25519 + ML-KEM-768 (X-Wing)…",
+    pair_status_done: "Kit cifrado enviado — revisa S3nomi App o CLI para completar la importación.",
+    pair_err_invalid_code: "Ingresa un código Crockford Base32 válido de 12 caracteres (p. ej. K7M4-9R2W-T8X3).",
+    pair_err_sas_mismatch: "Falló la verificación SAS — abortado antes de encapsular claves. Revisa los 12 caracteres (`SLOT4-SAS4-PIN4`) e intenta de nuevo.",
+    pair_err_slot_unavailable: "Esta ranura de emparejamiento expiró, no existe o ya fue sellada. Genera un código nuevo en tu dispositivo.",
+    pair_err_network: "Error de red al comunicarse con el relé de emparejamiento. Inténtalo de nuevo.",
+    pair_err_csrf: "Solicitud de emparejamiento rechazada por control de origen. Recarga esta página desde S3nomi e intenta de nuevo.",
+    pair_err_kit_unavailable: "El payload activo del kit no está disponible para sellar.",
 };
 
 static WELCOME_AR: WelcomeCopy = WelcomeCopy {
@@ -742,6 +790,22 @@ static WELCOME_AR: WelcomeCopy = WelcomeCopy {
     kit_safety_net_callout: "نصيحة للنسخ الاحتياطي العائلي: بعد الاتصال، شغّل `Set Up 2-of-3 Family Safety Net` داخل `s3nomi_app` لإنشاء بطاقات وصيّ العائلة `S3G\\x01` بنظام 2-من-3 (دون أي احتجاز لدى الخادم أو الوصي).",
     kit_zerojs_conn_h2: "حزمة اتصال التطبيق بنقرة واحدة (رمز دون JS)",
     kit_zerojs_conn_pre_aria: "رمز إعداد الاتصال s3nomi-kit-v1",
+    pair_h3: "الإقران المباشر مع S3nomi App أو CLI (`SLOT4-SAS4-PIN4`)",
+    pair_lead: "أدخل الرمز المكون من 12 محرفاً المعروض على جهازك الهدف. يتحقق متصفحك من `SAS4` مقابل `PIN4` الخاص ويختم هذه الحزمة من طرف إلى طرف عبر `X25519 + ML-KEM-768` (`X-Wing`).",
+    pair_code_label: "رمز إقران الجهاز (`SLOT4-SAS4-PIN4`)",
+    pair_code_hint: "رمز من 12 محرفاً من S3nomi App أو CLI (الشرطات اختيارية، مثل K7M4-9R2W-T8X3)",
+    pair_sr_readout_prefix: "قراءة الرمز: ",
+    pair_submit_btn: "تحقق وأرسل الحزمة المشفرة",
+    pair_submitting_btn: "جارٍ التحقق والختم…",
+    pair_status_lookup: "جارٍ البحث عن خانة إقران الجهاز…",
+    pair_status_sealing: "تم التحقق من SAS — جارٍ ختم الحزمة باستخدام X25519 + ML-KEM-768 (X-Wing)…",
+    pair_status_done: "تم إرسال الحزمة المشفرة — راجع S3nomi App أو CLI لإتمام الاستيراد.",
+    pair_err_invalid_code: "أدخل رمز إقران Crockford Base32 صالحاً من 12 محرفاً (مثل K7M4-9R2W-T8X3).",
+    pair_err_sas_mismatch: "فشل التحقق من SAS — تم الإجهاض قبل تغليف المفتاح. تحقق من المحارف الـ 12 (`SLOT4-SAS4-PIN4`) وأعد المحاولة.",
+    pair_err_slot_unavailable: "انتهت صلاحية خانة الإقران هذه أو لم يُعثر عليها أو تم ختمها مسبقاً. أنشئ رمزاً جديداً على جهازك.",
+    pair_err_network: "خطأ في الشبكة أثناء الاتصال بمرحل الإقران. يرجى المحاولة مرة أخرى.",
+    pair_err_csrf: "تم رفض طلب الإقران بواسطة حارس الأصل. أعد تحميل هذه الصفحة من S3nomi وحاول مجدداً.",
+    pair_err_kit_unavailable: "حزمة الاسترداد النشطة غير متاحة للختم.",
 };
 
 static WELCOME_ZH: WelcomeCopy = WelcomeCopy {
@@ -927,6 +991,22 @@ static WELCOME_ZH: WelcomeCopy = WelcomeCopy {
     kit_safety_net_callout: "家庭备份提示：连接后请在 `s3nomi_app` 中运行 `Set Up 2-of-3 Family Safety Net`，生成 2-of-3 `S3G\\x01` 家庭守护者卡片（服务器和守护者均零密钥托管）。",
     kit_zerojs_conn_h2: "一键应用连接套件（无 JS 设置令牌）",
     kit_zerojs_conn_pre_aria: "s3nomi-kit-v1 连接设置令牌",
+    pair_h3: "直接与 S3nomi App 或 CLI 配对（`SLOT4-SAS4-PIN4`）",
+    pair_lead: "输入目标设备上显示的 12 个字符配对码。您的浏览器会使用私有 `PIN4` 验证 `SAS4` 校验码，并用 `X25519 + ML-KEM-768`（`X-Wing`）端到端密封此套件。",
+    pair_code_label: "设备配对码（`SLOT4-SAS4-PIN4`）",
+    pair_code_hint: "来自 S3nomi App 或 CLI 的 12 位配对码（连字符可选，例如 K7M4-9R2W-T8X3）",
+    pair_sr_readout_prefix: "配对码逐字读音：",
+    pair_submit_btn: "验证并发送加密套件",
+    pair_submitting_btn: "正在验证并密封…",
+    pair_status_lookup: "正在查询设备配对槽位…",
+    pair_status_sealing: "SAS 验证通过 — 正在用 X25519 + ML-KEM-768 (X-Wing) 密封套件…",
+    pair_status_done: "加密套件已发送 — 请在 S3nomi App 或 CLI 中完成导入。",
+    pair_err_invalid_code: "请输入有效的 12 位 Crockford Base32 配对码（例如 K7M4-9R2W-T8X3）。",
+    pair_err_sas_mismatch: "SAS 验证失败 — 已在密钥封装前中止。请核对全部 12 个字符（`SLOT4-SAS4-PIN4`）后重试。",
+    pair_err_slot_unavailable: "此配对槽位已过期、未找到或已被密封。请在设备上生成新的配对码。",
+    pair_err_network: "与配对中继通信时发生网络错误。请重试。",
+    pair_err_csrf: "配对请求被来源保护拦截。请从 S3nomi 重新加载本页面后重试。",
+    pair_err_kit_unavailable: "当前恢复套件负载不可用于密封。",
 };
 
 static WELCOME_RU: WelcomeCopy = WelcomeCopy {
@@ -1112,6 +1192,22 @@ static WELCOME_RU: WelcomeCopy = WelcomeCopy {
     kit_safety_net_callout: "Семейное резервирование: после подключения откройте `Set Up 2-of-3 Family Safety Net` в `s3nomi_app`, чтобы создать карточки семейных хранителей `S3G\\x01` 2-из-3 (без хранения у сервера или хранителей).",
     kit_zerojs_conn_h2: "Набор подключения в 1 клик (токен без JS)",
     kit_zerojs_conn_pre_aria: "Токен настройки подключения s3nomi-kit-v1",
+    pair_h3: "Прямая привязка к S3nomi App или CLI (`SLOT4-SAS4-PIN4`)",
+    pair_lead: "Введите 12-символьный код с целевого устройства. Ваш браузер проверит `SAS4` с помощью приватного `PIN4` и запечатает этот набор сквозным шифрованием `X25519 + ML-KEM-768` (`X-Wing`).",
+    pair_code_label: "Код привязки устройства (`SLOT4-SAS4-PIN4`)",
+    pair_code_hint: "12-символьный код из S3nomi App или CLI (дефисы необязательны, напр. K7M4-9R2W-T8X3)",
+    pair_sr_readout_prefix: "Посимвольное чтение кода: ",
+    pair_submit_btn: "Проверить и отправить зашифрованный набор",
+    pair_submitting_btn: "Проверка и запечатывание…",
+    pair_status_lookup: "Поиск слота привязки устройства…",
+    pair_status_sealing: "SAS подтверждён — запечатывание набора через X25519 + ML-KEM-768 (X-Wing)…",
+    pair_status_done: "Зашифрованный набор отправлен — завершите импорт в S3nomi App или CLI.",
+    pair_err_invalid_code: "Введите корректный 12-символьный код Crockford Base32 (напр. K7M4-9R2W-T8X3).",
+    pair_err_sas_mismatch: "Ошибка проверки SAS — прервано до инкапсуляции ключей. Проверьте все 12 символов (`SLOT4-SAS4-PIN4`) и повторите.",
+    pair_err_slot_unavailable: "Этот слот привязки истёк, не найден или уже запечатан. Создайте новый код на устройстве.",
+    pair_err_network: "Сетевая ошибка при обращении к ретранслятору привязки. Повторите попытку.",
+    pair_err_csrf: "Запрос привязки отклонён защитой источника. Обновите страницу с сайта S3nomi и повторите.",
+    pair_err_kit_unavailable: "Активный набор восстановления недоступен для запечатывания.",
 };
 
 static WELCOME_HI: WelcomeCopy = WelcomeCopy {
@@ -1297,6 +1393,22 @@ static WELCOME_HI: WelcomeCopy = WelcomeCopy {
     kit_safety_net_callout: "पारिवारिक बैकअप सुझाव: कनेक्ट करने के बाद `s3nomi_app` में `Set Up 2-of-3 Family Safety Net` चलाएं ताकि 2-ऑफ़-3 `S3G\\x01` फ़ैमिली गार्जियन कार्ड बन सकें (सर्वर या अभिभावक के पास शून्य कस्टडी)।",
     kit_zerojs_conn_h2: "1-क्लिक ऐप कनेक्शन किट (नो-JS सेटअप टोकन)",
     kit_zerojs_conn_pre_aria: "s3nomi-kit-v1 कनेक्शन सेटअप टोकन",
+    pair_h3: "S3nomi App या CLI से सीधे पेयर करें (`SLOT4-SAS4-PIN4`)",
+    pair_lead: "अपने लक्ष्य डिवाइस पर दिखाया गया 12-अक्षरों का कोड दर्ज करें। आपका ब्राउज़र निजी `PIN4` के साथ `SAS4` सत्यापित करता है और इस किट को `X25519 + ML-KEM-768` (`X-Wing`) से एंड-टू-एंड सील करता है।",
+    pair_code_label: "डिवाइस पेयरिंग कोड (`SLOT4-SAS4-PIN4`)",
+    pair_code_hint: "S3nomi App या CLI का 12-अक्षरों का कोड (हाइफ़न वैकल्पिक, उदा. K7M4-9R2W-T8X3)",
+    pair_sr_readout_prefix: "कोड उच्चारण: ",
+    pair_submit_btn: "सत्यापित करें और एन्क्रिप्टेड किट भेजें",
+    pair_submitting_btn: "सत्यापित और सील किया जा रहा है…",
+    pair_status_lookup: "डिवाइस पेयरिंग स्लॉट खोजा जा रहा है…",
+    pair_status_sealing: "SAS सत्यापित — X25519 + ML-KEM-768 (X-Wing) के साथ किट सील की जा रही है…",
+    pair_status_done: "एन्क्रिप्टेड किट भेजी गई — आयात पूरा करने के लिए अपना S3nomi App या CLI जांचें।",
+    pair_err_invalid_code: "एक मान्य 12-अक्षरों का Crockford Base32 पेयरिंग कोड दर्ज करें (उदा. K7M4-9R2W-T8X3)।",
+    pair_err_sas_mismatch: "SAS सत्यापन विफल — कुंजी एनकैप्सुलेशन से पहले रद्द। सभी 12 अक्षर (`SLOT4-SAS4-PIN4`) जांचें और पुनः प्रयास करें।",
+    pair_err_slot_unavailable: "यह पेयरिंग स्लॉट समाप्त हो गया है, नहीं मिला, या पहले से सील हो चुका है। अपने डिवाइस पर नया कोड बनाएं।",
+    pair_err_network: "पेयरिंग रिले से संपर्क करने में नेटवर्क त्रुटि। कृपया पुनः प्रयास करें।",
+    pair_err_csrf: "ओरिजिन सुरक्षा द्वारा पेयरिंग अनुरोध अस्वीकार किया गया। S3nomi से यह पृष्ठ पुनः लोड करें।",
+    pair_err_kit_unavailable: "सील करने के लिए सक्रिय रिकवरी किट पेलोड उपलब्ध नहीं है।",
 };
 
 pub const fn welcome_copy(locale: SiteLocale) -> &'static WelcomeCopy {
@@ -1674,6 +1786,29 @@ pub fn format_kit_bip39_meta_reminder(locale: SiteLocale, tenant_id: &str, bucke
         ),
         SiteLocale::Hi => format!(
             "सभी 24 अंग्रेज़ी शब्दों को क्रम से (`1..24`) अपने `Tenant ID` (`{tenant_id}`) और `Default Bucket` (`{bucket}`) के साथ लिखकर रखें। केवल 24 शब्द बिना `Tenant ID` और `Default Bucket` के यह नहीं बताते कि कौन सा बकेट खोलना है।"
+        ),
+    }
+}
+
+/// Localized rate-limit message for hydrated `SLOT4-SAS4-PIN4` device pairing (`6.8`).
+pub fn format_pair_rate_limited(locale: SiteLocale, retry_secs: u64) -> String {
+    let secs = retry_secs.max(1);
+    match locale {
+        SiteLocale::En => format!(
+            "Too many pairing attempts from this address. Please wait {secs} seconds and try again."
+        ),
+        SiteLocale::Es => format!(
+            "Demasiados intentos de emparejamiento desde esta dirección. Espera {secs} segundos e intenta de nuevo."
+        ),
+        SiteLocale::Ar => format!(
+            "محاولات إقران كثيرة جداً من هذا العنوان. يرجى الانتظار {secs} ثانية ثم المحاولة مرة أخرى."
+        ),
+        SiteLocale::Zh => format!("来自此地址的配对尝试过多。请等待 {secs} 秒后再试。"),
+        SiteLocale::Ru => format!(
+            "Слишком много попыток привязки с этого адреса. Подождите {secs} секунд и повторите."
+        ),
+        SiteLocale::Hi => format!(
+            "इस पते से पेयरिंग के बहुत अधिक प्रयास किए गए हैं। कृपया {secs} सेकंड प्रतीक्षा करें और पुनः प्रयास करें।"
         ),
     }
 }

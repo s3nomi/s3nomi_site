@@ -15,18 +15,24 @@ use crate::i18n::pricing::{
 };
 use crate::i18n::welcome::{
     WelcomePollMilestone, format_added_topup_value, format_claim_err_rate_limited,
-    format_gib_localized, format_kit_bip39_meta_reminder, format_poll_progress,
-    format_rate_limited_lead, format_secretless_topup_h1, format_secretless_topup_lead,
-    format_topup_added_lead, format_welcome_poll_milestone, welcome_copy,
+    format_gib_localized, format_kit_bip39_meta_reminder, format_pair_rate_limited,
+    format_poll_progress, format_rate_limited_lead, format_secretless_topup_h1,
+    format_secretless_topup_lead, format_topup_added_lead, format_welcome_poll_milestone,
+    welcome_copy,
 };
 use crate::i18n::{
     ALL_LOCALES, InMemoryLocaleOverride, META_SITE_LOCALE, OneTimeSecretLiveFlag, SiteLocale,
     active_locale, render_prose_with_ltr_code, shell_locale,
 };
 use crate::legal::{LawEnforcement, Privacy, Terms};
+#[cfg(any(feature = "hydrate", test))]
+use crate::vault_kit::VaultKitErrorCode;
 use crate::vault_kit::{
-    KitMode, ParsedRecoveryKitV1, ProfilePathMode, encode_bip39_24_words, encode_qr_matrix,
-    encode_qr_svg_path_zeroizing,
+    KitMode, MLKEM768_EK_LEN, NormalizedPairCode, ParsedRecoveryKitV1, ProfilePathMode,
+    VaultKitError, X25519_KEY_LEN, ct_eq_bytes, decode_base64url_nopad_bounded,
+    encode_base64url_nopad, encode_bip39_24_words, encode_qr_matrix, encode_qr_svg_path_zeroizing,
+    normalize_crockford_4, normalize_crockford_pair_code_12, seal_pair_envelope_local,
+    validate_mlkem768_encaps_key, validate_x25519_public_key,
 };
 use leptos::prelude::*;
 use leptos::text_prop::TextProp;
@@ -3169,6 +3175,72 @@ export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioni
     onDone('0\\x1fnetwork_error\\x1f\\x1f\\x1f\\x1f');
   });
 }
+
+export function s3nomi_pair_lookup_json(slot4, onDone) {
+  const SEP = '\\x1f';
+  const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
+  fetch('/api/pair/lookup?slot=' + encodeURIComponent(String(slot4 || '')), {
+    method: 'GET',
+    headers: {
+      'Accept': 'application/json',
+      'X-S3nomi-Claim': '1'
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer'
+  }).then(async (resp) => {
+    const hdrRetry = resp.headers.get('retry-after') || '';
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    const retryVal = hdrRetry || (data && data.retry_after_secs != null ? String(data.retry_after_secs) : '0');
+    const out = [
+      String(resp.status),
+      clean(data && data.status),
+      clean(retryVal),
+      clean(data && data.slot_id),
+      clean(data && data.app_x25519_pk),
+      clean(data && data.app_mlkem768_ek),
+      clean(data && data.expires_in)
+    ].join(SEP);
+    onDone(out);
+  }).catch(() => {
+    onDone('0\\x1fnetwork_error\\x1f0');
+  });
+}
+
+export function s3nomi_pair_seal_json(bodyJson, onDone) {
+  const SEP = '\\x1f';
+  const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
+  fetch('/api/pair/seal', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-S3nomi-Claim': '1'
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    body: bodyJson
+  }).then(async (resp) => {
+    const hdrRetry = resp.headers.get('retry-after') || '';
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    const retryVal = hdrRetry || (data && data.retry_after_secs != null ? String(data.retry_after_secs) : '0');
+    const out = [
+      String(resp.status),
+      clean(data && data.status),
+      clean(retryVal)
+    ].join(SEP);
+    onDone(out);
+  }).catch(() => {
+    onDone('0\\x1fnetwork_error\\x1f0');
+  });
+}
 ")]
 extern "C" {
     fn s3nomi_set_unsaved_secret_guard(active: bool);
@@ -3212,6 +3284,14 @@ extern "C" {
         access_key_id: &str,
         secret_access_key: &str,
         lang: &str,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_pair_lookup_json(
+        slot4: &str,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_pair_seal_json(
+        body_json: &str,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
     );
 }
@@ -3458,6 +3538,541 @@ fn QrPairingSvg(
     }
 }
 
+/// Parsed outcome of a `GET /api/pair/lookup?slot=...` response from `s3nomi_pair_lookup_json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WirePairLookupOutcome {
+    Found {
+        slot_id: String,
+        app_x25519_pk: [u8; X25519_KEY_LEN],
+        app_mlkem768_ek: Box<[u8; MLKEM768_EK_LEN]>,
+        expires_in: u64,
+    },
+    SlotUnavailable,
+    CsrfRejected,
+    RateLimited(u64),
+    NetworkError,
+}
+
+/// Parses and validates `s3nomi_pair_lookup_json` `\x1f`-delimited wire output in pure Rust,
+/// enforcing `slot4` match, `X25519` contributory validation, and FIPS 203 `ML-KEM-768` check.
+pub fn parse_wire_pair_lookup_response(
+    expected_slot4: &[u8; 4],
+    raw: &str,
+) -> WirePairLookupOutcome {
+    let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
+    let http_status: u16 = parts
+        .first()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let retry_after: u64 = parts
+        .get(2)
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+
+    match http_status {
+        200 => {
+            let ret_slot_raw = parts.get(3).copied().unwrap_or("").trim();
+            if !ret_slot_raw.is_empty() {
+                let Ok(ret_slot4) = normalize_crockford_4(ret_slot_raw, "slot_id") else {
+                    return WirePairLookupOutcome::NetworkError;
+                };
+                if !ct_eq_bytes(&ret_slot4, expected_slot4) {
+                    return WirePairLookupOutcome::NetworkError;
+                }
+            }
+            let pk_b64 = parts.get(4).copied().unwrap_or("").trim();
+            let ek_b64 = parts.get(5).copied().unwrap_or("").trim();
+            let expires_in = parts
+                .get(6)
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(120);
+
+            let Ok(pk_vec) = decode_base64url_nopad_bounded(pk_b64, X25519_KEY_LEN) else {
+                return WirePairLookupOutcome::NetworkError;
+            };
+            let Ok(pk_arr): Result<[u8; X25519_KEY_LEN], _> = pk_vec.as_slice().try_into() else {
+                return WirePairLookupOutcome::NetworkError;
+            };
+            if validate_x25519_public_key(&pk_arr).is_err() {
+                return WirePairLookupOutcome::NetworkError;
+            }
+
+            let Ok(ek_vec) = decode_base64url_nopad_bounded(ek_b64, MLKEM768_EK_LEN) else {
+                return WirePairLookupOutcome::NetworkError;
+            };
+            let Ok(ek_arr): Result<[u8; MLKEM768_EK_LEN], _> = ek_vec.as_slice().try_into() else {
+                return WirePairLookupOutcome::NetworkError;
+            };
+            if validate_mlkem768_encaps_key(&ek_arr).is_err() {
+                return WirePairLookupOutcome::NetworkError;
+            }
+
+            let slot_id = std::str::from_utf8(expected_slot4)
+                .unwrap_or("????")
+                .to_owned();
+            WirePairLookupOutcome::Found {
+                slot_id,
+                app_x25519_pk: pk_arr,
+                app_mlkem768_ek: Box::new(ek_arr),
+                expires_in,
+            }
+        }
+        404 | 409 | 410 => WirePairLookupOutcome::SlotUnavailable,
+        403 => WirePairLookupOutcome::CsrfRejected,
+        429 => WirePairLookupOutcome::RateLimited(retry_after.max(1)),
+        _ => WirePairLookupOutcome::NetworkError,
+    }
+}
+
+/// Parsed outcome of a `POST /api/pair/seal` response from `s3nomi_pair_seal_json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WirePairSealOutcome {
+    Sealed,
+    SlotUnavailable,
+    CsrfRejected,
+    RateLimited(u64),
+    NetworkError,
+}
+
+/// Parses `s3nomi_pair_seal_json` `\x1f`-delimited wire output.
+pub fn parse_wire_pair_seal_response(raw: &str) -> WirePairSealOutcome {
+    let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
+    let http_status: u16 = parts
+        .first()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let json_status = parts.get(1).copied().unwrap_or("").trim();
+    let retry_after: u64 = parts
+        .get(2)
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+
+    match http_status {
+        200 if json_status == "sealed" => WirePairSealOutcome::Sealed,
+        404 | 409 | 410 => WirePairSealOutcome::SlotUnavailable,
+        403 => WirePairSealOutcome::CsrfRejected,
+        429 => WirePairSealOutcome::RateLimited(retry_after.max(1)),
+        _ => WirePairSealOutcome::NetworkError,
+    }
+}
+
+#[derive(serde::Serialize)]
+struct WirePairSealBody<'a> {
+    slot_id: &'a str,
+    sender_x25519_pk: &'a str,
+    mlkem768_ct: &'a str,
+    ciphertext: &'a str,
+}
+
+/// Verifies `sas4` in constant time **before** encapsulation, runs hybrid `X25519 + ML-KEM-768`
+/// sealing in pure Rust, and serializes the `POST /api/pair/seal` JSON body inside `Zeroizing`.
+pub fn seal_pair_request_body_from_lookup_zeroizing(
+    parsed_code: &NormalizedPairCode,
+    app_x25519_pk: &[u8; X25519_KEY_LEN],
+    app_mlkem768_ek: &[u8; MLKEM768_EK_LEN],
+    payload_json: &[u8],
+) -> Result<Zeroizing<String>, VaultKitError> {
+    let sealed = seal_pair_envelope_local(
+        app_x25519_pk,
+        app_mlkem768_ek,
+        &parsed_code.slot4,
+        &parsed_code.sas4,
+        &parsed_code.pin4,
+        payload_json,
+    )?;
+    let slot_str = std::str::from_utf8(&parsed_code.slot4)
+        .map_err(|_| VaultKitError::pairing_code_invalid("Invalid pairing slot identifier"))?;
+    let sender_pk_b64 = encode_base64url_nopad(&sealed.sender_x25519_pk)?;
+    let mlkem_ct_b64 = encode_base64url_nopad(&sealed.mlkem768_ct)?;
+    let ct_b64 = encode_base64url_nopad(&sealed.ciphertext)?;
+    let req = WirePairSealBody {
+        slot_id: slot_str,
+        sender_x25519_pk: sender_pk_b64.as_str(),
+        mlkem768_ct: mlkem_ct_b64.as_str(),
+        ciphertext: ct_b64.as_str(),
+    };
+    let json = serde_json::to_string(&req).map_err(|e| {
+        VaultKitError::internal(format!("Failed serializing pairing seal JSON: {e}"))
+    })?;
+    Ok(Zeroizing::new(json))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairUiStatusPhase {
+    Idle,
+    Lookup,
+    Sealing,
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairUiError {
+    InvalidCode,
+    SasMismatch,
+    SlotUnavailable,
+    CsrfRejected,
+    RateLimited(u64),
+    KitUnavailable,
+    Network,
+}
+
+#[component]
+pub(crate) fn DevicePairingPanel(
+    id_prefix: &'static str,
+    hydrated: RwSignal<bool>,
+    payload_json_fn: Callback<(), Option<Zeroizing<Vec<u8>>>>,
+    #[prop(optional)] code_signal: Option<RwSignal<Zeroizing<String>>>,
+    #[prop(optional)] status_signal: Option<RwSignal<PairUiStatusPhase>>,
+    #[prop(optional)] error_signal: Option<RwSignal<Option<PairUiError>>>,
+) -> impl IntoView {
+    let code_input = code_signal.unwrap_or_else(|| RwSignal::new(Zeroizing::new(String::new())));
+    let status_phase = status_signal.unwrap_or_else(|| RwSignal::new(PairUiStatusPhase::Idle));
+    let error_kind = error_signal.unwrap_or_else(|| RwSignal::new(None));
+
+    on_cleanup(move || {
+        let _ = code_input.try_update(|z| z.zeroize());
+    });
+
+    view! {
+        <Show when=move || hydrated.get()>
+            <DevicePairingPanelInner
+                id_prefix=id_prefix
+                payload_json_fn=payload_json_fn
+                code_input=code_input
+                status_phase=status_phase
+                error_kind=error_kind
+            />
+        </Show>
+    }
+    .into_any()
+}
+
+#[component]
+fn DevicePairingPanelInner(
+    id_prefix: &'static str,
+    payload_json_fn: Callback<(), Option<Zeroizing<Vec<u8>>>>,
+    code_input: RwSignal<Zeroizing<String>>,
+    status_phase: RwSignal<PairUiStatusPhase>,
+    error_kind: RwSignal<Option<PairUiError>>,
+) -> impl IntoView {
+    let submitting = RwSignal::new(false);
+
+    #[cfg(feature = "hydrate")]
+    let lookup_cb: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
+    #[cfg(feature = "hydrate")]
+    let seal_cb: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
+
+    #[cfg(feature = "hydrate")]
+    on_cleanup(move || {
+        let _ = lookup_cb.try_update_value(|slot| slot.take());
+        let _ = seal_cb.try_update_value(|slot| slot.take());
+    });
+
+    let panel_id = format!("{id_prefix}-pair-panel");
+    let input_id = format!("{id_prefix}-pair-code-input");
+    let hint_id = format!("{id_prefix}-pair-code-hint");
+    let preview_id = format!("{id_prefix}-pair-code-preview");
+    let status_id = format!("{id_prefix}-pair-status");
+    let alert_id = format!("{id_prefix}-pair-alert");
+
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        #[cfg(feature = "hydrate")]
+        {
+            if submitting.get_untracked() {
+                return;
+            }
+            let alert_id_submit = format!("{id_prefix}-pair-alert");
+            let input_id_submit = format!("{id_prefix}-pair-code-input");
+            let parsed_code =
+                match code_input.with_untracked(|z| normalize_crockford_pair_code_12(z.as_str())) {
+                    Ok(c) => c,
+                    Err(_) => {
+                        status_phase.set(PairUiStatusPhase::Idle);
+                        error_kind.set(Some(PairUiError::InvalidCode));
+                        s3nomi_focus_element_by_id(&alert_id_submit);
+                        return;
+                    }
+                };
+            let Some(payload_json) = payload_json_fn.run(()) else {
+                status_phase.set(PairUiStatusPhase::Idle);
+                error_kind.set(Some(PairUiError::KitUnavailable));
+                s3nomi_focus_element_by_id(&alert_id_submit);
+                return;
+            };
+            let slot_str = std::str::from_utf8(&parsed_code.slot4)
+                .unwrap_or("")
+                .to_owned();
+            error_kind.set(None);
+            submitting.set(true);
+            status_phase.set(PairUiStatusPhase::Lookup);
+
+            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |lookup_raw: String| {
+                let _ = lookup_cb.try_update_value(|slot| slot.take());
+                match parse_wire_pair_lookup_response(&parsed_code.slot4, &lookup_raw) {
+                    WirePairLookupOutcome::Found {
+                        app_x25519_pk,
+                        app_mlkem768_ek,
+                        ..
+                    } => {
+                        status_phase.set(PairUiStatusPhase::Sealing);
+                        match seal_pair_request_body_from_lookup_zeroizing(
+                            &parsed_code,
+                            &app_x25519_pk,
+                            &app_mlkem768_ek,
+                            &payload_json,
+                        ) {
+                            Ok(seal_body_z) => {
+                                let alert_id_seal = alert_id_submit.clone();
+                                let input_id_seal = input_id_submit.clone();
+                                let s_cb = wasm_bindgen::closure::Closure::wrap(Box::new(
+                                    move |seal_raw: String| {
+                                        let _ = seal_cb.try_update_value(|slot| slot.take());
+                                        submitting.set(false);
+                                        match parse_wire_pair_seal_response(&seal_raw) {
+                                            WirePairSealOutcome::Sealed => {
+                                                status_phase.set(PairUiStatusPhase::Done);
+                                                error_kind.set(None);
+                                                code_input.update(|z| z.zeroize());
+                                                s3nomi_clear_input_by_id(&input_id_seal);
+                                            }
+                                            WirePairSealOutcome::SlotUnavailable => {
+                                                status_phase.set(PairUiStatusPhase::Idle);
+                                                error_kind.set(Some(PairUiError::SlotUnavailable));
+                                                s3nomi_focus_element_by_id(&alert_id_seal);
+                                            }
+                                            WirePairSealOutcome::CsrfRejected => {
+                                                status_phase.set(PairUiStatusPhase::Idle);
+                                                error_kind.set(Some(PairUiError::CsrfRejected));
+                                                s3nomi_focus_element_by_id(&alert_id_seal);
+                                            }
+                                            WirePairSealOutcome::RateLimited(secs) => {
+                                                status_phase.set(PairUiStatusPhase::Idle);
+                                                error_kind
+                                                    .set(Some(PairUiError::RateLimited(secs)));
+                                                s3nomi_focus_element_by_id(&alert_id_seal);
+                                            }
+                                            WirePairSealOutcome::NetworkError => {
+                                                status_phase.set(PairUiStatusPhase::Idle);
+                                                error_kind.set(Some(PairUiError::Network));
+                                                s3nomi_focus_element_by_id(&alert_id_seal);
+                                            }
+                                        }
+                                    },
+                                )
+                                    as Box<dyn FnMut(String)>);
+                                s3nomi_pair_seal_json(seal_body_z.as_str(), &s_cb);
+                                let _ = seal_cb.try_update_value(|slot| *slot = Some(s_cb));
+                            }
+                            Err(err) => {
+                                submitting.set(false);
+                                status_phase.set(PairUiStatusPhase::Idle);
+                                let mapped = if err.code == VaultKitErrorCode::PairingSasMismatch {
+                                    PairUiError::SasMismatch
+                                } else {
+                                    PairUiError::Network
+                                };
+                                error_kind.set(Some(mapped));
+                                s3nomi_focus_element_by_id(&alert_id_submit);
+                            }
+                        }
+                    }
+                    WirePairLookupOutcome::SlotUnavailable => {
+                        submitting.set(false);
+                        status_phase.set(PairUiStatusPhase::Idle);
+                        error_kind.set(Some(PairUiError::SlotUnavailable));
+                        s3nomi_focus_element_by_id(&alert_id_submit);
+                    }
+                    WirePairLookupOutcome::CsrfRejected => {
+                        submitting.set(false);
+                        status_phase.set(PairUiStatusPhase::Idle);
+                        error_kind.set(Some(PairUiError::CsrfRejected));
+                        s3nomi_focus_element_by_id(&alert_id_submit);
+                    }
+                    WirePairLookupOutcome::RateLimited(secs) => {
+                        submitting.set(false);
+                        status_phase.set(PairUiStatusPhase::Idle);
+                        error_kind.set(Some(PairUiError::RateLimited(secs)));
+                        s3nomi_focus_element_by_id(&alert_id_submit);
+                    }
+                    WirePairLookupOutcome::NetworkError => {
+                        submitting.set(false);
+                        status_phase.set(PairUiStatusPhase::Idle);
+                        error_kind.set(Some(PairUiError::Network));
+                        s3nomi_focus_element_by_id(&alert_id_submit);
+                    }
+                }
+            }) as Box<dyn FnMut(String)>);
+            s3nomi_pair_lookup_json(&slot_str, &cb);
+            let _ = lookup_cb.try_update_value(|slot| *slot = Some(cb));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (
+                &id_prefix,
+                &payload_json_fn,
+                &code_input,
+                &submitting,
+                &status_phase,
+                &error_kind,
+            );
+        }
+    };
+
+    view! {
+        <div class="kit-pair-panel" id=panel_id>
+            <h3>{move || render_prose_with_ltr_code(welcome_copy(active_locale()).pair_h3)}</h3>
+            <p class="fine">{move || render_prose_with_ltr_code(welcome_copy(active_locale()).pair_lead)}</p>
+            <form class="topup-form" on:submit=on_submit>
+                <div class="field-group">
+                    <label class="field-label" for=input_id.clone()>
+                        {move || render_prose_with_ltr_code(welcome_copy(active_locale()).pair_code_label)}
+                    </label>
+                    <p id=hint_id.clone() class="fine">
+                        {move || render_prose_with_ltr_code(welcome_copy(active_locale()).pair_code_hint)}
+                    </p>
+                    <input
+                        id=input_id
+                        class="text-input pair-code-input"
+                        type="text"
+                        dir="ltr"
+                        autocomplete="off"
+                        autocapitalize="characters"
+                        spellcheck="false"
+                        maxlength="18"
+                        placeholder="K7M4-9R2W-T8X3"
+                        aria-invalid=move || error_kind.get().is_some().then_some("true")
+                        aria-describedby=move || {
+                            let has_err = error_kind.get().is_some();
+                            let has_preview = code_input
+                                .with(|z| normalize_crockford_pair_code_12(z.as_str()).is_ok());
+                            match (has_err, has_preview) {
+                                (true, true) => format!(
+                                    "{id_prefix}-pair-alert {id_prefix}-pair-code-preview {id_prefix}-pair-code-hint"
+                                ),
+                                (true, false) => {
+                                    format!("{id_prefix}-pair-alert {id_prefix}-pair-code-hint")
+                                }
+                                (false, true) => {
+                                    format!("{id_prefix}-pair-code-preview {id_prefix}-pair-code-hint")
+                                }
+                                (false, false) => format!("{id_prefix}-pair-code-hint"),
+                            }
+                        }
+                        prop:value=move || code_input.with(|z| z.as_str().to_owned())
+                        on:input=move |ev| {
+                            let val = event_target_value(&ev);
+                            code_input.update(|z| {
+                                z.zeroize();
+                                z.push_str(&val);
+                            });
+                            if matches!(
+                                error_kind.get_untracked(),
+                                Some(PairUiError::InvalidCode | PairUiError::SasMismatch)
+                            ) {
+                                error_kind.set(None);
+                            }
+                        }
+                    />
+                    {move || {
+                        let parsed = code_input
+                            .with(|z| normalize_crockford_pair_code_12(z.as_str()))
+                            .ok()?;
+                        let readout = format_pairing_code_for_screen_reader(&parsed.formatted);
+                        let prefix = welcome_copy(active_locale()).pair_sr_readout_prefix;
+                        Some(view! {
+                            <p id=preview_id.clone() class="fine pair-code-sr-preview">
+                                {prefix}
+                                <span dir="ltr" lang="en">{readout}</span>
+                            </p>
+                        })
+                    }}
+                </div>
+                <div class="cta-row">
+                    <button
+                        type="submit"
+                        class="btn btn-primary"
+                        disabled=move || submitting.get()
+                        aria-disabled=move || if submitting.get() { "true" } else { "false" }
+                        aria-busy=move || if submitting.get() { "true" } else { "false" }
+                    >
+                        {move || {
+                            let w = welcome_copy(active_locale());
+                            if submitting.get() {
+                                w.pair_submitting_btn
+                            } else {
+                                w.pair_submit_btn
+                            }
+                        }}
+                    </button>
+                </div>
+                <p id=status_id class="fine" role="status" aria-live="polite" aria-atomic="true">
+                    {move || {
+                        let w = welcome_copy(active_locale());
+                        match status_phase.get() {
+                            PairUiStatusPhase::Idle => String::new(),
+                            PairUiStatusPhase::Lookup => w.pair_status_lookup.to_owned(),
+                            PairUiStatusPhase::Sealing => w.pair_status_sealing.to_owned(),
+                            PairUiStatusPhase::Done => w.pair_status_done.to_owned(),
+                        }
+                    }}
+                </p>
+                {move || {
+                    let loc = active_locale();
+                    let w = welcome_copy(loc);
+                    error_kind.get().map(|err| {
+                        let alert_id_inner = alert_id.clone();
+                        match err {
+                            PairUiError::InvalidCode => view! {
+                                <p id=alert_id_inner class="alert" role="alert" tabindex="-1">
+                                    {render_prose_with_ltr_code(w.pair_err_invalid_code)}
+                                </p>
+                            }
+                            .into_any(),
+                            PairUiError::SasMismatch => view! {
+                                <p id=alert_id_inner class="alert" role="alert" tabindex="-1">
+                                    {render_prose_with_ltr_code(w.pair_err_sas_mismatch)}
+                                </p>
+                            }
+                            .into_any(),
+                            PairUiError::SlotUnavailable => view! {
+                                <p id=alert_id_inner class="alert" role="alert" tabindex="-1">
+                                    {render_prose_with_ltr_code(w.pair_err_slot_unavailable)}
+                                </p>
+                            }
+                            .into_any(),
+                            PairUiError::CsrfRejected => view! {
+                                <p id=alert_id_inner class="alert" role="alert" tabindex="-1">
+                                    {render_prose_with_ltr_code(w.pair_err_csrf)}
+                                </p>
+                            }
+                            .into_any(),
+                            PairUiError::RateLimited(secs) => view! {
+                                <p id=alert_id_inner class="alert" role="alert" tabindex="-1">
+                                    {format_pair_rate_limited(loc, secs)}
+                                </p>
+                            }
+                            .into_any(),
+                            PairUiError::KitUnavailable => view! {
+                                <p id=alert_id_inner class="alert" role="alert" tabindex="-1">
+                                    {render_prose_with_ltr_code(w.pair_err_kit_unavailable)}
+                                </p>
+                            }
+                            .into_any(),
+                            PairUiError::Network => view! {
+                                <p id=alert_id_inner class="alert" role="alert" tabindex="-1">
+                                    {render_prose_with_ltr_code(w.pair_err_network)}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                }}
+            </form>
+        </div>
+    }
+}
+
 #[component]
 pub(crate) fn RotationVaultKitPanel(
     endpoint_url: String,
@@ -3487,6 +4102,9 @@ pub(crate) fn RotationVaultKitPanel(
     let Ok(kit_json) = kit.to_canonical_json_string() else {
         return ().into_any();
     };
+    let Ok(kit_json_bytes) = kit.to_canonical_json_bytes() else {
+        return ().into_any();
+    };
     let Ok(setup_token) = kit.to_setup_token() else {
         return ().into_any();
     };
@@ -3495,8 +4113,18 @@ pub(crate) fn RotationVaultKitPanel(
     };
 
     let kit_json_for_dl = StoredValue::new(kit_json);
+    let kit_bytes_for_pair = StoredValue::new(Some(kit_json_bytes));
     let qr_uri_for_panel = StoredValue::new(qr_uri);
     let token_copy = setup_token;
+    on_cleanup(move || {
+        let _ = kit_bytes_for_pair.try_update_value(|slot| {
+            if let Some(ref mut z) = *slot {
+                z.zeroize();
+            }
+            *slot = None;
+        });
+    });
+    let pair_payload_cb = Callback::new(move |()| kit_bytes_for_pair.with_value(Clone::clone));
 
     let on_download_kit = move |_| {
         #[cfg(feature = "hydrate")]
@@ -3573,6 +4201,11 @@ pub(crate) fn RotationVaultKitPanel(
                     })
                 }}
             </div>
+            <DevicePairingPanel
+                id_prefix="rotate"
+                hydrated=hydrated
+                payload_json_fn=pair_payload_cb
+            />
         </div>
     }
     .into_any()
@@ -6043,6 +6676,15 @@ pub(crate) fn WelcomeVaultKitPanel(
             <p class="kit-safety-callout fine">
                 {move || render_prose_with_ltr_code(welcome_copy(active_locale()).kit_safety_net_callout)}
             </p>
+            <DevicePairingPanel
+                id_prefix="welcome"
+                hydrated=hydrated
+                payload_json_fn=Callback::new(move |()| {
+                    let keyless = use_keyless_mode.get_untracked() && has_local_vk;
+                    let pm = path_mode.get_untracked();
+                    build_kit(keyless, pm).and_then(|kit| kit.to_canonical_json_bytes().ok())
+                })
+            />
         </div>
     }
 }
@@ -10986,5 +11628,293 @@ mod tests {
         let (dl_status, _dl_html) =
             render_ssr_for_test("/download", legal, "https://s3nomi.net").await;
         assert_eq!(dl_status, axum::http::StatusCode::OK);
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn device_pairing_panel_wasm_sender_wcag_aaa_sas_abort_and_roundtrip_6_8() {
+        use crate::vault_kit::{
+            MLKEM768_CT_LEN, compute_pair_sas4, generate_csprng_crockford_4,
+            generate_mlkem768_keypair, unseal_pair_ciphertext_local,
+        };
+        use fips203::traits::SerDes;
+        use leptos::reactive::owner::Owner;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn find_opening_tag_with<'a>(html: &'a str, marker: &str) -> &'a str {
+            let idx = html
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing tag marker {marker:?}"));
+            let start = if marker.starts_with('<') {
+                idx
+            } else {
+                html[..idx].rfind('<').expect("opening <")
+            };
+            let end = html[idx..].find('>').expect("closing >") + idx;
+            &html[start..=end]
+        }
+
+        let owner = Owner::new();
+        owner.with(|| {
+            provide_context(InMemoryLocaleOverride(RwSignal::new(None)));
+            provide_context(SiteLocale::En);
+            provide_context(crate::legal::LegalConfig::default());
+            provide_context(crate::legal::SiteOrigin("https://s3nomi.net".to_string()));
+            provide_context(crate::download::AppReleaseConfig::default());
+
+            // 1. Unhydrated SSR emits ZERO DevicePairingPanel UI (must execute strictly in client WASM).
+            let unhydrated = RwSignal::new(false);
+            let local_vk = StoredValue::new(Some(Zeroizing::new([0x5Au8; 32])));
+            let unhydrated_html = view! {
+                <WelcomeVaultKitPanel
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_68_unhydrated".to_string()
+                    bucket="sn-68-unhydrated".to_string()
+                    access_key="AKIA68UNHYDRATED0001".to_string()
+                    secret_key=Zeroizing::new("SECRET_68_UNHYDRATED_0123456789ABCDEFG".to_string())
+                    local_vk=local_vk
+                    hydrated=unhydrated
+                />
+            }
+            .to_html();
+            assert!(!unhydrated_html.contains("id=\"welcome-pair-panel\""));
+            assert!(!unhydrated_html.contains("id=\"welcome-pair-code-input\""));
+
+            // 2. Hydrated WelcomeVaultKitPanel & RotationVaultKitPanel mount DevicePairingPanel with
+            //    explicit label, hint, input attrs, persistent role="status", live SR readout, and
+            //    aria-invalid + aria-describedby error binding!
+            let hydrated = RwSignal::new(true);
+            let code_sig = RwSignal::new(Zeroizing::new("k7m49r2wt8x3".to_string()));
+            let status_sig = RwSignal::new(PairUiStatusPhase::Sealing);
+            let err_sig = RwSignal::new(Some(PairUiError::SasMismatch));
+            let payload_cb = Callback::new(|()| Some(Zeroizing::new(br#"{"v":1}"#.to_vec())));
+
+            let panel_html = view! {
+                <DevicePairingPanel
+                    id_prefix="welcome"
+                    hydrated=hydrated
+                    payload_json_fn=payload_cb
+                    code_signal=code_sig
+                    status_signal=status_sig
+                    error_signal=err_sig
+                />
+            }
+            .to_html();
+
+            assert!(panel_html.contains("id=\"welcome-pair-panel\""));
+            assert!(panel_html.contains("for=\"welcome-pair-code-input\""));
+            assert!(panel_html.contains("id=\"welcome-pair-code-hint\""));
+            assert!(
+                panel_html.contains(
+                    "12-character code from S3nomi App or CLI (hyphens optional, e.g. K7M4-9R2W-T8X3)"
+                )
+            );
+            let input_tag =
+                find_opening_tag_with(&panel_html, "id=\"welcome-pair-code-input\"");
+            assert!(input_tag.contains("dir=\"ltr\""));
+            assert!(input_tag.contains("autocomplete=\"off\""));
+            assert!(input_tag.contains("autocapitalize=\"characters\""));
+            assert!(input_tag.contains("spellcheck=\"false\""));
+            assert!(input_tag.contains("maxlength=\"18\""));
+            assert!(input_tag.contains("aria-invalid=\"true\""));
+            assert!(input_tag.contains(
+                "aria-describedby=\"welcome-pair-alert welcome-pair-code-preview welcome-pair-code-hint\""
+            ));
+            assert!(panel_html.contains("K 7 M 4 \u{2014} 9 R 2 W \u{2014} T 8 X 3"));
+            let status_tag = find_opening_tag_with(&panel_html, "id=\"welcome-pair-status\"");
+            assert!(status_tag.contains("role=\"status\""));
+            assert!(status_tag.contains("aria-live=\"polite\""));
+            assert!(status_tag.contains("aria-atomic=\"true\""));
+            let alert_tag = find_opening_tag_with(&panel_html, "id=\"welcome-pair-alert\"");
+            assert!(alert_tag.contains("role=\"alert\""));
+            assert!(alert_tag.contains("tabindex=\"-1\""));
+            assert!(
+                panel_html.contains("SAS verification failed — aborted before key encapsulation")
+            );
+
+            // Both WelcomeVaultKitPanel and RotationVaultKitPanel mount DevicePairingPanel when hydrated.
+            let rot_html = view! {
+                <RotationVaultKitPanel
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_68_rot".to_string()
+                    bucket=String::new()
+                    access_key="AKIA68ROTATE00000001".to_string()
+                    secret_key=Zeroizing::new("SECRET_68_ROTATE_0123456789ABCDEFGHIJK".to_string())
+                    hydrated=hydrated
+                />
+            }
+            .to_html();
+            assert!(rot_html.contains("id=\"rotate-pair-panel\""));
+            assert!(rot_html.contains("id=\"rotate-pair-code-input\""));
+
+            // 3. Switching InMemoryLocaleOverride (`En -> Es -> Ar -> En`) preserves code & error state
+            //    without unmounting DevicePairingPanel.
+            let in_mem_ctx =
+                use_context::<InMemoryLocaleOverride>().expect("InMemoryLocaleOverride");
+            let cleanup_count = Arc::new(AtomicUsize::new(0));
+            let cleanup_clone = Arc::clone(&cleanup_count);
+            let child = Owner::current().map(|p| p.child()).unwrap_or_default();
+            let live_code = RwSignal::new(Zeroizing::new("K7M4-9R2W-T8X3".to_string()));
+            let live_err = RwSignal::new(Some(PairUiError::InvalidCode));
+            child.with(|| {
+                on_cleanup(move || {
+                    cleanup_clone.fetch_add(1, Ordering::SeqCst);
+                });
+                let _mounted = view! {
+                    <DevicePairingPanel
+                        id_prefix="locale-probe"
+                        hydrated=hydrated
+                        payload_json_fn=payload_cb
+                        code_signal=live_code
+                        error_signal=live_err
+                    />
+                };
+            });
+            for next_loc in [SiteLocale::Es, SiteLocale::Ar, SiteLocale::En] {
+                in_mem_ctx.0.set(if next_loc == SiteLocale::En {
+                    None
+                } else {
+                    Some(next_loc)
+                });
+                assert_eq!(cleanup_count.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    live_code.with_untracked(|z| z.as_str().to_owned()),
+                    "K7M4-9R2W-T8X3"
+                );
+                assert_eq!(live_err.get_untracked(), Some(PairUiError::InvalidCode));
+            }
+            drop(child);
+            assert_eq!(cleanup_count.load(Ordering::SeqCst), 1);
+            assert!(
+                live_code.with_untracked(|z| z.is_empty()),
+                "DevicePairingPanel unmount must zeroize RwSignal<Zeroizing<String>> pairing code"
+            );
+        });
+
+        // 4. End-to-end pure-Rust WASM wire helpers round-trip + constant-time SAS abort.
+        let mut sk_raw = [0u8; 32];
+        getrandom::getrandom(&mut sk_raw).unwrap();
+        let app_sk = x25519_dalek::StaticSecret::from(sk_raw);
+        let app_pk = x25519_dalek::PublicKey::from(&app_sk).to_bytes();
+        let (ek, dk) = generate_mlkem768_keypair().unwrap();
+        let ek_bytes = ek.into_bytes();
+        let dk_bytes = dk.into_bytes();
+        let slot4 = *b"K7M4";
+        let pin4 = *generate_csprng_crockford_4().unwrap();
+        let sas4 = compute_pair_sas4(&pin4, &slot4, &app_pk, &ek_bytes);
+        let code_str = format!(
+            "{}-{}-{}",
+            std::str::from_utf8(&slot4).unwrap(),
+            std::str::from_utf8(&sas4).unwrap(),
+            std::str::from_utf8(&pin4).unwrap()
+        );
+        let parsed_code = normalize_crockford_pair_code_12(&code_str).unwrap();
+
+        let pk_b64 = encode_base64url_nopad(&app_pk).unwrap();
+        let ek_b64 = encode_base64url_nopad(&ek_bytes).unwrap();
+        let lookup_wire = format!(
+            "200{WIRE_CLAIM_SEP}{WIRE_CLAIM_SEP}0{WIRE_CLAIM_SEP}K7M4{WIRE_CLAIM_SEP}{}{WIRE_CLAIM_SEP}{}{WIRE_CLAIM_SEP}120",
+            pk_b64.as_str(),
+            ek_b64.as_str()
+        );
+        let WirePairLookupOutcome::Found {
+            app_x25519_pk,
+            app_mlkem768_ek,
+            ..
+        } = parse_wire_pair_lookup_response(&parsed_code.slot4, &lookup_wire)
+        else {
+            panic!("expected Found lookup outcome");
+        };
+
+        let kit_json = ParsedRecoveryKitV1 {
+            mode: KitMode::Claim,
+            endpoint: "https://s3.s3nomi.net".to_string(),
+            tenant: "cus_68_wasm".to_string(),
+            bucket: "sn-68-wasm".to_string(),
+            access_key: "AKIA68WASMKIT0000001".to_string(),
+            secret_key: "SECRET_68_WASM_KIT_0123456789ABCDEFGHIJK".to_string(),
+            vault_key: Some([0x7Cu8; 32]),
+            path_mode: ProfilePathMode::Siv,
+        }
+        .to_canonical_json_bytes()
+        .unwrap();
+
+        let seal_body_z = seal_pair_request_body_from_lookup_zeroizing(
+            &parsed_code,
+            &app_x25519_pk,
+            &app_mlkem768_ek,
+            &kit_json,
+        )
+        .expect("seal body");
+        let parsed_seal_json: serde_json::Value = serde_json::from_str(&seal_body_z).unwrap();
+        assert_eq!(parsed_seal_json["slot_id"], "K7M4");
+        let spk_dec = decode_base64url_nopad_bounded(
+            parsed_seal_json["sender_x25519_pk"].as_str().unwrap(),
+            X25519_KEY_LEN,
+        )
+        .unwrap();
+        let ct_dec = decode_base64url_nopad_bounded(
+            parsed_seal_json["mlkem768_ct"].as_str().unwrap(),
+            MLKEM768_CT_LEN,
+        )
+        .unwrap();
+        let cipher_dec = decode_base64url_nopad_bounded(
+            parsed_seal_json["ciphertext"].as_str().unwrap(),
+            crate::vault_kit::MAX_PAIR_SEALED_CIPHERTEXT_BYTES,
+        )
+        .unwrap();
+        let spk_arr: [u8; X25519_KEY_LEN] = spk_dec.as_slice().try_into().unwrap();
+        let ct_arr: [u8; MLKEM768_CT_LEN] = ct_dec.as_slice().try_into().unwrap();
+        let unsealed = unseal_pair_ciphertext_local(
+            &sk_raw,
+            &app_pk,
+            &dk_bytes,
+            &ek_bytes,
+            &slot4,
+            &sas4,
+            &pin4,
+            &spk_arr,
+            &ct_arr,
+            &cipher_dec,
+        )
+        .unwrap();
+        assert_eq!(unsealed.as_slice(), kit_json.as_slice());
+
+        // Constant-time SAS mismatch aborts seal_pair_request_body_from_lookup_zeroizing!
+        let mut wrong_code = parsed_code.clone();
+        wrong_code.sas4[0] = if wrong_code.sas4[0] == b'K' {
+            b'M'
+        } else {
+            b'K'
+        };
+        assert_eq!(
+            seal_pair_request_body_from_lookup_zeroizing(
+                &wrong_code,
+                &app_x25519_pk,
+                &app_mlkem768_ek,
+                &kit_json,
+            )
+            .unwrap_err()
+            .code,
+            VaultKitErrorCode::PairingSasMismatch
+        );
+
+        assert_eq!(
+            parse_wire_pair_seal_response(&format!("200{WIRE_CLAIM_SEP}sealed{WIRE_CLAIM_SEP}0")),
+            WirePairSealOutcome::Sealed
+        );
+        assert_eq!(
+            parse_wire_pair_seal_response(&format!(
+                "409{WIRE_CLAIM_SEP}already_sealed{WIRE_CLAIM_SEP}0"
+            )),
+            WirePairSealOutcome::SlotUnavailable
+        );
+        assert_eq!(
+            parse_wire_pair_seal_response(&format!(
+                "429{WIRE_CLAIM_SEP}rate_limited{WIRE_CLAIM_SEP}15"
+            )),
+            WirePairSealOutcome::RateLimited(15)
+        );
     }
 }

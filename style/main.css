@@ -270,6 +270,13 @@ details.confirm-leave-gate[open] > summary { border-bottom: 0; margin-bottom: 0.
   margin-top: 1.25rem; padding: 0.95rem 1.15rem;
   background: var(--surface-2); border: 1.5px solid var(--accent); border-radius: var(--radius);
 }
+.kit-pair-panel {
+  margin-top: 1.25rem; padding: 1.1rem 1.25rem;
+  background: var(--surface-2); border: 1.5px solid var(--ui-border); border-radius: var(--radius);
+}
+.kit-pair-panel h3 { margin-top: 0; }
+.pair-code-input { max-width: 20rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.pair-code-sr-preview { margin-top: 0.4rem; font-weight: 600; color: var(--text); }
 select.text-input { font-family: inherit; cursor: pointer; }
 .creds-card {
   background: var(--surface); border: 1px solid var(--border);
@@ -359,7 +366,7 @@ details p:last-child { margin-bottom: 1rem; }
   meter.status-meter { forced-color-adjust: auto; }
   .bip39-list li { border: 1px solid CanvasText; }
   .qr-svg { border: 1px solid CanvasText; forced-color-adjust: none; }
-  .kit-mode-fieldset, .kit-disclosure-panel, .kit-safety-callout { border: 1px solid CanvasText; }
+  .kit-mode-fieldset, .kit-disclosure-panel, .kit-safety-callout, .kit-pair-panel { border: 1px solid CanvasText; }
   .docs th, .docs td, .legal th, .legal td { border-color: CanvasText; }
   details.lang-menu > summary, .lang-menu-list, .lang-menu-list a[aria-current="true"] { border: 1px solid CanvasText; }
 }
