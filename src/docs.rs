@@ -594,19 +594,23 @@ fn DocsNotesAndSecuritySection() -> impl IntoView {
             <li>
                 <strong>"You download the whole container (unless using ranged chunk reads)."</strong>
                 <span>
-                    " In asynchronous mode, objects ≤ 18 MB are batched into ~18 MiB containers \
-                     (using a 3-tier dwell policy: immediate flush at ≥ 18 MiB or ≥ 500 items, \
-                     60s at ≥ 4 MiB, and 15m below 4 MiB). The DataMap refers to the container, \
-                     not to your slice, so cache downloaded containers in memory or on disk if you \
-                     read multiple objects sharing the same "<code>"datamap"</code>"."
+                    " In asynchronous mode, objects ≤ 18 MB stage in volatile RAM "<code>"tmpfs"</code>" ("
+                    <code>"/run/s3nomi-fastspool"</code>") and batch into ~18 MiB containers under a size- and \
+                     pressure-scaled dwell policy ("<code>"0s"</code>" immediate flush at ≥ 18 MiB or ≥ 500 items, "
+                    <code>"60s"</code>" at 4–18 MiB, and "<code>"15m–6h"</code>
+                    " below 4 MiB). The DataMap refers to the container, not to your slice, so cache downloaded \
+                     containers in memory or on disk if you read multiple objects sharing the same "
+                    <code>"datamap"</code>"."
                 </span>
             </li>
             <li>
                 <strong>"Ciphertext in, ciphertext out — plus client-side SIV filename privacy."</strong>
                 <span>
                     " What you fetch is exactly what you uploaded: already client-side encrypted \
-                     (and verified by the gateway's Shannon entropy and 146-format MIME inspector). \
-                     Both "<code>"s3nomi_app"</code>" and shared-core "<code>"s3nomi-cli"</code>
+                     (and verified across every "<code>"64 KiB"</code>
+                    " block by full-stream sliding-window Q32.32 Shannon entropy and "
+                    <code>"150+"</code>" / "<code>"151"</code>"-node format inspection). Both "
+                    <code>"s3nomi_app"</code>" and shared-core "<code>"s3nomi-cli"</code>
                     " ("<code>"open-share"</code>", "<code>"audit-web"</code>
                     ") encrypt filenames using prefix-preserving SIV path encryption with zero \
                      GUI/CLI path collisions. "
@@ -952,13 +956,25 @@ mod tests {
         assert!(html.contains("mailto:info@s3nomi.net"));
         assert!(html.contains("href=\"/terms#changes\""));
 
-        // 6.4 negative assertions: stale 3-coordinate text & stale non-loopback ?access_key= claim removed,
-        // zero `-H "x-api-key:` argv secret leaks anywhere in rendered HTML
+        // 6.4 & 6.5 negative assertions: stale 3-coordinate text, stale non-loopback ?access_key= claim,
+        // stale 146-format/pricing strings removed, zero `-H "x-api-key:` argv secret leaks anywhere in rendered HTML
         assert!(!html.contains("The three coordinates"));
         assert!(!html.contains("same three values"));
         assert!(!html.contains("also accepts <code>?access_key="));
         assert!(!html.contains("also accepts ?access_key="));
         assert!(!html.contains("-H \"x-api-key:") && !html.contains("-H &quot;x-api-key:"));
+        assert!(!html.contains("146-format"));
+        assert!(!html.contains("146 file types"));
+        assert!(!html.contains("$89"));
+        assert!(!html.contains("$7.42"));
+
+        // 6.5 positive assertions: tmpfs /run/s3nomi-fastspool scaled dwell + 64 KiB Q32.32 + 150+/151-node inspection
+        assert!(html.contains("/run/s3nomi-fastspool"));
+        assert!(html.contains("15m–6h"));
+        assert!(html.contains("64 KiB"));
+        assert!(html.contains("Q32.32"));
+        assert!(html.contains("150+"));
+        assert!(html.contains("151"));
 
         // 6.4 positive assertions: 4-coordinate model, 12.14 403 query-auth rejection, bounded cursor
         // & NDJSON streaming pagination, 64 MiB Sovereign Rescue Reserve + LapsedNaturalExpiry,

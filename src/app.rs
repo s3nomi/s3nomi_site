@@ -10,7 +10,7 @@ use leptos_router::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-pub const PRICE_USD: u32 = 89;
+pub const PRICE_USD: u32 = 100;
 pub const QUOTA_GB: u32 = 100;
 pub const MONTHLY_QUOTA_GB: &str = "8.4";
 pub const TOPUP_PRICE_USD: u32 = 10;
@@ -888,7 +888,7 @@ fn Home() -> impl IntoView {
     view! {
         <PageMeta
             title="S3nomi — private S3 storage that funds verifiable infrastructure"
-            description="S3-compatible, client-side-encrypted storage on the Autonomi network. $89/year for 8.4 GiB/month (100 GiB/year) with $10/10 GiB top-ups, funding a formally verified seL4 node."
+            description="S3-compatible, client-side-encrypted storage on the Autonomi network. $100/year for 8.4 GiB/month (100 GiB/year) with $10/10 GiB top-ups, funding a formally verified seL4 node."
             canonical_path="/"
         />
         <section class="hero">
@@ -919,11 +919,13 @@ fn Home() -> impl IntoView {
                         <li>{format!("{MONTHLY_QUOTA_GB} GiB/month ({QUOTA_GB} GiB/year) storage quota")}</li>
                         <li>{format!("${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GiB top-ups whenever you need more")}</li>
                         <li>"Full S3 API with versioning, multipart & zero-cost CopyObject"</li>
-                        <li>"Open-source desktop, mobile & web app (MIT OR Apache-2.0)"</li>
-                        <li>"Decentralized disaster recovery from the network"</li>
+                        <li>"Open-source desktop, mobile & web app + s3nomi-cli (MIT OR Apache-2.0)"</li>
+                        <li>"3-way keyless onboarding, 3 local vault postures & S3G\\x01 2-of-3 Family Guardian recovery"</li>
+                        <li>"Direct < 1.2 MiB QUIC / WebRTC Direct P2P reads & zero-egress /s/<share_id>#<capsule_key> links"</li>
+                        <li>"2-of-2 Ed25519 + ML-DSA-65 release attestation & decentralized DR"</li>
                         <li>"Funds our 7-layer Lean 4 & seL4 MCS verification stack"</li>
                     </ul>
-                    <p class="fine">"About $7.42 a month, billed annually. No automatic overage fees."</p>
+                    <p class="fine">"~$8.33/month, billed annually — zero automatic overage fees."</p>
                 </aside>
             </div>
         </section>
@@ -935,9 +937,14 @@ fn Home() -> impl IntoView {
                     <li class="card">
                         <h3>"Only you hold the keys"</h3>
                         <p>
-                            "Files are encrypted on your device before upload. The gateway inspects \
-                             AWS CSE headers, Shannon entropy (≥ 7.9 bits/byte), and magic bytes across \
-                             146 file types—rejecting unencrypted uploads with "<code>"AccessDenied"</code>"."
+                            <span>
+                                "Files are encrypted on your device before upload—and never silently written \
+                                 to the OS Keychain unless you opt in. The gateway inspects AWS CSE headers, \
+                                 every-"<code>"64 KiB"</code>" full-stream sliding-window Q32.32 Shannon entropy \
+                                 (≥ 7.9 bits/byte), and "<code>"151"</code>"-node ("<code>"150+"</code>
+                                " file format) magic bytes—rejecting unencrypted uploads with "
+                                <code>"AccessDenied"</code>"."
+                            </span>
                         </p>
                     </li>
                     <li class="card">
@@ -951,25 +958,38 @@ fn Home() -> impl IntoView {
                     <li class="card">
                         <h3>"Stored on a decentralized network"</h3>
                         <p>
-                            "Small encrypted objects (≤ 18 MB) are packed into ~18 MiB containers and \
-                             dispersed across the Autonomi peer-to-peer network, while larger objects \
-                             stream directly without sitting in one company's data center."
+                            <span>
+                                "Small encrypted objects (≤ 18 MB) stage in volatile RAM "<code>"tmpfs"</code>" ("
+                                <code>"/run/s3nomi-fastspool"</code>") with size- and pressure-scaled batcher \
+                                 dwell ("<code>"0s"</code>" at ≥ 18 MiB or ≥ 500 items, "<code>"60s"</code>
+                                " at 4–18 MiB, "<code>"15m–6h"</code>
+                                " below 4 MiB) before ~18 MiB Autonomi containers disperse across P2P nodes, \
+                                 while larger objects stream directly."
+                            </span>
                         </p>
                     </li>
                     <li class="card">
                         <h3>"Rebuildable after a disaster"</h3>
                         <p>
-                            "Every object write, version, delete marker, and bucket update is committed \
-                             as an encrypted, authenticated block in an on-network recovery chain so the \
-                             entire Fjall LSM-tree index can be cold-rebuilt if our servers are lost."
+                            <span>
+                                "Every object write, version, delete marker, and bucket update commits as an \
+                                 encrypted block in an on-network recovery chain so the Fjall LSM-tree index \
+                                 can be cold-rebuilt—while "<code>".s3nomi-manifest.v3"</code>
+                                " enables gateway-offline sovereign recovery and "<code>"S3G\\x01"</code>
+                                " provides 2-of-3 Shamir Family Guardian recovery with zero server custody."
+                            </span>
                         </p>
                     </li>
                     <li class="card">
                         <h3>"Zero tracking, zero-copy client"</h3>
                         <p>
-                            "This site sets no tracking cookies, and "<code>"s3nomi_app"</code>" has zero \
-                             analytics or telemetry. Its pure-Rust core encrypts files in-place with \
-                             ChaCha20-Poly1305 and streams straight from disk without Dart heap copies."
+                            <span>
+                                "This site sets no tracking cookies, supports zero-email anonymous accounts ("
+                                <code>"em2:"</code>" Argon2id + keyed-BLAKE3), and "<code>"s3nomi_app"</code>
+                                " has zero telemetry. Its pure-Rust core encrypts in-place with ChaCha20-Poly1305 \
+                                 and streams direct "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>
+                                " P2P reads in "<code>"< 1.2 MiB"</code>" RAM."
+                            </span>
                         </p>
                     </li>
                     <li class="card">
@@ -1008,21 +1028,44 @@ fn Home() -> impl IntoView {
                 <article class="panel">
                     <h3>"2. The S3nomi app"</h3>
                     <p>
-                        "An open-source ("<code>"MIT OR Apache-2.0"</code>") cross-platform Flutter + Rust \
-                         client for Linux, macOS, Windows, Web, Android, and iOS—paired with shared-core "
-                        <code>"s3nomi-cli"</code>". Both derive 256-bit keys from your passphrase and "
-                        <code>"Tenant ID"</code>" via 64 MiB Argon2id v0x13 ("
-                        <code>"s3nomi-v3-argon2id-tenant-salt"</code>
-                        ") and per-object keyed BLAKE3 subkeys, encrypt in-place with 8 MiB STREAM \
-                         ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
-                        ") plus prefix-preserving SIV path encryption (zero GUI/CLI path collisions), and run \
-                         recursive folder transfers on background isolates."
+                        <span>
+                            "An open-source ("<code>"MIT OR Apache-2.0"</code>") cross-platform Flutter + Rust \
+                             client for Linux, macOS, Windows, Web, Android, and iOS—paired with shared-core "
+                            <code>"s3nomi-cli"</code>" ("<code>"open-share"</code>", "<code>"audit-web"</code>
+                            ", "<code>"self-verify"</code>"). "
+                        </span>
+                        <span>
+                            "Start with 3-way keyless onboarding: a 256-bit Vault Key ("
+                            <code>".s3nomi-kit"</code>" / 24-word BIP-39 Recovery Kit / QR), 12-character "
+                            <code>"SLOT4-SAS4-PIN4"</code>" ("<code>"K7M4-9R2W-T8X3"</code>") "
+                            <code>"X-Wing"</code>" pairing, "
+                        </span>
+                        <span>
+                            "("<code>"X25519 + ML-KEM-768"</code>") or a 64 MiB Argon2id v0x13 ("
+                            <code>"s3nomi-v3-argon2id-tenant-salt"</code>") Master Passphrase. "
+                        </span>
+                        <span>
+                            "Choose 1 of 3 local vault postures—RAM-only session unlock, local \
+                             passphrase/PIN-encrypted vault profile, or explicit opt-in OS Keychain / hardware \
+                             keystore (zero silent OS Keychain writes)—with 8 MiB STREAM ChaCha20-Poly1305 ("
+                            <code>"S3N\\x03"</code>") and prefix-preserving SIV path encryption (zero \
+                             GUI/CLI path collisions)."
+                        </span>
                     </p>
                     <p class="fine">
-                        "Switch between fast spooled uploads and synchronous Autonomi commits, stream \
-                         downloads directly from Autonomi P2P nodes, or run headless "
-                        <code>"s3nomi-cli open-share"</code>" and "<code>"s3nomi-cli audit-web"</code>
-                        " workflows."
+                        <span>
+                            "Default Out-of-Band Autonomi P2P reads ("<code>"QUIC"</code>" natively, "
+                            <code>"WebRTC Direct"</code>" in WebAssembly) stream in "<code>"< 1.2 MiB"</code>
+                            " RAM with zero gateway egress. Share "<code>"S3S\\x01"</code>" capsules via "
+                            <code>"/s/<share_id>#<capsule_key>"</code>" (fragment stays client-side), "
+                        </span>
+                        <span>
+                            "export "<code>".s3nomi-manifest.v3"</code>" for gateway-offline sovereign recovery, \
+                             configure "<code>"S3G\\x01"</code>" 2-of-3 Shamir Family Guardian Recovery \
+                             (Grandparent Preset: Fridge Safety Card, remote "<code>"SLOT4-SAS4-PIN4"</code>
+                            " "<code>"X-Wing"</code>" phone rescue, or 2-scan optical rescue with 0 server \
+                             custody), and verify 2-of-2 "<code>"Ed25519 + ML-DSA-65"</code>" releases."
+                        </span>
                     </p>
                     {
                         let web_url = crate::download::active_app_release_config().web_app_url;
@@ -1094,7 +1137,7 @@ fn Pricing() -> impl IntoView {
     view! {
         <PageMeta
             title="Pricing — S3nomi"
-            description="Simple S3nomi storage pricing: $89/year for 8.4 GiB/month (100 GiB/year) on the Autonomi network, plus optional $10 / 10 GiB top-ups with zero surprise overages."
+            description="Simple S3nomi storage pricing: $100/year for 8.4 GiB/month (100 GiB/year) on the Autonomi network, plus optional $10 / 10 GiB top-ups with zero surprise overages."
             canonical_path="/pricing"
         />
         <section class="wrap section narrow">
@@ -1133,14 +1176,29 @@ fn Pricing() -> impl IntoView {
                     <li>"Monthly counter resets automatically every 30 days"</li>
                     <li>"S3-compatible API (path-style & virtual-hosted) with Bucket Versioning & Multipart Uploads"</li>
                     <li>"Zero-cost server-side CopyObject & convergent chunk deduplication credits"</li>
-                    <li>"Uncommitted local spool deletes and rapid overwrites refund quota in full"</li>
-                    <li>"SigV4, presigned URL, API key, or Bearer token authentication"</li>
+                    <li>"Uncommitted volatile RAM tmpfs (/run/s3nomi-fastspool) spool deletes and rapid overwrites refund quota in full"</li>
+                    <li>"SigV4, presigned URL, API key, or Bearer token auth (plus em2: zero-email anonymous billing)"</li>
                     <li>
-                        <A href="/download">"S3nomi app"</A>
-                        " for Linux, macOS, Windows, Web, Android & iOS (open-source MIT OR Apache-2.0)"
+                        <span>
+                            <A href="/download">"S3nomi app"</A>
+                            " + shared-core "<code>"s3nomi-cli"</code>
+                            " (MIT OR Apache-2.0): 3-way keyless onboarding, 3 local vault postures (zero \
+                             silent OS Keychain writes) & 2-of-2 "<code>"Ed25519 + ML-DSA-65"</code>
+                            " release attestation"
+                        </span>
                     </li>
-                    <li>"Per-account isolation, token-bucket rate limiting & decentralized DR chain"</li>
+                    <li>
+                        <span>
+                            "Default Out-of-Band "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>
+                            " P2P reads ("<code>"< 1.2 MiB"</code>" RAM), "
+                            <code>"/s/<share_id>#<capsule_key>"</code>" zero-egress shares, "
+                            <code>".s3nomi-manifest.v3"</code>" & "<code>"S3G\\x01"</code>
+                            " 2-of-3 Family Guardian recovery (Grandparent Preset)"
+                        </span>
+                    </li>
+                    <li>"Per-account isolation, 150+ (151-node) full-stream 64 KiB Q32.32 inspection & decentralized DR chain"</li>
                 </ul>
+                <p class="fine">"~$8.33/month, billed annually — zero automatic overage fees."</p>
                 {move || {
                     checkout_error()
                         .filter(|c| c == "waiver_required")
@@ -1281,40 +1339,66 @@ fn MissionGatewayAndClientSection() -> impl IntoView {
                 <li>
                     <strong>"Lock-free actor gateway on Fjall ("<code>"s3nomi"</code>")."</strong>
                     <span>
-                        " Built in Rust (Edition 2024) on an embedded 14-keyspace Fjall LSM-tree engine \
+                        " Built in Rust (Edition 2024) on an embedded 16-keyspace Fjall LSM-tree engine \
                          with zero "<code>"Arc<Mutex>"</code>" locks in the request or upload paths. \
                          A dedicated "<code>"QuotaActor"</code>" enforces the 8.4 GiB/month (30-day \
                          auto-reset) and 100 GiB/year quotas, credits convergent "
                         <code>"self_encryption"</code>" chunk deduplication back to your quota upon commit,"
                     </span>
                     <span>
-                        " coalesces rapid uncommitted overwrites in the local NVMe spool under default "
+                        " coalesces rapid uncommitted overwrites in volatile RAM "<code>"tmpfs"</code>" ("
+                        <code>"/run/s3nomi-fastspool"</code>") under default "
                         <code>"EconomicCoalesced"</code>" bucket versioning (with opt-in "
-                        <code>"StrictS3"</code>" mode), clones committed objects via server-side "
-                        <code>"CopyObject"</code>" at only the 32 KiB metadata DR floor, and batches \
-                         objects ≤ 18 MB into ~18 MiB containers."
+                        <code>"StrictS3"</code>" mode), and clones committed objects via server-side "
+                        <code>"CopyObject"</code>" at only the 32 KiB metadata DR floor."
                     </span>
                     <span>
-                        " Payloads are inspected for AWS CSE headers, Shannon entropy (≥ 7.9 bits/byte), \
-                         and 146 plaintext MIME signatures (including inner-stream extraction for encrypted "
-                        <code>".7z"</code>", "<code>".pdf"</code>", RAR4/5, Office "
-                        <code>"EncryptedPackage"</code>", WinZip-AES, CMS, and "<code>"age"</code>" \
-                         containers). Tested across 425 unit tests with >95.7% branch coverage plus \
-                         red-team, disaster-recovery, and "<code>"storm"</code>" load suites."
+                        " Objects ≤ 18 MB batch into ~18 MiB containers with size- and pressure-scaled \
+                         dwell ("<code>"0s"</code>" immediate flush at ≥ 18 MiB or ≥ 500 items, "
+                        <code>"60s"</code>" at 4–18 MiB, "<code>"15m–6h"</code>
+                        " below 4 MiB). Payloads are inspected across every "<code>"64 KiB"</code>
+                        " block via full-stream sliding-window Q32.32 Shannon entropy (≥ 7.9 bits/byte) and "
+                        <code>"150+"</code>" ("<code>"151"</code>"-node) format signatures"
+                    </span>
+                    <span>
+                        " (including inner-stream extraction for encrypted .7z, .pdf, RAR4/5, Office \
+                         EncryptedPackage, WinZip-AES, CMS, and age containers). Gateway disk secrets wrap \
+                         under "<code>"age1pq1..."</code>", zero-email billing uses "<code>"em2:"</code>
+                        " Argon2id + keyed-BLAKE3 ("<code>"pr1:"</code>") blind indexes, and the gateway \
+                         is tested across 1,100+ unit, red-team, disaster-recovery, and "<code>"storm"</code>
+                        " load tests."
                     </span>
                 </li>
                 <li>
                     <strong>"Zero-copy cross-platform client ("<code>"s3nomi_app"</code>")."</strong>
                     <span>
-                        " A pure-Rust domain core paired with native Material 3, Cupertino, and Fluent UI \
-                         Flutter shells across Linux, macOS, Windows, Web, Android, and iOS. Files are \
-                         encrypted in-place with 8 MiB STREAM ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
-                        ") using 64 MiB tenant-salted Argon2id v0x13 master keys and per-object keyed BLAKE3 \
-                         subkeys, then streamed straight from disk to S3 without copying file bytes through \
-                         the Dart VM heap. It ships with 6 WCAG 2.1 AAA contrast presets (≥ 7.0:1 up to \
-                         21.0:1), verified 2.0× dynamic text scaling, background-isolate recursive folder \
-                         transfers, and direct Out-of-Band Autonomi P2P downloads under "
-                        <code>"MIT OR Apache-2.0"</code>" ("
+                        " A pure-Rust domain core paired with Material 3, Cupertino, and Fluent UI Flutter \
+                         shells plus shared-core "<code>"s3nomi-cli"</code>" ("<code>"open-share"</code>
+                        ", "<code>"audit-web"</code>", "<code>"self-verify"</code>
+                        ") across Linux, macOS, Windows, Web, Android, and iOS. Encrypts in-place with 8 MiB \
+                         STREAM ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
+                        ") and prefix-preserving SIV path encryption (zero GUI/CLI path collisions),"
+                    </span>
+                    <span>
+                        " supports 3-way keyless onboarding (256-bit Vault Key "<code>".s3nomi-kit"</code>
+                        " / 24-word BIP-39 / QR, 12-character "<code>"SLOT4-SAS4-PIN4"</code>" "
+                        <code>"K7M4-9R2W-T8X3"</code>" "<code>"X-Wing"</code>
+                        " pairing, or 64 MiB Argon2id v0x13 Master Passphrase), and enforces 3 local vault \
+                         postures (RAM-only, passphrase/PIN-encrypted profile, or explicit opt-in OS Keychain \
+                         / hardware keystore—zero silent OS Keychain writes)."
+                    </span>
+                    <span>
+                        " Ships 6 WCAG 2.1 AAA contrast presets, verified 2.0× dynamic text scaling, \
+                         default Out-of-Band "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>" "
+                        <code>"< 1.2 MiB"</code>" P2P reads, "<code>"/s/<share_id>#<capsule_key>"</code>
+                        " ("<code>"S3S\\x01"</code>") zero-egress shares, and "
+                    </span>
+                    <span>
+                        <code>".s3nomi-manifest.v3"</code>" gateway-offline sovereign recovery plus "
+                        <code>"S3G\\x01"</code>" 2-of-3 Information-Theoretic Shamir Family Guardian Recovery \
+                         (Grandparent Preset: Fridge Safety Card, remote "<code>"SLOT4-SAS4-PIN4"</code>
+                        " phone rescue, 2-scan optical rescue, 0 server custody) and 2-of-2 "
+                        <code>"Ed25519 + ML-DSA-65"</code>" + Autonomi Pointer verification ("
                         <A href="/download">"download or launch Web Vault"</A>")."
                     </span>
                 </li>
@@ -1752,45 +1836,72 @@ fn Faq() -> impl IntoView {
                         <span>
                             <A href="/download">"our cross-platform client ("<code>"s3nomi_app"</code>")"</A>
                             ", and shared-core "<code>"s3nomi-cli"</code>" ("<code>"open-share"</code>", "
-                            <code>"audit-web"</code>"). Supports standard bucket and object CRUD, Bucket Versioning, \
-                             server-side "<code>"CopyObject"</code>", and Multipart Uploads. "
+                            <code>"audit-web"</code>", "<code>"self-verify"</code>
+                            "). Supports standard bucket and object CRUD, Bucket Versioning, server-side "
+                            <code>"CopyObject"</code>", and Multipart Uploads. "
                         </span>
                         <span>
                             "Both "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
-                            " handle content encryption and prefix-preserving SIV path encryption automatically \
-                             (with zero GUI/CLI path collisions); with other S3 tools, encrypt files and \
-                             filenames client-side—such as "<code>"rclone crypt"</code>" with "
-                            <code>"filename_encryption = standard"</code>" EME and optional "
-                            <code>"--require-opaque-keys"</code>"."
+                            " handle content encryption, prefix-preserving SIV path encryption (zero GUI/CLI \
+                             collisions), default Out-of-Band "<code>"QUIC"</code>" / "
+                            <code>"WebRTC Direct"</code>" "<code>"< 1.2 MiB"</code>
+                            " P2P reads, "<code>"/s/<share_id>#<capsule_key>"</code>
+                            " zero-egress shares, and "<code>".s3nomi-manifest.v3"</code>" sovereign recovery; "
+                        </span>
+                        <span>
+                            "with other S3 tools, encrypt files and filenames client-side—such as "
+                            <code>"rclone crypt"</code>" with "<code>"filename_encryption = standard"</code>
+                            " EME and optional "<code>"--require-opaque-keys"</code>"."
                         </span>
                     </p>
                 </details>
                 <details>
                     <summary>"Why was my plaintext upload rejected?"</summary>
                     <p>
-                        "By design. The gateway only accepts data that is already encrypted on your \
-                         side (non-empty AWS client-side encryption headers/metadata, or ciphertext \
-                         with Shannon entropy ≥ 7.9 bits/byte). It also inspects magic bytes and \
-                         structural headers across 146 file types—rejecting unencrypted PDFs, Office \
-                         docs, archives, databases, and media files with "<code>"AccessDenied"</code>" \
-                         while verifying the inner ciphertext of encrypted containers ("<code>".7z"</code>", \
-                         password-protected "<code>".pdf"</code>", encrypted RAR4/5, Office "
-                        <code>"EncryptedPackage"</code>", WinZip-AES "<code>".zip"</code>", "
-                        <code>".odt"</code>"/"<code>".epub"</code>", CMS, and "<code>"age"</code>"). \
-                         The S3nomi app encrypts every file automatically with ChaCha20-Poly1305."
+                        <span>
+                            "By design. The gateway only accepts data that is already encrypted on your \
+                             side (non-empty AWS CSE headers/metadata, or ciphertext passing every-"
+                            <code>"64 KiB"</code>" full-stream sliding-window Q32.32 Shannon entropy ≥ 7.9 \
+                             bits/byte). It also inspects magic bytes and structural headers across "
+                            <code>"150+"</code>" ("<code>"151"</code>"-node) file formats—rejecting \
+                             unencrypted PDFs, Office docs, archives, databases, and media files with "
+                            <code>"AccessDenied"</code>
+                        </span>
+                        <span>
+                            " while verifying the inner ciphertext of encrypted containers (.7z, \
+                             password-protected .pdf, encrypted RAR4/5, Office EncryptedPackage, WinZip-AES \
+                             .zip, .odt/.epub, CMS, and age). The S3nomi app encrypts every file \
+                             automatically with ChaCha20-Poly1305."
+                        </span>
                     </p>
                 </details>
                 <details>
                     <summary>"Can you recover my files if I lose my passphrase or key?"</summary>
                     <p>
-                        "No, and that's the point. We never see your keys or vault passphrase, so \
-                         nobody can recover or decrypt the data for you. If you use "
-                        <code>"s3nomi_app"</code>
-                        ", remember that its v3 vault derives your Argon2id master key salt from your \
-                         exact case-sensitive "<code>"Tenant ID"</code>" ("<code>"cus_..."</code>
-                        "), so back up both your "<code>"Tenant ID"</code>
-                        " and your Master Passphrase together (see "
-                        <A href="/download#setup">"Connection & Vault setup"</A>")."
+                        <span>
+                            "No, and that's the point. We never see your keys or vault passphrase, so \
+                             nobody can recover or decrypt the data for you. If you use "
+                            <code>"s3nomi_app"</code>
+                            ", it supports 3-way keyless onboarding—256-bit Vault Key ("
+                            <code>".s3nomi-kit"</code>" / 24-word BIP-39 Recovery Kit / QR), 12-character "
+                            <code>"SLOT4-SAS4-PIN4"</code>" ("<code>"K7M4-9R2W-T8X3"</code>") "
+                            <code>"X-Wing"</code>" pairing, or 64 MiB Argon2id v0x13 Master Passphrase—and "
+                        </span>
+                        <span>
+                            "3 local vault postures (RAM-only, passphrase/PIN-encrypted profile, or explicit \
+                             opt-in OS Keychain / hardware keystore; zero silent OS Keychain writes). For \
+                             passphrase users, remember the salt derives from your exact case-sensitive "
+                            <code>"Tenant ID"</code>" ("<code>"cus_..."</code>
+                            "), so back up both together alongside a "<code>".s3nomi-manifest.v3"</code>
+                            " snapshot (see "<A href="/download#setup">"Connection & Vault setup"</A>"). "
+                        </span>
+                        <span>
+                            "You can also configure "<code>"S3G\\x01"</code>
+                            " 2-of-3 Information-Theoretic Shamir Family Guardian Recovery (Grandparent \
+                             Preset: printed Fridge Safety Card + remote "<code>"SLOT4-SAS4-PIN4"</code>
+                            " phone-call rescue + 2-scan offline optical rescue) with "<strong>"0"</strong>
+                            " server key or guardian custody."
+                        </span>
                     </p>
                 </details>
                 <details>
@@ -1807,25 +1918,39 @@ fn Faq() -> impl IntoView {
                             <code>"rclone crypt"</code>" ("<code>"filename_encryption = standard"</code>
                             " EME) and opt-in "<code>"--require-opaque-keys"</code>
                             " enforcement, so the gateway sees only opaque keys alongside version IDs, sizes, \
-                             custom metadata headers, and timestamps needed for indexing and quotas. See the "
-                            <A href="/privacy">"Privacy Policy"</A>" for details."
+                             custom metadata headers, and timestamps needed for indexing and quotas. "
+                        </span>
+                        <span>
+                            "Zero-email anonymous billing uses "<code>"em2:"</code>
+                            " Argon2id + keyed-BLAKE3 ("<code>"pr1:"</code>
+                            ") blind indexes, gateway disk secrets wrap under "<code>"age1pq1..."</code>
+                            ", share capsule fragments ("<code>"#<capsule_key>"</code>
+                            ") stay strictly client-side, and S3nomi holds 0 custody of "
+                            <code>"S3G\\x01"</code>" guardian lists or shares. See the "
+                            <A href="/privacy">"Privacy Policy"</A>"."
                         </span>
                     </p>
                 </details>
                 <details>
                     <summary>"Is my upload instantly durable?"</summary>
                     <p>
-                        "By default, uploads are written to a local NVMe spool, batched into ~18 MiB \
-                         containers (for files ≤ 18 MB), and committed to the Autonomi network in \
-                         the background. If you want the request to wait until the network has \
-                         committed the data and return "<code>"autonomi://"</code>" coordinates \
-                         immediately, send "<code>"x-s3nomi-sync: true"</code>" (or "
-                        <code>"?sync=true"</code>") on "<code>"PutObject"</code>", "
-                        <code>"CopyObject"</code>", or "<code>"CompleteMultipartUpload"</code>" \
-                         (up to 240s default wait; standalone synchronous uploads bypass container \
-                         batching and carry a 12 MiB minimum quota floor, while synchronous "
-                        <code>"CopyObject"</code>" of an already-committed object still clones its \
-                         DataMap at only the 32 KiB metadata floor)."
+                        <span>
+                            "By default, uploads ≤ 18 MB stage in volatile RAM "<code>"tmpfs"</code>" ("
+                            <code>"/run/s3nomi-fastspool"</code>") and batch into ~18 MiB containers with \
+                             size- and pressure-scaled dwell ("<code>"0s"</code>" immediate flush at ≥ 18 MiB \
+                             or ≥ 500 items, "<code>"60s"</code>" at 4–18 MiB, "<code>"15m–6h"</code>
+                            " below 4 MiB) before committing to Autonomi. "
+                        </span>
+                        <span>
+                            "If you want the request to wait until the network has committed the data and \
+                             return "<code>"autonomi://"</code>" coordinates immediately, send "
+                            <code>"x-s3nomi-sync: true"</code>" (or "<code>"?sync=true"</code>") on "
+                            <code>"PutObject"</code>", "<code>"CopyObject"</code>", or "
+                            <code>"CompleteMultipartUpload"</code>" (up to 240s default wait; standalone \
+                             synchronous uploads bypass container batching and carry a 12 MiB minimum quota \
+                             floor, while synchronous CopyObject of an already-committed object still clones \
+                             its DataMap at only the 32 KiB metadata floor)."
+                        </span>
                     </p>
                 </details>
                 <details>
@@ -6644,6 +6769,139 @@ mod tests {
         assert!(!faq_html.contains("DRM"));
         assert!(!faq_html.contains("2,000"));
 
+        // 6.5 negative & positive assertions across `/`, `/pricing`, `/mission`, and `/faq`
+        for (route, html) in [
+            ("/", &home_html),
+            ("/pricing", &pr_html),
+            ("/mission", &mission_html),
+            ("/faq", &faq_html),
+        ] {
+            assert!(!html.contains("$89"), "{route} must not mention $89");
+            assert!(!html.contains("$7.42"), "{route} must not mention $7.42");
+            assert!(
+                !html.contains("14-keyspace"),
+                "{route} must not mention 14-keyspace"
+            );
+            assert!(
+                !html.contains("425 unit tests"),
+                "{route} must not mention 425 unit tests"
+            );
+            assert!(
+                !html.contains("146 file types"),
+                "{route} must not mention 146 file types"
+            );
+            assert!(
+                !html.contains("146 plaintext"),
+                "{route} must not mention 146 plaintext"
+            );
+            assert!(
+                !html.contains("146-format"),
+                "{route} must not mention 146-format"
+            );
+            assert!(
+                !html.contains("K7M4P-9R2WT"),
+                "{route} must not contain stale K7M4P-9R2WT"
+            );
+            assert!(
+                !html.contains("10-character"),
+                "{route} must not contain stale 10-character"
+            );
+        }
+
+        // Home (`/`) 6.5 positive assertions
+        assert!(home_html.contains("$100/year"));
+        assert!(home_html.contains("~$8.33/month, billed annually — zero automatic overage fees."));
+        assert!(home_html.contains("64 KiB"));
+        assert!(home_html.contains("Q32.32"));
+        assert!(home_html.contains("150+"));
+        assert!(home_html.contains("151"));
+        assert!(home_html.contains("/run/s3nomi-fastspool"));
+        assert!(home_html.contains("15m–6h"));
+        assert!(home_html.contains("em2:"));
+        assert!(home_html.contains("3-way keyless onboarding"));
+        assert!(home_html.contains("SLOT4-SAS4-PIN4"));
+        assert!(home_html.contains("K7M4-9R2W-T8X3"));
+        assert!(home_html.contains("X-Wing"));
+        assert!(home_html.contains("3 local vault postures"));
+        assert!(home_html.contains("OS Keychain"));
+        assert!(home_html.contains("&lt; 1.2 MiB") || home_html.contains("< 1.2 MiB"));
+        assert!(home_html.contains("QUIC"));
+        assert!(home_html.contains("WebRTC Direct"));
+        assert!(
+            home_html.contains("/s/&lt;share_id&gt;#&lt;capsule_key&gt;")
+                || home_html.contains("/s/<share_id>#<capsule_key>")
+        );
+        assert!(home_html.contains(".s3nomi-manifest.v3"));
+        assert!(home_html.contains("S3G\\x01"));
+        assert!(home_html.contains("Grandparent Preset"));
+        assert!(home_html.contains("Ed25519"));
+        assert!(home_html.contains("ML-DSA-65"));
+
+        // Pricing (`/pricing`) 6.5 positive assertions
+        assert!(pr_html.contains("$100/year"));
+        assert!(pr_html.contains("~$8.33/month, billed annually — zero automatic overage fees."));
+        assert!(pr_html.contains("/run/s3nomi-fastspool"));
+        assert!(pr_html.contains("em2:"));
+        assert!(pr_html.contains("3-way keyless onboarding"));
+        assert!(pr_html.contains("3 local vault postures"));
+        assert!(pr_html.contains("OS Keychain"));
+        assert!(pr_html.contains("Ed25519"));
+        assert!(pr_html.contains("ML-DSA-65"));
+        assert!(pr_html.contains("S3G\\x01"));
+        assert!(pr_html.contains(".s3nomi-manifest.v3"));
+        assert!(pr_html.contains("150+"));
+        assert!(pr_html.contains("151"));
+
+        // Mission (`/mission`) 6.5 positive assertions
+        assert!(mission_html.contains("16-keyspace Fjall LSM-tree"));
+        assert!(mission_html.contains("1,100+"));
+        assert!(mission_html.contains("/run/s3nomi-fastspool"));
+        assert!(mission_html.contains("15m–6h"));
+        assert!(mission_html.contains("64 KiB"));
+        assert!(mission_html.contains("Q32.32"));
+        assert!(mission_html.contains("150+"));
+        assert!(mission_html.contains("151"));
+        assert!(mission_html.contains("age1pq1"));
+        assert!(mission_html.contains("em2:"));
+        assert!(mission_html.contains("pr1:"));
+        assert!(mission_html.contains("3-way keyless onboarding"));
+        assert!(mission_html.contains("SLOT4-SAS4-PIN4"));
+        assert!(mission_html.contains("K7M4-9R2W-T8X3"));
+        assert!(mission_html.contains("3 local vault postures"));
+        assert!(mission_html.contains("OS Keychain"));
+        assert!(mission_html.contains("QUIC"));
+        assert!(mission_html.contains("WebRTC Direct"));
+        assert!(mission_html.contains(".s3nomi-manifest.v3"));
+        assert!(mission_html.contains("S3G\\x01"));
+        assert!(mission_html.contains("Grandparent Preset"));
+        assert!(mission_html.contains("Ed25519"));
+        assert!(mission_html.contains("ML-DSA-65"));
+
+        // FAQ (`/faq`) 6.5 positive assertions
+        assert!(faq_html.contains("$100/year"));
+        assert!(faq_html.contains("/run/s3nomi-fastspool"));
+        assert!(faq_html.contains("15m–6h"));
+        assert!(faq_html.contains("64 KiB"));
+        assert!(faq_html.contains("Q32.32"));
+        assert!(faq_html.contains("150+"));
+        assert!(faq_html.contains("151"));
+        assert!(faq_html.contains("age1pq1"));
+        assert!(faq_html.contains("em2:"));
+        assert!(faq_html.contains("pr1:"));
+        assert!(faq_html.contains("3-way keyless onboarding"));
+        assert!(faq_html.contains("SLOT4-SAS4-PIN4"));
+        assert!(faq_html.contains("K7M4-9R2W-T8X3"));
+        assert!(faq_html.contains("3 local vault postures"));
+        assert!(faq_html.contains("OS Keychain"));
+        assert!(faq_html.contains("S3G\\x01"));
+        assert!(faq_html.contains("Grandparent Preset"));
+        assert!(faq_html.contains("Fridge Safety Card"));
+        assert!(faq_html.contains(".s3nomi-manifest.v3"));
+        assert!(
+            faq_html.contains("/s/&lt;share_id&gt;#&lt;capsule_key&gt;")
+                || faq_html.contains("/s/<share_id>#<capsule_key>")
+        );
+
         // 4. Fallback `NotFound` (`404`) sets HTTP 404 + `noindex, nofollow` and omits canonical/og:url
         let (nf_status, nf_html) =
             render_ssr_for_test("/nonexistent-route-check", legal, "https://s3nomi.net").await;
@@ -6858,7 +7116,7 @@ mod tests {
         assert!(base_html.contains("maxlength=\"128\""));
         assert!(base_html.contains("aria-busy=\"false\""));
 
-        // 2. Top-up error alerts render strictly INSIDE `#topup` (never above the $89 Annual Plan card!)
+        // 2. Top-up error alerts render strictly INSIDE `#topup` (never above the $100 Annual Plan card!)
         //    and preserve sanitized uppercase `ak` + selected `qty` while stripping XSS payloads.
         for (uri, expected_snippet) in [
             (

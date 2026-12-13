@@ -888,7 +888,9 @@ pub fn Download() -> impl IntoView {
                 <p class="lead">
                     "Encrypt files on your device before a single byte touches the network. Available natively \
                      for Linux, macOS, Windows, Android, and iOS, or instantly in your browser via WebAssembly \
-                     with 6 WCAG 2.1 AAA contrast presets and direct Out-of-Band Autonomi P2P downloads."
+                     with 3-way keyless onboarding, 3 local vault postures (zero silent OS Keychain writes), \
+                     default Out-of-Band QUIC / WebRTC Direct P2P reads (< 1.2 MiB RAM), S3G\\x01 2-of-3 \
+                     Family Guardian recovery, 6 WCAG 2.1 AAA presets, and 2-of-2 post-quantum release attestation."
                 </p>
                 <div class="cta-row">
                     <a
@@ -912,10 +914,27 @@ pub fn Download() -> impl IntoView {
                 <span>
                     "Every build—including desktop, mobile, Web Vault, and shared-core "
                     <code>"s3nomi-cli"</code>" ("<code>"open-share"</code>", "<code>"audit-web"</code>
-                    ")—shares the same pure-Rust cryptographic engine: 64 MiB tenant-salted Argon2id v0x13 \
-                     key derivation, per-object CSPRNG salts with keyed BLAKE3 subkeys, 8 MiB STREAM \
-                     ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>") authenticated encryption, and \
-                     prefix-preserving SIV path encryption with zero GUI/CLI path collisions."
+                    ", "<code>"self-verify"</code>")—shares the same pure-Rust engine: 64 MiB Argon2id v0x13, \
+                     keyed BLAKE3 subkeys, 8 MiB STREAM ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
+                    "), and prefix-preserving SIV path encryption with zero GUI/CLI path collisions. "
+                </span>
+                <span>
+                    "Start via 3-way keyless onboarding (256-bit Vault Key "<code>".s3nomi-kit"</code>
+                    " / 24-word BIP-39 / QR, 12-character "<code>"SLOT4-SAS4-PIN4"</code>" "
+                    <code>"K7M4-9R2W-T8X3"</code>" "<code>"X-Wing"</code>
+                    " pairing, or Master Passphrase) and choose 1 of 3 local vault postures (RAM-only, \
+                     passphrase/PIN-encrypted profile, or explicit opt-in OS Keychain / hardware keystore—zero \
+                     silent OS Keychain writes). "
+                </span>
+                <span>
+                    "Reads default to Out-of-Band "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>
+                    " P2P streams in "<code>"< 1.2 MiB"</code>" RAM with zero gateway egress, paired with "
+                    <code>"/s/<share_id>#<capsule_key>"</code>" shares and "
+                </span>
+                <span>
+                    <code>".s3nomi-manifest.v3"</code>" gateway-offline sovereign recovery plus "
+                    <code>"S3G\\x01"</code>" 2-of-3 Shamir Family Guardian Recovery (Grandparent Preset, \
+                     0 server key or guardian custody)."
                 </span>
             </p>
             <ul class="cards platform-cards">
@@ -1200,6 +1219,36 @@ pub fn Download() -> impl IntoView {
                 " to unlock your vault. Do not click \"Start Local S3nomi Server\" (that developer utility launches a local loopback daemon rather than connecting to your cloud S3nomi account), and do not pre-encrypt files with "
                 <code>"age"</code>" when uploading through "<code>"s3nomi_app"</code>" or shared-core "
                 <code>"s3nomi-cli"</code>"."
+            </p>
+            <p>
+                <span>
+                    <strong>"3-way keyless onboarding & 3 local vault postures: "</strong>
+                    "Initialize or unlock with a 256-bit Vault Key ("<code>".s3nomi-kit"</code>
+                    " / 24-word BIP-39 Recovery Kit / QR), 12-character "<code>"SLOT4-SAS4-PIN4"</code>
+                    " ("<code>"K7M4-9R2W-T8X3"</code>") "<code>"X-Wing"</code>" ("
+                    <code>"X25519 + ML-KEM-768"</code>") cross-device pairing, or a local Master Passphrase. "
+                </span>
+                <span>
+                    "Choose RAM-only session unlock, a local passphrase/PIN-encrypted vault profile, or explicit \
+                     opt-in OS Keychain / hardware keystore persistence—S3nomi never writes secrets silently to \
+                     the OS Keychain."
+                </span>
+            </p>
+            <p>
+                <span>
+                    <strong>"Out-of-Band P2P, shares & S3G\\x01 Family Guardian recovery: "</strong>
+                    "Downloads default to Out-of-Band "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>
+                    " P2P reads bounded under "<code>"< 1.2 MiB"</code>" RAM with zero gateway egress, "
+                    <code>"/s/<share_id>#<capsule_key>"</code>" ("<code>"S3S\\x01"</code>
+                    ") keeps decryption fragments client-side, and "<code>".s3nomi-manifest.v3"</code>
+                    " snapshots enable gateway-offline sovereign recovery. "
+                </span>
+                <span>
+                    "Enable "<code>"S3G\\x01"</code>" 2-of-3 Information-Theoretic Shamir Family Guardian \
+                     Recovery ("<strong>"Grandparent Preset"</strong>": printed Fridge Safety Card + remote "
+                    <code>"SLOT4-SAS4-PIN4"</code>" "<code>"X-Wing"</code>" phone-call rescue + 2-scan offline \
+                     optical rescue) with "<strong>"0"</strong>" server key or guardian custody."
+                </span>
             </p>
             <p class="fine">
                 <span>
@@ -1498,5 +1547,37 @@ mod tests {
         assert!(!html.contains("Code Vault"));
         assert!(!html.contains("DRM"));
         assert!(!html.contains("2,000"));
+        assert!(!html.contains("$89"));
+        assert!(!html.contains("$7.42"));
+        assert!(!html.contains("K7M4P-9R2WT"));
+        assert!(!html.contains("10-character"));
+
+        // 6.5 positive assertions: 3-way keyless onboarding, 3 vault postures, OOB P2P < 1.2 MiB,
+        // /s/<share_id>#<capsule_key>, .s3nomi-manifest.v3, S3G\x01 Family Guardians, & 2-of-2 PQ
+        assert!(html.contains("3-way keyless onboarding"));
+        assert!(html.contains(".s3nomi-kit"));
+        assert!(html.contains("24-word BIP-39"));
+        assert!(html.contains("SLOT4-SAS4-PIN4"));
+        assert!(html.contains("K7M4-9R2W-T8X3"));
+        assert!(html.contains("X-Wing"));
+        assert!(html.contains("3 local vault postures"));
+        assert!(html.contains("OS Keychain"));
+        assert!(
+            html.contains("zero silent OS Keychain writes")
+                || html.contains("never writes secrets silently to the OS Keychain")
+        );
+        assert!(html.contains("QUIC"));
+        assert!(html.contains("WebRTC Direct"));
+        assert!(html.contains("&lt; 1.2 MiB") || html.contains("< 1.2 MiB"));
+        assert!(
+            html.contains("/s/&lt;share_id&gt;#&lt;capsule_key&gt;")
+                || html.contains("/s/<share_id>#<capsule_key>")
+        );
+        assert!(html.contains(".s3nomi-manifest.v3"));
+        assert!(html.contains("S3G\\x01"));
+        assert!(html.contains("Grandparent Preset"));
+        assert!(html.contains("Fridge Safety Card"));
+        assert!(html.contains("Ed25519"));
+        assert!(html.contains("ML-DSA-65"));
     }
 }

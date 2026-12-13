@@ -2335,7 +2335,7 @@ impl EndpointRateLimiter {
     }
 }
 
-/// Creates a subscription Checkout Session ($89/year for 8.4 GiB/month, 100 GiB/year) and returns
+/// Creates a subscription Checkout Session ($100/year for 8.4 GiB/month, 100 GiB/year) and returns
 /// `(session_id, checkout_url)`.
 pub async fn create_checkout_session(cfg: &StripeConfig) -> Result<(String, String), String> {
     create_checkout_session_tracked(cfg, None).await
@@ -6048,7 +6048,7 @@ mod tests {
             "id": "evt_dp_unexp",
             "type": "charge.dispute.created",
             "livemode": true,
-            "data": { "object": { "id": "dp_unexp_1", "charge": "ch_unexp_123", "amount": 8900 } }
+            "data": { "object": { "id": "dp_unexp_1", "charge": "ch_unexp_123", "amount": 10000 } }
         });
         assert!(dispute_event_needs_charge_hydration(
             &unexp_dispute,
@@ -6058,7 +6058,7 @@ mod tests {
             "id": "evt_dp_test_mismatch",
             "type": "charge.dispute.created",
             "livemode": false,
-            "data": { "object": { "id": "dp_test_1", "charge": "ch_test_123", "amount": 8900 } }
+            "data": { "object": { "id": "dp_test_1", "charge": "ch_test_123", "amount": 10000 } }
         });
         assert!(!dispute_event_needs_charge_hydration(
             &test_dispute_in_live,
@@ -6076,7 +6076,7 @@ mod tests {
             "data": {
                 "object": {
                     "id": "dp_sub_1",
-                    "amount": 8900,
+                    "amount": 10000,
                     "payment_intent": "pi_sub_1",
                     "charge": {
                         "id": "ch_sub_1",
@@ -6145,7 +6145,7 @@ mod tests {
             "data": {
                 "object": {
                     "id": "ch_partial_1",
-                    "amount": 8900,
+                    "amount": 10000,
                     "amount_refunded": 500,
                     "refunded": false,
                     "customer": "cus_good_1",
@@ -6189,8 +6189,8 @@ mod tests {
             "data": {
                 "object": {
                     "id": "ch_sub_ref_1",
-                    "amount": 8900,
-                    "amount_refunded": 8900,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
                     "refunded": true,
                     "customer": "cus_ref_1",
                     "invoice": "in_ref_1"
@@ -8024,6 +8024,16 @@ mod tests {
 
         let forms = captured_forms.lock().unwrap().clone();
         assert_eq!(forms.len(), 2);
+        assert!(
+            forms[0].contains("line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=10000"),
+            "anonymous inline subscription checkout must bill 10000 cents ($100): {}",
+            forms[0]
+        );
+        assert!(
+            forms[1].contains("line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=10000"),
+            "standard inline subscription checkout must bill 10000 cents ($100): {}",
+            forms[1]
+        );
         let parsed_anon: Vec<(String, String)> =
             reqwest::Url::parse(&format!("http://localhost/?{}", forms[0]))
                 .unwrap()

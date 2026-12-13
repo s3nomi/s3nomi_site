@@ -8359,7 +8359,7 @@ mod server {
                     "object": {
                         "id": "dp_unexpanded_99",
                         "object": "dispute",
-                        "amount": 8900,
+                        "amount": 10000,
                         "charge": "ch_disputed_1",
                         "payment_intent": "pi_disputed_1",
                         "reason": "fraudulent",
@@ -9767,8 +9767,21 @@ mod server {
                 "unused 53.5 KB public/s3nomi_snake_icon_animated.svg must not exist"
             );
 
-            // Verify README.md relative file & heading anchor links
+            // Verify README.md relative file & heading anchor links and $100/year pricing parity (6.5)
             let readme = std::fs::read_to_string(manifest_dir.join("README.md")).unwrap();
+            assert!(
+                !readme.contains("$89"),
+                "README.md must not mention stale $89"
+            );
+            assert!(
+                !readme.contains("$7.42"),
+                "README.md must not mention stale $7.42"
+            );
+            assert!(
+                readme.contains("$100/year"),
+                "README.md must state $100/year"
+            );
+            assert!(readme.contains("$100/yr"), "README.md must state $100/yr");
             let mut rest_md = readme.as_str();
             while let Some(open) = rest_md.find("](") {
                 let after = &rest_md[open + 2..];
