@@ -56,8 +56,10 @@ export AWS_ENDPOINT_URL='https://s3.s3nomi.net'
 export AWS_DEFAULT_REGION='us-east-1'
 export S3NOMI_BUCKET='sn-a7k9m2p4q8r3t5v2'
 
-# encrypt first: the gateway rejects plaintext with HTTP 403
-age -p -o backup.tar.enc backup.tar
+# encrypt first (plaintext uploads are rejected with HTTP 403):
+# prefer hybrid post-quantum X25519 + ML-KEM-768 recipients (`age-keygen -pq` -> age1pq1...):
+age -r age1pq1... -o backup.tar.enc backup.tar
+# or `age -p -o backup.tar.enc backup.tar` with >= 20 random words (>= 256-bit Grover-resistant passphrase)
 aws --endpoint-url "$AWS_ENDPOINT_URL" s3 cp backup.tar.enc "s3://$S3NOMI_BUCKET/"
 aws --endpoint-url "$AWS_ENDPOINT_URL" s3api put-bucket-versioning --bucket "$S3NOMI_BUCKET" \
   --versioning-configuration Status=Enabled
@@ -973,7 +975,14 @@ fn Home() -> impl IntoView {
                         <p>
                             <span>
                                 "Every object write, version, delete marker, and bucket update commits as an \
-                                 encrypted block in an on-network recovery chain so the Fjall LSM-tree index \
+                                 encrypted block in a hybrid post-quantum disaster-recovery chain ("
+                                <code>"X25519 + ML-KEM-768"</code>", "<code>"FIPS 203"</code>
+                                " sealed boxes anchored by an "<code>"ML-DSA-65"</code>", "
+                            </span>
+                            <span>
+                                <code>"FIPS 204"</code>"-signed Autonomi "<code>"Pointer"</code>
+                                " whose 32-byte recovery decryption seed is held 100% offline against \
+                                 Harvest-Now, Decrypt-Later / HNDL adversaries) so the Fjall LSM-tree index \
                                  can be cold-rebuilt—while "<code>".s3nomi-manifest.v3"</code>
                                 " enables gateway-offline sovereign recovery and "<code>"S3G\\x01"</code>
                                 " provides 2-of-3 Shamir Family Guardian recovery with zero server custody."
@@ -1038,7 +1047,7 @@ fn Home() -> impl IntoView {
                             "Start with 3-way keyless onboarding: a 256-bit Vault Key ("
                             <code>".s3nomi-kit"</code>" / 24-word BIP-39 Recovery Kit / QR), 12-character "
                             <code>"SLOT4-SAS4-PIN4"</code>" ("<code>"K7M4-9R2W-T8X3"</code>") "
-                            <code>"X-Wing"</code>" pairing, "
+                            <code>"X-Wing"</code>" pairing "
                         </span>
                         <span>
                             "("<code>"X25519 + ML-KEM-768"</code>") or a 64 MiB Argon2id v0x13 ("
@@ -1400,6 +1409,57 @@ fn MissionGatewayAndClientSection() -> impl IntoView {
                         " phone rescue, 2-scan optical rescue, 0 server custody) and 2-of-2 "
                         <code>"Ed25519 + ML-DSA-65"</code>" + Autonomi Pointer verification ("
                         <A href="/download">"download or launch Web Vault"</A>")."
+                    </span>
+                </li>
+                <li>
+                    <strong>"Hybrid post-quantum disaster recovery, Grover passphrase bounds & external claim boundaries."</strong>
+                    <span>
+                        " Gateway disaster-recovery metadata commits use hybrid post-quantum "
+                        <code>"X25519 + ML-KEM-768"</code>" ("<code>"FIPS 203"</code>
+                        ") sealed boxes anchored by an "<code>"ML-DSA-65"</code>" ("
+                        <code>"FIPS 204"</code>")-signed Autonomi "<code>"Pointer"</code>
+                        " whose 32-byte recovery decryption seed is held 100% offline against Harvest-Now, \
+                         Decrypt-Later (HNDL) adversaries, while outbound SSR TLS 1.3 uses hybrid "
+                        <code>"X25519MLKEM768"</code>". "
+                    </span>
+                    <span>
+                        "Under Grover's quantum search bound (2^(n/2)), 256-bit keys ("
+                        <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
+                        " / 24-word BIP-39 Recovery Kit, and "<code>"age-keygen -pq"</code>" "
+                        <code>"age1pq1..."</code>" recipients) retain 128-bit post-quantum security, \
+                         whereas Master Passphrase Mode or "<code>"age -p"</code>
+                        " passphrases should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words). "
+                    </span>
+                    <span>
+                        "Three external boundaries remain classical: (1) public WebPKI ACME X.509 \
+                         certificate signatures ("<code>"ECDSA"</code>"/"<code>"RSA"</code>
+                        " leaf signatures by browser CAs, even while TLS 1.3 key exchange uses hybrid "
+                        <code>"X25519MLKEM768"</code>"); "
+                    </span>
+                    <span>
+                        "(2) Arbitrum One "<code>"secp256k1"</code>
+                        " EVM gas/payment wallet signatures (hot wallet paying on-chain Autonomi storage \
+                         fees—never holding or encrypting customer data); and (3) Bring-Your-Own Client-Side \
+                         Encryption (BYO-CSE) CLI cipher choice if external callers choose classical "
+                        <code>"age1..."</code>" / PGP or low-entropy passphrases instead of "
+                        <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>") or 256-bit AEAD keys. "
+                    </span>
+                    <span>
+                        "Finally, unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                        " binaries (verified once offline against 2-of-2 "
+                        <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
+                    </span>
+                    <span>
+                        "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
+                        "), the browser Web Vault ("
+                        <code>{crate::download::active_app_release_config().web_app_url}</code>
+                        ") inherently trusts the live HTTPS web origin on each load—audit it first with "
+                        <code>
+                            {format!(
+                                "s3nomi-cli audit-web {}",
+                                crate::download::active_app_release_config().web_app_url
+                            )}
+                        </code>" or use verified native binaries."
                     </span>
                 </li>
             </ul>
@@ -2103,6 +2163,92 @@ fn Faq() -> impl IntoView {
                         <A href="/mission">"mission"</A>"."
                     </p>
                 </details>
+                <details>
+                    <summary>"What is post-quantum protected today—and what external boundaries remain classical?"</summary>
+                    <p>
+                        <span>
+                            <strong>"Post-quantum protected today: "</strong>
+                            "Gateway disaster-recovery metadata uses hybrid post-quantum "
+                            <code>"X25519 + ML-KEM-768"</code>" ("<code>"FIPS 203"</code>
+                            ") sealed boxes anchored by an "<code>"ML-DSA-65"</code>" ("
+                            <code>"FIPS 204"</code>")-signed Autonomi "<code>"Pointer"</code>
+                            " whose 32-byte recovery decryption seed is held 100% offline against \
+                             Harvest-Now, Decrypt-Later (HNDL) adversaries. "
+                        </span>
+                        <span>
+                            "In addition, gateway disk secrets wrap under "<code>"age1pq1..."</code>
+                            ", cross-device pairing uses "<code>"X-Wing"</code>" ("
+                            <code>"X25519 + ML-KEM-768"</code>"), "
+                        </span>
+                        <span>
+                            "SSR outbound TLS 1.3 uses hybrid "<code>"X25519MLKEM768"</code>
+                            ", and "<code>"s3nomi_app"</code>" / "<code>"s3nomi-cli"</code>
+                            " releases use 2-of-2 "<code>"Ed25519 + ML-DSA-65"</code>
+                            " + Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>" attestation."
+                        </span>
+                    </p>
+                    <p>
+                        <span>
+                            <strong>"Grover passphrase entropy bound: "</strong>
+                            "Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys ("
+                            <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
+                            " / 24-word BIP-39 Recovery Kit, and "<code>"age-keygen -pq"</code>" "
+                            <code>"age1pq1..."</code>" hybrid "<code>"X25519 + ML-KEM-768"</code>
+                            " recipients) retain 128-bit post-quantum security. "
+                        </span>
+                        <span>
+                            "By contrast, passphrases used in Master Passphrase Mode or "
+                            <code>"age -p"</code>" should carry ≥ 256 bits of entropy (≥ 20 random \
+                             Diceware/EFF words) for equivalent post-quantum HNDL resistance."
+                        </span>
+                    </p>
+                    <p>
+                        <span>
+                            <strong>"3 external classical boundaries: "</strong>
+                            "(1) "<strong>"Public WebPKI ACME X.509 certificate signatures"</strong>
+                            " (public browser CAs sign TLS leaf certificates with classical "
+                            <code>"ECDSA"</code>"/"<code>"RSA"</code>", even while TLS 1.3 key exchange \
+                             uses hybrid "<code>"X25519MLKEM768"</code>" forward secrecy against passive \
+                             HNDL capture); "
+                        </span>
+                        <span>
+                            "(2) "<strong>"Arbitrum One secp256k1 EVM gas/payment wallet signatures"</strong>
+                            " (used solely by the gateway's hot wallet to pay on-chain Autonomi storage \
+                             fees—never holding or encrypting customer data); and "
+                        </span>
+                        <span>
+                            "(3) "<strong>"Bring-Your-Own Client-Side Encryption (BYO-CSE) CLI cipher choice"</strong>
+                            " (external S3 CLI/SDK callers who opt for classical "<code>"X25519"</code>
+                            "-only "<code>"age1..."</code>", classical PGP, or low-entropy passphrases \
+                             instead of "<code>"age-keygen -pq"</code>" "<code>"age1pq1..."</code>
+                            " or 256-bit AEAD keys)."
+                        </span>
+                    </p>
+                    <p>
+                        <span>
+                            <strong>"Browser Web-Vault origin trust vs. native binary verification: "</strong>
+                            "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                            " binaries (verified once offline against 2-of-2 "
+                            <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
+                        </span>
+                        <span>
+                            "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
+                            "), the browser Web Vault ("
+                            <code>{crate::download::active_app_release_config().web_app_url}</code>
+                            ") inherently trusts the live HTTPS web origin on each load. "
+                        </span>
+                        <span>
+                            "High-assurance users should audit the live origin first with "
+                            <code>
+                                {format!(
+                                    "s3nomi-cli audit-web {}",
+                                    crate::download::active_app_release_config().web_app_url
+                                )}
+                            </code>
+                            " or use verified native binaries."
+                        </span>
+                    </p>
+                </details>
             </div>
         </section>
     }
@@ -2359,8 +2505,10 @@ pub fn build_aws_cli_quickstart_zeroizing(
          # Provisioned buckets use opaque CSPRNG sn-<16-char-base32> identifiers (path-style & virtual-hosted S3).\n\
          # Encrypt client-side first (plaintext uploads are rejected with HTTP 403).\n\
          # Use s3nomi_app / s3nomi-cli (prefix-preserving SIV filename encryption, zero GUI/CLI collisions)\n\
-         # or rclone crypt (filename_encryption = standard EME; optional --require-opaque-keys) to hide filenames:\n\
-         age -p -o backup.tar.enc backup.tar\n\
+         # or rclone crypt (filename_encryption = standard EME; optional --require-opaque-keys) to hide filenames.\n\
+         # Prefer hybrid PQ X25519 + ML-KEM-768 recipients (`age-keygen -pq` -> age1pq1...),\n\
+         # or `age -p -o backup.tar.enc backup.tar` with >= 20 random words (>= 256-bit Grover-resistant passphrase):\n\
+         age -r age1pq1... -o backup.tar.enc backup.tar\n\
          aws --endpoint-url {} s3 cp backup.tar.enc {}",
         q_ak.as_str(),
         q_sk.as_str(),
@@ -6496,6 +6644,17 @@ mod tests {
         assert!(cli.contains("s3nomi-cli"));
         assert!(cli.contains("filename_encryption = standard"));
         assert!(cli.contains("--require-opaque-keys"));
+        assert!(cli.contains("age-keygen -pq"));
+        assert!(cli.contains("age1pq1..."));
+        assert!(cli.contains("age -r age1pq1... -o backup.tar.enc backup.tar"));
+        assert!(cli.contains(">= 20 random words"));
+        assert!(cli.contains(">= 256-bit"));
+        assert!(!cli.contains("age -pq"));
+        assert!(
+            !cli.lines()
+                .any(|l| l.trim() == "age -p -o backup.tar.enc backup.tar"),
+            "primary executable encryption command must use `age -r age1pq1...`, not uncommented `age -p`"
+        );
         assert!(!cli.contains("s3nomi-cus-"));
         assert!(cli.contains(
             "aws --endpoint-url 'https://s3.s3nomi.net' s3 cp backup.tar.enc 's3://bkt$1'\\''test/backup.tar.enc'"
@@ -6836,6 +6995,23 @@ mod tests {
         assert!(home_html.contains("Grandparent Preset"));
         assert!(home_html.contains("Ed25519"));
         assert!(home_html.contains("ML-DSA-65"));
+        // 6.12 Home positive assertions
+        assert!(home_html.contains("X25519 + ML-KEM-768"));
+        assert!(home_html.contains("FIPS 203"));
+        assert!(home_html.contains("FIPS 204"));
+        assert!(home_html.contains("100% offline"));
+        assert!(home_html.contains("age-keygen -pq"));
+        assert!(home_html.contains("age1pq1..."));
+        assert!(home_html.contains("age -r age1pq1... -o backup.tar.enc backup.tar"));
+        assert!(home_html.contains("20 random words"));
+        assert!(home_html.contains("256-bit"));
+        assert!(!home_html.contains("pairing, ("));
+        assert!(!home_html.contains("age -pq"));
+        assert!(
+            !HOME_CLI_SNIPPET
+                .lines()
+                .any(|l| l.trim() == "age -p -o backup.tar.enc backup.tar")
+        );
 
         // Pricing (`/pricing`) 6.5 positive assertions
         assert!(pr_html.contains("$100/year"));
@@ -6876,6 +7052,22 @@ mod tests {
         assert!(mission_html.contains("Grandparent Preset"));
         assert!(mission_html.contains("Ed25519"));
         assert!(mission_html.contains("ML-DSA-65"));
+        // 6.12 Mission positive assertions
+        assert!(mission_html.contains("X25519 + ML-KEM-768"));
+        assert!(mission_html.contains("FIPS 203"));
+        assert!(mission_html.contains("FIPS 204"));
+        assert!(mission_html.contains("100% offline"));
+        assert!(mission_html.contains("age-keygen -pq"));
+        assert!(mission_html.contains("20 random Diceware/EFF words"));
+        assert!(mission_html.contains("256 bits of entropy"));
+        assert!(mission_html.contains("WebPKI"));
+        assert!(mission_html.contains("X.509"));
+        assert!(mission_html.contains("X25519MLKEM768"));
+        assert!(mission_html.contains("Arbitrum"));
+        assert!(mission_html.contains("secp256k1"));
+        assert!(mission_html.contains("BYO-CSE"));
+        assert!(mission_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+        assert!(!mission_html.contains("age -pq"));
 
         // FAQ (`/faq`) 6.5 positive assertions
         assert!(faq_html.contains("$100/year"));
@@ -6901,8 +7093,50 @@ mod tests {
             faq_html.contains("/s/&lt;share_id&gt;#&lt;capsule_key&gt;")
                 || faq_html.contains("/s/<share_id>#<capsule_key>")
         );
+        // 6.12 FAQ positive assertions
+        assert!(faq_html.contains("X25519 + ML-KEM-768"));
+        assert!(faq_html.contains("FIPS 203"));
+        assert!(faq_html.contains("ML-DSA-65"));
+        assert!(faq_html.contains("FIPS 204"));
+        assert!(faq_html.contains("100% offline"));
+        assert!(faq_html.contains("age-keygen -pq"));
+        assert!(faq_html.contains("20 random Diceware/EFF words"));
+        assert!(faq_html.contains("256 bits of entropy"));
+        assert!(faq_html.contains("WebPKI"));
+        assert!(faq_html.contains("X.509"));
+        assert!(faq_html.contains("X25519MLKEM768"));
+        assert!(faq_html.contains("Arbitrum"));
+        assert!(faq_html.contains("secp256k1"));
+        assert!(faq_html.contains("BYO-CSE"));
+        assert!(faq_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+        assert!(!faq_html.contains("age -pq"));
 
-        // 4. Fallback `NotFound` (`404`) sets HTTP 404 + `noindex, nofollow` and omits canonical/og:url
+        // 4. Custom `S3NOMI_WEB_APP_URL` (`https://vault.s3nomi.net`) propagates into `/mission` and `/faq`
+        //    Web-Vault `audit-web` notices without leaking hardcoded `https://app.s3nomi.net` (`6.12`).
+        let custom_rel = crate::download::AppReleaseConfig {
+            web_app_url: "https://vault.s3nomi.net".into(),
+            ..Default::default()
+        };
+        for custom_path in ["/mission", "/faq"] {
+            let (cst_status, cst_html) = render_ssr_for_test_with_release(
+                custom_path,
+                legal.clone(),
+                custom_rel.clone(),
+                "https://s3nomi.net",
+            )
+            .await;
+            assert_eq!(cst_status, axum::http::StatusCode::OK);
+            assert!(
+                cst_html.contains("s3nomi-cli audit-web https://vault.s3nomi.net"),
+                "{custom_path} must render custom S3NOMI_WEB_APP_URL in audit-web notice"
+            );
+            assert!(
+                !cst_html.contains("https://app.s3nomi.net"),
+                "{custom_path} must not leak hardcoded https://app.s3nomi.net under custom S3NOMI_WEB_APP_URL"
+            );
+        }
+
+        // 5. Fallback `NotFound` (`404`) sets HTTP 404 + `noindex, nofollow` and omits canonical/og:url
         let (nf_status, nf_html) =
             render_ssr_for_test("/nonexistent-route-check", legal, "https://s3nomi.net").await;
         assert_eq!(nf_status, axum::http::StatusCode::NOT_FOUND);
@@ -8165,6 +8399,67 @@ mod tests {
             html_sub.contains("sn-&lt;16-char-base32&gt;")
                 || html_sub.contains("sn-<16-char-base32>")
         );
+        // 6.12 WelcomeAppQuickstart positive assertions (default + custom `S3NOMI_WEB_APP_URL`)
+        assert!(html_sub.contains("age-keygen -pq"));
+        assert!(html_sub.contains("age1pq1..."));
+        assert!(html_sub.contains("20 random Diceware/EFF words"));
+        assert!(html_sub.contains("256 bits of entropy"));
+        assert!(html_sub.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+        assert!(!html_sub.contains("age -pq"));
+
+        let custom_welcome_rel = crate::download::AppReleaseConfig {
+            web_app_url: "https://vault.s3nomi.net".into(),
+            ..Default::default()
+        };
+        let custom_welcome_origin = crate::legal::SiteOrigin("https://s3nomi.net".into());
+        let custom_welcome_legal = crate::legal::LegalConfig::default();
+        let custom_welcome_options = LeptosOptions::builder()
+            .output_name("s3nomi_site")
+            .site_root("target/site")
+            .build();
+        let mut custom_stripe_cfg = crate::stripe::StripeConfig::from_env_with(|_| Ok(None));
+        custom_stripe_cfg.orders_path = orders_path.clone();
+        custom_stripe_cfg.site_url = "https://s3nomi.net".into();
+        let custom_queue = crate::orders::OrderQueue::spawn(&orders_path)
+            .await
+            .unwrap();
+        let custom_lookup_guard = crate::stripe::StripeLookupGuard::new();
+        let custom_handler = leptos_axum::render_app_async_with_context(
+            move || {
+                provide_context(custom_stripe_cfg.clone());
+                provide_context(custom_queue.clone());
+                provide_context(custom_lookup_guard.clone());
+                provide_context(crate::orders::WelcomeAdminRecoveryCap(false));
+                provide_context(custom_welcome_legal.clone());
+                provide_context(custom_welcome_rel.clone());
+                provide_context(custom_welcome_origin.clone());
+            },
+            move || shell(custom_welcome_options.clone()),
+        );
+        let custom_resp = custom_handler(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(format!("/welcome?session_id={sid_sub}"))
+                .header("accept", "text/html")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(custom_resp.status(), axum::http::StatusCode::OK);
+        let html_sub_custom = String::from_utf8(
+            custom_resp
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html_sub_custom.contains("<code>https://vault.s3nomi.net</code>"));
+        assert!(html_sub_custom.contains("s3nomi-cli audit-web https://vault.s3nomi.net"));
+        assert!(html_sub_custom.contains("href=\"https://vault.s3nomi.net\""));
+        assert!(!html_sub_custom.contains("https://app.s3nomi.net"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

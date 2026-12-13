@@ -679,16 +679,34 @@ fn TermsEncryptionSection() -> impl IntoView {
         <section>
             <h2 id="encryption">"3. Client-side encryption & zero custody"</h2>
             <Clause n="3.1">
-                "Everything you upload must be encrypted on your device before it reaches us. The \
-                 S3nomi app and "<code>"s3nomi-cli"</code>" encrypt payloads automatically using \
-                 in-place ChaCha20-Poly1305 AEAD ("<code>"S3N\\x03"</code>") with keys derived from \
-                 your passphrase via Argon2id v0x13 or a locally generated 256-bit Vault Key, plus \
-                 client-side SIV filename encryption. If you use external S3 tools, you must encrypt \
-                 first (for example with post-quantum "<code>"age -pq"</code>" / "<code>"age1pq1..."</code>
-                ", "<code>"rclone crypt"</code>", or file-level AEAD encryption). Server-side \
-                 encryption headers ("<code>"x-amz-server-side-encryption"</code>", SSE-S3, SSE-KMS, \
-                 and SSE-C) are rejected with "<code>"HTTP 400"</code>" so the gateway never receives \
-                 plaintext payloads or decryption keys."
+                <span>
+                    "Everything you upload must be encrypted on your device before it reaches us. The \
+                     S3nomi app and "<code>"s3nomi-cli"</code>" encrypt payloads automatically using \
+                     in-place ChaCha20-Poly1305 AEAD ("<code>"S3N\\x03"</code>") with keys derived from \
+                     your passphrase via Argon2id v0x13 or a locally generated 256-bit Vault Key, plus \
+                     client-side SIV filename encryption. "
+                </span>
+                <span>
+                    "If you use external S3 tools, you must encrypt first—preferring hybrid \
+                     post-quantum "<code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>
+                    " "<code>"X25519 + ML-KEM-768"</code>" recipients via "
+                    <code>"age -r age1pq1..."</code>"), "<code>"rclone crypt"</code>
+                    ", or 256-bit file-level AEAD encryption. "
+                </span>
+                <span>
+                    "Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys ("
+                    <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
+                    " / 24-word BIP-39 Recovery Kit, and "<code>"age1pq1..."</code>
+                    " recipients) retain 128-bit post-quantum security, "
+                </span>
+                <span>
+                    "whereas passphrases used in Master Passphrase Mode or "<code>"age -p"</code>
+                    " should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words) for \
+                     equivalent post-quantum HNDL resistance. Server-side encryption headers ("
+                    <code>"x-amz-server-side-encryption"</code>", SSE-S3, SSE-KMS, and SSE-C) are \
+                     rejected with "<code>"HTTP 400"</code>" so the gateway never receives plaintext \
+                     payloads or decryption keys."
+                </span>
             </Clause>
             <Clause n="3.2">
                 "We perform full-stream sliding-window inspection every "<code>"64 KiB"</code>" for \
@@ -818,12 +836,50 @@ fn TermsNetworkFundingLiability() -> impl IntoView {
                  that ciphertext permanently unreadable."
             </Clause>
             <Clause n="5.4">
-                "We maintain an encrypted, authenticated disaster-recovery chain (hybrid post-quantum "
-                <code>"X25519 + ML-KEM-768"</code>" sealed boxes anchored by an "
-                <code>"ML-DSA-65"</code>"-signed Autonomi "<code>"Pointer"</code>" whose 32-byte \
-                 recovery decryption seed is held 100% offline) so the Fjall index can be rebuilt \
-                 after server loss. This is a recovery aid, not a guarantee; keep independent \
-                 backups and local "<code>".s3nomi-manifest.v3"</code>" exports."
+                <span>
+                    "We maintain an encrypted, authenticated disaster-recovery chain (hybrid post-quantum "
+                    <code>"X25519 + ML-KEM-768"</code>", "<code>"FIPS 203"</code>
+                    " sealed boxes anchored by an "<code>"ML-DSA-65"</code>" ("
+                    <code>"FIPS 204"</code>")-signed Autonomi "<code>"Pointer"</code>
+                    " whose 32-byte recovery decryption seed is held 100% offline against \
+                     Harvest-Now, Decrypt-Later / HNDL adversaries) so the Fjall index can be rebuilt \
+                     after server loss. This is a recovery aid, not a guarantee; keep independent \
+                     backups and local "<code>".s3nomi-manifest.v3"</code>" exports. "
+                </span>
+                <span>
+                    "Three external boundaries remain classical: (1) public WebPKI ACME X.509 \
+                     certificate signatures ("<code>"ECDSA"</code>"/"<code>"RSA"</code>
+                    " leaf certificates signed by public browser CAs, even while TLS 1.3 key exchange \
+                     uses hybrid "<code>"X25519MLKEM768"</code>" forward secrecy); "
+                </span>
+                <span>
+                    "(2) Arbitrum One "<code>"secp256k1"</code>
+                    " EVM gas/payment wallet signatures (used solely by the gateway's hot wallet to \
+                     pay on-chain Autonomi storage fees—never holding or encrypting customer data); and \
+                     (3) Bring-Your-Own Client-Side Encryption (BYO-CSE) CLI cipher choice if you opt \
+                     for classical "<code>"X25519"</code>"-only "<code>"age1..."</code>
+                    ", classical PGP, or low-entropy passphrases instead of "
+                    <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>") or 256-bit AEAD keys. "
+                </span>
+                <span>
+                    "Furthermore, unlike native "<code>"s3nomi_app"</code>" and "
+                    <code>"s3nomi-cli"</code>" binaries (verified once offline against 2-of-2 "
+                    <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
+                </span>
+                <span>
+                    "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
+                    "), the browser Web Vault ("
+                    <code>{crate::download::active_app_release_config().web_app_url}</code>
+                    ") inherently trusts the live HTTPS web origin on each load—high-assurance users \
+                     should run "
+                    <code>
+                        {format!(
+                            "s3nomi-cli audit-web {}",
+                            crate::download::active_app_release_config().web_app_url
+                        )}
+                    </code>
+                    " first or use verified native binaries."
+                </span>
             </Clause>
 
             <h2 id="funding">"6. How subscription revenue is used"</h2>
@@ -1174,6 +1230,28 @@ fn PrivacyZeroCustodyAndOpsecSections() -> impl IntoView {
                 <li>
                     "When you proceed to checkout or billing management, you interact with Stripe, \
                      which is governed by Stripe's own privacy policy."
+                </li>
+                <li>
+                    <span>
+                        <strong>"Browser Web-Vault origin trust vs. native binary verification: "</strong>
+                        "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                        " binaries (verified once offline against 2-of-2 "
+                        <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
+                    </span>
+                    <span>
+                        "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
+                        "), launching the browser Web Vault ("
+                        <code>{crate::download::active_app_release_config().web_app_url}</code>
+                        ") inherently trusts the live HTTPS web origin on each load. High-assurance \
+                         users should audit the live origin first with "
+                        <code>
+                            {format!(
+                                "s3nomi-cli audit-web {}",
+                                crate::download::active_app_release_config().web_app_url
+                            )}
+                        </code>
+                        " or use verified native binaries."
+                    </span>
                 </li>
             </ul>
         </section>
@@ -1737,6 +1815,24 @@ mod tests {
         assert!(!terms_html.contains("Code Vault"));
         assert!(!terms_html.contains("DRM"));
         assert!(!terms_html.contains("2,000"));
+        // 6.12 /terms positive assertions
+        assert!(terms_html.contains("X25519 + ML-KEM-768"));
+        assert!(terms_html.contains("FIPS 203"));
+        assert!(terms_html.contains("ML-DSA-65"));
+        assert!(terms_html.contains("FIPS 204"));
+        assert!(terms_html.contains("100% offline"));
+        assert!(terms_html.contains("age-keygen -pq"));
+        assert!(terms_html.contains("age1pq1..."));
+        assert!(terms_html.contains("20 random Diceware/EFF words"));
+        assert!(terms_html.contains("256 bits of entropy"));
+        assert!(terms_html.contains("WebPKI"));
+        assert!(terms_html.contains("X.509"));
+        assert!(terms_html.contains("X25519MLKEM768"));
+        assert!(terms_html.contains("Arbitrum"));
+        assert!(terms_html.contains("secp256k1"));
+        assert!(terms_html.contains("BYO-CSE"));
+        assert!(terms_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+        assert!(!terms_html.contains("age -pq"));
 
         let checked_terms_anchors = assert_all_toc_anchors_resolve(&terms_html, "/terms");
         assert_eq!(
@@ -1781,12 +1877,42 @@ mod tests {
         assert!(!priv_html.contains("file://"));
         assert!(!priv_html.contains("s3nomi.com"));
         assert!(!priv_html.contains("s3nomi.io"));
+        // 6.12 /privacy positive assertions
+        assert!(priv_html.contains("Ed25519 + ML-DSA-65"));
+        assert!(priv_html.contains("release-manifest.v1.json"));
+        assert!(priv_html.contains("inherently trusts the live HTTPS web origin"));
+        assert!(priv_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+        assert!(!priv_html.contains("age -pq"));
 
         let checked_priv_anchors = assert_all_toc_anchors_resolve(&priv_html, "/privacy");
         assert_eq!(
             checked_priv_anchors, 8,
             "expected all 8 Privacy TOC anchors"
         );
+
+        // Custom `S3NOMI_WEB_APP_URL` propagates into `/terms` §5.4 and `/privacy` §5 Web-Vault `audit-web` notices
+        let custom_rel = crate::download::AppReleaseConfig {
+            web_app_url: "https://vault.s3nomi.net".into(),
+            ..Default::default()
+        };
+        for legal_path in ["/terms", "/privacy"] {
+            let (l_status, l_html) = crate::app::render_ssr_for_test_with_release(
+                legal_path,
+                LegalConfig::default(),
+                custom_rel.clone(),
+                "https://s3nomi.net",
+            )
+            .await;
+            assert_eq!(l_status, axum::http::StatusCode::OK);
+            assert!(
+                l_html.contains("s3nomi-cli audit-web https://vault.s3nomi.net"),
+                "{legal_path} must render custom S3NOMI_WEB_APP_URL in audit-web notice"
+            );
+            assert!(
+                !l_html.contains("https://app.s3nomi.net"),
+                "{legal_path} must not leak hardcoded https://app.s3nomi.net under custom S3NOMI_WEB_APP_URL"
+            );
+        }
     }
 
     #[cfg(feature = "ssr")]

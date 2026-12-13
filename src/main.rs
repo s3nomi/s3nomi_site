@@ -4197,7 +4197,21 @@ mod server {
                              (<code>open-share</code>, <code>audit-web</code>) share prefix-preserving SIV path encryption \
                              with zero GUI/CLI path collisions alongside your opaque <code>sn-&lt;16-char-base32&gt;</code> bucket. \
                              Using external S3 tools? Pair <code>rclone crypt</code> (<code>filename_encryption = standard</code> EME) \
-                             and opt-in <code>--require-opaque-keys</code> to keep object keys opaque.\
+                             and opt-in <code>--require-opaque-keys</code> to keep object keys opaque, and prefer \
+                             <code>age-keygen -pq</code> (<code>age1pq1...</code>) hybrid <code>X25519 + ML-KEM-768</code> recipients.\
+                         </p>\
+                         <p class=\"fine\">\
+                             <strong>Grover passphrase bound &amp; Web-Vault trust boundary:</strong> \
+                             Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys (<code>ChaCha20-Poly1305</code>, \
+                             256-bit keyless <code>Vault Key</code> / 24-word BIP-39 Recovery Kit, and <code>age-keygen -pq</code> \
+                             <code>age1pq1...</code> recipients) retain 128-bit post-quantum security, whereas Master Passphrase \
+                             Mode or <code>age -p</code> passphrases should carry &ge; 256 bits of entropy (&ge; 20 random \
+                             Diceware/EFF words). Unlike native <code>s3nomi_app</code> and <code>s3nomi-cli</code> binaries \
+                             (verified once offline against 2-of-2 <code>Ed25519 + ML-DSA-65</code> \
+                             <code>release-manifest.v1.json</code> + the Autonomi <code>ML-DSA-65</code> <code>Pointer</code>), \
+                             the browser Web Vault (<code>{}</code>) inherently trusts the live HTTPS web \
+                             origin on each load—high-assurance users should run \
+                             <code>s3nomi-cli audit-web {}</code> first or use verified native binaries.\
                          </p>\
                          <div class=\"cta-row\">\
                              <a class=\"btn btn-primary\" href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\">Download S3nomi App (new tab)</a>\
@@ -4225,6 +4239,8 @@ mod server {
                     bkt_html.as_str(),
                     ak_html.as_str(),
                     sk_html.as_str(),
+                    web_app_html.as_str(),
+                    web_app_html.as_str(),
                     web_app_html.as_str(),
                 ));
                 let full_page = build_standalone_welcome_page_with_nav_mode_zeroizing(
@@ -10298,6 +10314,59 @@ mod server {
             assert!(!claimed_html.contains("10 GB"));
             assert!(!claimed_html.contains("8.4 GB"));
             assert!(!claimed_html.contains("100.0 GB"));
+            // 6.12 Zero-JS claimed HTML positive assertions
+            assert!(claimed_html.contains("age-keygen -pq"));
+            assert!(claimed_html.contains("age1pq1..."));
+            assert!(claimed_html.contains("20 random Diceware/EFF words"));
+            assert!(claimed_html.contains("256 bits of entropy"));
+            assert!(claimed_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+            assert!(claimed_html.contains("Ed25519 + ML-DSA-65"));
+            assert!(!claimed_html.contains("age -pq"));
+
+            // Verify custom `S3NOMI_WEB_APP_URL` propagates across all 3 slots of Zero-JS `render_claimed_credentials_response`
+            let custom_zerojs_resp = render_claimed_credentials_response(
+                orders::ClaimedCredentials {
+                    metadata: orders::ProvisionedOrderMetadata {
+                        event_id: "evt_6_12_custom_vault".into(),
+                        session_id: "cs_live_6_12_custom_vault".into(),
+                        invoice_id: String::new(),
+                        order_type: "subscription".into(),
+                        tenant_id: "cus_CustomVault612".into(),
+                        bucket: "sn-a7k9m2p4q8r3t5v2".into(),
+                        access_key: "AKIACUSTOMVAULT61200".into(),
+                        endpoint_url: "https://s3.s3nomi.net".into(),
+                        quota_gb: 100,
+                        monthly_quota_bytes: 9_019_431_321,
+                        yearly_quota_bytes: 107_374_182_400,
+                        secret_claimable: false,
+                        secret_key_burned: true,
+                        secret_key_claimed: true,
+                        secret_authenticated: true,
+                        revoked: false,
+                    },
+                    secret_key: Zeroizing::new("CUSTOM_VAULT_612_SECRET_0123456789ABCDEF".into()),
+                },
+                "html",
+                &LegalConfig::default(),
+                &AppReleaseConfig {
+                    web_app_url: "https://vault.s3nomi.net".into(),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(custom_zerojs_resp.status(), StatusCode::OK);
+            let custom_zerojs_html = String::from_utf8(
+                axum::body::to_bytes(custom_zerojs_resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(
+                custom_zerojs_html.contains("Web Vault (<code>https://vault.s3nomi.net</code>)")
+            );
+            assert!(custom_zerojs_html.contains("s3nomi-cli audit-web https://vault.s3nomi.net"));
+            assert!(custom_zerojs_html.contains("href=\"https://vault.s3nomi.net\""));
+            assert!(!custom_zerojs_html.contains("https://app.s3nomi.net"));
 
             let post_claim_welcome = client
                 .get(format!(
@@ -11995,6 +12064,22 @@ mod server {
             assert!(readme.contains("s3nomi-cli"));
             assert!(readme.contains("filename_encryption = standard"));
             assert!(readme.contains("--require-opaque-keys"));
+
+            // 6. Post-quantum outbound TLS, PQ DR, age-keygen -pq, Grover bound, 3 external classical boundaries & audit-web (`6.12`)
+            assert!(readme.contains("X25519MLKEM768"));
+            assert!(readme.contains("rustls-post-quantum"));
+            assert!(readme.contains("X25519 + ML-KEM-768"));
+            assert!(readme.contains("100%` offline"));
+            assert!(readme.contains("age-keygen -pq"));
+            assert!(readme.contains("age1pq1..."));
+            assert!(readme.contains("20` random Diceware/EFF words"));
+            assert!(readme.contains("256`-bit"));
+            assert!(readme.contains("WebPKI ACME X.509"));
+            assert!(readme.contains("Arbitrum One"));
+            assert!(readme.contains("secp256k1"));
+            assert!(readme.contains("BYO-CSE"));
+            assert!(readme.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+            assert!(!readme.contains("age -pq"));
         }
 
         #[test]

@@ -795,7 +795,32 @@ pub fn WelcomeAppQuickstart(
                 <span>
                     "Using external S3 tools? Pair "<code>"rclone crypt"</code>" ("
                     <code>"filename_encryption = standard"</code>" EME) and opt-in "
-                    <code>"--require-opaque-keys"</code>" to keep object keys opaque."
+                    <code>"--require-opaque-keys"</code>" to keep object keys opaque, and prefer "
+                    <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>") hybrid "
+                    <code>"X25519 + ML-KEM-768"</code>" recipients over classical "<code>"age1..."</code>"."
+                </span>
+            </p>
+            <p class="fine">
+                <span>
+                    <strong>"Grover passphrase bound & Web-Vault trust boundary: "</strong>
+                    "Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys ("
+                    <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
+                    " / 24-word BIP-39 Recovery Kit, and "<code>"age-keygen -pq"</code>" "
+                    <code>"age1pq1..."</code>" recipients) retain 128-bit post-quantum security, \
+                     whereas Master Passphrase Mode or "<code>"age -p"</code>
+                    " passphrases should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words). "
+                </span>
+                <span>
+                    "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                    " binaries (verified once offline against 2-of-2 "
+                    <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
+                </span>
+                <span>
+                    "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
+                    "), the browser Web Vault ("<code>{web_url.clone()}</code>
+                    ") inherently trusts the live HTTPS web origin on each load—high-assurance users \
+                     should run "<code>{format!("s3nomi-cli audit-web {web_url}")}</code>
+                    " first or use verified native binaries."
                 </span>
             </p>
             <div class="cta-row">
@@ -1157,6 +1182,24 @@ pub fn Download() -> impl IntoView {
                 <pre tabindex="0" aria-label="Windows PowerShell SHA-256 verification commands">
                     <code>{verify_windows_snippet}</code>
                 </pre>
+                <p class="fine">
+                    <span>
+                        <strong>"Browser Web-Vault origin trust vs. native binary verification: "</strong>
+                        "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                        " binaries (verified once offline against 2-of-2 "
+                        <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
+                    </span>
+                    <span>
+                        "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
+                        "), the browser Web Vault ("<code>{web_audit_url.clone()}</code>
+                        ") inherently trusts the live HTTPS web origin on each load. "
+                    </span>
+                    <span>
+                        "High-assurance users should audit the live origin first with "
+                        <code>{format!("s3nomi-cli audit-web {web_audit_url}")}</code>
+                        " or use verified native binaries."
+                    </span>
+                </p>
             </div>
         </section>
 
@@ -1206,12 +1249,20 @@ pub fn Download() -> impl IntoView {
                     " Paste the 40-character secret key revealed once on your Welcome screen."
                 </li>
                 <li>
-                    <strong>"Client-Side Master Passphrase (Zero-Knowledge):"</strong>
-                    " Enter a high-entropy passphrase. When connecting to a new empty bucket, "
-                    <code>"s3nomi_app"</code>" asks you to confirm it twice ("<code>"Confirm Passphrase"</code>
-                    ") and writes an encrypted "<code>".s3nomi-vault-canary.v3"</code>
-                    " sentinel so future sessions immediately detect passphrase or "<code>"Tenant ID"</code>
-                    " typos before uploading."
+                    <span>
+                        <strong>"Client-Side Master Passphrase (Zero-Knowledge):"</strong>
+                        " Enter a high-entropy passphrase (≥ 256 bits of entropy, i.e. ≥ 20 random \
+                         Diceware/EFF words, so Master Passphrase Mode matches the 128-bit post-quantum \
+                         security of 256-bit "<code>"ChaCha20-Poly1305"</code>" and 256-bit keyless "
+                        <code>"Vault Key"</code>" / 24-word BIP-39 Recovery Kits under Grover's 2^(n/2) bound). "
+                    </span>
+                    <span>
+                        "When connecting to a new empty bucket, "<code>"s3nomi_app"</code>
+                        " asks you to confirm it twice ("<code>"Confirm Passphrase"</code>
+                        ") and writes an encrypted "<code>".s3nomi-vault-canary.v3"</code>
+                        " sentinel so future sessions immediately detect passphrase or "
+                        <code>"Tenant ID"</code>" typos before uploading."
+                    </span>
                 </li>
             </ol>
             <p>
@@ -1259,7 +1310,10 @@ pub fn Download() -> impl IntoView {
                 <span>
                     "For third-party S3 tools, pair "<code>"rclone crypt"</code>" ("
                     <code>"filename_encryption = standard"</code>" EME) and opt-in "
-                    <code>"--require-opaque-keys"</code>" so filenames stay encrypted too."
+                    <code>"--require-opaque-keys"</code>" so filenames stay encrypted too, and prefer "
+                    <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>") hybrid "
+                    <code>"X25519 + ML-KEM-768"</code>" recipients (or "<code>"age -p"</code>
+                    " with ≥ 20 random Diceware/EFF words / ≥ 256 bits of entropy under Grover's 2^(n/2) bound)."
                 </span>
             </p>
             <p>
@@ -1579,5 +1633,35 @@ mod tests {
         assert!(html.contains("Fridge Safety Card"));
         assert!(html.contains("Ed25519"));
         assert!(html.contains("ML-DSA-65"));
+
+        // 6.12 positive & negative assertions: custom `S3NOMI_WEB_APP_URL` (`https://vault.s3nomi.net`) propagates
+        // consistently into Web-Vault live-origin trust notices (with zero hardcoded `https://app.s3nomi.net` leaks!),
+        // while default config renders `https://app.s3nomi.net`.
+        assert_eq!(
+            html.matches("s3nomi-cli audit-web https://vault.s3nomi.net")
+                .count(),
+            2
+        );
+        assert!(!html.contains("https://app.s3nomi.net"));
+        assert!(html.contains("inherently trusts the live HTTPS web origin"));
+        assert!(html.contains("age-keygen -pq"));
+        assert!(html.contains("age1pq1..."));
+        assert!(html.contains("20 random Diceware/EFF words"));
+        assert!(html.contains("256 bits of entropy"));
+        assert!(!html.contains("age -pq"));
+
+        let (def_status, def_html) = crate::app::render_ssr_for_test(
+            "/download",
+            crate::legal::LegalConfig::default(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert_eq!(def_status, axum::http::StatusCode::OK);
+        assert_eq!(
+            def_html
+                .matches("s3nomi-cli audit-web https://app.s3nomi.net")
+                .count(),
+            2
+        );
     }
 }

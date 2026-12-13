@@ -674,6 +674,82 @@ fn DocsNotesAndSecuritySection() -> impl IntoView {
              private."
         </p>
         <p>
+            <span>
+                <strong>"Hybrid post-quantum disaster recovery: "</strong>
+                "Gateway disaster-recovery metadata commits use hybrid post-quantum "
+                <code>"X25519 + ML-KEM-768"</code>" ("<code>"FIPS 203"</code>
+                ") sealed boxes anchored by an "<code>"ML-DSA-65"</code>" ("
+                <code>"FIPS 204"</code>")-signed Autonomi "<code>"Pointer"</code>
+                " whose 32-byte recovery decryption seed is held 100% offline against \
+                 Harvest-Now, Decrypt-Later (HNDL) adversaries."
+            </span>
+        </p>
+        <p>
+            <span>
+                <strong>"Post-quantum CLI encryption & Grover passphrase bound: "</strong>
+                "For external S3 CLI/SDK uploads, prefer hybrid post-quantum "
+                <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>", e.g. "
+                <code>"age -r age1pq1... -o backup.tar.enc backup.tar"</code>") or 256-bit AEAD keys. "
+            </span>
+            <span>
+                "Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys ("
+                <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
+                " / 24-word BIP-39 Recovery Kit, and "<code>"age1pq1..."</code>
+                " recipients) retain 128-bit post-quantum security, whereas passphrases used in \
+                 Master Passphrase Mode or "<code>"age -p"</code>
+                " should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words) for \
+                 equivalent post-quantum HNDL resistance."
+            </span>
+        </p>
+        <ul>
+            <li>
+                <span>
+                    <strong>"External boundary 1 — Public WebPKI ACME X.509 certificate signatures: "</strong>
+                    "Public browser CAs sign TLS leaf certificates with classical "
+                    <code>"ECDSA"</code>"/"<code>"RSA"</code>", even while TLS 1.3 key exchange \
+                     uses hybrid "<code>"X25519MLKEM768"</code>" forward secrecy against passive \
+                     HNDL capture."
+                </span>
+            </li>
+            <li>
+                <span>
+                    <strong>"External boundary 2 — Arbitrum One secp256k1 EVM gas/payment wallet signatures: "</strong>
+                    "Used solely by the gateway's hot wallet to pay on-chain Autonomi storage \
+                     fees—never holding or encrypting customer data."
+                </span>
+            </li>
+            <li>
+                <span>
+                    <strong>"External boundary 3 — Bring-Your-Own Client-Side Encryption (BYO-CSE) CLI cipher choice: "</strong>
+                    "External S3 CLI/SDK callers who opt for classical "<code>"X25519"</code>
+                    "-only "<code>"age1..."</code>", classical PGP, or low-entropy passphrases \
+                     instead of "<code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>
+                    ") or 256-bit AEAD keys retain classical security for those objects."
+                </span>
+            </li>
+            <li>
+                <span>
+                    <strong>"Browser Web-Vault origin trust vs. native binary verification: "</strong>
+                    "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                    " binaries (verified once offline against 2-of-2 "
+                    <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
+                </span>
+                <span>
+                    "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
+                    "), the browser Web Vault ("
+                    <code>{crate::download::active_app_release_config().web_app_url}</code>
+                    ") inherently trusts the live HTTPS web origin on each load—audit it first with "
+                    <code>
+                        {format!(
+                            "s3nomi-cli audit-web {}",
+                            crate::download::active_app_release_config().web_app_url
+                        )}
+                    </code>
+                    " or use verified native binaries."
+                </span>
+            </li>
+        </ul>
+        <p>
             {
                 let legal = crate::legal::active_legal_config();
                 let mailto_href = format!("mailto:{}", legal.contact_email);
@@ -1007,6 +1083,42 @@ mod tests {
         assert!(html.contains("LapsedNaturalExpiry"));
         assert!(html.contains("PaymentRevoked"));
         assert!(html.contains("SuspendedAbuse"));
+
+        // 6.12 positive assertions: hybrid PQ DR, age-keygen -pq, Grover bound, 3 external boundaries, audit-web
+        assert!(html.contains("X25519 + ML-KEM-768"));
+        assert!(html.contains("FIPS 203"));
+        assert!(html.contains("ML-DSA-65"));
+        assert!(html.contains("FIPS 204"));
+        assert!(html.contains("100% offline"));
+        assert!(html.contains("age-keygen -pq"));
+        assert!(html.contains("age1pq1..."));
+        assert!(html.contains("20 random Diceware/EFF words"));
+        assert!(html.contains("256 bits of entropy"));
+        assert!(html.contains("WebPKI"));
+        assert!(html.contains("X.509"));
+        assert!(html.contains("X25519MLKEM768"));
+        assert!(html.contains("Arbitrum"));
+        assert!(html.contains("secp256k1"));
+        assert!(html.contains("BYO-CSE"));
+        assert!(html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+        assert!(!html.contains("age -pq"));
+
+        // Custom `S3NOMI_WEB_APP_URL` propagates into `/docs` `#security` Web-Vault `audit-web` notice
+        let (cst_status, cst_html) = crate::app::render_ssr_for_test_with_release(
+            "/docs",
+            LegalConfig::default(),
+            crate::download::AppReleaseConfig {
+                web_app_url: "https://vault.s3nomi.net".into(),
+                ..Default::default()
+            },
+            "https://s3nomi.net",
+        )
+        .await;
+        assert_eq!(cst_status, axum::http::StatusCode::OK);
+        assert!(cst_html.contains("Web Vault (<code>https://vault.s3nomi.net</code>)"));
+        assert!(cst_html.contains("s3nomi-cli audit-web https://vault.s3nomi.net"));
+        assert!(!cst_html.contains("Web Vault (<code>https://app.s3nomi.net</code>)"));
+        assert!(!cst_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
 
         // Verify all 5 code blocks are keyboard-focusable (`<pre tabindex="0" aria-label=...>`).
         assert_eq!(html.matches("<pre tabindex=\"0\" aria-label=\"").count(), 5);
