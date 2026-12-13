@@ -2420,6 +2420,12 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                 </p>
                             }
                             .into_any(),
+                            "rate_limited" => view! {
+                                <p class="alert" role="alert">
+                                    "Too many Billing Portal attempts from this address or key. Please wait a moment and try again."
+                                </p>
+                            }
+                            .into_any(),
                             _ => view! {
                                 <p class="alert" role="alert">
                                     "We couldn't open the Stripe Billing Portal right now. Please try again in a moment."
@@ -2575,6 +2581,11 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         "inactive_account" => view! {
                                             <p class="alert" role="alert">
                                                 "This S3 account's subscription is currently inactive or expired. Renew or update your payment method in the Billing Portal above first."
+                                            </p>
+                                        }.into_any(),
+                                        "rate_limited" => view! {
+                                            <p class="alert" role="alert">
+                                                "Key rotation is temporarily rate-limited (300-second per-account cooldown after a recent rotation). Please wait a few minutes and try again—your existing key was NOT revoked."
                                             </p>
                                         }.into_any(),
                                         _ => view! {
@@ -4694,6 +4705,14 @@ mod tests {
             (
                 "/pricing?rotate_error=inactive_account",
                 "inactive or expired",
+            ),
+            (
+                "/pricing?rotate_error=rate_limited",
+                "300-second per-account cooldown",
+            ),
+            (
+                "/pricing?billing_error=rate_limited",
+                "Too many Billing Portal attempts",
             ),
             (
                 "/pricing?rotate_error=unavailable&ref=cafe1234",

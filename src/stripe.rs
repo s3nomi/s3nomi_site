@@ -1337,6 +1337,7 @@ pub struct EndpointRateLimits {
     pub ssr_get_per_ip_refill_per_sec: f64,
     pub invalid_key_base_backoff: Duration,
     pub invalid_key_max_backoff: Duration,
+    pub rotate_key_tenant_cooldown: Duration,
 }
 
 impl Default for EndpointRateLimits {
@@ -1374,6 +1375,8 @@ impl Default for EndpointRateLimits {
             // Exponential backoff on `InvalidKey`: 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, 300s max
             invalid_key_base_backoff: Duration::from_secs(2),
             invalid_key_max_backoff: Duration::from_secs(300),
+            // Per-tenant / newly-minted-`AKIA` cooldown on chained `POST /account/rotate-key` mutations
+            rotate_key_tenant_cooldown: Duration::from_secs(300),
         }
     }
 }
@@ -1479,6 +1482,24 @@ fn record_backoff_failure<K: Eq + std::hash::Hash + Clone>(
     delay
 }
 
+fn sweep_cooldown_entries(map: &mut HashMap<String, Instant>, now: Instant) {
+    map.retain(|_, until| *until > now);
+}
+
+fn evict_cooldown_map_if_needed(map: &mut HashMap<String, Instant>, key: &str, now: Instant) {
+    if map.len() >= MAX_IP_BUCKETS && !map.contains_key(key) {
+        sweep_cooldown_entries(map, now);
+        if map.len() >= MAX_IP_BUCKETS
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, until)| *until)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+}
+
 struct EndpointRateLimiterInner {
     limits: EndpointRateLimits,
     ip_hasher: EphemeralIpHasher,
@@ -1491,6 +1512,8 @@ struct EndpointRateLimiterInner {
     account_mgmt_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     account_mgmt_key_buckets: HashMap<String, TokenBucket>,
     account_mgmt_ip_backoff: HashMap<[u8; 16], ExponentialBackoffEntry>,
+    tenant_rotation_cooldowns: HashMap<String, Instant>,
+    rotated_key_cooldowns: HashMap<String, Instant>,
     billing_portal_global: TokenBucket,
     order_status_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     claim_secret_ip_buckets: HashMap<[u8; 16], TokenBucket>,
@@ -1509,6 +1532,8 @@ impl EndpointRateLimiterInner {
         sweep_token_buckets(&mut self.account_mgmt_ip_buckets, now);
         sweep_token_buckets(&mut self.account_mgmt_key_buckets, now);
         sweep_backoff_entries(&mut self.account_mgmt_ip_backoff, now);
+        sweep_cooldown_entries(&mut self.tenant_rotation_cooldowns, now);
+        sweep_cooldown_entries(&mut self.rotated_key_cooldowns, now);
         sweep_token_buckets(&mut self.order_status_ip_buckets, now);
         sweep_token_buckets(&mut self.claim_secret_ip_buckets, now);
         sweep_token_buckets(&mut self.ssr_get_ip_buckets, now);
@@ -1555,6 +1580,8 @@ impl EndpointRateLimiter {
             account_mgmt_ip_buckets: HashMap::new(),
             account_mgmt_key_buckets: HashMap::new(),
             account_mgmt_ip_backoff: HashMap::new(),
+            tenant_rotation_cooldowns: HashMap::new(),
+            rotated_key_cooldowns: HashMap::new(),
             billing_portal_global: TokenBucket::new(limits.billing_portal_global_burst, now),
             order_status_ip_buckets: HashMap::new(),
             claim_secret_ip_buckets: HashMap::new(),
@@ -2081,7 +2108,10 @@ impl EndpointRateLimiter {
         ip_delay
     }
 
-    /// Clears IP and per-`AKIA` secret-failure exponential backoff after verified credential authentication.
+    /// Clears per-`AKIA` secret-failure exponential backoff for `verified_access_key` after verified
+    /// credential authentication, while intentionally preserving `account_mgmt_ip_backoff` and
+    /// `topup_ip_backoff` so an attacker with one valid account cannot wipe IP brute-force backoff
+    /// accumulated from failed guesses against other keys (`6.10`).
     pub fn record_account_mgmt_valid_credentials(
         &self,
         client_key: impl IntoCanonicalClientIp,
@@ -2096,23 +2126,111 @@ impl EndpointRateLimiter {
 
     pub fn record_account_mgmt_valid_credentials_at(
         &self,
-        client_key: impl IntoCanonicalClientIp,
+        _client_key: impl IntoCanonicalClientIp,
         verified_access_key: &str,
+        _now: Instant,
+    ) {
+        let ak_trimmed = verified_access_key.trim();
+        if ak_trimmed.is_empty() {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.topup_key_secret_backoff
+            .remove(&ak_trimmed.to_ascii_uppercase());
+    }
+
+    /// Returns `Err(retry_after_secs)` when `tenant_id` is still inside the `300s` per-tenant
+    /// rotation cooldown window (`6.10`), preventing chained rotations across distinct keys/IPs.
+    pub fn check_tenant_rotation_cooldown(&self, tenant_id: &str) -> Result<(), u64> {
+        self.check_tenant_rotation_cooldown_at(tenant_id, Instant::now())
+    }
+
+    pub fn check_tenant_rotation_cooldown_at(
+        &self,
+        tenant_id: &str,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let tid = tenant_id.trim();
+        if tid.is_empty() {
+            return Ok(());
+        }
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&until) = g.tenant_rotation_cooldowns.get(tid)
+            && until > now
+        {
+            let rem = until.saturating_duration_since(now).as_secs_f64();
+            return Err(rem.ceil().max(1.0) as u64);
+        }
+        Ok(())
+    }
+
+    /// Returns `Err(retry_after_secs)` when `access_key` was newly minted by a recent rotation
+    /// within the `300s` cooldown window (`6.10`), blocking chained rotation before calling `s3nomi`.
+    pub fn check_key_rotation_cooldown(&self, access_key: &str) -> Result<(), u64> {
+        self.check_key_rotation_cooldown_at(access_key, Instant::now())
+    }
+
+    pub fn check_key_rotation_cooldown_at(
+        &self,
+        access_key: &str,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ak_upper = access_key.trim().to_ascii_uppercase();
+        if ak_upper.is_empty() {
+            return Ok(());
+        }
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&until) = g.rotated_key_cooldowns.get(&ak_upper)
+            && until > now
+        {
+            let rem = until.saturating_duration_since(now).as_secs_f64();
+            return Err(rem.ceil().max(1.0) as u64);
+        }
+        Ok(())
+    }
+
+    /// Returns `true` when at least one tenant or newly rotated `AKIA...` has an active rotation
+    /// cooldown entry (`6.10`), signaling `POST /account/rotate-key` to run read-only `validate_key`
+    /// (verifying secret & active status) before checking cooldowns or invoking `rotate_key`.
+    pub fn has_any_active_tenant_rotation_cooldown(&self) -> bool {
+        self.has_any_active_tenant_rotation_cooldown_at(Instant::now())
+    }
+
+    pub fn has_any_active_tenant_rotation_cooldown_at(&self, now: Instant) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.tenant_rotation_cooldowns
+            .values()
+            .any(|&until| until > now)
+            || g.rotated_key_cooldowns.values().any(|&until| until > now)
+    }
+
+    /// Records a successful key rotation cooldown (`300s` default) for both `tenant_id` and the
+    /// newly minted uppercase `new_access_key` (`6.10`).
+    pub fn record_successful_key_rotation(&self, tenant_id: &str, new_access_key: &str) {
+        self.record_successful_key_rotation_at(tenant_id, new_access_key, Instant::now())
+    }
+
+    pub fn record_successful_key_rotation_at(
+        &self,
+        tenant_id: &str,
+        new_access_key: &str,
         now: Instant,
     ) {
-        let ip = client_key.into_canonical_client_ip();
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
-        g.account_mgmt_ip_backoff.remove(&curr_key);
-        g.topup_ip_backoff.remove(&curr_key);
-        if let Some(prev_k) = prev_key {
-            g.account_mgmt_ip_backoff.remove(&prev_k);
-            g.topup_ip_backoff.remove(&prev_k);
+        let cooldown = g.limits.rotate_key_tenant_cooldown;
+        if cooldown.is_zero() {
+            return;
         }
-        let ak_trimmed = verified_access_key.trim();
-        if !ak_trimmed.is_empty() {
-            g.topup_key_secret_backoff
-                .remove(&ak_trimmed.to_ascii_uppercase());
+        let until = now + cooldown;
+        let tid = tenant_id.trim();
+        if !tid.is_empty() {
+            evict_cooldown_map_if_needed(&mut g.tenant_rotation_cooldowns, tid, now);
+            g.tenant_rotation_cooldowns.insert(tid.to_owned(), until);
+        }
+        let ak_upper = new_access_key.trim().to_ascii_uppercase();
+        if !ak_upper.is_empty() {
+            evict_cooldown_map_if_needed(&mut g.rotated_key_cooldowns, &ak_upper, now);
+            g.rotated_key_cooldowns.insert(ak_upper, until);
         }
     }
 }
@@ -5313,6 +5431,7 @@ mod tests {
             ssr_get_per_ip_refill_per_sec: 2.0,
             invalid_key_base_backoff: Duration::from_secs(2),
             invalid_key_max_backoff: Duration::from_secs(16),
+            rotate_key_tenant_cooldown: Duration::from_secs(300),
         });
 
         // 1. Per-IP `POST /checkout` bucket allows 2, rejects 3rd without blocking other IPs
@@ -6441,5 +6560,142 @@ mod tests {
         // leaves strong_count == 1 (never leaks background Arc references).
         assert_eq!(Arc::strong_count(&limiter.inner), 1);
         assert_eq!(Arc::strong_count(&guard.inner), 1);
+    }
+
+    #[test]
+    fn rotation_cooldown_blocks_chained_rotations_across_keys_and_ips_and_preserves_ip_backoff_6_10()
+     {
+        let t0 = Instant::now();
+        let limiter = EndpointRateLimiter::with_limits_at(
+            EndpointRateLimits {
+                invalid_key_base_backoff: Duration::from_secs(2),
+                invalid_key_max_backoff: Duration::from_secs(64),
+                rotate_key_tenant_cooldown: Duration::from_secs(300),
+                ..Default::default()
+            },
+            t0,
+        );
+
+        // 1. Prior failed guesses accumulate IP backoff on `198.51.100.70`; valid credentials for
+        //    an attacker-owned `AKIAOWNED12345678901` MUST NOT wipe `account_mgmt_ip_backoff`!
+        assert_eq!(
+            limiter.record_account_mgmt_invalid_credentials_at(
+                "198.51.100.70",
+                Some("AKIAVICTIM1234567890"),
+                t0,
+            ),
+            Duration::from_secs(2)
+        );
+        assert!(
+            limiter
+                .check_account_mgmt_pre_body_at("198.51.100.70", t0 + Duration::from_secs(1))
+                .is_err()
+        );
+
+        // Record a failed guess on attacker's own key too so we verify per-key backoff clears ONLY for that key.
+        let _ = limiter.record_account_mgmt_invalid_credentials_at(
+            "198.51.100.71",
+            Some("AKIAOWNED12345678901"),
+            t0,
+        );
+        limiter.record_account_mgmt_valid_credentials_at(
+            "198.51.100.70",
+            "AKIAOWNED12345678901",
+            t0 + Duration::from_secs(1),
+        );
+        // `198.51.100.70` MUST still be blocked by active IP backoff and escalate 2s -> 4s on next failure!
+        assert!(
+            limiter
+                .check_account_mgmt_pre_body_at("198.51.100.70", t0 + Duration::from_secs(1))
+                .is_err(),
+            "valid credentials MUST NEVER wipe prior account_mgmt_ip_backoff"
+        );
+        assert_eq!(
+            limiter.record_account_mgmt_invalid_credentials_at(
+                "198.51.100.70",
+                Some("AKIAVICTIM1234567890"),
+                t0 + Duration::from_secs(3),
+            ),
+            Duration::from_secs(4),
+            "failure counter on account_mgmt_ip_backoff must survive valid-credential calls"
+        );
+        // Verified key's own `topup_key_secret_backoff` WAS cleared, while victim's remains active.
+        assert!(
+            limiter
+                .check_rotate_key_target("AKIAOWNED12345678901")
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .check_rotate_key_target("AKIAVICTIM1234567890")
+                .is_err()
+        );
+
+        // 2. Successful rotation records `300s` cooldown for both `tenant_id` and newly-minted `AKIA`.
+        assert!(!limiter.has_any_active_tenant_rotation_cooldown_at(t0));
+        limiter.record_successful_key_rotation_at("cus_tenant_6_10", "akianewkey1234567890", t0);
+        assert!(limiter.has_any_active_tenant_rotation_cooldown_at(t0));
+
+        let key_err = limiter
+            .check_key_rotation_cooldown_at("AKIANEWKEY1234567890", t0 + Duration::from_secs(10))
+            .unwrap_err();
+        assert_eq!(key_err, 290);
+
+        let tenant_err = limiter
+            .check_tenant_rotation_cooldown_at("cus_tenant_6_10", t0 + Duration::from_secs(299))
+            .unwrap_err();
+        assert_eq!(tenant_err, 1);
+        assert!(
+            limiter
+                .check_tenant_rotation_cooldown_at("cus_other_tenant", t0 + Duration::from_secs(10))
+                .is_ok()
+        );
+
+        // At +300s: cooldowns have expired and `sweep_idle_at` evicts both maps cleanly!
+        let t_exp = t0 + Duration::from_secs(300);
+        assert!(
+            limiter
+                .check_key_rotation_cooldown_at("AKIANEWKEY1234567890", t_exp)
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .check_tenant_rotation_cooldown_at("cus_tenant_6_10", t_exp)
+                .is_ok()
+        );
+        assert!(!limiter.has_any_active_tenant_rotation_cooldown_at(t_exp));
+        limiter.sweep_idle_at(t_exp);
+        {
+            let g = limiter.inner.lock().unwrap();
+            assert!(g.tenant_rotation_cooldowns.is_empty());
+            assert!(g.rotated_key_cooldowns.is_empty());
+        }
+
+        // Also returns true when only `rotated_key_cooldowns` holds an active entry (e.g. empty tenant_id).
+        limiter.record_successful_key_rotation_at("", "AKIAONLYKEY123456789", t_exp);
+        assert!(limiter.has_any_active_tenant_rotation_cooldown_at(t_exp));
+        assert!(
+            limiter
+                .check_key_rotation_cooldown_at("AKIAONLYKEY123456789", t_exp)
+                .is_err()
+        );
+        limiter.sweep_idle_at(t_exp + Duration::from_secs(300));
+        assert!(
+            !limiter.has_any_active_tenant_rotation_cooldown_at(t_exp + Duration::from_secs(300))
+        );
+
+        // 3. Bounded `MAX_IP_BUCKETS` eviction keeps cooldown maps strictly capped.
+        for i in 0..(MAX_IP_BUCKETS + 32) {
+            limiter.record_successful_key_rotation_at(
+                &format!("cus_bound_{i}"),
+                &format!("AKIABOUND{i:011}"),
+                t_exp + Duration::from_millis(i as u64),
+            );
+        }
+        {
+            let g = limiter.inner.lock().unwrap();
+            assert_eq!(g.tenant_rotation_cooldowns.len(), MAX_IP_BUCKETS);
+            assert_eq!(g.rotated_key_cooldowns.len(), MAX_IP_BUCKETS);
+        }
     }
 }

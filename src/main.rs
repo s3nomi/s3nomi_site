@@ -646,6 +646,7 @@ mod server {
     #[derive(Debug)]
     pub(crate) enum KeyRotationOutcome {
         Rotated(RotatedCredentials),
+        RateLimited { retry_after_secs: u64 },
         AccountInactive,
         InvalidCredentials,
         UnsupportedByGateway(String),
@@ -915,13 +916,24 @@ mod server {
     /// (`/_s3nomi/admin/onboard`) on a strict **fail-closed, secret-mandatory** basis (`3.3.1`, `3.9.2`):
     /// - Rejects empty/malformed `secret_access_key` BEFORE sending any request so secretless `AKIA...`
     ///   strings can never hijack a subscriber's Stripe Billing Portal session,
-    /// - Passes `"allow_inactive": true` (ignored safely by older `s3nomi` builds, honored once `5.15` lands),
-    /// - Distinguishes `AccountInactive` from `InvalidCredentials` so past-due/expired subscribers receive
-    ///   actionable billing-email recovery guidance rather than a false `"invalid key"` error.
+    /// - Passes `"allow_inactive": true` for Billing Portal recovery so past-due/expired subscribers
+    ///   receive actionable billing-email recovery guidance rather than a false `"invalid key"` error.
     pub(crate) async fn authenticate_billing_against_s3nomi(
         admin: &AdminAuthConfig,
         access_key_id: &str,
         secret_access_key: &str,
+    ) -> BillingAuthOutcome {
+        authenticate_account_against_s3nomi(admin, access_key_id, secret_access_key, true).await
+    }
+
+    /// Authenticates a subscriber's `(access_key_id, secret_access_key)` pair against local `s3nomi`
+    /// (`/_s3nomi/admin/onboard` `"validate_key"`) with caller-controlled `allow_inactive`:
+    /// `true` for `/billing-portal` recovery, `false` for `/account/rotate-key` pre-checks (`6.10`).
+    pub(crate) async fn authenticate_account_against_s3nomi(
+        admin: &AdminAuthConfig,
+        access_key_id: &str,
+        secret_access_key: &str,
+        allow_inactive: bool,
     ) -> BillingAuthOutcome {
         let ak = stripe::normalize_access_key_id(access_key_id);
         let sk = secret_access_key.trim();
@@ -940,7 +952,7 @@ mod server {
             "order_type": "validate_key",
             "access_key": ak,
             "secret_key": sk,
-            "allow_inactive": true,
+            "allow_inactive": allow_inactive,
         });
         let body_str = match serde_json::to_string(&payload) {
             Ok(s) => Zeroizing::new(s),
@@ -1129,6 +1141,17 @@ mod server {
                     "malformed JSON from /_s3nomi/admin/onboard rotate_key: {e}"
                 )),
             }
+        } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let header_retry = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok());
+            let mut json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            let json_retry = json.get("retry_after_secs").and_then(|v| v.as_u64());
+            orders::zeroize_json_value(&mut json);
+            let retry_after_secs = header_retry.or(json_retry).unwrap_or(300).clamp(1, 3600);
+            KeyRotationOutcome::RateLimited { retry_after_secs }
         } else if matches!(
             status,
             reqwest::StatusCode::BAD_REQUEST
@@ -1637,6 +1660,41 @@ mod server {
         }
     }
 
+    /// Shared anti-oracle `401` / `invalid_credentials` responder for account-management endpoints
+    /// (`POST /billing-portal`, `POST /account/rotate-key`, and `6.15` `POST /account/status`).
+    ///
+    /// Guarantees byte-identical status (`401 Unauthorized` in JSON mode; `303 See Other` in form
+    /// mode), `Cache-Control: no-store` / `Referrer-Policy: no-referrer` headers, body/redirect
+    /// target, and backoff accounting across unknown `AKIA...`, malformed `AKIA...` or
+    /// `secret_access_key`, wrong `secret_access_key`, and revoked/rotated `AKIA...` keys (`6.10`).
+    #[allow(clippy::too_many_arguments)]
+    fn reject_account_mgmt_invalid_credentials(
+        rate_limiter: &stripe::EndpointRateLimiter,
+        client_key: &stripe::CanonicalClientIp,
+        backoff_target_access_key: Option<&str>,
+        is_json_out: bool,
+        return_page: &str,
+        error_query_key: &str,
+        return_anchor: &str,
+    ) -> Response {
+        let _ = rate_limiter
+            .record_account_mgmt_invalid_credentials(client_key, backoff_target_access_key);
+        let mut resp = if is_json_out {
+            (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(serde_json::json!({ "status": "invalid_credentials" })),
+            )
+                .into_response()
+        } else {
+            Redirect::to(&format!(
+                "{return_page}?{error_query_key}=invalid_credentials#{return_anchor}"
+            ))
+            .into_response()
+        };
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
     /// Handles `POST /billing-portal`: authenticates `(access_key_id, secret_access_key)` against
     /// local `s3nomi` (strictly requiring BOTH fields so secretless `AKIA...` strings cannot hijack
     /// billing sessions), resolves `tenant_id` (`cus_...`), and redirects (`303 See Other`) to a
@@ -1709,23 +1767,15 @@ mod server {
         let sk_valid = stripe::is_valid_secret_access_key(sk.as_str());
         if !ak_valid || !sk_valid {
             sk.zeroize();
-            let _ = st
-                .rate_limiter
-                .record_account_mgmt_invalid_credentials(&client_key, ak_valid.then_some(&ak_norm));
-            let mut resp = if prefers_json {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    axum::Json(serde_json::json!({ "status": "invalid_credentials" })),
-                )
-                    .into_response()
-            } else {
-                Redirect::to(&format!(
-                    "{return_page}?billing_error=invalid_credentials#manage-billing"
-                ))
-                .into_response()
-            };
-            insert_no_store_no_referrer_headers(resp.headers_mut());
-            return resp;
+            return reject_account_mgmt_invalid_credentials(
+                &st.rate_limiter,
+                &client_key,
+                ak_valid.then_some(&ak_norm),
+                prefers_json,
+                return_page,
+                "billing_error",
+                "manage-billing",
+            );
         }
 
         if let Err(retry_secs) = st
@@ -1758,23 +1808,15 @@ mod server {
                 tenant_id
             }
             BillingAuthOutcome::InvalidCredentials => {
-                let _ = st
-                    .rate_limiter
-                    .record_account_mgmt_invalid_credentials(&client_key, Some(&ak_norm));
-                let mut resp = if prefers_json {
-                    (
-                        StatusCode::UNAUTHORIZED,
-                        axum::Json(serde_json::json!({ "status": "invalid_credentials" })),
-                    )
-                        .into_response()
-                } else {
-                    Redirect::to(&format!(
-                        "{return_page}?billing_error=invalid_credentials#manage-billing"
-                    ))
-                    .into_response()
-                };
-                insert_no_store_no_referrer_headers(resp.headers_mut());
-                return resp;
+                return reject_account_mgmt_invalid_credentials(
+                    &st.rate_limiter,
+                    &client_key,
+                    Some(&ak_norm),
+                    prefers_json,
+                    return_page,
+                    "billing_error",
+                    "manage-billing",
+                );
             }
             BillingAuthOutcome::AccountInactive => {
                 let _ = st
@@ -3514,24 +3556,22 @@ mod server {
         let sk_valid = stripe::is_valid_secret_access_key(sk.as_str());
         if !ak_valid || !sk_valid {
             sk.zeroize();
-            let _ = st
-                .rate_limiter
-                .record_account_mgmt_invalid_credentials(&client_key, ak_valid.then_some(&ak_norm));
-            let mut resp = if is_json_out {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    axum::Json(serde_json::json!({ "status": "invalid_credentials" })),
-                )
-                    .into_response()
-            } else {
-                Redirect::to(&format!(
-                    "{return_page}?rotate_error=invalid_credentials#rotate-keys"
-                ))
-                .into_response()
-            };
-            insert_no_store_no_referrer_headers(resp.headers_mut());
-            return resp;
+            return reject_account_mgmt_invalid_credentials(
+                &st.rate_limiter,
+                &client_key,
+                ak_valid.then_some(&ak_norm),
+                is_json_out,
+                return_page,
+                "rotate_error",
+                "rotate-keys",
+            );
         }
+
+        let rotate_return_href = if return_page == "/faq" {
+            "/faq#rotate-keys"
+        } else {
+            "/pricing#rotate-keys"
+        };
 
         if let Err(retry_secs) = st.rate_limiter.check_rotate_key_target(&ak_norm) {
             sk.zeroize();
@@ -3545,8 +3585,97 @@ mod server {
                 ),
                 is_json_out,
                 &st.legal,
-                "/pricing#rotate-keys",
+                rotate_return_href,
             );
+        }
+
+        if st.rate_limiter.has_any_active_tenant_rotation_cooldown() {
+            match authenticate_account_against_s3nomi(&st.admin, &ak_norm, sk.as_str(), false).await
+            {
+                BillingAuthOutcome::Valid { tenant_id, .. } => {
+                    st.rate_limiter
+                        .record_account_mgmt_valid_credentials(&client_key, &ak_norm);
+                    let cooldown_retry = st
+                        .rate_limiter
+                        .check_key_rotation_cooldown(&ak_norm)
+                        .err()
+                        .max(tenant_id.as_deref().and_then(|tid| {
+                            st.rate_limiter.check_tenant_rotation_cooldown(tid).err()
+                        }));
+                    if let Some(retry_secs) = cooldown_retry {
+                        sk.zeroize();
+                        return render_checkout_guard_error_with_return(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            "rate_limited",
+                            Some(retry_secs),
+                            "Too Many Credential Rotation Attempts",
+                            &format!(
+                                "Please wait {retry_secs} seconds before rotating your credentials again—your existing key was NOT revoked."
+                            ),
+                            is_json_out,
+                            &st.legal,
+                            rotate_return_href,
+                        );
+                    }
+                }
+                BillingAuthOutcome::InvalidCredentials => {
+                    sk.zeroize();
+                    return reject_account_mgmt_invalid_credentials(
+                        &st.rate_limiter,
+                        &client_key,
+                        Some(&ak_norm),
+                        is_json_out,
+                        return_page,
+                        "rotate_error",
+                        "rotate-keys",
+                    );
+                }
+                BillingAuthOutcome::AccountInactive => {
+                    sk.zeroize();
+                    let _ = st
+                        .rate_limiter
+                        .record_account_mgmt_invalid_credentials(&client_key, None);
+                    let mut resp = if is_json_out {
+                        (
+                            StatusCode::FORBIDDEN,
+                            axum::Json(serde_json::json!({ "status": "inactive_account" })),
+                        )
+                            .into_response()
+                    } else {
+                        Redirect::to(&format!(
+                            "{return_page}?rotate_error=inactive_account#rotate-keys"
+                        ))
+                        .into_response()
+                    };
+                    insert_no_store_no_referrer_headers(resp.headers_mut());
+                    return resp;
+                }
+                BillingAuthOutcome::ServiceUnavailable(reason) => {
+                    sk.zeroize();
+                    let reference = error_ref();
+                    tracing::error!(
+                        error_ref = %reference,
+                        "credential rotation pre-check unavailable (failing closed without revoking key): {reason}"
+                    );
+                    let mut resp = if is_json_out {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(serde_json::json!({
+                                "status": "service_unavailable",
+                                "ref": reference,
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        Redirect::to(&format!(
+                            "{return_page}?rotate_error=unavailable&ref={reference}#rotate-keys"
+                        ))
+                        .into_response()
+                    };
+                    insert_no_store_no_referrer_headers(resp.headers_mut());
+                    return resp;
+                }
+            }
         }
 
         let default_s3_endpoint = orders::resolve_default_public_s3_endpoint();
@@ -3558,6 +3687,8 @@ mod server {
             KeyRotationOutcome::Rotated(creds) => {
                 st.rate_limiter
                     .record_account_mgmt_valid_credentials(&client_key, &ak_norm);
+                st.rate_limiter
+                    .record_successful_key_rotation(&creds.tenant_id, &creds.access_key);
                 let orders_path = st.stripe.orders_path.clone();
                 let orders_path_scrub = orders_path.clone();
                 let tid_scrub = creds.tenant_id.clone();
@@ -3581,25 +3712,29 @@ mod server {
                 }
                 render_rotated_credentials_response(creds, output_mode, &st.legal, &st.app_release)
             }
-            KeyRotationOutcome::InvalidCredentials => {
-                let _ = st
-                    .rate_limiter
-                    .record_account_mgmt_invalid_credentials(&client_key, Some(&ak_norm));
-                let mut resp = if is_json_out {
-                    (
-                        StatusCode::UNAUTHORIZED,
-                        axum::Json(serde_json::json!({ "status": "invalid_credentials" })),
-                    )
-                        .into_response()
-                } else {
-                    Redirect::to(&format!(
-                        "{return_page}?rotate_error=invalid_credentials#rotate-keys"
-                    ))
-                    .into_response()
-                };
-                insert_no_store_no_referrer_headers(resp.headers_mut());
-                resp
+            KeyRotationOutcome::RateLimited { retry_after_secs } => {
+                render_checkout_guard_error_with_return(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "rate_limited",
+                    Some(retry_after_secs),
+                    "Too Many Credential Rotation Attempts",
+                    &format!(
+                        "Please wait {retry_after_secs} seconds before rotating your credentials again—your existing key was NOT revoked."
+                    ),
+                    is_json_out,
+                    &st.legal,
+                    rotate_return_href,
+                )
             }
+            KeyRotationOutcome::InvalidCredentials => reject_account_mgmt_invalid_credentials(
+                &st.rate_limiter,
+                &client_key,
+                Some(&ak_norm),
+                is_json_out,
+                return_page,
+                "rotate_error",
+                "rotate-keys",
+            ),
             KeyRotationOutcome::AccountInactive => {
                 let _ = st
                     .rate_limiter
@@ -6691,6 +6826,7 @@ mod server {
                     ssr_get_per_ip_refill_per_sec: 2.0,
                     invalid_key_base_backoff: Duration::from_secs(2),
                     invalid_key_max_backoff: Duration::from_secs(60),
+                    rotate_key_tenant_cooldown: Duration::from_secs(300),
                 });
             st.stripe_lookup_guard =
                 stripe::StripeLookupGuard::new().with_local_probe_limits(3.0, 0.1);
@@ -8760,8 +8896,10 @@ mod server {
             use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
             let admin_calls = Arc::new(AtomicUsize::new(0));
+            let rotate_calls = Arc::new(AtomicUsize::new(0));
             let rotate_supported = Arc::new(AtomicBool::new(false));
             let ac_srv = admin_calls.clone();
+            let rc_srv = rotate_calls.clone();
             let rs_srv = rotate_supported.clone();
 
             // 1. Mock local `s3nomi` admin server handling `validate_key` (`allow_inactive`) and `rotate_key`
@@ -8772,6 +8910,7 @@ mod server {
                     "/_s3nomi/admin/onboard",
                     post(move |axum::Json(req): axum::Json<serde_json::Value>| {
                         let ac = ac_srv.clone();
+                        let rc = rc_srv.clone();
                         let rs = rs_srv.clone();
                         async move {
                             ac.fetch_add(1, Ordering::SeqCst);
@@ -8798,6 +8937,18 @@ mod server {
                                         StatusCode::BAD_REQUEST,
                                         axum::Json(serde_json::json!({
                                             "error": "Invalid credentials: secret_key does not match access_key"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAROTATED999999999"
+                                    && sk == Some("BRAND_NEW_ROTATED_SECRET_0123456789ABCDE")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "validate_key",
+                                            "tenant_id": "cus_active_sub_3_3"
                                         })),
                                     );
                                 }
@@ -8830,6 +8981,7 @@ mod server {
                             }
 
                             if ot == "rotate_key" {
+                                rc.fetch_add(1, Ordering::SeqCst);
                                 if !rs.load(Ordering::SeqCst) {
                                     return (
                                         StatusCode::BAD_REQUEST,
@@ -9279,7 +9431,57 @@ mod server {
             assert_eq!(status_after_rot["access_key"], "AKIAROTATED999999999");
             assert_eq!(status_after_rot["secret_claimable"], false);
 
-            // Second rotation via hydrated `format=json` (`X-S3nomi-Claim: 1`) succeeds cleanly!
+            // Immediate chained rotation on the newly minted `AKIAROTATED999999999` within 300s is
+            // blocked with `429` (`Retry-After`, `"status": "rate_limited"`) after read-only
+            // `validate_key` verification and with ZERO destructive `rotate_key` calls!
+            let calls_before_chained_429 = admin_calls.load(Ordering::SeqCst);
+            let rotates_before_chained_429 = rotate_calls.load(Ordering::SeqCst);
+            let chained_429 = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.60")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIAROTATED999999999",
+                        "secret_access_key": "BRAND_NEW_ROTATED_SECRET_0123456789ABCDE",
+                        "confirm_rotate": "1",
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(chained_429.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            let chained_ra: u64 = chained_429
+                .headers()
+                .get("retry-after")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((290..=300).contains(&chained_ra));
+            let chained_429_json: serde_json::Value = chained_429.json().await.unwrap();
+            assert_eq!(chained_429_json["status"], "rate_limited");
+            assert_eq!(
+                rotate_calls.load(Ordering::SeqCst),
+                rotates_before_chained_429,
+                "chained rotation on newly minted AKIA within 300s must make 0 destructive rotate_key calls"
+            );
+            assert_eq!(
+                admin_calls.load(Ordering::SeqCst),
+                calls_before_chained_429 + 1,
+                "chained rotation must authenticate secret via exactly 1 read-only validate_key call"
+            );
+
+            // Once 300s elapses, second rotation via hydrated `format=json` (`X-S3nomi-Claim: 1`) succeeds cleanly!
+            st.rate_limiter
+                .sweep_idle_at(std::time::Instant::now() + Duration::from_secs(301));
             let rot_json_resp = client
                 .post(format!("http://{site_addr}/account/rotate-key"))
                 .header("origin", "https://s3nomi.net")
@@ -10373,6 +10575,650 @@ mod server {
 
             srv.abort();
             slow_stripe_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn account_mgmt_6_10_rotation_cooldown_upstream_429_ip_backoff_preservation_and_anti_oracle()
+         {
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+            let validate_calls = Arc::new(AtomicUsize::new(0));
+            let rotate_calls = Arc::new(AtomicUsize::new(0));
+            let force_upstream_429 = Arc::new(AtomicBool::new(false));
+            let key2_revoked = Arc::new(AtomicBool::new(false));
+
+            let vc_srv = validate_calls.clone();
+            let rc_srv = rotate_calls.clone();
+            let fu_srv = force_upstream_429.clone();
+            let kr_srv = key2_revoked.clone();
+
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                        let vc = vc_srv.clone();
+                        let rc = rc_srv.clone();
+                        let fu = fu_srv.clone();
+                        let kr = kr_srv.clone();
+                        async move {
+                            let ot = req["order_type"].as_str().unwrap_or("");
+                            let ak = req["access_key"].as_str().unwrap_or("");
+                            let sk = req["secret_key"].as_str();
+
+                            if ot == "validate_key" {
+                                vc.fetch_add(1, Ordering::SeqCst);
+                                if ak == "AKIATWOKEYA123456789"
+                                    && sk == Some("KEY_A_SECRET_VALUE_0123456789ABCDEFGHIJK")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "validate_key",
+                                            "tenant_id": "cus_multi_key_6_10"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIATWOKEYB123456789"
+                                    && sk == Some("KEY_B_SECRET_VALUE_0123456789ABCDEFGHIJK")
+                                {
+                                    if kr.load(Ordering::SeqCst) {
+                                        return (
+                                            StatusCode::BAD_REQUEST,
+                                            HeaderMap::new(),
+                                            axum::Json(serde_json::json!({
+                                                "error": "API key has been revoked"
+                                            })),
+                                        );
+                                    }
+                                    return (
+                                        StatusCode::OK,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "validate_key",
+                                            "tenant_id": "cus_multi_key_6_10"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAOTHER610TENANT12"
+                                    && sk == Some("OTHER_SECRET_VALUE_0123456789ABCDEFGHIJK")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "validate_key",
+                                            "tenant_id": "cus_other_6_10"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAREVOKED610123456" {
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "error": "API key has been revoked"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAMINTED610B999999" {
+                                    if sk == Some("MINTED_B_SECRET_0123456789ABCDEFGHIJKLMN") {
+                                        return (
+                                            StatusCode::OK,
+                                            HeaderMap::new(),
+                                            axum::Json(serde_json::json!({
+                                                "status": "ok",
+                                                "order_type": "validate_key",
+                                                "tenant_id": "cus_multi_key_6_10"
+                                            })),
+                                        );
+                                    }
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "error": "Invalid credentials: secret_key does not match access_key"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAPASTDUE610123456"
+                                    && sk == Some("PASTDUE_SECRET_VALUE_0123456789ABCDEF0")
+                                {
+                                    let allow_inactive =
+                                        req["allow_inactive"].as_bool().unwrap_or(false);
+                                    if allow_inactive {
+                                        return (
+                                            StatusCode::OK,
+                                            HeaderMap::new(),
+                                            axum::Json(serde_json::json!({
+                                                "status": "ok",
+                                                "order_type": "validate_key",
+                                                "tenant_id": "cus_pastdue_6_10"
+                                            })),
+                                        );
+                                    }
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "error": "Tenant account is deactivated or subscription has expired"
+                                        })),
+                                    );
+                                }
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    HeaderMap::new(),
+                                    axum::Json(serde_json::json!({ "error": "Tenant not found" })),
+                                );
+                            }
+
+                            if ot == "rotate_key" {
+                                rc.fetch_add(1, Ordering::SeqCst);
+                                if fu.load(Ordering::SeqCst) {
+                                    let mut hdrs = HeaderMap::new();
+                                    hdrs.insert(
+                                        axum::http::header::RETRY_AFTER,
+                                        HeaderValue::from_static("120"),
+                                    );
+                                    return (
+                                        StatusCode::TOO_MANY_REQUESTS,
+                                        hdrs,
+                                        axum::Json(serde_json::json!({
+                                            "error": "Rotation cooldown active"
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIATWOKEYA123456789"
+                                    && sk == Some("KEY_A_SECRET_VALUE_0123456789ABCDEFGHIJK")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "rotate_key",
+                                            "tenant_id": "cus_multi_key_6_10",
+                                            "bucket": "s3nomi-cus-6-10",
+                                            "access_key": "AKIAMINTED610A999999",
+                                            "secret_key": "MINTED_A_SECRET_0123456789ABCDEFGHIJKLMN",
+                                            "endpoint_url": "https://s3.s3nomi.net",
+                                            "monthly_quota_bytes": 9_019_431_321_i64,
+                                            "yearly_quota_bytes": 107_374_182_400_i64
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIATWOKEYB123456789"
+                                    && sk == Some("KEY_B_SECRET_VALUE_0123456789ABCDEFGHIJK")
+                                {
+                                    kr.store(true, Ordering::SeqCst);
+                                    return (
+                                        StatusCode::OK,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "rotate_key",
+                                            "tenant_id": "cus_multi_key_6_10",
+                                            "bucket": "s3nomi-cus-6-10",
+                                            "access_key": "AKIAMINTED610B999999",
+                                            "secret_key": "MINTED_B_SECRET_0123456789ABCDEFGHIJKLMN",
+                                            "endpoint_url": "https://s3.s3nomi.net",
+                                            "monthly_quota_bytes": 9_019_431_321_i64,
+                                            "yearly_quota_bytes": 107_374_182_400_i64
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAOTHER610TENANT12"
+                                    && sk == Some("OTHER_SECRET_VALUE_0123456789ABCDEFGHIJK")
+                                {
+                                    return (
+                                        StatusCode::OK,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "status": "ok",
+                                            "order_type": "rotate_key",
+                                            "tenant_id": "cus_other_6_10",
+                                            "bucket": "s3nomi-other-6-10",
+                                            "access_key": "AKIAOTHERMINTED61099",
+                                            "secret_key": "MINTED_OTHER_SECRET_0123456789ABCDEFGHIJ",
+                                            "endpoint_url": "https://s3.s3nomi.net",
+                                            "monthly_quota_bytes": 9_019_431_321_i64,
+                                            "yearly_quota_bytes": 107_374_182_400_i64
+                                        })),
+                                    );
+                                }
+                                if ak == "AKIAREVOKED610123456" {
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        HeaderMap::new(),
+                                        axum::Json(serde_json::json!({
+                                            "error": "API key has been revoked"
+                                        })),
+                                    );
+                                }
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    HeaderMap::new(),
+                                    axum::Json(serde_json::json!({
+                                        "error": "Invalid credentials: secret_key does not match access_key"
+                                    })),
+                                );
+                            }
+
+                            (
+                                StatusCode::BAD_REQUEST,
+                                HeaderMap::new(),
+                                axum::Json(serde_json::json!({})),
+                            )
+                        }
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_6_10_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+            let seeded_res = serde_json::json!({
+                "event_id": "evt_6_10_seed",
+                "session_id": "cs_live_6_10_seeded_0000000001",
+                "order_type": "subscription",
+                "tenant_id": "cus_multi_key_6_10",
+                "bucket": "s3nomi-cus-6-10",
+                "access_key": "AKIATWOKEYB123456789",
+                "secret_key": "SEEDED_UNCLAIMED_SECRET_6_10",
+                "secret_key_burned": false,
+                "secret_key_claimed": false,
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "provisioned_at": orders::current_unix_secs()
+            });
+            std::fs::write(&results_path, format!("{seeded_res}\n")).unwrap();
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_6_10"),
+            )
+            .await;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_6_10_test_key"));
+            st.rate_limiter =
+                stripe::EndpointRateLimiter::with_limits(stripe::EndpointRateLimits {
+                    account_mgmt_per_key_burst: 10.0,
+                    invalid_key_base_backoff: Duration::from_secs(10),
+                    invalid_key_max_backoff: Duration::from_secs(60),
+                    rotate_key_tenant_cooldown: Duration::from_secs(300),
+                    ..Default::default()
+                });
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let site_srv = tokio::spawn({
+                let r = build_app_router(st.clone());
+                async move {
+                    let _ = axum::serve(listener, r).await;
+                }
+            });
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // 1. Upstream `HTTP 429` (`Retry-After: 120`) from `s3nomi` maps cleanly to `429`
+            //    (`Retry-After: 120`, `"status": "rate_limited"`) WITHOUT touching `results.jsonl`.
+            force_upstream_429.store(true, Ordering::SeqCst);
+            let upstream_429 = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.10")
+                .body("access_key_id=AKIATWOKEYA123456789&secret_access_key=KEY_A_SECRET_VALUE_0123456789ABCDEFGHIJK&confirm_rotate=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                upstream_429.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS
+            );
+            assert_eq!(upstream_429.headers().get("retry-after").unwrap(), "120");
+            let u429_json: serde_json::Value = upstream_429.json().await.unwrap();
+            assert_eq!(u429_json["status"], "rate_limited");
+            assert_eq!(u429_json["retry_after_secs"], 120);
+            let res_unchanged = std::fs::read_to_string(&results_path).unwrap();
+            assert!(
+                res_unchanged.contains("SEEDED_UNCLAIMED_SECRET_6_10"),
+                "upstream 429 must NOT scrub results.jsonl"
+            );
+            force_upstream_429.store(false, Ordering::SeqCst);
+
+            // 2. Rotate `AKIATWOKEYA123456789` -> `AKIAMINTED610A999999` (succeeds, 1 rotate call).
+            let rot_a = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.11")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIATWOKEYA123456789",
+                        "secret_access_key": "KEY_A_SECRET_VALUE_0123456789ABCDEFGHIJK",
+                        "confirm_rotate": true,
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rot_a.status(), reqwest::StatusCode::OK);
+
+            // 3. Chained rotation using a SECOND key `AKIATWOKEYB123456789` of the SAME tenant
+            //    (`cus_multi_key_6_10`) from a DIFFERENT IP (`198.51.100.12`) is blocked via
+            //    read-only `validate_key` (`429`, `Retry-After`) WITHOUT calling `rotate_key`
+            //    and WITHOUT revoking `AKIATWOKEYB123456789`!
+            let rc_before = rotate_calls.load(Ordering::SeqCst);
+            let vc_before = validate_calls.load(Ordering::SeqCst);
+            let chained_b = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.12")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIATWOKEYB123456789",
+                        "secret_access_key": "KEY_B_SECRET_VALUE_0123456789ABCDEFGHIJK",
+                        "confirm_rotate": true,
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(chained_b.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+            assert!(chained_b.headers().get("retry-after").is_some());
+            assert_eq!(
+                rotate_calls.load(Ordering::SeqCst),
+                rc_before,
+                "same-tenant second key within 300s must NEVER call upstream rotate_key"
+            );
+            assert_eq!(validate_calls.load(Ordering::SeqCst), vc_before + 1);
+            assert!(!key2_revoked.load(Ordering::SeqCst));
+
+            // Yet an independent tenant (`AKIAOTHER610TENANT12`) rotates cleanly during `cus_multi_key_6_10`'s cooldown!
+            let rot_other = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.13")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIAOTHER610TENANT12",
+                        "secret_access_key": "OTHER_SECRET_VALUE_0123456789ABCDEFGHIJK",
+                        "confirm_rotate": true,
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rot_other.status(), reqwest::StatusCode::OK);
+
+            // Once 300s elapses, `AKIATWOKEYB123456789` rotates cleanly!
+            st.rate_limiter
+                .sweep_idle_at(std::time::Instant::now() + Duration::from_secs(301));
+            let rot_b_after = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.14")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIATWOKEYB123456789",
+                        "secret_access_key": "KEY_B_SECRET_VALUE_0123456789ABCDEFGHIJK",
+                        "confirm_rotate": true,
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rot_b_after.status(), reqwest::StatusCode::OK);
+            assert!(key2_revoked.load(Ordering::SeqCst));
+
+            // 3b. [FAIL-2] While `AKIAMINTED610B999999` / `cus_multi_key_6_10` has an active
+            //     rotation cooldown, rotation pre-check MUST send `"allow_inactive": false` so an
+            //     inactive/deactivated account fails closed with `403 inactive_account` (NOT `429` or `200`).
+            let inactive_during_cooldown = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-s3nomi-claim", "1")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.15")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIAPASTDUE610123456",
+                        "secret_access_key": "PASTDUE_SECRET_VALUE_0123456789ABCDEF0",
+                        "confirm_rotate": true,
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                inactive_during_cooldown.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "rotation pre-check must pass allow_inactive=false and fail closed with 403"
+            );
+            let inactive_json: serde_json::Value = inactive_during_cooldown.json().await.unwrap();
+            assert_eq!(inactive_json["status"], "inactive_account");
+
+            // 4. `account_mgmt_ip_backoff` accumulated on IP `198.51.100.80` is NEVER wiped by
+            //    a valid credential call (`record_account_mgmt_valid_credentials`).
+            let ip_victim = "198.51.100.80";
+            let bad_guess = client
+                .post(format!("http://{site_addr}/billing-portal"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("x-real-ip", ip_victim)
+                .body("access_key_id=AKIAUNKNOWN610000001&secret_access_key=WRONG_SECRET_KEY_VALUE_0123456789ABCDEF0")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_guess.status(), reqwest::StatusCode::UNAUTHORIZED);
+            st.rate_limiter
+                .record_account_mgmt_valid_credentials(ip_victim, "AKIAOTHER610TENANT12");
+            let still_backed_off = client
+                .post(format!("http://{site_addr}/account/rotate-key"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("x-real-ip", ip_victim)
+                .body("access_key_id=AKIAOTHER610TENANT12&secret_access_key=OTHER_SECRET_VALUE_0123456789ABCDEFGHIJK&confirm_rotate=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                still_backed_off.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                "valid credentials must NEVER clear prior account_mgmt_ip_backoff"
+            );
+
+            // 5. Byte-identical `401` / `invalid_credentials` anti-oracle responses across:
+            //    malformed AKIA, short secret, unknown AKIA, wrong secret, revoked AKIA, AND
+            //    wrong secret against a newly minted key currently in active 300s cooldown
+            //    (`AKIAMINTED610B999999` — must return `401 invalid_credentials`, NEVER `429`!)
+            //    on BOTH `/account/rotate-key` and `/billing-portal` (JSON + form modes).
+            let oracle_cases = [
+                ("NOTAKIA", "WRONG_SECRET_KEY_VALUE_0123456789ABCDEF0"),
+                ("AKIAORACLE6100000001", "short"),
+                (
+                    "AKIAUNKNOWN610000002",
+                    "WRONG_SECRET_KEY_VALUE_0123456789ABCDEF0",
+                ),
+                (
+                    "AKIATWOKEYA123456789",
+                    "WRONG_SECRET_KEY_VALUE_0123456789ABCDEF0",
+                ),
+                (
+                    "AKIAREVOKED610123456",
+                    "REVOKED_SECRET_VALUE_0123456789ABCDEFGHI",
+                ),
+                (
+                    "AKIAMINTED610B999999",
+                    "WRONG_SECRET_KEY_VALUE_0123456789ABCDEF0",
+                ),
+            ];
+            let mut rotate_json_bodies = Vec::new();
+            let mut rotate_form_locs = Vec::new();
+            let mut portal_json_bodies = Vec::new();
+            let mut portal_form_locs = Vec::new();
+            for (idx, (ak, sk)) in oracle_cases.iter().enumerate() {
+                let ip_rj = format!("198.51.100.{}", 100 + idx);
+                let rj = client
+                    .post(format!("http://{site_addr}/account/rotate-key"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-s3nomi-claim", "1")
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json")
+                    .header("x-real-ip", &ip_rj)
+                    .body(
+                        serde_json::json!({
+                            "access_key_id": ak,
+                            "secret_access_key": sk,
+                            "confirm_rotate": true,
+                            "format": "json"
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(rj.status(), reqwest::StatusCode::UNAUTHORIZED);
+                assert_eq!(rj.headers().get("referrer-policy").unwrap(), "no-referrer");
+                rotate_json_bodies.push(rj.bytes().await.unwrap().to_vec());
+                st.rate_limiter
+                    .record_account_mgmt_valid_credentials("198.51.100.254", ak);
+
+                let ip_rf = format!("198.51.100.{}", 120 + idx);
+                let rf = client
+                    .post(format!("http://{site_addr}/account/rotate-key"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", &ip_rf)
+                    .body(format!(
+                        "access_key_id={ak}&secret_access_key={sk}&confirm_rotate=1"
+                    ))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(rf.status(), reqwest::StatusCode::SEE_OTHER);
+                assert_eq!(rf.headers().get("referrer-policy").unwrap(), "no-referrer");
+                rotate_form_locs.push(
+                    rf.headers()
+                        .get("location")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+                st.rate_limiter
+                    .record_account_mgmt_valid_credentials("198.51.100.254", ak);
+
+                let ip_pj = format!("198.51.100.{}", 140 + idx);
+                let pj = client
+                    .post(format!("http://{site_addr}/billing-portal"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("accept", "application/json")
+                    .header("x-real-ip", &ip_pj)
+                    .body(format!("access_key_id={ak}&secret_access_key={sk}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(pj.status(), reqwest::StatusCode::UNAUTHORIZED);
+                assert_eq!(pj.headers().get("referrer-policy").unwrap(), "no-referrer");
+                portal_json_bodies.push(pj.bytes().await.unwrap().to_vec());
+                st.rate_limiter
+                    .record_account_mgmt_valid_credentials("198.51.100.254", ak);
+
+                let ip_pf = format!("198.51.100.{}", 160 + idx);
+                let pf = client
+                    .post(format!("http://{site_addr}/billing-portal"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", &ip_pf)
+                    .body(format!("access_key_id={ak}&secret_access_key={sk}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(pf.status(), reqwest::StatusCode::SEE_OTHER);
+                assert_eq!(pf.headers().get("referrer-policy").unwrap(), "no-referrer");
+                portal_form_locs.push(
+                    pf.headers()
+                        .get("location")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+                st.rate_limiter
+                    .record_account_mgmt_valid_credentials("198.51.100.254", ak);
+            }
+            for b in &rotate_json_bodies {
+                assert_eq!(b, &rotate_json_bodies[0]);
+            }
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&rotate_json_bodies[0]).unwrap(),
+                serde_json::json!({ "status": "invalid_credentials" })
+            );
+            for loc in &rotate_form_locs {
+                assert_eq!(loc, "/pricing?rotate_error=invalid_credentials#rotate-keys");
+            }
+            for b in &portal_json_bodies {
+                assert_eq!(b, &portal_json_bodies[0]);
+                assert_eq!(b, &rotate_json_bodies[0]);
+            }
+            for loc in &portal_form_locs {
+                assert_eq!(
+                    loc,
+                    "/pricing?billing_error=invalid_credentials#manage-billing"
+                );
+            }
+
+            site_srv.abort();
+            admin_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
