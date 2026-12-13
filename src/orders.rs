@@ -2890,6 +2890,32 @@ fn compact_processed_and_failed_locked(
     Ok(())
 }
 
+fn bounded_awaiting_slices<'a>(
+    entries: &[(bool, &'a [u8])],
+    max_cap: usize,
+) -> (Vec<&'a [u8]>, bool) {
+    if entries.len() <= max_cap {
+        return (entries.iter().map(|(_, s)| *s).collect(), false);
+    }
+    let eea_count = entries.iter().filter(|(is_eea, _)| *is_eea).count();
+    let mut drop_non_eea = entries.len().saturating_sub(max_cap);
+    let mut drop_eea = eea_count.saturating_sub(max_cap);
+    let mut out = Vec::with_capacity(max_cap);
+    for &(is_eea, slice) in entries {
+        if is_eea {
+            if drop_eea > 0 {
+                drop_eea -= 1;
+                continue;
+            }
+        } else if drop_non_eea > 0 {
+            drop_non_eea -= 1;
+            continue;
+        }
+        out.push(slice);
+    }
+    (out, true)
+}
+
 fn compact_awaiting_jsonl_locked(
     orders_path: &str,
     prior_done: Option<&CompletedMarkers>,
@@ -2922,6 +2948,7 @@ fn compact_awaiting_jsonl_locked(
 
     struct AwaitRec<'a> {
         sid: String,
+        is_eea_refunded: bool,
         raw_clean: &'a [u8],
     }
     let mut entries: Vec<AwaitRec<'_>> = Vec::with_capacity(lines.len());
@@ -2932,7 +2959,7 @@ fn compact_awaiting_jsonl_locked(
         if clean.len() != line_bytes.len() {
             dirty = true;
         }
-        let Some((sid, updated_at)) = (!clean.is_empty() && !clean.contains(&0))
+        let Some((sid, updated_at, is_eea_refunded)) = (!clean.is_empty() && !clean.contains(&0))
             .then(|| std::str::from_utf8(clean).ok())
             .flatten()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
@@ -2940,22 +2967,28 @@ fn compact_awaiting_jsonl_locked(
                 let sid_opt = v["session_id"]
                     .as_str()
                     .map(str::trim)
-                    .filter(|x| is_valid_checkout_session_id(x))
+                    .filter(|x| {
+                        is_valid_checkout_session_id(x) || is_payment_ref_blind_index_token(x)
+                    })
                     .map(ToOwned::to_owned);
                 let ts = v["updated_at"].as_u64().unwrap_or(0);
+                let is_eea = v["status"].as_str() == Some("refunded_eea_excluded");
                 zeroize_json_value(&mut v);
-                sid_opt.map(|sid| (sid, ts))
+                sid_opt.map(|sid| (sid, ts, is_eea))
             })
         else {
             dirty = true;
             continue;
         };
 
-        let is_settled = done.is_order_completed(&blind_key, None, Some(&sid), None, None)
-            || prior_done
-                .is_some_and(|m| m.is_order_completed(&blind_key, None, Some(&sid), None, None))
-            || settled_or_active
-                .is_some_and(|m| m.is_order_completed(&blind_key, None, Some(&sid), None, None));
+        let is_settled = !is_eea_refunded
+            && (done.is_order_completed(&blind_key, None, Some(&sid), None, None)
+                || prior_done.is_some_and(|m| {
+                    m.is_order_completed(&blind_key, None, Some(&sid), None, None)
+                })
+                || settled_or_active.is_some_and(|m| {
+                    m.is_order_completed(&blind_key, None, Some(&sid), None, None)
+                }));
         let is_expired_age = enforce_age_ttl
             && updated_at > 0
             && now_secs.saturating_sub(updated_at) > policy.awaiting_retention_secs;
@@ -2975,17 +3008,18 @@ fn compact_awaiting_jsonl_locked(
         }
         entries.push(AwaitRec {
             sid,
+            is_eea_refunded,
             raw_clean: clean,
         });
     }
 
-    let kept: Vec<&[u8]> = entries
+    let kept: Vec<(bool, &[u8])> = entries
         .iter()
         .filter(|e| !e.sid.is_empty())
-        .map(|e| e.raw_clean)
+        .map(|e| (e.is_eea_refunded, e.raw_clean))
         .collect();
-    let cap_start = kept.len().saturating_sub(policy.max_awaiting_entries);
-    if cap_start > 0 {
+    let (bounded, trimmed) = bounded_awaiting_slices(&kept, policy.max_awaiting_entries);
+    if trimmed {
         dirty = true;
     }
     if !dirty {
@@ -2993,7 +3027,7 @@ fn compact_awaiting_jsonl_locked(
     }
 
     let mut out = Zeroizing::new(Vec::new());
-    for &slice in &kept[cap_start..] {
+    for slice in bounded {
         out.extend_from_slice(slice);
         out.push(b'\n');
     }
@@ -3796,6 +3830,7 @@ pub enum SecretClaimAttempt {
 pub enum AsyncOrderState {
     AwaitingPayment,
     PaymentFailed,
+    RefundedEeaExcluded,
 }
 
 /// Unified non-destructive order status lookup result shared by `GET /api/order-status` and `GET /welcome`.
@@ -3806,6 +3841,7 @@ pub enum OrderStatusResolution {
     Provisioned(Box<ProvisionedOrderMetadata>),
     AlreadyClaimedAndCompacted,
     Failed,
+    RefundedEeaExcluded,
     Pending,
     AwaitingAsyncPayment,
     RateLimited { retry_after_secs: u64 },
@@ -6355,7 +6391,8 @@ fn record_awaiting_async_order_at(
                 || lines.len() >= policy.max_awaiting_entries
                 || lines.iter().any(|l| line_may_match_sid(l, &tokens));
             if needs_rewrite {
-                let mut kept: Vec<&[u8]> = Vec::with_capacity(lines.len());
+                let mut kept: Vec<(bool, &[u8])> = Vec::with_capacity(lines.len());
+                let mut existing_is_eea = false;
                 for l in &lines {
                     let clean = trim_nul_and_ascii_ws_bytes(l);
                     if clean.is_empty() || clean.contains(&0) {
@@ -6364,35 +6401,48 @@ fn record_awaiting_async_order_at(
                     let Ok(s) = std::str::from_utf8(clean) else {
                         continue;
                     };
-                    if line_may_match_sid(clean, &tokens) {
-                        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s) else {
-                            continue;
-                        };
-                        let is_same = tokens.matches_json_session(&v);
+                    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s) else {
+                        continue;
+                    };
+                    if !v.is_object() {
                         zeroize_json_value(&mut v);
-                        if is_same {
-                            continue;
-                        }
-                    } else {
-                        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s) else {
-                            continue;
-                        };
-                        let is_obj = v.is_object();
-                        zeroize_json_value(&mut v);
-                        if !is_obj {
-                            continue;
-                        }
+                        continue;
                     }
-                    kept.push(clean);
+                    let is_eea = v["status"].as_str() == Some("refunded_eea_excluded");
+                    let is_same = line_may_match_sid(clean, &tokens)
+                        && (tokens.matches_json_session(&v)
+                            || (is_eea
+                                && v["payment_refs"].as_array().is_some_and(|arr| {
+                                    arr.iter().any(|x| {
+                                        x.as_str().is_some_and(|r| tokens.matches_token(r))
+                                    })
+                                })));
+                    zeroize_json_value(&mut v);
+                    if is_same {
+                        if is_eea {
+                            // Never downgrade an existing `"refunded_eea_excluded"` tombstone to
+                            // `"awaiting_payment"` or `"failed"`.
+                            existing_is_eea = true;
+                            kept.push((true, clean));
+                        }
+                        continue;
+                    }
+                    kept.push((is_eea, clean));
                 }
-                let max_prior = policy.max_awaiting_entries.saturating_sub(1);
-                let start = kept.len().saturating_sub(max_prior);
-                let mut out = Vec::with_capacity(raw.len() + encoded.len());
-                for &slice in &kept[start..] {
+                let max_prior = if existing_is_eea {
+                    policy.max_awaiting_entries
+                } else {
+                    policy.max_awaiting_entries.saturating_sub(1)
+                };
+                let (bounded, _) = bounded_awaiting_slices(&kept, max_prior);
+                let mut out = Zeroizing::new(Vec::with_capacity(raw.len() + encoded.len()));
+                for slice in bounded {
                     out.extend_from_slice(slice);
                     out.push(b'\n');
                 }
-                out.extend_from_slice(encoded.as_bytes());
+                if !existing_is_eea {
+                    out.extend_from_slice(encoded.as_bytes());
+                }
                 return write_mode_0600_atomic(&awaiting_path, &out);
             }
         }
@@ -6426,12 +6476,242 @@ fn record_awaiting_async_order_at(
     })
 }
 
-/// Fallible lookup of the latest asynchronous payment state in `<orders_path>.awaiting.jsonl`
-/// synchronized under shared `.results.lock` (`LOCK_SH`).
-pub fn try_find_awaiting_async_order_details(
+/// Durably appends or updates a `pr1:`-blinded `"refunded_eea_excluded"` tombstone in
+/// `<orders_path>.awaiting.jsonl` (mode `0600`, `O_NOFOLLOW`, `sync_all`, parent-dir `fsync`),
+/// blinding `session_id` and every correlated payment reference (`pi_...`, `ch_...`, `in_...`,
+/// `sub_...`) while never persisting plaintext Stripe IDs.
+pub fn record_refunded_eea_excluded(
     orders_path: &str,
     session_id: &str,
-) -> std::io::Result<Option<(AsyncOrderState, u64, String)>> {
+    order_type: &str,
+    refs: &[&str],
+    refund_state: &str,
+) -> std::io::Result<()> {
+    record_refunded_eea_excluded_at(
+        orders_path,
+        session_id,
+        order_type,
+        refs,
+        refund_state,
+        current_unix_secs(),
+    )
+}
+
+fn push_unique_blinded_ref(blind_key: &[u8; 32], out: &mut Vec<String>, raw_ref: &str) {
+    let trimmed = raw_ref.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(tok) = blind_index_payment_ref(blind_key, trimmed)
+        && !out.iter().any(|existing| existing == &tok)
+    {
+        out.push(tok);
+    }
+    if trimmed.starts_with("cs_")
+        && let Some(tok) = blind_index_payment_ref(blind_key, &format!("session:{trimmed}"))
+        && !out.iter().any(|existing| existing == &tok)
+    {
+        out.push(tok);
+    }
+}
+
+fn record_refunded_eea_excluded_at(
+    orders_path: &str,
+    session_id: &str,
+    order_type: &str,
+    refs: &[&str],
+    refund_state: &str,
+    updated_at: u64,
+) -> std::io::Result<()> {
+    let sid = session_id.trim();
+    if !is_valid_checkout_session_id(sid) {
+        return Ok(());
+    }
+    let policy = policy_for_path(orders_path);
+    let blind_key = blind_index_key_for_path(orders_path);
+    let Some(blinded_sid) = blind_index_payment_ref(&blind_key, sid) else {
+        return Ok(());
+    };
+    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+
+    let mut merged_refs: Vec<String> = Vec::new();
+    push_unique_blinded_ref(&blind_key, &mut merged_refs, sid);
+    for r in refs {
+        push_unique_blinded_ref(&blind_key, &mut merged_refs, r);
+    }
+
+    with_results_file_lock(orders_path, |_| {
+        let existed_before = match std::fs::symlink_metadata(&awaiting_path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to write symlink at {awaiting_path}"),
+                ));
+            }
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        ensure_parent_dirs_synced(&awaiting_path)?;
+
+        let mut kept: Vec<(bool, Zeroizing<Vec<u8>>)> = Vec::new();
+        let mut final_state = refund_state.trim().to_string();
+        if final_state.is_empty() {
+            final_state = "pending_refund".to_string();
+        }
+        if existed_before {
+            let raw = read_non_symlink_bytes_zeroizing(&awaiting_path)?;
+            for l in split_nonempty_byte_lines(&raw) {
+                let clean = trim_nul_and_ascii_ws_bytes(l);
+                if clean.is_empty() || clean.contains(&0) {
+                    continue;
+                }
+                let Ok(s) = std::str::from_utf8(clean) else {
+                    continue;
+                };
+                let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s) else {
+                    continue;
+                };
+                if !v.is_object() {
+                    zeroize_json_value(&mut v);
+                    continue;
+                }
+                let is_eea = v["status"].as_str() == Some("refunded_eea_excluded");
+                let is_same = tokens.matches_json_session(&v)
+                    || (is_eea
+                        && v["payment_refs"].as_array().is_some_and(|arr| {
+                            arr.iter()
+                                .any(|x| x.as_str().is_some_and(|r| tokens.matches_token(r)))
+                        }));
+                if is_same {
+                    if is_eea {
+                        if let Some(arr) = v["payment_refs"].as_array() {
+                            for item in arr {
+                                if let Some(tok) = item.as_str() {
+                                    push_unique_blinded_ref(&blind_key, &mut merged_refs, tok);
+                                }
+                            }
+                        }
+                        if v["refund_state"].as_str() == Some("completed")
+                            && final_state == "pending_refund"
+                        {
+                            final_state = "completed".to_string();
+                        }
+                    }
+                    zeroize_json_value(&mut v);
+                    continue;
+                }
+                zeroize_json_value(&mut v);
+                kept.push((is_eea, Zeroizing::new(clean.to_vec())));
+            }
+        }
+
+        let new_line = serde_json::json!({
+            "session_id": blinded_sid,
+            "order_type": order_type,
+            "status": "refunded_eea_excluded",
+            "refund_state": final_state,
+            "payment_refs": merged_refs,
+            "updated_at": updated_at,
+        });
+        let encoded = format!("{new_line}\n");
+
+        let refs_slice: Vec<(bool, &[u8])> = kept
+            .iter()
+            .map(|(is_eea, buf)| (*is_eea, buf.as_slice()))
+            .collect();
+        let max_prior = policy.max_awaiting_entries.saturating_sub(1);
+        let (bounded, _) = bounded_awaiting_slices(&refs_slice, max_prior);
+        let mut out = Zeroizing::new(Vec::with_capacity(encoded.len() + bounded.len() * 128));
+        for slice in bounded {
+            out.extend_from_slice(slice);
+            out.push(b'\n');
+        }
+        out.extend_from_slice(encoded.as_bytes());
+        write_mode_0600_atomic(&awaiting_path, &out)
+    })
+}
+
+/// Returns `true` when `<orders_path>.awaiting.jsonl` contains a `"refunded_eea_excluded"`
+/// tombstone whose `pr1:`-blinded `session_id` or `payment_refs` matches any identifier in `refs`
+/// (`cs_...`, `pi_...`, `ch_...`, `in_...`, or `sub_...`). Used by `POST /stripe/webhook` to
+/// suppress `"revoke_topup"` / `"deactivate"` on refunds/cancellations triggered by EEA exclusion.
+pub fn try_is_refunded_eea_excluded_by_refs(
+    orders_path: &str,
+    refs: &[&str],
+) -> std::io::Result<bool> {
+    let blind_key = blind_index_key_for_path(orders_path);
+    let mut candidates: Vec<String> = Vec::new();
+    for &raw in refs {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !candidates.iter().any(|c| c == trimmed) {
+            candidates.push(trimmed.to_owned());
+        }
+        push_unique_blinded_ref(&blind_key, &mut candidates, trimmed);
+    }
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+    if reject_if_symlink(&awaiting_path, "read")?.is_none() {
+        return Ok(false);
+    }
+
+    with_results_shared_lock(orders_path, |_| {
+        let raw = match read_non_symlink_bytes_zeroizing(&awaiting_path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            if clean.is_empty() || clean.contains(&0) {
+                continue;
+            }
+            let Ok(line_str) = std::str::from_utf8(clean) else {
+                continue;
+            };
+            let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
+                continue;
+            };
+            let mut matched = false;
+            if val["status"].as_str() == Some("refunded_eea_excluded") {
+                if let Some(sid_tok) = val["session_id"].as_str().map(str::trim)
+                    && candidates.iter().any(|c| c == sid_tok)
+                {
+                    matched = true;
+                } else if let Some(arr) = val["payment_refs"].as_array() {
+                    matched = arr.iter().any(|item| {
+                        item.as_str()
+                            .map(str::trim)
+                            .is_some_and(|tok| candidates.iter().any(|c| c == tok))
+                    });
+                }
+            }
+            zeroize_json_value(&mut val);
+            if matched {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
+struct AwaitingAsyncOrderEntry {
+    state: AsyncOrderState,
+    updated_at: u64,
+    order_type: String,
+    refund_state: Option<String>,
+}
+
+fn try_find_awaiting_async_order_details_with_refund_state(
+    orders_path: &str,
+    session_id: &str,
+) -> std::io::Result<Option<AwaitingAsyncOrderEntry>> {
     let sid = session_id.trim();
     if !is_valid_checkout_session_id(sid) {
         return Ok(None);
@@ -6460,7 +6740,13 @@ pub fn try_find_awaiting_async_order_details(
             let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
                 continue;
             };
-            let matched = tokens.matches_json_session(&val);
+            let is_eea = val["status"].as_str() == Some("refunded_eea_excluded");
+            let matched = tokens.matches_json_session(&val)
+                || (is_eea
+                    && val["payment_refs"].as_array().is_some_and(|arr| {
+                        arr.iter()
+                            .any(|x| x.as_str().is_some_and(|r| tokens.matches_token(r)))
+                    }));
             let st = val["status"]
                 .as_str()
                 .map(str::trim)
@@ -6472,18 +6758,51 @@ pub fn try_find_awaiting_async_order_details(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("subscription")
                 .to_owned();
+            let refund_state = val["refund_state"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
             let ts = val["updated_at"].as_u64().unwrap_or(0);
             zeroize_json_value(&mut val);
             if matched {
                 return Ok(match st.as_str() {
-                    "failed" => Some((AsyncOrderState::PaymentFailed, ts, ot)),
-                    "awaiting_payment" => Some((AsyncOrderState::AwaitingPayment, ts, ot)),
+                    "refunded_eea_excluded" => Some(AwaitingAsyncOrderEntry {
+                        state: AsyncOrderState::RefundedEeaExcluded,
+                        updated_at: ts,
+                        order_type: ot,
+                        refund_state,
+                    }),
+                    "failed" => Some(AwaitingAsyncOrderEntry {
+                        state: AsyncOrderState::PaymentFailed,
+                        updated_at: ts,
+                        order_type: ot,
+                        refund_state: None,
+                    }),
+                    "awaiting_payment" => Some(AwaitingAsyncOrderEntry {
+                        state: AsyncOrderState::AwaitingPayment,
+                        updated_at: ts,
+                        order_type: ot,
+                        refund_state: None,
+                    }),
                     _ => None,
                 });
             }
         }
         Ok(None)
     })
+}
+
+/// Fallible lookup of the latest asynchronous payment state in `<orders_path>.awaiting.jsonl`
+/// synchronized under shared `.results.lock` (`LOCK_SH`).
+pub fn try_find_awaiting_async_order_details(
+    orders_path: &str,
+    session_id: &str,
+) -> std::io::Result<Option<(AsyncOrderState, u64, String)>> {
+    Ok(
+        try_find_awaiting_async_order_details_with_refund_state(orders_path, session_id)?
+            .map(|e| (e.state, e.updated_at, e.order_type)),
+    )
 }
 
 /// Looks up the latest asynchronous payment state in `<orders_path>.awaiting.jsonl` for `session_id`.
@@ -6656,6 +6975,102 @@ fn probe_pending_order_in_queue_files(
     })
 }
 
+/// Enforces the Two-Layer 30-Country EEA Exclusion on a verified S3nomi Checkout Session:
+/// 1. Durably writes a `pr1:`-blinded `"refunded_eea_excluded"` tombstone to `<orders_path>.awaiting.jsonl`
+///    first (`0600`, `O_NOFOLLOW`, `sync_all`, parent-dir `fsync`),
+/// 2. Cancels `sub_...` (`DELETE /v1/subscriptions/{sub_id}`) so Year 2 never re-bills,
+/// 3. Issues `POST /v1/refunds` (`metadata[s3nomi_eea_excluded]="1"`) if paid with positive amount
+///    (or best-effort cancels `pi_...` if unpaid SEPA without failing `500`),
+/// 4. Upgrades the tombstone's `refund_state` + any newly discovered `charge`/`payment_intent` refs,
+/// 5. Never appends the EEA order to `orders.jsonl`.
+pub async fn enforce_eea_excluded_checkout_session(
+    stripe_cfg: &StripeConfig,
+    lookup_guard: Option<&StripeLookupGuard>,
+    details: &stripe::CheckoutSessionEeaDetails,
+) -> Result<(), String> {
+    let Some(sid) = details
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| is_valid_checkout_session_id(s))
+    else {
+        return Err("EEA-excluded checkout session missing valid cs_ session_id".into());
+    };
+
+    let orders_path = stripe_cfg.orders_path.clone();
+    let orders_path_tomb = orders_path.clone();
+    let sid_owned = sid.to_owned();
+    let ot_owned = details.order_type.clone();
+    let initial_refs: Vec<String> = details
+        .correlation_refs()
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
+    run_queue_blocking_io(&orders_path, move || {
+        let ref_slices: Vec<&str> = initial_refs.iter().map(String::as_str).collect();
+        record_refunded_eea_excluded(
+            &orders_path_tomb,
+            &sid_owned,
+            &ot_owned,
+            &ref_slices,
+            "pending_refund",
+        )
+    })
+    .await
+    .map_err(|e| format!("failed to persist initial EEA refund tombstone: {e}"))?;
+    if let Some(guard) = lookup_guard {
+        guard.clear_session(sid);
+    }
+
+    if let Some(ref sub_id) = details.subscription_id {
+        stripe::cancel_stripe_subscription_for_eea(stripe_cfg, sub_id).await?;
+    }
+
+    let mut extra_refs: Vec<String> = details
+        .correlation_refs()
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
+    let final_state = if details.should_issue_refund() {
+        let outcome = stripe::create_eea_excluded_refund(
+            stripe_cfg,
+            details.payment_intent_id.as_deref(),
+            details.charge_id.as_deref(),
+        )
+        .await?;
+        if let Some(ch) = outcome.charge_id {
+            extra_refs.push(ch);
+        }
+        if let Some(pi) = outcome.payment_intent_id {
+            extra_refs.push(pi);
+        }
+        "completed"
+    } else if details.payment_status == "unpaid" {
+        if let Some(ref pi_id) = details.payment_intent_id {
+            stripe::best_effort_cancel_unpaid_payment_intent(stripe_cfg, pi_id).await;
+        }
+        "unpaid_canceled"
+    } else {
+        "completed"
+    };
+
+    let orders_path_fin = stripe_cfg.orders_path.clone();
+    let sid_fin = sid.to_owned();
+    let ot_fin = details.order_type.clone();
+    let state_fin = final_state.to_owned();
+    run_queue_blocking_io(&orders_path, move || {
+        let ref_slices: Vec<&str> = extra_refs.iter().map(String::as_str).collect();
+        record_refunded_eea_excluded(&orders_path_fin, &sid_fin, &ot_fin, &ref_slices, &state_fin)
+    })
+    .await
+    .map_err(|e| format!("failed to finalize EEA refund tombstone: {e}"))?;
+
+    if let Some(guard) = lookup_guard {
+        guard.clear_session(sid);
+    }
+    Ok(())
+}
+
 /// Resolves the current non-destructive status of `session_id` without blocking Tokio async worker
 /// threads on `std::fs`, `flock`, or `sync_data`, gating concurrent blocking probes behind a bounded
 /// per-queue `Semaphore`, propagating local storage/lock/symlink errors as `TemporaryError` (`503`)
@@ -6683,6 +7098,7 @@ pub async fn resolve_order_status(
     enum LocalProbe {
         Resolved(OrderStatusResolution),
         StaleAwaitingAsync { order_type: String },
+        PendingEeaRefund,
         Absent,
     }
 
@@ -6690,7 +7106,25 @@ pub async fn resolve_order_status(
     let orders_path_for_probe = orders_path.clone();
     let sid_owned = sid.to_owned();
     let now_secs = current_unix_secs();
+    let has_stripe_secret = stripe_cfg.secret_key.is_some();
     let local_probe = match run_queue_blocking_io(&orders_path, move || {
+        let awaiting_entry = try_find_awaiting_async_order_details_with_refund_state(
+            &orders_path_for_probe,
+            &sid_owned,
+        )?;
+        if let Some(AwaitingAsyncOrderEntry {
+            state: AsyncOrderState::RefundedEeaExcluded,
+            ref refund_state,
+            ..
+        }) = awaiting_entry
+        {
+            if refund_state.as_deref() != Some("pending_refund") || !has_stripe_secret {
+                return Ok(LocalProbe::Resolved(
+                    OrderStatusResolution::RefundedEeaExcluded,
+                ));
+            }
+            return Ok(LocalProbe::PendingEeaRefund);
+        }
         if let Some(meta) = try_peek_provisioned_result_with_ttl(
             &orders_path_for_probe,
             &sid_owned,
@@ -6725,11 +7159,23 @@ pub async fn resolve_order_status(
             }
             PendingQueueLookup::NotFound => {}
         }
-        match try_find_awaiting_async_order_details(&orders_path_for_probe, &sid_owned)? {
-            Some((AsyncOrderState::PaymentFailed, _, _)) => {
-                Ok(LocalProbe::Resolved(OrderStatusResolution::Failed))
-            }
-            Some((AsyncOrderState::AwaitingPayment, updated_at, order_type)) => {
+        match awaiting_entry {
+            Some(AwaitingAsyncOrderEntry {
+                state: AsyncOrderState::RefundedEeaExcluded,
+                ..
+            }) => Ok(LocalProbe::Resolved(
+                OrderStatusResolution::RefundedEeaExcluded,
+            )),
+            Some(AwaitingAsyncOrderEntry {
+                state: AsyncOrderState::PaymentFailed,
+                ..
+            }) => Ok(LocalProbe::Resolved(OrderStatusResolution::Failed)),
+            Some(AwaitingAsyncOrderEntry {
+                state: AsyncOrderState::AwaitingPayment,
+                updated_at,
+                order_type,
+                ..
+            }) => {
                 if now_secs.saturating_sub(updated_at) < AWAITING_ASYNC_RECHECK_COOLDOWN_SECS {
                     Ok(LocalProbe::Resolved(
                         OrderStatusResolution::AwaitingAsyncPayment,
@@ -6750,33 +7196,43 @@ pub async fn resolve_order_status(
         }
     };
 
-    let stale_awaiting_order_type = match local_probe {
+    let (stale_awaiting_order_type, pending_eea_refund) = match local_probe {
         LocalProbe::Resolved(resolved) => return resolved,
-        LocalProbe::StaleAwaitingAsync { order_type } => Some(order_type),
-        LocalProbe::Absent => None,
+        LocalProbe::StaleAwaitingAsync { order_type } => (Some(order_type), false),
+        LocalProbe::PendingEeaRefund => (None, true),
+        LocalProbe::Absent => (None, false),
     };
     let had_stale_awaiting = stale_awaiting_order_type.is_some();
 
     if stripe_cfg.secret_key.is_none()
         || !stripe::is_valid_stripe_checkout_session_id(stripe_cfg, sid)
     {
-        return if had_stale_awaiting {
+        return if pending_eea_refund {
+            OrderStatusResolution::TemporaryError
+        } else if had_stale_awaiting {
             OrderStatusResolution::AwaitingAsyncPayment
         } else {
             OrderStatusResolution::NotFound
         };
     }
 
+    if pending_eea_refund {
+        lookup_guard.clear_session(sid);
+    }
     match lookup_guard.check_before_stripe_lookup(sid, client_rate_key) {
         StripeLookupGate::CachedNotFound => {
-            return if had_stale_awaiting {
+            return if pending_eea_refund {
+                OrderStatusResolution::TemporaryError
+            } else if had_stale_awaiting {
                 OrderStatusResolution::AwaitingAsyncPayment
             } else {
                 OrderStatusResolution::NotFound
             };
         }
         StripeLookupGate::RateLimited { retry_after_secs } => {
-            return if had_stale_awaiting {
+            return if pending_eea_refund {
+                OrderStatusResolution::TemporaryError
+            } else if had_stale_awaiting {
                 OrderStatusResolution::AwaitingAsyncPayment
             } else {
                 OrderStatusResolution::RateLimited { retry_after_secs }
@@ -6787,6 +7243,22 @@ pub async fn resolve_order_status(
 
     match stripe::fetch_checkout_session_status(stripe_cfg, sid).await {
         Ok(CheckoutSessionLookup::Paid(s)) => {
+            let eea = stripe::inspect_checkout_session_eea_details(&s);
+            if eea.eea_excluded {
+                return match enforce_eea_excluded_checkout_session(
+                    stripe_cfg,
+                    Some(lookup_guard),
+                    &eea,
+                )
+                .await
+                {
+                    Ok(()) => OrderStatusResolution::RefundedEeaExcluded,
+                    Err(e) => {
+                        tracing::error!("EEA exclusion enforcement failed on /welcome lookup: {e}");
+                        OrderStatusResolution::TemporaryError
+                    }
+                };
+            }
             let evt_id = format!("evt_sync_{sid}");
             let record = match stripe::normalize_checkout_session_order_record_with_cfg(
                 &evt_id,
@@ -6822,6 +7294,24 @@ pub async fn resolve_order_status(
                     return OrderStatusResolution::NotFound;
                 }
             };
+            let eea = stripe::inspect_checkout_session_eea_details(&s);
+            if eea.eea_excluded {
+                return match enforce_eea_excluded_checkout_session(
+                    stripe_cfg,
+                    Some(lookup_guard),
+                    &eea,
+                )
+                .await
+                {
+                    Ok(()) => OrderStatusResolution::RefundedEeaExcluded,
+                    Err(e) => {
+                        tracing::error!(
+                            "EEA exclusion enforcement failed on awaiting async lookup: {e}"
+                        );
+                        OrderStatusResolution::TemporaryError
+                    }
+                };
+            }
             let orders_path = stripe_cfg.orders_path.clone();
             let orders_path_inner = orders_path.clone();
             let sid_owned = sid.to_owned();
@@ -6840,7 +7330,9 @@ pub async fn resolve_order_status(
             OrderStatusResolution::AwaitingAsyncPayment
         }
         Ok(CheckoutSessionLookup::Expired) => {
-            if let Some(order_type) = stale_awaiting_order_type {
+            if pending_eea_refund {
+                OrderStatusResolution::TemporaryError
+            } else if let Some(order_type) = stale_awaiting_order_type {
                 let orders_path = stripe_cfg.orders_path.clone();
                 let orders_path_inner = orders_path.clone();
                 let sid_owned = sid.to_owned();
@@ -6863,12 +7355,20 @@ pub async fn resolve_order_status(
             }
         }
         Ok(CheckoutSessionLookup::NonExistent) => {
-            lookup_guard.record_negative_lookup(sid, stripe::NEGATIVE_NONEXISTENT_TTL);
-            OrderStatusResolution::NotFound
+            if pending_eea_refund {
+                OrderStatusResolution::TemporaryError
+            } else {
+                lookup_guard.record_negative_lookup(sid, stripe::NEGATIVE_NONEXISTENT_TTL);
+                OrderStatusResolution::NotFound
+            }
         }
         Ok(CheckoutSessionLookup::NotFound) => {
-            lookup_guard.record_negative_lookup(sid, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
-            OrderStatusResolution::NotFound
+            if pending_eea_refund {
+                OrderStatusResolution::TemporaryError
+            } else {
+                lookup_guard.record_negative_lookup(sid, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
+                OrderStatusResolution::NotFound
+            }
         }
         Err(e) => {
             tracing::error!("outbound Stripe session status lookup failed: {e}");
@@ -10396,6 +10896,257 @@ mod tests {
             serde_json::json!("LIVE_PRIMARY_WITH_BACKUP_LEASE")
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn eea_refunded_tombstones_blinded_in_awaiting_skip_stripe_survive_compaction_and_suppress_revocations_6_13()
+     {
+        use axum::extract::Path as AxumPath;
+        use axum::routing::{delete, get, post};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_orders_eea_6_13_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+
+        let policy = QueueRetentionPolicy {
+            max_awaiting_entries: 4,
+            ..Default::default()
+        };
+        let blind_key = [0x77u8; 32];
+        let q = OrderQueue::spawn_with_policy_and_blind_key(&orders_path, policy, blind_key)
+            .await
+            .unwrap();
+
+        let sid_eea = "cs_live_eea_orders_fallback_12345";
+        let pi_eea = "pi_eea_orders_1";
+        let ch_eea = "ch_eea_orders_1";
+        let in_eea = "in_eea_orders_1";
+        let sub_eea = "sub_eea_orders_1";
+
+        let session_gets = Arc::new(AtomicUsize::new(0));
+        let sub_deletes = Arc::new(AtomicUsize::new(0));
+        let refund_posts = Arc::new(AtomicUsize::new(0));
+        let fail_refund = Arc::new(AtomicBool::new(true));
+        let sg = session_gets.clone();
+        let sd = sub_deletes.clone();
+        let rp = refund_posts.clone();
+        let fr = fail_refund.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let app = axum::Router::new()
+                .route(
+                    "/v1/checkout/sessions/{sid}",
+                    get(move |AxumPath(sid): AxumPath<String>| {
+                        let sg = sg.clone();
+                        async move {
+                            sg.fetch_add(1, Ordering::SeqCst);
+                            axum::Json(serde_json::json!({
+                                "id": sid,
+                                "object": "checkout.session",
+                                "livemode": true,
+                                "mode": "subscription",
+                                "status": "complete",
+                                "payment_status": "paid",
+                                "amount_total": 10000,
+                                "customer": "cus_eea_1",
+                                "subscription": sub_eea,
+                                "invoice": in_eea,
+                                "customer_details": { "address": { "country": "US" } },
+                                "metadata": { "order_type": "subscription" }
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/invoices/{id}",
+                    get(move |AxumPath(id): AxumPath<String>| async move {
+                        axum::Json(serde_json::json!({
+                            "id": id,
+                            "payment_intent": {
+                                "id": pi_eea,
+                                "latest_charge": {
+                                    "id": ch_eea,
+                                    "payment_method_details": {
+                                        "type": "card",
+                                        "card": { "country": "FR" }
+                                    }
+                                }
+                            }
+                        }))
+                    }),
+                )
+                .route(
+                    "/v1/subscriptions/{id}",
+                    delete(move |AxumPath(id): AxumPath<String>| {
+                        let sd = sd.clone();
+                        async move {
+                            sd.fetch_add(1, Ordering::SeqCst);
+                            axum::Json(serde_json::json!({ "id": id, "status": "canceled" }))
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/refunds",
+                    post(move || {
+                        let rp = rp.clone();
+                        let fr = fr.clone();
+                        async move {
+                            rp.fetch_add(1, Ordering::SeqCst);
+                            if fr.load(Ordering::SeqCst) {
+                                (
+                                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                    axum::Json(
+                                        serde_json::json!({ "error": { "type": "api_error" } }),
+                                    ),
+                                )
+                            } else {
+                                (
+                                    axum::http::StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": "re_orders_eea_1",
+                                        "charge": ch_eea,
+                                        "payment_intent": pi_eea
+                                    })),
+                                )
+                            }
+                        }
+                    }),
+                );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = StripeConfig {
+            secret_key: Some(stripe::shared_secret("sk_live_orders_eea_test")),
+            webhook_secret: None,
+            site_url: "https://s3nomi.net".into(),
+            api_base: format!("http://{addr}"),
+            price_id: None,
+            topup_price_id: None,
+            portal_config_id: None,
+            orders_path: orders_path.clone(),
+        };
+        let guard = StripeLookupGuard::new();
+
+        // 1. Transient 503 during refund returns `TemporaryError`, persists `"pending_refund"`
+        //    tombstone, and NEVER appends the EEA order to `orders.jsonl`!
+        assert_eq!(
+            resolve_order_status(&cfg, &q, &guard, false, sid_eea, None).await,
+            OrderStatusResolution::TemporaryError
+        );
+        assert_eq!(sub_deletes.load(Ordering::SeqCst), 1);
+        assert_eq!(refund_posts.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            std::fs::read_to_string(&orders_path)
+                .unwrap_or_default()
+                .lines()
+                .count(),
+            0
+        );
+
+        // Verify `.awaiting.jsonl` contains ONLY `pr1:`-blinded tokens (ZERO plaintext cs_/pi_/ch_/in_/sub_)!
+        let raw_awaiting_1 = std::fs::read_to_string(&awaiting_path).unwrap();
+        for plain in [sid_eea, pi_eea, ch_eea, in_eea, sub_eea] {
+            assert!(
+                !raw_awaiting_1.contains(plain),
+                ".awaiting.jsonl must not store plaintext {plain}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&awaiting_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // 2. Even if `StripeLookupGuard` carries a fresh `NEGATIVE_UNPAID_OR_FOREIGN_TTL` cache entry
+        //    while `refund_state == "pending_refund"` (`fail_refund == true`), `resolve_order_status`
+        //    MUST clear/bypass `CachedNotFound` and return `TemporaryError` (`503`) rather than
+        //    prematurely claiming `RefundedEeaExcluded` or `NotFound`, until the refund succeeds!
+        guard.record_negative_lookup(sid_eea, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
+        assert_eq!(
+            resolve_order_status(&cfg, &q, &guard, false, sid_eea, None).await,
+            OrderStatusResolution::TemporaryError
+        );
+        assert_eq!(refund_posts.load(Ordering::SeqCst), 2);
+
+        // Once Stripe recovers (even if negative cache was primed again), `resolve_order_status`
+        // completes the refund and transitions to `RefundedEeaExcluded`!
+        fail_refund.store(false, Ordering::SeqCst);
+        guard.record_negative_lookup(sid_eea, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
+        assert_eq!(
+            resolve_order_status(&cfg, &q, &guard, false, sid_eea, None).await,
+            OrderStatusResolution::RefundedEeaExcluded
+        );
+        assert_eq!(refund_posts.load(Ordering::SeqCst), 3);
+        let calls_after_refund = session_gets.load(Ordering::SeqCst);
+
+        // 3. Subsequent `resolve_order_status` polls return `RefundedEeaExcluded` purely from
+        //    `.awaiting.jsonl` with ZERO outbound Stripe calls (even though Stripe mock stays `paid`)!
+        for _ in 0..3 {
+            assert_eq!(
+                resolve_order_status(&cfg, &q, &guard, false, sid_eea, None).await,
+                OrderStatusResolution::RefundedEeaExcluded
+            );
+        }
+        assert_eq!(session_gets.load(Ordering::SeqCst), calls_after_refund);
+        assert_eq!(
+            std::fs::read_to_string(&orders_path)
+                .unwrap_or_default()
+                .lines()
+                .count(),
+            0
+        );
+
+        // 4. `try_is_refunded_eea_excluded_by_refs` matches every correlated ref, and ignores unrelated `cus_`/`cs_`!
+        for correlated in [sid_eea, pi_eea, ch_eea, in_eea, sub_eea] {
+            assert!(
+                try_is_refunded_eea_excluded_by_refs(&orders_path, &[correlated]).unwrap(),
+                "expected EEA tombstone match for {correlated}"
+            );
+        }
+        assert!(
+            !try_is_refunded_eea_excluded_by_refs(
+                &orders_path,
+                &["cus_eea_1", "ch_unrelated_legit", "sub_unrelated"]
+            )
+            .unwrap()
+        );
+
+        // 5. Attempting to write `"awaiting_payment"` or `"failed"` for `sid_eea` NEVER overwrites
+        //    `"refunded_eea_excluded"`, AND compaction preserves the EEA tombstone over filler entries!
+        record_awaiting_async_order(&orders_path, sid_eea, "subscription", "failed").unwrap();
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, sid_eea),
+            Some(AsyncOrderState::RefundedEeaExcluded)
+        );
+        for i in 0..6 {
+            record_awaiting_async_order(
+                &orders_path,
+                &format!("cs_live_filler_awaiting_{i:04}"),
+                "subscription",
+                "awaiting_payment",
+            )
+            .unwrap();
+        }
+        q.compact_now().await.unwrap();
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, sid_eea),
+            Some(AsyncOrderState::RefundedEeaExcluded),
+            "EEA tombstone must survive .awaiting.jsonl compaction ahead of older awaiting_payment rows"
+        );
+
+        srv.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

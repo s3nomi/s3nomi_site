@@ -17,6 +17,89 @@ use crate::app::{
     MAX_TOPUP_QUANTITY, MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB,
 };
 
+/// Maximum number of top-up quantity packs per checkout session (`$10 / 10 GB` each).
+/// (Imported from `crate::app::MAX_TOPUP_QUANTITY`.)
+///
+/// The 30 EEA jurisdictions excluded at launch (`EU-27` + `IS`, `LI`, `NO`) to avoid triggering
+/// EU commercial targeting mandates (`EU e-Evidence 2023/1544`, `GDPR Art. 27`, `EU VAT OSS`),
+/// while preserving non-EEA multi-currency Stripe payments (`US`, `GB`, `CH`, `UA`, `CA`, etc.).
+pub const EEA_EXCLUDED_COUNTRIES: [&str; 30] = [
+    "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV",
+    "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE", "IS", "LI", "NO",
+];
+
+/// Metadata flag stamped on automatic EEA-exclusion refunds (`POST /v1/refunds`) so downstream
+/// `charge.refunded` / `charge.dispute.created` webhooks never trigger `"revoke_topup"` or `"deactivate"`.
+pub const EEA_EXCLUDED_REFUND_META_KEY: &str = "s3nomi_eea_excluded";
+
+const EEA_ONLY_PAYMENT_METHOD_TYPES: [&str; 7] = [
+    "bancontact",
+    "ideal",
+    "eps",
+    "p24",
+    "blik",
+    "giropay",
+    "sofort",
+];
+
+/// Returns `true` when `code` (trimmed, ASCII-uppercased) is one of the 30 excluded EEA ISO-3166-1
+/// alpha-2 country codes (`EU-27` + `IS`, `LI`, `NO`). Returns `false` for `US`, `GB`, `CH`, `UA`,
+/// `CA`, `AU`, `JP`, and all other non-EEA codes.
+pub fn is_eea_excluded_country(code: &str) -> bool {
+    let trimmed = code.trim();
+    trimmed.len() == 2
+        && trimmed.is_ascii()
+        && EEA_EXCLUDED_COUNTRIES
+            .iter()
+            .any(|&eea| eea.eq_ignore_ascii_case(trimmed))
+}
+
+fn is_eea_only_payment_method_type(pm_type: &str) -> bool {
+    let trimmed = pm_type.trim();
+    EEA_ONLY_PAYMENT_METHOD_TYPES
+        .iter()
+        .any(|&eea_pm| eea_pm.eq_ignore_ascii_case(trimmed))
+}
+
+/// Returns `true` if `val` is a truthy JSON boolean (`true`), string (`"1"` / `"true"`), or number (`1`).
+fn is_truthy_json_flag(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        }
+        serde_json::Value::Number(n) => n.as_u64() == Some(1),
+        _ => false,
+    }
+}
+
+/// Validates a Stripe object ID bearing `prefix` (`pi_`, `in_`, `sub_`, `pm_`) followed by
+/// `1..=124` ASCII `[A-Za-z0-9_]` characters.
+fn is_valid_stripe_prefixed_id(id: &str, prefix: &str) -> bool {
+    let trimmed = id.trim();
+    trimmed.len() <= 128
+        && trimmed.strip_prefix(prefix).is_some_and(|rest| {
+            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+pub fn is_valid_stripe_payment_intent_id(id: &str) -> bool {
+    is_valid_stripe_prefixed_id(id, "pi_")
+}
+
+pub fn is_valid_stripe_invoice_id(id: &str) -> bool {
+    is_valid_stripe_prefixed_id(id, "in_")
+}
+
+pub fn is_valid_stripe_subscription_id(id: &str) -> bool {
+    is_valid_stripe_prefixed_id(id, "sub_")
+}
+
+pub fn is_valid_stripe_payment_method_id(id: &str) -> bool {
+    is_valid_stripe_prefixed_id(id, "pm_")
+}
+
 const STRIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const STRIPE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_STRIPE_API_BASE: &str = "https://api.stripe.com";
@@ -2288,6 +2371,7 @@ pub async fn create_checkout_session_with_options_tracked(
         ),
         ("cancel_url".into(), format!("{}/pricing", cfg.site_url)),
         ("allow_promotion_codes".into(), "true".into()),
+        ("billing_address_collection".into(), "required".into()),
         (
             "custom_text[submit][message]".into(),
             format!(
@@ -2476,6 +2560,7 @@ pub async fn create_topup_checkout_session_with_quantity_tracked(
             format!("{}/pricing#topup", cfg.site_url),
         ),
         ("allow_promotion_codes".into(), "true".into()),
+        ("billing_address_collection".into(), "required".into()),
         (
             "custom_text[submit][message]".into(),
             format!(
@@ -2803,7 +2888,18 @@ pub async fn fetch_checkout_session_status(
             format_reqwest_error_without_url(e)
         )
     })?;
-    classify_checkout_session_json_with_cfg(body, Some(cfg))
+    let lookup = classify_checkout_session_json_with_cfg(body, Some(cfg))?;
+    match lookup {
+        CheckoutSessionLookup::Paid(mut s) => {
+            hydrate_checkout_session_payment_details_for_eea(cfg, &mut s).await?;
+            Ok(CheckoutSessionLookup::Paid(s))
+        }
+        CheckoutSessionLookup::AwaitingAsyncPayment(mut s) => {
+            hydrate_checkout_session_payment_details_for_eea(cfg, &mut s).await?;
+            Ok(CheckoutSessionLookup::AwaitingAsyncPayment(s))
+        }
+        other => Ok(other),
+    }
 }
 
 #[cfg(test)]
@@ -2974,7 +3070,7 @@ fn non_empty_field<'a>(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SessionOwnership {
+pub enum SessionOwnership {
     /// Verified S3nomi Checkout Session (`"subscription"` or `"topup"`).
     S3nomi(&'static str),
     /// Checkout Session belonging to another product/site on the same Stripe account.
@@ -2983,7 +3079,7 @@ pub(crate) enum SessionOwnership {
     Invalid(&'static str),
 }
 
-pub(crate) fn classify_s3nomi_session_ownership(
+pub fn classify_s3nomi_session_ownership(
     s: &serde_json::Value,
     cfg: Option<&StripeConfig>,
 ) -> SessionOwnership {
@@ -3230,15 +3326,7 @@ fn resolve_topup_metadata_quota_gb(meta_sources: &[&serde_json::Value]) -> serde
 const ANONYMOUS_NO_EMAIL_DOMAIN_SUFFIX: &str = "@no-email.s3nomi.net";
 
 fn is_anonymous_flag_val(v: &serde_json::Value) -> bool {
-    match v {
-        serde_json::Value::Bool(b) => *b,
-        serde_json::Value::String(s) => {
-            let t = s.trim();
-            t == "1" || t.eq_ignore_ascii_case("true")
-        }
-        serde_json::Value::Number(n) => n.as_u64() == Some(1),
-        _ => false,
-    }
+    is_truthy_json_flag(v)
 }
 
 fn is_anonymous_meta_sources(meta_sources: &[&serde_json::Value]) -> bool {
@@ -3501,6 +3589,853 @@ pub async fn hydrate_dispute_webhook_charge(
         obj.insert("charge".to_string(), charge_body);
     }
     Ok(())
+}
+
+/// Extracted EEA exclusion verdict and payment-object correlation identifiers for a Stripe
+/// Checkout Session (`checkout.session.completed`, `async_payment_succeeded`, or `/welcome` lookup).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckoutSessionEeaDetails {
+    pub eea_excluded: bool,
+    pub has_payment_method_evidence: bool,
+    pub session_id: Option<String>,
+    pub order_type: String,
+    pub payment_status: String,
+    pub amount_total: Option<i64>,
+    pub subscription_id: Option<String>,
+    pub invoice_id: Option<String>,
+    pub payment_intent_id: Option<String>,
+    pub charge_id: Option<String>,
+}
+
+impl CheckoutSessionEeaDetails {
+    /// Returns all non-empty payment correlation identifiers (`session_id`, `payment_intent_id`,
+    /// `charge_id`, `invoice_id`, `subscription_id`) that should be blinded into `.awaiting.jsonl`
+    /// tombstones. Intentionally omits `customer` (`cus_...`) and `access_key_id` (`AKIA...`) so
+    /// EEA exclusion tombstones never suppress unrelated legitimate chargebacks on a victim tenant.
+    pub fn correlation_refs(&self) -> Vec<&str> {
+        let mut refs = Vec::with_capacity(5);
+        for opt in [
+            self.session_id.as_deref(),
+            self.payment_intent_id.as_deref(),
+            self.charge_id.as_deref(),
+            self.invoice_id.as_deref(),
+            self.subscription_id.as_deref(),
+        ] {
+            if let Some(r) = opt.map(str::trim).filter(|s| !s.is_empty()) {
+                refs.push(r);
+            }
+        }
+        refs
+    }
+
+    /// Returns `true` when `payment_status == "paid"` and `amount_total` is positive (or absent
+    /// alongside a concrete `payment_intent` / `charge` reference requiring refund).
+    pub fn should_issue_refund(&self) -> bool {
+        if self.payment_status != "paid" {
+            return false;
+        }
+        match self.amount_total {
+            Some(amt) => amt > 0,
+            None => self.payment_intent_id.is_some() || self.charge_id.is_some(),
+        }
+    }
+}
+
+fn check_country_value_eea(val: &serde_json::Value) -> bool {
+    val.as_str().is_some_and(is_eea_excluded_country)
+}
+
+fn inspect_charge_or_pm_value(val: &serde_json::Value, eea_hit: &mut bool, pm_resolved: &mut bool) {
+    if val.is_null() || val.is_string() {
+        return;
+    }
+    for addr_country in [
+        &val["billing_details"]["address"]["country"],
+        &val["customer_address"]["country"],
+        &val["address"]["country"],
+    ] {
+        if check_country_value_eea(addr_country) {
+            *eea_hit = true;
+        }
+    }
+    let pmd = &val["payment_method_details"];
+    if pmd.is_object() {
+        if let Some(pm_type) = pmd["type"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if is_eea_only_payment_method_type(pm_type) {
+                *eea_hit = true;
+                *pm_resolved = true;
+            } else if pm_type != "card" && pm_type != "sepa_debit" {
+                *pm_resolved = true;
+            }
+        }
+        for eea_pm in EEA_ONLY_PAYMENT_METHOD_TYPES {
+            if pmd.get(eea_pm).is_some_and(serde_json::Value::is_object) {
+                *eea_hit = true;
+                *pm_resolved = true;
+            }
+        }
+        for issuer_country in [&pmd["card"]["country"], &pmd["sepa_debit"]["country"]] {
+            if issuer_country
+                .as_str()
+                .is_some_and(|c| !c.trim().is_empty())
+            {
+                *pm_resolved = true;
+                if check_country_value_eea(issuer_country) {
+                    *eea_hit = true;
+                }
+            }
+        }
+        if let Some(pmd_obj) = pmd.as_object() {
+            for sub_val in pmd_obj.values() {
+                if let Some(c) = sub_val.get("country").and_then(serde_json::Value::as_str)
+                    && !c.trim().is_empty()
+                {
+                    *pm_resolved = true;
+                    if is_eea_excluded_country(c) {
+                        *eea_hit = true;
+                    }
+                }
+            }
+        }
+    }
+    for container in [val, &val["payment_method"]] {
+        if container.is_null() || container.is_string() {
+            continue;
+        }
+        if let Some(pm_type) = container["type"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if is_eea_only_payment_method_type(pm_type) {
+                *eea_hit = true;
+                *pm_resolved = true;
+            } else if pm_type != "card" && pm_type != "sepa_debit" && pm_type != "payment_intent" {
+                *pm_resolved = true;
+            }
+        }
+        for eea_pm in EEA_ONLY_PAYMENT_METHOD_TYPES {
+            if container
+                .get(eea_pm)
+                .is_some_and(serde_json::Value::is_object)
+            {
+                *eea_hit = true;
+                *pm_resolved = true;
+            }
+        }
+        for issuer_country in [
+            &container["card"]["country"],
+            &container["sepa_debit"]["country"],
+        ] {
+            if issuer_country
+                .as_str()
+                .is_some_and(|c| !c.trim().is_empty())
+            {
+                *pm_resolved = true;
+                if check_country_value_eea(issuer_country) {
+                    *eea_hit = true;
+                }
+            }
+        }
+        if container["billing_details"]["address"]["country"]
+            .as_str()
+            .is_some_and(is_eea_excluded_country)
+        {
+            *eea_hit = true;
+        }
+    }
+}
+
+fn inspect_payment_intent_value(
+    pi: &serde_json::Value,
+    eea_hit: &mut bool,
+    pm_resolved: &mut bool,
+    pi_id_out: &mut Option<String>,
+    charge_id_out: &mut Option<String>,
+) {
+    if pi.is_null() {
+        return;
+    }
+    if let Some(id) = str_or_obj_id(pi).filter(|id| is_valid_stripe_payment_intent_id(id))
+        && pi_id_out.is_none()
+    {
+        *pi_id_out = Some(id.to_owned());
+    }
+    if !pi.is_object() {
+        return;
+    }
+    inspect_charge_or_pm_value(pi, eea_hit, pm_resolved);
+    if let Some(ch) = str_or_obj_id(&pi["latest_charge"]).filter(|id| is_valid_stripe_charge_id(id))
+        && charge_id_out.is_none()
+    {
+        *charge_id_out = Some(ch.to_owned());
+    }
+    inspect_charge_or_pm_value(&pi["latest_charge"], eea_hit, pm_resolved);
+    if let Some(charges) = pi["charges"]["data"].as_array() {
+        for ch in charges {
+            if let Some(cid) = str_or_obj_id(ch).filter(|id| is_valid_stripe_charge_id(id))
+                && charge_id_out.is_none()
+            {
+                *charge_id_out = Some(cid.to_owned());
+            }
+            inspect_charge_or_pm_value(ch, eea_hit, pm_resolved);
+        }
+    }
+}
+
+fn inspect_invoice_value(
+    inv: &serde_json::Value,
+    eea_hit: &mut bool,
+    pm_resolved: &mut bool,
+    inv_id_out: &mut Option<String>,
+    pi_id_out: &mut Option<String>,
+    charge_id_out: &mut Option<String>,
+) {
+    if inv.is_null() {
+        return;
+    }
+    if let Some(id) = str_or_obj_id(inv).filter(|id| is_valid_stripe_invoice_id(id))
+        && inv_id_out.is_none()
+    {
+        *inv_id_out = Some(id.to_owned());
+    }
+    if !inv.is_object() {
+        return;
+    }
+    if check_country_value_eea(&inv["customer_address"]["country"]) {
+        *eea_hit = true;
+    }
+    if let Some(cid) = str_or_obj_id(&inv["charge"]).filter(|id| is_valid_stripe_charge_id(id))
+        && charge_id_out.is_none()
+    {
+        *charge_id_out = Some(cid.to_owned());
+    }
+    inspect_charge_or_pm_value(&inv["charge"], eea_hit, pm_resolved);
+    inspect_payment_intent_value(
+        &inv["payment_intent"],
+        eea_hit,
+        pm_resolved,
+        pi_id_out,
+        charge_id_out,
+    );
+}
+
+/// Inspects all billing-country, card/SEPA issuing-country, and EEA-only payment-method fields
+/// present on a Stripe Checkout Session JSON object (including any hydrated `payment_intent`,
+/// `invoice`, `subscription`, `charge`, or `payment_method` objects).
+pub fn inspect_checkout_session_eea_details(s: &serde_json::Value) -> CheckoutSessionEeaDetails {
+    let mut eea_hit = false;
+    let mut pm_resolved = false;
+
+    let session_id = str_or_obj_id(s)
+        .filter(|id| is_valid_checkout_session_id(id))
+        .map(ToOwned::to_owned);
+    let order_type = s["metadata"]["order_type"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "subscription".to_string());
+    let payment_status = s["payment_status"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let amount_total = s["amount_total"].as_i64();
+
+    let subscription_id = str_or_obj_id(&s["subscription"])
+        .filter(|id| is_valid_stripe_subscription_id(id))
+        .map(ToOwned::to_owned);
+    let mut invoice_id = str_or_obj_id(&s["invoice"])
+        .filter(|id| is_valid_stripe_invoice_id(id))
+        .map(ToOwned::to_owned);
+    let mut payment_intent_id = str_or_obj_id(&s["payment_intent"])
+        .filter(|id| is_valid_stripe_payment_intent_id(id))
+        .map(ToOwned::to_owned);
+    let mut charge_id = str_or_obj_id(&s["latest_charge"])
+        .or_else(|| str_or_obj_id(&s["charge"]))
+        .filter(|id| is_valid_stripe_charge_id(id))
+        .map(ToOwned::to_owned);
+
+    for billing_country in [
+        &s["customer_details"]["address"]["country"],
+        &s["customer_address"]["country"],
+        &s["billing_details"]["address"]["country"],
+    ] {
+        if check_country_value_eea(billing_country) {
+            eea_hit = true;
+        }
+    }
+
+    if let Some(pm_types) = s["payment_method_types"].as_array()
+        && pm_types.len() == 1
+        && let Some(sole_pm) = pm_types[0].as_str()
+        && is_eea_only_payment_method_type(sole_pm)
+    {
+        eea_hit = true;
+        pm_resolved = true;
+    }
+
+    inspect_charge_or_pm_value(s, &mut eea_hit, &mut pm_resolved);
+    inspect_charge_or_pm_value(&s["latest_charge"], &mut eea_hit, &mut pm_resolved);
+    inspect_charge_or_pm_value(&s["charge"], &mut eea_hit, &mut pm_resolved);
+    inspect_payment_intent_value(
+        &s["payment_intent"],
+        &mut eea_hit,
+        &mut pm_resolved,
+        &mut payment_intent_id,
+        &mut charge_id,
+    );
+    inspect_invoice_value(
+        &s["invoice"],
+        &mut eea_hit,
+        &mut pm_resolved,
+        &mut invoice_id,
+        &mut payment_intent_id,
+        &mut charge_id,
+    );
+    if s["subscription"].is_object() {
+        inspect_charge_or_pm_value(
+            &s["subscription"]["default_payment_method"],
+            &mut eea_hit,
+            &mut pm_resolved,
+        );
+        inspect_invoice_value(
+            &s["subscription"]["latest_invoice"],
+            &mut eea_hit,
+            &mut pm_resolved,
+            &mut invoice_id,
+            &mut payment_intent_id,
+            &mut charge_id,
+        );
+    }
+
+    CheckoutSessionEeaDetails {
+        eea_excluded: eea_hit,
+        has_payment_method_evidence: pm_resolved,
+        session_id,
+        order_type,
+        payment_status,
+        amount_total,
+        subscription_id,
+        invoice_id,
+        payment_intent_id,
+        charge_id,
+    }
+}
+
+async fn stripe_get_json_or_404(
+    cfg: &StripeConfig,
+    key: &str,
+    path_and_query: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    let trimmed_key = key.trim();
+    if !is_visible_ascii_token(trimmed_key) {
+        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+    }
+    let url = format!("{}{}", cfg.api_base.trim_end_matches('/'), path_and_query);
+    let resp = http_client()?
+        .get(&url)
+        .bearer_auth(trimmed_key)
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "stripe hydration GET failed: {}",
+                format_reqwest_error_without_url(e)
+            )
+        })?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(format!("stripe hydration GET returned HTTP {status}"));
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| {
+        format!(
+            "bad stripe hydration JSON response: {}",
+            format_reqwest_error_without_url(e)
+        )
+    })?;
+    Ok(Some(body))
+}
+
+async fn hydrate_payment_intent_tree(
+    cfg: &StripeConfig,
+    key: &str,
+    pi_val: &mut serde_json::Value,
+    need_pm_evidence: bool,
+    need_charge_id: bool,
+) -> Result<(), String> {
+    let pi_id_opt = str_or_obj_id(pi_val)
+        .filter(|id| is_valid_stripe_payment_intent_id(id))
+        .map(ToOwned::to_owned);
+    let pi_needs_fetch = pi_val.is_string()
+        || (pi_val.is_object()
+            && pi_val["latest_charge"].is_null()
+            && pi_val["charges"]["data"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+            && pi_val["payment_method"].is_null());
+    if pi_needs_fetch
+        && let Some(ref pi_id) = pi_id_opt
+        && let Some(fetched) = stripe_get_json_or_404(
+            cfg,
+            key,
+            &format!("/v1/payment_intents/{pi_id}?expand[]=latest_charge&expand[]=payment_method"),
+        )
+        .await?
+    {
+        *pi_val = fetched;
+    }
+    if !pi_val.is_object() {
+        return Ok(());
+    }
+
+    let mut local_eea = false;
+    let mut local_pm = false;
+    let mut dummy_pi = None;
+    let mut local_ch = None;
+    inspect_payment_intent_value(
+        pi_val,
+        &mut local_eea,
+        &mut local_pm,
+        &mut dummy_pi,
+        &mut local_ch,
+    );
+
+    if (!local_pm && need_pm_evidence || need_charge_id && local_ch.is_none())
+        && let Some(ch_id) = pi_val["latest_charge"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| is_valid_stripe_charge_id(id))
+            .map(ToOwned::to_owned)
+        && let Some(ch_body) =
+            stripe_get_json_or_404(cfg, key, &format!("/v1/charges/{ch_id}")).await?
+        && let Some(obj) = pi_val.as_object_mut()
+    {
+        obj.insert("latest_charge".to_string(), ch_body);
+        inspect_payment_intent_value(
+            pi_val,
+            &mut local_eea,
+            &mut local_pm,
+            &mut dummy_pi,
+            &mut local_ch,
+        );
+    }
+
+    if !local_pm
+        && !local_eea
+        && need_pm_evidence
+        && let Some(pm_id) = pi_val["payment_method"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| is_valid_stripe_payment_method_id(id))
+            .map(ToOwned::to_owned)
+        && let Some(pm_body) =
+            stripe_get_json_or_404(cfg, key, &format!("/v1/payment_methods/{pm_id}")).await?
+        && let Some(obj) = pi_val.as_object_mut()
+    {
+        obj.insert("payment_method".to_string(), pm_body);
+    }
+
+    Ok(())
+}
+
+/// Conditionally hydrates unexpanded `payment_intent`, `payment_method`, `invoice`, and `subscription`
+/// references on a Stripe Checkout Session so non-EEA billing addresses paired with EEA-issued cards
+/// or EEA-only payment rails (`ideal`, `bancontact`, `sepa_debit`, etc.) are always detected, and
+/// EEA-excluded subscriptions always resolve their underlying `pi_...`/`ch_...` for refunding.
+///
+/// Treats `404 Not Found` on unmounted mock endpoints cleanly as `Ok(())` so existing mock Stripe
+/// unit tests that omit `/v1/payment_intents` or `/v1/subscriptions` continue working, while
+/// failing closed (`Err(...)`) on transient `5xx`/`429`/network/auth errors so EEA checks cannot be
+/// bypassed during transient Stripe outages.
+pub async fn hydrate_checkout_session_payment_details_for_eea(
+    cfg: &StripeConfig,
+    session: &mut serde_json::Value,
+) -> Result<(), String> {
+    let Some(key) = cfg
+        .secret_key_str()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    else {
+        return Ok(());
+    };
+    if !session.is_object() {
+        return Ok(());
+    }
+
+    let mut details = inspect_checkout_session_eea_details(session);
+    let needs_refund_ids =
+        details.eea_excluded && details.payment_status == "paid" && details.amount_total != Some(0);
+    let mut need_pm_evidence = !details.eea_excluded && !details.has_payment_method_evidence;
+    let mut need_refund_target =
+        needs_refund_ids && details.payment_intent_id.is_none() && details.charge_id.is_none();
+
+    if !need_pm_evidence && !need_refund_target {
+        return Ok(());
+    }
+
+    // 1. Hydrate direct `session.payment_intent` if present.
+    if (need_pm_evidence || need_refund_target) && !session["payment_intent"].is_null() {
+        let mut pi_val = session["payment_intent"].clone();
+        hydrate_payment_intent_tree(cfg, key, &mut pi_val, need_pm_evidence, need_refund_target)
+            .await?;
+        if let Some(obj) = session.as_object_mut() {
+            obj.insert("payment_intent".to_string(), pi_val);
+        }
+        details = inspect_checkout_session_eea_details(session);
+        need_pm_evidence = !details.eea_excluded && !details.has_payment_method_evidence;
+        need_refund_target =
+            needs_refund_ids && details.payment_intent_id.is_none() && details.charge_id.is_none();
+    }
+
+    // 2. Hydrate direct `session.payment_method` if unexpanded string.
+    if need_pm_evidence
+        && let Some(pm_id) = session["payment_method"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| is_valid_stripe_payment_method_id(id))
+            .map(ToOwned::to_owned)
+        && let Some(pm_body) =
+            stripe_get_json_or_404(cfg, key, &format!("/v1/payment_methods/{pm_id}")).await?
+        && let Some(obj) = session.as_object_mut()
+    {
+        obj.insert("payment_method".to_string(), pm_body);
+        details = inspect_checkout_session_eea_details(session);
+        need_pm_evidence = !details.eea_excluded && !details.has_payment_method_evidence;
+        need_refund_target =
+            needs_refund_ids && details.payment_intent_id.is_none() && details.charge_id.is_none();
+    }
+
+    // 3. Hydrate `session.invoice` (subscription initial payment) when still needed.
+    if (need_pm_evidence || need_refund_target) && !session["invoice"].is_null() {
+        let inv_needs_fetch = session["invoice"].is_string()
+            || (session["invoice"].is_object()
+                && session["invoice"]["payment_intent"].is_null()
+                && session["invoice"]["charge"].is_null());
+        if inv_needs_fetch
+            && let Some(inv_id) = str_or_obj_id(&session["invoice"])
+                .filter(|id| is_valid_stripe_invoice_id(id))
+                .map(ToOwned::to_owned)
+            && let Some(inv_body) = stripe_get_json_or_404(
+                cfg,
+                key,
+                &format!(
+                    "/v1/invoices/{inv_id}?expand[]=payment_intent.latest_charge&expand[]=payment_intent.payment_method&expand[]=charge"
+                ),
+            )
+            .await?
+            && let Some(obj) = session.as_object_mut()
+        {
+            obj.insert("invoice".to_string(), inv_body);
+        }
+        if session["invoice"].is_object() {
+            if !session["invoice"]["payment_intent"].is_null() {
+                let mut inv_pi = session["invoice"]["payment_intent"].clone();
+                hydrate_payment_intent_tree(
+                    cfg,
+                    key,
+                    &mut inv_pi,
+                    need_pm_evidence,
+                    need_refund_target,
+                )
+                .await?;
+                if let Some(inv_obj) = session["invoice"].as_object_mut() {
+                    inv_obj.insert("payment_intent".to_string(), inv_pi);
+                }
+            }
+            details = inspect_checkout_session_eea_details(session);
+            need_pm_evidence = !details.eea_excluded && !details.has_payment_method_evidence;
+            need_refund_target = needs_refund_ids
+                && details.payment_intent_id.is_none()
+                && details.charge_id.is_none();
+            if (need_pm_evidence || need_refund_target)
+                && let Some(ch_id) = session["invoice"]["charge"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| is_valid_stripe_charge_id(id))
+                    .map(ToOwned::to_owned)
+                && let Some(ch_body) =
+                    stripe_get_json_or_404(cfg, key, &format!("/v1/charges/{ch_id}")).await?
+                && let Some(inv_obj) = session["invoice"].as_object_mut()
+            {
+                inv_obj.insert("charge".to_string(), ch_body);
+            }
+        }
+        details = inspect_checkout_session_eea_details(session);
+        need_pm_evidence = !details.eea_excluded && !details.has_payment_method_evidence;
+        need_refund_target =
+            needs_refund_ids && details.payment_intent_id.is_none() && details.charge_id.is_none();
+    }
+
+    // 4. Hydrate `session.subscription` when `invoice` was absent/unpopulated and still needed.
+    if (need_pm_evidence || need_refund_target) && !session["subscription"].is_null() {
+        let sub_needs_fetch = session["subscription"].is_string()
+            || (session["subscription"].is_object()
+                && session["subscription"]["latest_invoice"].is_null()
+                && session["subscription"]["default_payment_method"].is_null());
+        if sub_needs_fetch
+            && let Some(sub_id) = str_or_obj_id(&session["subscription"])
+                .filter(|id| is_valid_stripe_subscription_id(id))
+                .map(ToOwned::to_owned)
+            && let Some(sub_body) = stripe_get_json_or_404(
+                cfg,
+                key,
+                &format!(
+                    "/v1/subscriptions/{sub_id}?expand[]=latest_invoice.payment_intent.latest_charge&expand[]=latest_invoice.payment_intent.payment_method&expand[]=default_payment_method"
+                ),
+            )
+            .await?
+            && let Some(obj) = session.as_object_mut()
+        {
+            obj.insert("subscription".to_string(), sub_body);
+        }
+        if session["subscription"].is_object()
+            && session["subscription"]["latest_invoice"].is_object()
+        {
+            let mut inv_pi = session["subscription"]["latest_invoice"]["payment_intent"].clone();
+            if !inv_pi.is_null() {
+                hydrate_payment_intent_tree(
+                    cfg,
+                    key,
+                    &mut inv_pi,
+                    need_pm_evidence,
+                    need_refund_target,
+                )
+                .await?;
+                if let Some(inv_obj) = session["subscription"]["latest_invoice"].as_object_mut() {
+                    inv_obj.insert("payment_intent".to_string(), inv_pi);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Outcome returned by `create_eea_excluded_refund` (`POST /v1/refunds`) carrying any `charge`
+/// or `payment_intent` IDs returned by Stripe for `.awaiting.jsonl` tombstone blinding.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EeaRefundOutcome {
+    pub charge_id: Option<String>,
+    pub payment_intent_id: Option<String>,
+}
+
+/// Cancels an EEA-excluded recurring Stripe Subscription (`DELETE /v1/subscriptions/{sub_id}`)
+/// so Year 2 never re-bills. Treats `404`, `"resource_missing"`, and already-canceled statuses
+/// idempotently as `Ok(())`, failing closed (`Err(...)`) on `5xx`/`429`/network errors so Stripe retries.
+pub async fn cancel_stripe_subscription_for_eea(
+    cfg: &StripeConfig,
+    sub_id: &str,
+) -> Result<(), String> {
+    let sid = sub_id.trim();
+    if !is_valid_stripe_subscription_id(sid) {
+        return Err("invalid Stripe subscription id for EEA cancellation".into());
+    }
+    let key = cfg
+        .secret_key_str()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| "STRIPE_SECRET_KEY not set".to_string())?;
+    if !is_visible_ascii_token(key) {
+        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+    }
+    let endpoint = format!(
+        "{}/v1/subscriptions/{sid}",
+        cfg.api_base.trim_end_matches('/')
+    );
+    let resp = http_client()?
+        .delete(&endpoint)
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "stripe subscription cancel failed: {}",
+                format_reqwest_error_without_url(e)
+            )
+        })?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    let body: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
+    if status.is_success() {
+        return Ok(());
+    }
+    let err_code = body["error"]["code"].as_str().unwrap_or("");
+    let err_msg = body["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if status == reqwest::StatusCode::BAD_REQUEST
+        && (err_code == "resource_missing"
+            || err_msg.contains("no such subscription")
+            || err_msg.contains("already been canceled")
+            || err_msg.contains("already canceled"))
+    {
+        return Ok(());
+    }
+    let clean_type = sanitize_stripe_error_token(body["error"]["type"].as_str(), "api_error");
+    let clean_code = sanitize_stripe_error_token(Some(err_code), "unknown");
+    Err(format!(
+        "stripe subscription cancel error {status} (type={clean_type}, code={clean_code})"
+    ))
+}
+
+/// Issues a full automatic refund (`POST /v1/refunds`) stamped with
+/// `metadata[s3nomi_eea_excluded]="1"` for a paid EEA-excluded Checkout Session.
+/// Treats `"charge_already_refunded"` idempotently as `Ok(...)`, failing closed (`Err(...)`) on
+/// `5xx`/`429`/network errors so Stripe retries.
+pub async fn create_eea_excluded_refund(
+    cfg: &StripeConfig,
+    payment_intent_id: Option<&str>,
+    charge_id: Option<&str>,
+) -> Result<EeaRefundOutcome, String> {
+    let pi = payment_intent_id
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_payment_intent_id(id));
+    let ch = charge_id
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_charge_id(id));
+    if pi.is_none() && ch.is_none() {
+        return Err("missing payment_intent or charge id for EEA refund".into());
+    }
+    let key = cfg
+        .secret_key_str()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| "STRIPE_SECRET_KEY not set".to_string())?;
+    if !is_visible_ascii_token(key) {
+        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+    }
+    let mut form: Vec<(&str, &str)> = Vec::with_capacity(4);
+    if let Some(pi_id) = pi {
+        form.push(("payment_intent", pi_id));
+    } else if let Some(ch_id) = ch {
+        form.push(("charge", ch_id));
+    }
+    form.push(("reason", "requested_by_customer"));
+    form.push(("metadata[s3nomi_eea_excluded]", "1"));
+
+    let endpoint = format!("{}/v1/refunds", cfg.api_base.trim_end_matches('/'));
+    let resp = http_client()?
+        .post(&endpoint)
+        .bearer_auth(key)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "stripe refund request failed: {}",
+                format_reqwest_error_without_url(e)
+            )
+        })?;
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
+    if status.is_success() {
+        return Ok(EeaRefundOutcome {
+            charge_id: str_or_obj_id(&body["charge"])
+                .filter(|id| is_valid_stripe_charge_id(id))
+                .map(ToOwned::to_owned),
+            payment_intent_id: str_or_obj_id(&body["payment_intent"])
+                .filter(|id| is_valid_stripe_payment_intent_id(id))
+                .map(ToOwned::to_owned),
+        });
+    }
+    let err_code = body["error"]["code"].as_str().unwrap_or("");
+    let err_msg = body["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if status == reqwest::StatusCode::BAD_REQUEST
+        && (err_code == "charge_already_refunded" || err_msg.contains("already been refunded"))
+    {
+        return Ok(EeaRefundOutcome {
+            charge_id: ch.map(ToOwned::to_owned),
+            payment_intent_id: pi.map(ToOwned::to_owned),
+        });
+    }
+    let clean_type = sanitize_stripe_error_token(body["error"]["type"].as_str(), "api_error");
+    let clean_code = sanitize_stripe_error_token(Some(err_code), "unknown");
+    Err(format!(
+        "stripe refund error {status} (type={clean_type}, code={clean_code})"
+    ))
+}
+
+/// Best-effort cancellation of an unpaid/pending async (e.g. SEPA) `PaymentIntent` for an
+/// EEA-excluded session (`POST /v1/payment_intents/{pi_id}/cancel`). Never fails `500` when SEPA
+/// is already locked/uncancelable—if it later settles, `checkout.session.async_payment_succeeded`
+/// issues `POST /v1/refunds` (`metadata[s3nomi_eea_excluded]="1"`).
+pub async fn best_effort_cancel_unpaid_payment_intent(cfg: &StripeConfig, pi_id: &str) {
+    let pid = pi_id.trim();
+    if !is_valid_stripe_payment_intent_id(pid) {
+        return;
+    }
+    let Some(key) = cfg
+        .secret_key_str()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .filter(|k| is_visible_ascii_token(k))
+    else {
+        return;
+    };
+    let Ok(client) = http_client() else {
+        return;
+    };
+    let endpoint = format!(
+        "{}/v1/payment_intents/{pid}/cancel",
+        cfg.api_base.trim_end_matches('/')
+    );
+    match client
+        .post(&endpoint)
+        .bearer_auth(key)
+        .form(&[("cancellation_reason", "requested_by_customer")])
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) => {
+            tracing::warn!(
+                "best-effort unpaid EEA PaymentIntent cancel returned HTTP {}; any eventual settlement will be auto-refunded",
+                resp.status()
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                "best-effort unpaid EEA PaymentIntent cancel request failed ({}); any eventual settlement will be auto-refunded",
+                format_reqwest_error_without_url(e)
+            );
+        }
+    }
+}
+
+fn has_eea_excluded_refund_marker(
+    meta_sources: &[&serde_json::Value],
+    charge_obj: Option<&serde_json::Value>,
+) -> bool {
+    if meta_sources
+        .iter()
+        .any(|m| is_truthy_json_flag(&m[EEA_EXCLUDED_REFUND_META_KEY]))
+    {
+        return true;
+    }
+    if let Some(ch) = charge_obj
+        && let Some(refunds) = ch["refunds"]["data"].as_array()
+        && refunds
+            .iter()
+            .any(|rf| is_truthy_json_flag(&rf["metadata"][EEA_EXCLUDED_REFUND_META_KEY]))
+    {
+        return true;
+    }
+    false
 }
 
 fn select_primary_subscription_invoice_line(inv: &serde_json::Value) -> Option<&serde_json::Value> {
@@ -3847,6 +4782,17 @@ pub fn extract_webhook_order_record_with_cfg(
                 &inv["subscription_details"]["metadata"],
                 &inv["parent"]["subscription_details"]["metadata"],
             ];
+            if has_eea_excluded_refund_marker(
+                &[
+                    &inv["metadata"],
+                    &inv["subscription_details"]["metadata"],
+                    &inv["parent"]["subscription_details"]["metadata"],
+                    &inv["payment_intent"]["metadata"],
+                ],
+                None,
+            ) {
+                return Ok(None);
+            }
             if let Some(raw_ot) = non_empty_field(&all_meta_sources, "order_type")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
@@ -3910,6 +4856,9 @@ pub fn extract_webhook_order_record_with_cfg(
                 &ch_inv["metadata"],
                 &d["metadata"],
             ];
+            if has_eea_excluded_refund_marker(&meta_sources, Some(ch)) {
+                return Ok(None);
+            }
             let raw_ot = non_empty_field(&meta_sources, "order_type")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
@@ -4047,6 +4996,16 @@ pub fn extract_webhook_order_record_with_cfg(
             };
             let ch_inv = &ch["invoice"];
             let target_invoice_id = str_or_obj_id(ch_inv);
+            let eea_meta_sources = [
+                &ch["metadata"],
+                &ch["payment_intent"]["metadata"],
+                &ch_inv["subscription_details"]["metadata"],
+                &ch_inv["parent"]["subscription_details"]["metadata"],
+                &ch_inv["metadata"],
+            ];
+            if has_eea_excluded_refund_marker(&eea_meta_sources, Some(ch)) {
+                return Ok(None);
+            }
             let meta_sources = [
                 &ch["metadata"],
                 &ch_inv["subscription_details"]["metadata"],
@@ -4182,6 +5141,12 @@ pub fn extract_webhook_order_record_with_cfg(
             if event["data"]["previous_attributes"]["status"].as_str() == Some("incomplete") {
                 return Ok(None);
             }
+            if has_eea_excluded_refund_marker(
+                &[&sub["metadata"], &sub["latest_invoice"]["metadata"]],
+                None,
+            ) {
+                return Ok(None);
+            }
 
             let raw_ot = sub["metadata"]["order_type"]
                 .as_str()
@@ -4288,6 +5253,17 @@ pub fn extract_webhook_order_record_with_cfg(
                 &inv["subscription_details"]["metadata"],
                 &inv["parent"]["subscription_details"]["metadata"],
             ];
+            if has_eea_excluded_refund_marker(
+                &[
+                    &inv["metadata"],
+                    &inv["subscription_details"]["metadata"],
+                    &inv["parent"]["subscription_details"]["metadata"],
+                    &inv["payment_intent"]["metadata"],
+                ],
+                None,
+            ) {
+                return Ok(None);
+            }
             if let Some(raw_ot) = non_empty_field(&all_meta_sources, "order_type")
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
@@ -7094,5 +8070,452 @@ mod tests {
         assert_eq!(std_rec["email"], "alice@example.com");
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn eea_30_country_blocklist_checkout_billing_collection_hydration_and_refund_suppression_6_13()
+     {
+        use axum::Router;
+        use axum::extract::Path as AxumPath;
+        use axum::routing::{delete, get, post};
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+
+        // 1. Exact 30-country EEA blocklist (`EU-27` + `IS, LI, NO`) vs non-EEA global countries (`US, GB, CH, UA, CA, AU, JP`)
+        assert_eq!(EEA_EXCLUDED_COUNTRIES.len(), 30);
+        let uniq: HashSet<&str> = EEA_EXCLUDED_COUNTRIES.iter().copied().collect();
+        assert_eq!(uniq.len(), 30);
+        for code in EEA_EXCLUDED_COUNTRIES {
+            assert!(is_eea_excluded_country(code), "missing EEA code {code}");
+            assert!(is_eea_excluded_country(&format!(
+                " {} ",
+                code.to_ascii_lowercase()
+            )));
+        }
+        for non_eea in [
+            "US", "GB", "CH", "UA", "CA", "AU", "JP", "SG", "", "USA", "12",
+        ] {
+            assert!(
+                !is_eea_excluded_country(non_eea),
+                "non-EEA code {non_eea:?} must NOT be excluded"
+            );
+        }
+
+        // 2. Mock Stripe REST API verifying `billing_address_collection=required`, conditional hydration
+        //    (404 safe, 500/429 fail-closed), `DELETE /v1/subscriptions/{id}`, `POST /v1/refunds`,
+        //    and `POST /v1/payment_intents/{id}/cancel`.
+        let checkout_forms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let refund_forms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sub_deletes: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let pi_cancels: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let cf_srv = checkout_forms.clone();
+        let rf_srv = refund_forms.clone();
+        let sd_srv = sub_deletes.clone();
+        let pc_srv = pi_cancels.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock_srv = tokio::spawn(async move {
+            let app = Router::new()
+                .route(
+                    "/v1/checkout/sessions",
+                    post(move |body: axum::body::Bytes| {
+                        let cf = cf_srv.clone();
+                        async move {
+                            cf.lock()
+                                .unwrap()
+                                .push(String::from_utf8_lossy(&body).into_owned());
+                            axum::Json(serde_json::json!({
+                                "id": "cs_live_eea_check_0000000001",
+                                "url": "https://checkout.stripe.com/c/pay/cs_live_eea_check_0000000001"
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/payment_intents/{id}",
+                    get(move |AxumPath(id): AxumPath<String>| async move {
+                        match id.as_str() {
+                            "pi_fr_card_1" => (
+                                axum::http::StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": id,
+                                    "latest_charge": {
+                                        "id": "ch_fr_card_1",
+                                        "payment_method_details": {
+                                            "type": "card",
+                                            "card": { "country": "FR" }
+                                        }
+                                    }
+                                })),
+                            ),
+                            "pi_gb_card_1" => (
+                                axum::http::StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": id,
+                                    "latest_charge": {
+                                        "id": "ch_gb_card_1",
+                                        "payment_method_details": {
+                                            "type": "card",
+                                            "card": { "country": "GB" }
+                                        }
+                                    }
+                                })),
+                            ),
+                            "pi_500_err" => (
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                axum::Json(serde_json::json!({ "error": { "type": "api_error" } })),
+                            ),
+                            "pi_429_err" => (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                axum::Json(serde_json::json!({ "error": { "code": "rate_limit" } })),
+                            ),
+                            _ => (
+                                axum::http::StatusCode::NOT_FOUND,
+                                axum::Json(serde_json::json!({ "error": { "code": "resource_missing" } })),
+                            ),
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/invoices/{id}",
+                    get(move |AxumPath(id): AxumPath<String>| async move {
+                        match id.as_str() {
+                            "in_de_sepa_1" => (
+                                axum::http::StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "id": id,
+                                    "payment_intent": {
+                                        "id": "pi_de_sepa_1",
+                                        "payment_method": {
+                                            "id": "pm_de_sepa_1",
+                                            "type": "sepa_debit",
+                                            "sepa_debit": { "country": "DE" }
+                                        }
+                                    }
+                                })),
+                            ),
+                            "in_503_err" => (
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                axum::Json(serde_json::json!({ "error": { "type": "api_error" } })),
+                            ),
+                            _ => (
+                                axum::http::StatusCode::NOT_FOUND,
+                                axum::Json(serde_json::json!({ "error": { "code": "resource_missing" } })),
+                            ),
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/subscriptions/{id}",
+                    delete(move |AxumPath(id): AxumPath<String>| {
+                        let sd = sd_srv.clone();
+                        async move {
+                            sd.lock().unwrap().push(id.clone());
+                            match id.as_str() {
+                                "sub_already_canceled" => (
+                                    axum::http::StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error": { "message": "This subscription has already been canceled." }
+                                    })),
+                                ),
+                                "sub_503_err" => (
+                                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                    axum::Json(serde_json::json!({ "error": { "type": "api_error" } })),
+                                ),
+                                _ => (
+                                    axum::http::StatusCode::OK,
+                                    axum::Json(serde_json::json!({ "id": id, "status": "canceled" })),
+                                ),
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/refunds",
+                    post(move |body: axum::body::Bytes| {
+                        let rf = rf_srv.clone();
+                        async move {
+                            let body_str = String::from_utf8_lossy(&body).into_owned();
+                            rf.lock().unwrap().push(body_str.clone());
+                            if body_str.contains("pi_already_refunded") {
+                                (
+                                    axum::http::StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error": { "code": "charge_already_refunded" }
+                                    })),
+                                )
+                            } else if body_str.contains("pi_500_refund") {
+                                (
+                                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                    axum::Json(serde_json::json!({ "error": { "type": "api_error" } })),
+                                )
+                            } else {
+                                (
+                                    axum::http::StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": "re_eea_1",
+                                        "charge": "ch_refund_out_1",
+                                        "payment_intent": "pi_fr_card_1"
+                                    })),
+                                )
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/payment_intents/{id}/cancel",
+                    post(move |AxumPath(id): AxumPath<String>| {
+                        let pc = pc_srv.clone();
+                        async move {
+                            pc.lock().unwrap().push(id);
+                            (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                axum::Json(serde_json::json!({
+                                    "error": { "code": "payment_intent_unexpected_state" }
+                                })),
+                            )
+                        }
+                    }),
+                );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.api_base = format!("http://{addr}");
+
+        // Both subscription and topup sessions pass `billing_address_collection=required` (and NEVER `allowed_countries`)
+        let _ = create_checkout_session_with_options_tracked(&test_cfg, false, None)
+            .await
+            .unwrap();
+        let _ = create_topup_checkout_session_with_quantity_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            2,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        {
+            let forms = checkout_forms.lock().unwrap();
+            assert_eq!(forms.len(), 2);
+            for f in forms.iter() {
+                assert!(
+                    f.contains("billing_address_collection=required"),
+                    "missing billing_address_collection=required: {f}"
+                );
+                assert!(
+                    !f.contains("allowed_countries"),
+                    "must NEVER pass non-existent billing_address_collection[allowed_countries]: {f}"
+                );
+            }
+        }
+
+        // Non-EEA billing ("US") + EEA card ("FR") hydrated via `payment_intent` -> excluded!
+        let mut us_bill_fr_card = serde_json::json!({
+            "id": "cs_live_us_bill_fr_card_1",
+            "mode": "payment",
+            "payment_status": "paid",
+            "amount_total": 1000,
+            "customer_details": { "address": { "country": "US" } },
+            "payment_intent": "pi_fr_card_1"
+        });
+        hydrate_checkout_session_payment_details_for_eea(&test_cfg, &mut us_bill_fr_card)
+            .await
+            .unwrap();
+        let det_fr = inspect_checkout_session_eea_details(&us_bill_fr_card);
+        assert!(det_fr.eea_excluded);
+        assert_eq!(det_fr.charge_id.as_deref(), Some("ch_fr_card_1"));
+
+        // Non-EEA billing ("UA") + EEA SEPA debit ("DE") hydrated via `invoice` -> excluded!
+        let mut ua_bill_de_sepa = serde_json::json!({
+            "id": "cs_live_ua_bill_de_sepa_1",
+            "mode": "subscription",
+            "payment_status": "unpaid",
+            "customer_details": { "address": { "country": "UA" } },
+            "invoice": "in_de_sepa_1"
+        });
+        hydrate_checkout_session_payment_details_for_eea(&test_cfg, &mut ua_bill_de_sepa)
+            .await
+            .unwrap();
+        assert!(inspect_checkout_session_eea_details(&ua_bill_de_sepa).eea_excluded);
+
+        // Non-EEA billing ("CH") + non-EEA card ("GB") -> NOT excluded!
+        let mut ch_bill_gb_card = serde_json::json!({
+            "id": "cs_live_ch_bill_gb_card_1",
+            "mode": "payment",
+            "payment_status": "paid",
+            "amount_total": 1000,
+            "customer_details": { "address": { "country": "CH" } },
+            "payment_intent": "pi_gb_card_1"
+        });
+        hydrate_checkout_session_payment_details_for_eea(&test_cfg, &mut ch_bill_gb_card)
+            .await
+            .unwrap();
+        assert!(!inspect_checkout_session_eea_details(&ch_bill_gb_card).eea_excluded);
+
+        // EEA-only payment method types (`bancontact`, `ideal`, `eps`, `p24`, `blik`, `giropay`, `sofort`) -> excluded!
+        for pm_type in [
+            "bancontact",
+            "ideal",
+            "eps",
+            "p24",
+            "blik",
+            "giropay",
+            "sofort",
+        ] {
+            let ev_pm = serde_json::json!({
+                "id": "cs_live_eea_pm_1",
+                "customer_details": { "address": { "country": "US" } },
+                "payment_intent": {
+                    "id": "pi_pm_1",
+                    "latest_charge": {
+                        "id": "ch_pm_1",
+                        "payment_method_details": { "type": pm_type }
+                    }
+                }
+            });
+            assert!(
+                inspect_checkout_session_eea_details(&ev_pm).eea_excluded,
+                "EEA-only payment method {pm_type} must be excluded"
+            );
+        }
+
+        // Transient 500/429/503 hydration errors fail closed (`Err`)!
+        for bad_pi in ["pi_500_err", "pi_429_err"] {
+            let mut s_err = serde_json::json!({
+                "id": "cs_live_err_1",
+                "customer_details": { "address": { "country": "US" } },
+                "payment_intent": bad_pi
+            });
+            assert!(
+                hydrate_checkout_session_payment_details_for_eea(&test_cfg, &mut s_err)
+                    .await
+                    .is_err()
+            );
+        }
+        let mut inv_err = serde_json::json!({
+            "id": "cs_live_inv_err_1",
+            "customer_details": { "address": { "country": "US" } },
+            "invoice": "in_503_err"
+        });
+        assert!(
+            hydrate_checkout_session_payment_details_for_eea(&test_cfg, &mut inv_err)
+                .await
+                .is_err()
+        );
+
+        // 404 on unmounted mock endpoint stays `Ok` without breaking unrelated mocks!
+        let mut missing_pi = serde_json::json!({
+            "id": "cs_live_404_pi_1",
+            "customer_details": { "address": { "country": "US" } },
+            "payment_intent": "pi_unmounted_404"
+        });
+        hydrate_checkout_session_payment_details_for_eea(&test_cfg, &mut missing_pi)
+            .await
+            .unwrap();
+        assert!(!inspect_checkout_session_eea_details(&missing_pi).eea_excluded);
+
+        // Subscription delete idempotency + 503 failure
+        cancel_stripe_subscription_for_eea(&test_cfg, "sub_eea_1")
+            .await
+            .unwrap();
+        cancel_stripe_subscription_for_eea(&test_cfg, "sub_already_canceled")
+            .await
+            .unwrap();
+        assert!(
+            cancel_stripe_subscription_for_eea(&test_cfg, "sub_503_err")
+                .await
+                .is_err()
+        );
+
+        // Refund stamping `metadata[s3nomi_eea_excluded]=1`, idempotency, and 500 failure
+        let rf_out = create_eea_excluded_refund(&test_cfg, Some("pi_fr_card_1"), None)
+            .await
+            .unwrap();
+        assert_eq!(rf_out.charge_id.as_deref(), Some("ch_refund_out_1"));
+        assert!(
+            refund_forms
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .contains("metadata%5Bs3nomi_eea_excluded%5D=1")
+        );
+        create_eea_excluded_refund(&test_cfg, Some("pi_already_refunded"), None)
+            .await
+            .unwrap();
+        assert!(
+            create_eea_excluded_refund(&test_cfg, Some("pi_500_refund"), None)
+                .await
+                .is_err()
+        );
+        // Unpaid SEPA cancel failure is best-effort (never panics or errors)
+        best_effort_cancel_unpaid_payment_intent(&test_cfg, "pi_sepa_locked_1").await;
+        assert_eq!(pi_cancels.lock().unwrap().as_slice(), &["pi_sepa_locked_1"]);
+
+        // 3. `extract_webhook_order_record_with_cfg` suppresses `revoke_topup` / `deactivate` when
+        //    `s3nomi_eea_excluded == "1"` appears on refund, charge, subscription, invoice, or dispute metadata!
+        let suppressed_events = [
+            serde_json::json!({
+                "id": "evt_eea_rf_topup",
+                "type": "charge.refunded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "ch_eea_rf_1",
+                    "refunded": true,
+                    "amount": 1000,
+                    "amount_refunded": 1000,
+                    "metadata": { "order_type": "topup", "access_key_id": "AKIAVICTIM1234567890" },
+                    "refunds": { "data": [{ "id": "re_1", "metadata": { "s3nomi_eea_excluded": "1" } }] }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_eea_sub_del",
+                "type": "customer.subscription.deleted",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "sub_eea_del_1",
+                    "status": "canceled",
+                    "customer": "cus_victim_1",
+                    "metadata": { "order_type": "subscription", "s3nomi_eea_excluded": "1" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_eea_inv_fail",
+                "type": "invoice.payment_failed",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "in_eea_fail_1",
+                    "customer": "cus_victim_1",
+                    "billing_reason": "subscription_cycle",
+                    "metadata": { "order_type": "subscription", "s3nomi_eea_excluded": "1" }
+                }}
+            }),
+            serde_json::json!({
+                "id": "evt_eea_dp_topup",
+                "type": "charge.dispute.created",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "dp_eea_1",
+                    "charge": {
+                        "id": "ch_eea_dp_1",
+                        "metadata": { "order_type": "topup", "access_key_id": "AKIAVICTIM1234567890" },
+                        "refunds": { "data": [{ "id": "re_2", "metadata": { "s3nomi_eea_excluded": "1" } }] }
+                    }
+                }}
+            }),
+        ];
+        for ev in suppressed_events {
+            assert_eq!(
+                extract_webhook_order_record_with_cfg(&ev, Some(&test_cfg)).unwrap(),
+                None,
+                "EEA-marked webhook {} must NEVER emit deactivate/revoke_topup",
+                ev["type"]
+            );
+        }
+
+        mock_srv.abort();
     }
 }

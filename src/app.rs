@@ -465,6 +465,10 @@ fn parse_wire_checkout_response(raw: &str) -> WireCheckoutOutcome {
         format!(" (ref {err_ref})")
     };
     let msg = match (http_status, json_status) {
+        (400, "waiver_required") => {
+            "Please check the required non-EEA and immediate-provisioning confirmation box above before continuing to Stripe Checkout."
+                .to_string()
+        }
         (429, _) | (_, "rate_limited") => {
             "Too many checkout requests from your network. Please wait a moment and try again."
                 .to_string()
@@ -510,6 +514,11 @@ fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
     }
 }
 
+/// Exact mandatory pre-checkout waiver copy confirming non-EEA purchase, immediate digital
+/// storage provisioning, waiver of 14-day statutory withdrawal rights upon credential claim or
+/// upload, and zero-knowledge key handling (`6.13.2`).
+pub const IMMEDIATE_PROVISIONING_WAIVER_COPY: &str = "I confirm I am purchasing outside the European Economic Area (EEA), request immediate storage provisioning, and acknowledge that claiming credentials or uploading data waives any 14-day statutory cancellation right and that S3nomi holds zero copy of my encryption keys.";
+
 /// Plain HTML form: works without JavaScript (`POST /checkout` -> `200 OK` Claim Ticket page),
 /// and enhances progressively when hydrated to save a `sessionStorage` Claim Ticket backup in-place.
 #[component]
@@ -517,6 +526,8 @@ fn CheckoutForm() -> impl IntoView {
     let submitting = RwSignal::new(false);
     let anonymous_checked = RwSignal::new(false);
     let anon_input_ref = NodeRef::<leptos::html::Input>::new();
+    let waiver_checked = RwSignal::new(false);
+    let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
     let checkout_ticket = RwSignal::new(Option::<HydratedCheckoutTicket>::None);
     let checkout_error = RwSignal::new(Option::<String>::None);
     #[cfg(feature = "hydrate")]
@@ -530,11 +541,17 @@ fn CheckoutForm() -> impl IntoView {
             if let Some(el) = anon_input_ref.get() {
                 anonymous_checked.set(el.checked());
             }
+            if let Some(el) = waiver_input_ref.get() {
+                waiver_checked.set(el.checked());
+            }
         });
         let ps_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
             submitting.set(false);
             if let Some(el) = anon_input_ref.get_untracked() {
                 anonymous_checked.set(el.checked());
+            }
+            if let Some(el) = waiver_input_ref.get_untracked() {
+                waiver_checked.set(el.checked());
             }
         }) as Box<dyn FnMut()>);
         let ps_id = s3nomi_on_pageshow(&ps_cb);
@@ -557,14 +574,27 @@ fn CheckoutForm() -> impl IntoView {
             if submitting.get_untracked() {
                 return;
             }
-            submitting.set(true);
-            checkout_error.set(None);
             // Always read live DOM `.checked()` directly so pre-hydration clicks and BFcache restores are honored.
             let is_anon = anon_input_ref
                 .get_untracked()
                 .map(|el| el.checked())
                 .unwrap_or_else(|| anonymous_checked.get_untracked());
             anonymous_checked.set(is_anon);
+            let is_waiver_ok = waiver_input_ref
+                .get_untracked()
+                .map(|el| el.checked())
+                .unwrap_or_else(|| waiver_checked.get_untracked());
+            waiver_checked.set(is_waiver_ok);
+            if !is_waiver_ok {
+                checkout_error.set(Some(
+                    "Please check the required non-EEA and immediate-provisioning confirmation box above before continuing to Stripe Checkout."
+                        .to_string(),
+                ));
+                s3nomi_focus_element_by_id("checkout-waiver");
+                return;
+            }
+            submitting.set(true);
+            checkout_error.set(None);
             let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
                 submitting.set(false);
                 match parse_wire_checkout_response(&raw) {
@@ -586,7 +616,7 @@ fn CheckoutForm() -> impl IntoView {
                     }
                 }
             }) as Box<dyn FnMut(String)>);
-            s3nomi_start_checkout_json(is_anon, &cb);
+            s3nomi_start_checkout_json(is_anon, is_waiver_ok, &cb);
             let _ = checkout_cb_slot.try_update_value(|slot| *slot = Some(cb));
         }
         #[cfg(not(feature = "hydrate"))]
@@ -596,6 +626,8 @@ fn CheckoutForm() -> impl IntoView {
                 &submitting,
                 &anonymous_checked,
                 &anon_input_ref,
+                &waiver_checked,
+                &waiver_input_ref,
                 &checkout_ticket,
                 &checkout_error,
             );
@@ -622,6 +654,24 @@ fn CheckoutForm() -> impl IntoView {
                     <p id="checkout-anonymous-hint" class="fine">
                         "Skips Stripe email collection using an encrypted discard address. Save your "
                         <code>"/welcome"</code>" Claim Ticket on the next screen before paying."
+                    </p>
+                </div>
+                <div class="checkout-waiver-box">
+                    <label class="checkbox-row waiver-checkbox-row" for="checkout-waiver">
+                        <input
+                            id="checkout-waiver"
+                            node_ref=waiver_input_ref
+                            type="checkbox"
+                            name="confirm_immediate_provisioning"
+                            value="1"
+                            required=true
+                            aria-describedby="checkout-waiver-hint"
+                            on:change=move |ev| waiver_checked.set(event_target_checked(&ev))
+                        />
+                        <span>{IMMEDIATE_PROVISIONING_WAIVER_COPY}</span>
+                    </label>
+                    <p id="checkout-waiver-hint" class="fine">
+                        "Required before continuing to Stripe Checkout."
                     </p>
                 </div>
                 <button
@@ -667,7 +717,25 @@ fn TopupCheckoutForm(
     #[prop(optional)] initial_ak: String,
     #[prop(default = 1)] initial_qty: u32,
 ) -> impl IntoView {
-    let (submitting, dom_disabled, on_submit) = use_redirect_submit_lock();
+    let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
+    let (submitting, dom_disabled, lock_on_submit) = use_redirect_submit_lock();
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            if let Some(el) = waiver_input_ref.get_untracked()
+                && !el.checked()
+            {
+                ev.prevent_default();
+                s3nomi_focus_element_by_id("topup-waiver");
+                return;
+            }
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = &waiver_input_ref;
+        }
+        lock_on_submit(ev);
+    };
     let clamped_qty = initial_qty.clamp(1, MAX_TOPUP_QUANTITY);
     let topup_ak = RwSignal::new(sanitize_prefill_access_key(&initial_ak));
     let topup_qty = RwSignal::new(clamped_qty);
@@ -740,6 +808,23 @@ fn TopupCheckoutForm(
                     placeholder="Optional 40-character secret key"
                     autocomplete="off"
                 />
+            </div>
+            <div class="checkout-waiver-box">
+                <label class="checkbox-row waiver-checkbox-row" for="topup-waiver">
+                    <input
+                        id="topup-waiver"
+                        node_ref=waiver_input_ref
+                        type="checkbox"
+                        name="confirm_immediate_provisioning"
+                        value="1"
+                        required=true
+                        aria-describedby="topup-waiver-hint"
+                    />
+                    <span>{IMMEDIATE_PROVISIONING_WAIVER_COPY}</span>
+                </label>
+                <p id="topup-waiver-hint" class="fine">
+                    "Required before continuing to Stripe Checkout."
+                </p>
             </div>
             <button
                 class="btn btn-ghost btn-lg"
@@ -945,6 +1030,13 @@ fn Home() -> impl IntoView {
 fn Pricing() -> impl IntoView {
     let query = use_query_map();
     let failed = move || query.read().get("error").is_some();
+    let checkout_error = move || {
+        query
+            .read()
+            .get("checkout_error")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
     let topup_error = move || {
         query
             .read()
@@ -972,6 +1064,10 @@ fn Pricing() -> impl IntoView {
         />
         <section class="wrap section narrow">
             <h1>"Simple pricing. Top up only when you need to."</h1>
+            <p class="eligibility-note" role="note">
+                <strong>"Global non-EEA availability: "</strong>
+                "US, UK ("<code>"GB"</code>"), Swiss ("<code>"CH"</code>"), Ukrainian ("<code>"UA"</code>"), Canadian ("<code>"CA"</code>"), and other non-EEA global cards are accepted across multi-currency Stripe Checkout. Purchases using a billing address or payment method issued in the 30 European Economic Area (EEA) countries (EU-27, Iceland, Liechtenstein, and Norway) are excluded at launch and automatically refunded."
+            </p>
             <Show when=failed>
                 <p class="alert" role="alert">
                     "We couldn't start checkout just now. Nothing was charged. Please try again in a moment."
@@ -1009,6 +1105,17 @@ fn Pricing() -> impl IntoView {
                     </li>
                     <li>"Per-account isolation, token-bucket rate limiting & decentralized DR chain"</li>
                 </ul>
+                {move || {
+                    checkout_error()
+                        .filter(|c| c == "waiver_required")
+                        .map(|_| {
+                            view! {
+                                <p class="alert" role="alert">
+                                    "Please check the required non-EEA and immediate-provisioning confirmation box below before continuing to Stripe Checkout. Nothing was charged."
+                                </p>
+                            }
+                        })
+                }}
                 <CheckoutForm />
             </div>
 
@@ -1089,6 +1196,12 @@ fn Pricing() -> impl IntoView {
                                         "Please select between 1 (+{TOPUP_QUOTA_GB} GB) and {MAX_TOPUP_QUANTITY} (+{} GB) top-up packs. Nothing was charged.",
                                         TOPUP_QUOTA_GB * MAX_TOPUP_QUANTITY
                                     )}
+                                </p>
+                            }
+                            .into_any(),
+                            "waiver_required" => view! {
+                                <p class="alert" role="alert">
+                                    "Please check the required non-EEA and immediate-provisioning confirmation box below before purchasing a top-up. Nothing was charged."
                                 </p>
                             }
                             .into_any(),
@@ -2114,7 +2227,7 @@ export function s3nomi_clear_pending_claim_session(matchingSessionId) {
   } catch (_) {}
 }
 
-export function s3nomi_start_checkout_json(anonymous, onDone) {
+export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioning, onDone) {
   const SEP = '\\x1f';
   const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
   fetch('/checkout', {
@@ -2127,7 +2240,10 @@ export function s3nomi_start_checkout_json(anonymous, onDone) {
     credentials: 'same-origin',
     cache: 'no-store',
     referrerPolicy: 'no-referrer',
-    body: JSON.stringify({ anonymous: !!anonymous })
+    body: JSON.stringify({
+      anonymous: !!anonymous,
+      confirm_immediate_provisioning: !!confirmImmediateProvisioning
+    })
   }).then(async (resp) => {
     let data = {};
     try {
@@ -2160,6 +2276,7 @@ extern "C" {
     fn s3nomi_clear_pending_claim_session(matching_session_id: &str);
     fn s3nomi_start_checkout_json(
         anonymous: bool,
+        confirm_immediate_provisioning: bool,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
     );
     fn s3nomi_copy_text(text: &str, on_done: &wasm_bindgen::closure::Closure<dyn FnMut(bool)>);
@@ -3330,6 +3447,10 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
             status: "failed".into(),
             ..Default::default()
         },
+        crate::orders::OrderStatusResolution::RefundedEeaExcluded => WelcomeOrderView {
+            status: "refunded_eea_excluded".into(),
+            ..Default::default()
+        },
         crate::orders::OrderStatusResolution::Pending => WelcomeOrderView {
             status: "pending".into(),
             ..Default::default()
@@ -3706,7 +3827,9 @@ fn Welcome() -> impl IntoView {
                 && let Some(Ok(v)) = order_res.get()
             {
                 let ord = WelcomeOrderView::from_vec(&v);
-                if (ord.status == "provisioned" && !ord.secret_claimable) || ord.status == "failed"
+                if (ord.status == "provisioned" && !ord.secret_claimable)
+                    || ord.status == "failed"
+                    || ord.status == "refunded_eea_excluded"
                 {
                     s3nomi_clear_pending_claim_session(&sid);
                     saved_pending_claim.set(None);
@@ -4369,6 +4492,29 @@ fn Welcome() -> impl IntoView {
                                         </button>
                                     </form>
                                     <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
+                                </div>
+                            }.into_any()
+                        }
+                        Some(order) if order.status == "refunded_eea_excluded" => {
+                            let legal = crate::legal::active_legal_config();
+                            let mailto_btn = format!("mailto:{}", legal.contact_email);
+                            let email_label = legal.contact_email;
+                            view! {
+                                <h1>"Order Automatically Refunded — EEA Purchases Excluded"</h1>
+                                <div class="card" role="region" aria-label="EEA Purchase Automatically Refunded">
+                                    <p class="alert" role="alert">
+                                        "Purchases using a billing address or payment method issued in the 30 European Economic Area (EEA) countries (EU-27, Iceland, Liechtenstein, and Norway) are excluded at launch. No storage credentials were provisioned, any recurring subscription has been canceled, and any captured payment has been automatically refunded to your original payment method."
+                                    </p>
+                                    <p class="fine">
+                                        "Refunds typically appear on your bank or card statement within 5–10 business days. Reference session ID: "
+                                        <code>{sid}</code>
+                                        ". Questions? Email "
+                                        <a href=mailto_btn.clone()>{email_label}</a>"."
+                                    </p>
+                                    <div class="cta-row">
+                                        <A href="/pricing" {..} class="btn btn-primary">"Return to Pricing"</A>
+                                        <a class="btn btn-ghost" href=mailto_btn>"Contact Support"</a>
+                                    </div>
                                 </div>
                             }.into_any()
                         }
@@ -5933,6 +6079,101 @@ mod tests {
         assert!(validate_js_delimiters_and_strings("const s = `hi ${x + `;").is_err());
         assert!(
             validate_js_delimiters_and_strings("const s = `ok ${a + { b: 1 }.b} done`;").is_ok()
+        );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn pricing_and_welcome_render_eea_eligibility_waiver_checkbox_and_refunded_state_6_13() {
+        let legal = crate::legal::LegalConfig::default();
+        let css = include_str!("../style/main.css");
+
+        // 1. Clean `/` and `/pricing` render mandatory `confirm_immediate_provisioning` waiver
+        //    checkboxes with exact statutory copy (`CheckoutForm` on `/` & `/pricing`, plus
+        //    `TopupCheckoutForm` on `/pricing`), non-EEA eligibility notice (`role="note"`),
+        //    and ZERO `role="alert"` banners on clean `/pricing`.
+        let (_, home_html) = render_ssr_for_test("/", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(
+            home_html
+                .matches("name=\"confirm_immediate_provisioning\"")
+                .count(),
+            1
+        );
+        assert!(home_html.contains(IMMEDIATE_PROVISIONING_WAIVER_COPY));
+
+        let (_, pr_html) =
+            render_ssr_for_test("/pricing", legal.clone(), "https://s3nomi.net").await;
+        assert!(!pr_html.contains("role=\"alert\""));
+        assert!(pr_html.contains("role=\"note\""));
+        assert!(pr_html.contains("Global non-EEA availability"));
+        assert!(pr_html.contains("30 European Economic Area (EEA) countries"));
+        assert_eq!(
+            pr_html
+                .matches("name=\"confirm_immediate_provisioning\"")
+                .count(),
+            2,
+            "both CheckoutForm and TopupCheckoutForm on /pricing must include confirm_immediate_provisioning"
+        );
+        assert_eq!(
+            pr_html.matches(IMMEDIATE_PROVISIONING_WAIVER_COPY).count(),
+            2
+        );
+        assert!(pr_html.contains("id=\"checkout-waiver\""));
+        assert!(pr_html.contains("id=\"topup-waiver\""));
+        assert!(pr_html.contains("required"));
+
+        // 2. `?checkout_error=waiver_required` renders alert in Annual Plan card;
+        //    `?topup_error=waiver_required` renders alert inside `#topup` above TopupCheckoutForm!
+        let (_, co_waiver_html) = render_ssr_for_test(
+            "/pricing?checkout_error=waiver_required",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(co_waiver_html.contains("role=\"alert\""));
+        assert!(co_waiver_html.contains("non-EEA and immediate-provisioning confirmation box"));
+
+        let (_, topup_waiver_html) = render_ssr_for_test(
+            "/pricing?topup_error=waiver_required&ak=AKIA1234567890ABCDEF&qty=3",
+            legal,
+            "https://s3nomi.net",
+        )
+        .await;
+        let topup_idx = topup_waiver_html.find("id=\"topup\"").unwrap();
+        let alert_idx = topup_waiver_html.find("role=\"alert\"").unwrap();
+        let form_idx = topup_waiver_html
+            .find("action=\"/checkout/topup\"")
+            .unwrap();
+        assert!(alert_idx > topup_idx && alert_idx < form_idx);
+        assert!(topup_waiver_html.contains("purchasing a top-up"));
+
+        // 3. Wire parser handles `400 waiver_required`, and `"refunded_eea_excluded"` stops polling!
+        let sep = WIRE_CLAIM_SEP;
+        match parse_wire_checkout_response(&format!("400{sep}waiver_required{sep}{sep}{sep}{sep}"))
+        {
+            WireCheckoutOutcome::Error(msg) => {
+                assert!(msg.contains("non-EEA and immediate-provisioning"));
+            }
+            other => panic!("expected Error for waiver_required, got {other:?}"),
+        }
+        assert_eq!(
+            compute_poll_delay_secs("refunded_eea_excluded", 0, 0, false),
+            None
+        );
+        assert_eq!(
+            build_noscript_refresh_content("cs_live_eea_ui_00001", "refunded_eea_excluded", 0, 0),
+            None
+        );
+
+        // 4. `style/main.css` enforces >= 48x48px (`3rem`) waiver hit area, RTL logical properties,
+        //    and forced-colors borders.
+        assert!(css.contains(".waiver-checkbox-row {\n  min-height: 3rem; min-width: 3rem;"));
+        assert!(css.contains("text-align: start;"));
+        assert!(css.contains("padding-inline:"));
+        assert!(
+            css.contains(
+                ".checkout-waiver-box, .eligibility-note { border: 1px solid CanvasText; }"
+            )
         );
     }
 }

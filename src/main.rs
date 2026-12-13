@@ -1301,7 +1301,7 @@ mod server {
         message_html: &str,
         prefers_json: bool,
         legal: &LegalConfig,
-        return_href: &'static str,
+        return_href: &str,
     ) -> Response {
         let mut resp = if prefers_json {
             let payload = match retry_after_secs {
@@ -1314,11 +1314,13 @@ mod server {
             (status_code, axum::Json(payload)).into_response()
         } else {
             let h_esc = escape_html_zeroizing(heading);
+            let href_esc = escape_html_zeroizing(return_href);
             let inner = format!(
                 "<h1>{}</h1>\
                  <p class=\"alert\" role=\"alert\">{message_html}</p>\
-                 <p><a class=\"btn btn-primary\" href=\"{return_href}\">Return to Pricing</a></p>",
-                h_esc.as_str()
+                 <p><a class=\"btn btn-primary\" href=\"{}\">Return to Pricing</a></p>",
+                h_esc.as_str(),
+                href_esc.as_str()
             );
             let page = build_standalone_welcome_page_zeroizing(
                 "Checkout Security Check — S3nomi",
@@ -1339,12 +1341,12 @@ mod server {
         resp
     }
 
-    fn build_topup_error_redirect(
+    fn build_topup_error_redirect_url(
         error_code: &str,
         raw_ak: &str,
         quantity: Option<u32>,
         error_ref_opt: Option<&str>,
-    ) -> Response {
+    ) -> String {
         let safe_ak = s3nomi_site::app::sanitize_prefill_access_key(raw_ak);
         let mut query_parts = vec![format!("topup_error={error_code}")];
         if let Some(r) = error_ref_opt.filter(|s| !s.is_empty()) {
@@ -1358,7 +1360,16 @@ mod server {
         {
             query_parts.push(format!("qty={q}"));
         }
-        let target = format!("/pricing?{}#topup", query_parts.join("&"));
+        format!("/pricing?{}#topup", query_parts.join("&"))
+    }
+
+    fn build_topup_error_redirect(
+        error_code: &str,
+        raw_ak: &str,
+        quantity: Option<u32>,
+        error_ref_opt: Option<&str>,
+    ) -> Response {
+        let target = build_topup_error_redirect_url(error_code, raw_ak, quantity, error_ref_opt);
         let mut resp = Redirect::to(&target).into_response();
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
@@ -1378,32 +1389,90 @@ mod server {
         Ok(qty)
     }
 
+    fn parse_checkout_bool_value_from_json(
+        val: &serde_json::Value,
+        field_name: &str,
+        err_label: &'static str,
+    ) -> Result<bool, &'static str> {
+        let Some(obj) = val.as_object() else {
+            return Err("checkout JSON payload must be an object");
+        };
+        match obj.get(field_name) {
+            None | Some(serde_json::Value::Null) => Ok(false),
+            Some(serde_json::Value::Bool(b)) => Ok(*b),
+            Some(serde_json::Value::Number(n)) if n.as_u64() == Some(1) => Ok(true),
+            Some(serde_json::Value::Number(n)) if n.as_u64() == Some(0) => Ok(false),
+            Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                "1" | "on" | "true" => Ok(true),
+                "" | "0" | "off" | "false" => Ok(false),
+                _ => Err(err_label),
+            },
+            _ => Err(err_label),
+        }
+    }
+
+    fn parse_checkout_bool_flag(
+        body_str: &str,
+        is_json: bool,
+        field_name: &str,
+        err_label: &'static str,
+    ) -> Result<bool, &'static str> {
+        let trimmed = body_str.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        if is_json {
+            let mut val: serde_json::Value =
+                serde_json::from_str(trimmed).map_err(|_| "invalid JSON checkout payload")?;
+            let res = parse_checkout_bool_value_from_json(&val, field_name, err_label);
+            orders::zeroize_json_value(&mut val);
+            return res;
+        }
+        match parse_unique_form_field_zeroizing(body_str, field_name)? {
+            None => Ok(false),
+            Some(v) => match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "on" | "true" => Ok(true),
+                "" | "0" | "off" | "false" => Ok(false),
+                _ => Err(err_label),
+            },
+        }
+    }
+
     fn parse_checkout_anonymous_flag(body_str: &str, is_json: bool) -> Result<bool, &'static str> {
         let trimmed = body_str.trim();
         if trimmed.is_empty() {
             return Ok(false);
         }
         if is_json {
-            let val: serde_json::Value =
+            let mut val: serde_json::Value =
                 serde_json::from_str(trimmed).map_err(|_| "invalid JSON checkout payload")?;
-            let Some(obj) = val.as_object() else {
-                return Err("checkout JSON payload must be an object");
+            let res = match val.as_object() {
+                None => Err("checkout JSON payload must be an object"),
+                Some(obj) => match obj.get("anonymous") {
+                    None | Some(serde_json::Value::Null) => Ok(false),
+                    Some(serde_json::Value::Bool(b)) => Ok(*b),
+                    _ => Err("anonymous field must be boolean"),
+                },
             };
-            return match obj.get("anonymous") {
-                None | Some(serde_json::Value::Null) => Ok(false),
-                Some(serde_json::Value::Bool(b)) => Ok(*b),
-                _ => Err("anonymous field must be boolean"),
-            };
+            orders::zeroize_json_value(&mut val);
+            return res;
         }
-        match parse_unique_form_field_zeroizing(body_str, "anonymous")? {
-            None => Ok(false),
-            Some(v) => match v.trim().to_ascii_lowercase().as_str() {
-                "1" | "on" | "true" => Ok(true),
-                "" | "0" | "off" | "false" => Ok(false),
-                _ => Err("unrecognized anonymous flag"),
-            },
-        }
+        parse_checkout_bool_flag(body_str, false, "anonymous", "unrecognized anonymous flag")
     }
+
+    fn parse_checkout_waiver_flag(body_str: &str, is_json: bool) -> Result<bool, &'static str> {
+        parse_checkout_bool_flag(
+            body_str,
+            is_json,
+            "confirm_immediate_provisioning",
+            "unrecognized immediate-provisioning confirmation flag",
+        )
+    }
+
+    const WAIVER_REQUIRED_ERROR_MSG: &str = "Please check the required confirmation box confirming you are purchasing outside the \
+         European Economic Area (EEA), requesting immediate storage provisioning, and acknowledging \
+         that claiming credentials or uploading data waives any 14-day statutory cancellation right \
+         and that S3nomi holds zero copy of your encryption keys.";
 
     fn build_claim_ticket_page_zeroizing(
         sid: &str,
@@ -1525,6 +1594,21 @@ mod server {
                 );
             }
         };
+        match parse_checkout_waiver_flag(body_str, is_json_ct) {
+            Ok(true) => {}
+            Ok(false) | Err(_) => {
+                return render_checkout_guard_error_with_return(
+                    StatusCode::BAD_REQUEST,
+                    "waiver_required",
+                    None,
+                    "Non-EEA & Immediate-Provisioning Confirmation Required",
+                    WAIVER_REQUIRED_ERROR_MSG,
+                    prefers_json,
+                    &st.legal,
+                    "/pricing?checkout_error=waiver_required",
+                );
+            }
+        }
 
         let mut resp = match stripe::create_checkout_session_with_options_tracked(
             &st.stripe,
@@ -1738,6 +1822,11 @@ mod server {
             return resp;
         }
         let prefers_json = prefers_json_response(req.headers());
+        let is_json_ct = req
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
         if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
             return render_checkout_guard_error_with_return(
                 StatusCode::FORBIDDEN,
@@ -1783,10 +1872,122 @@ mod server {
         };
 
         let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
-        let parsed_ak = parse_unique_form_field_zeroizing(&form_str, "access_key_id");
-        let mut parsed_sk = parse_unique_form_field_zeroizing(&form_str, "secret_access_key");
-        let parsed_qty = parse_unique_form_field_zeroizing(&form_str, "quantity");
+        let (waiver_res, parsed_ak, mut parsed_sk, parsed_qty, json_qty_type_invalid) =
+            if is_json_ct {
+                let trimmed = form_str.trim();
+                if trimmed.is_empty() {
+                    (Ok(false), Ok(None), Ok(None), Ok(None), false)
+                } else {
+                    match serde_json::from_str::<serde_json::Value>(trimmed) {
+                        Ok(mut parsed_json) => {
+                            let w_res = parse_checkout_bool_value_from_json(
+                                &parsed_json,
+                                "confirm_immediate_provisioning",
+                                "unrecognized immediate-provisioning confirmation flag",
+                            );
+                            let (ak_res, sk_res, qty_res, qty_bad_type) = match parsed_json
+                                .as_object()
+                            {
+                                Some(obj) => {
+                                    let ak = match obj.get("access_key_id") {
+                                        None | Some(serde_json::Value::Null) => Ok(None),
+                                        Some(serde_json::Value::String(s)) => {
+                                            Ok(Some(Zeroizing::new(s.clone())))
+                                        }
+                                        Some(_) => Err("invalid access_key_id JSON type"),
+                                    };
+                                    let sk = match obj.get("secret_access_key") {
+                                        None | Some(serde_json::Value::Null) => Ok(None),
+                                        Some(serde_json::Value::String(s)) => {
+                                            Ok(Some(Zeroizing::new(s.clone())))
+                                        }
+                                        Some(_) => Err("invalid secret_access_key JSON type"),
+                                    };
+                                    let (qty, bad_qty) = match obj.get("quantity") {
+                                        None | Some(serde_json::Value::Null) => (Ok(None), false),
+                                        Some(serde_json::Value::String(s)) => {
+                                            (Ok(Some(Zeroizing::new(s.clone()))), false)
+                                        }
+                                        Some(serde_json::Value::Number(n)) => {
+                                            if n.as_u64().is_some() {
+                                                (Ok(Some(Zeroizing::new(n.to_string()))), false)
+                                            } else {
+                                                (Ok(None), true)
+                                            }
+                                        }
+                                        Some(_) => (Ok(None), true),
+                                    };
+                                    (ak, sk, qty, bad_qty)
+                                }
+                                None => (
+                                    Err("topup JSON payload must be an object"),
+                                    Ok(None),
+                                    Ok(None),
+                                    false,
+                                ),
+                            };
+                            orders::zeroize_json_value(&mut parsed_json);
+                            (w_res, ak_res, sk_res, qty_res, qty_bad_type)
+                        }
+                        Err(_) => (
+                            Err("invalid JSON checkout payload"),
+                            Ok(None),
+                            Ok(None),
+                            Ok(None),
+                            false,
+                        ),
+                    }
+                }
+            } else {
+                (
+                    parse_checkout_waiver_flag(&form_str, false),
+                    parse_unique_form_field_zeroizing(&form_str, "access_key_id"),
+                    parse_unique_form_field_zeroizing(&form_str, "secret_access_key"),
+                    parse_unique_form_field_zeroizing(&form_str, "quantity"),
+                    false,
+                )
+            };
         form_str.zeroize();
+
+        // Fail closed on missing/invalid non-EEA + immediate-provisioning waiver BEFORE any
+        // `s3nomi` loopback admin check, rate-limit invalid-key penalty, or outbound Stripe API call.
+        match waiver_res {
+            Ok(true) => {}
+            Ok(false) | Err(_) => {
+                if let Ok(Some(ref mut s)) = parsed_sk {
+                    s.zeroize();
+                }
+                let raw_ak_for_href = parsed_ak
+                    .as_ref()
+                    .ok()
+                    .and_then(|o| o.as_ref())
+                    .map(|z| stripe::normalize_access_key_id(z.as_str()))
+                    .unwrap_or_default();
+                let qty_for_href = if json_qty_type_invalid {
+                    None
+                } else {
+                    parsed_qty.as_ref().ok().and_then(|o| {
+                        parse_topup_quantity_field(o.as_ref().map(|z| z.as_str())).ok()
+                    })
+                };
+                let return_href = build_topup_error_redirect_url(
+                    "waiver_required",
+                    &raw_ak_for_href,
+                    qty_for_href,
+                    None,
+                );
+                return render_checkout_guard_error_with_return(
+                    StatusCode::BAD_REQUEST,
+                    "waiver_required",
+                    None,
+                    "Non-EEA & Immediate-Provisioning Confirmation Required",
+                    WAIVER_REQUIRED_ERROR_MSG,
+                    prefers_json,
+                    &st.legal,
+                    &return_href,
+                );
+            }
+        }
 
         let (Ok(ak_field), Ok(sk_field), Ok(qty_field)) = (&parsed_ak, &mut parsed_sk, &parsed_qty)
         else {
@@ -1804,13 +2005,20 @@ mod server {
         let ak_norm = stripe::normalize_access_key_id(&ak_raw);
         let mut sk = sk_field.take().filter(|s| !s.trim().is_empty());
 
-        let quantity = match parse_topup_quantity_field(qty_field.as_ref().map(|z| z.as_str())) {
-            Ok(q) => q,
-            Err(_) => {
-                if let Some(ref mut s) = sk {
-                    s.zeroize();
+        let quantity = if json_qty_type_invalid {
+            if let Some(ref mut s) = sk {
+                s.zeroize();
+            }
+            return build_topup_error_redirect("invalid_quantity", &ak_norm, None, None);
+        } else {
+            match parse_topup_quantity_field(qty_field.as_ref().map(|z| z.as_str())) {
+                Ok(q) => q,
+                Err(_) => {
+                    if let Some(ref mut s) = sk {
+                        s.zeroize();
+                    }
+                    return build_topup_error_redirect("invalid_quantity", &ak_norm, None, None);
                 }
-                return build_topup_error_redirect("invalid_quantity", &ak_norm, None, None);
             }
         };
 
@@ -2342,6 +2550,67 @@ mod server {
         let Ok(mut event) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return StatusCode::BAD_REQUEST;
         };
+        let event_type = event["type"].as_str().unwrap_or("");
+        if matches!(
+            event_type,
+            "checkout.session.completed" | "checkout.session.async_payment_succeeded"
+        ) {
+            if let Some(live) = event.get("livemode").and_then(serde_json::Value::as_bool) {
+                if st.stripe.is_live_key() && !live {
+                    tracing::warn!("rejected test-mode webhook event in live mode");
+                    return StatusCode::BAD_REQUEST;
+                }
+                if st.stripe.is_test_key() && live {
+                    tracing::warn!("rejected live-mode webhook event in test mode");
+                    return StatusCode::BAD_REQUEST;
+                }
+            }
+            match stripe::classify_s3nomi_session_ownership(
+                &event["data"]["object"],
+                Some(&st.stripe),
+            ) {
+                stripe::SessionOwnership::S3nomi(_) => {}
+                stripe::SessionOwnership::Foreign => return StatusCode::OK,
+                stripe::SessionOwnership::Invalid(reason) => {
+                    tracing::warn!("rejected malformed Stripe checkout session webhook: {reason}");
+                    return StatusCode::BAD_REQUEST;
+                }
+            }
+            if event_type == "checkout.session.async_payment_succeeded"
+                && let Some(ps) = event["data"]["object"]
+                    .get("payment_status")
+                    .and_then(serde_json::Value::as_str)
+                && !matches!(ps, "paid" | "no_payment_required")
+            {
+                tracing::warn!("rejected unpaid async_payment_succeeded webhook payload");
+                return StatusCode::BAD_REQUEST;
+            }
+            if let Err(e) = stripe::hydrate_checkout_session_payment_details_for_eea(
+                &st.stripe,
+                &mut event["data"]["object"],
+            )
+            .await
+            {
+                tracing::error!(
+                    "cannot hydrate Stripe Checkout Session payment details for EEA check: {e}"
+                );
+                return StatusCode::INTERNAL_SERVER_ERROR;
+            }
+            let eea = stripe::inspect_checkout_session_eea_details(&event["data"]["object"]);
+            if eea.eea_excluded {
+                if let Err(e) = orders::enforce_eea_excluded_checkout_session(
+                    &st.stripe,
+                    Some(&st.stripe_lookup_guard),
+                    &eea,
+                )
+                .await
+                {
+                    tracing::error!("cannot enforce EEA exclusion on Stripe webhook: {e}");
+                    return StatusCode::INTERNAL_SERVER_ERROR;
+                }
+                return StatusCode::OK;
+            }
+        }
         let async_update =
             match stripe::extract_async_checkout_payment_state_with_cfg(&event, Some(&st.stripe)) {
                 Ok(v) => v,
@@ -2385,6 +2654,53 @@ mod server {
                 }
             };
         if let Some((event_id, record)) = extracted {
+            if matches!(
+                record["order_type"].as_str(),
+                Some("deactivate" | "revoke_topup")
+            ) {
+                let mut eea_refs: Vec<String> = Vec::new();
+                for opt in [
+                    record["charge_id"].as_str(),
+                    record["payment_intent_id"].as_str(),
+                    record["target_invoice_id"].as_str(),
+                    record["subscription"].as_str(),
+                    record["target_session_id"].as_str(),
+                    event["data"]["object"]["id"].as_str(),
+                    event["data"]["object"]["charge"].as_str(),
+                    event["data"]["object"]["charge"]["id"].as_str(),
+                    event["data"]["object"]["payment_intent"].as_str(),
+                    event["data"]["object"]["payment_intent"]["id"].as_str(),
+                    event["data"]["object"]["invoice"].as_str(),
+                    event["data"]["object"]["invoice"]["id"].as_str(),
+                    event["data"]["object"]["subscription"].as_str(),
+                    event["data"]["object"]["subscription"]["id"].as_str(),
+                    event["data"]["object"]["latest_invoice"].as_str(),
+                    event["data"]["object"]["latest_invoice"]["id"].as_str(),
+                ] {
+                    if let Some(r) = opt.map(str::trim).filter(|s| !s.is_empty()) {
+                        eea_refs.push(r.to_owned());
+                    }
+                }
+                if !eea_refs.is_empty() {
+                    let orders_path = st.stripe.orders_path.clone();
+                    let orders_path_inner = orders_path.clone();
+                    match orders::run_queue_blocking_io(&orders_path, move || {
+                        let slices: Vec<&str> = eea_refs.iter().map(String::as_str).collect();
+                        orders::try_is_refunded_eea_excluded_by_refs(&orders_path_inner, &slices)
+                    })
+                    .await
+                    {
+                        Ok(true) => {
+                            return StatusCode::OK;
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            tracing::error!("cannot check local EEA refund tombstones: {e}");
+                            return StatusCode::INTERNAL_SERVER_ERROR;
+                        }
+                    }
+                }
+            }
             if let Err(e) = st.orders.append(event_id.clone(), &record).await {
                 tracing::error!("cannot record order: {e}");
                 return StatusCode::INTERNAL_SERVER_ERROR; // Stripe will retry
@@ -4590,6 +4906,11 @@ mod server {
                 headers,
                 axum::Json(serde_json::json!({ "status": "failed" })),
             ),
+            OrderStatusResolution::RefundedEeaExcluded => (
+                StatusCode::OK,
+                headers,
+                axum::Json(serde_json::json!({ "status": "refunded_eea_excluded" })),
+            ),
             OrderStatusResolution::Pending => (
                 StatusCode::OK,
                 headers,
@@ -5473,7 +5794,9 @@ mod server {
                 .uri("/checkout/topup")
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
-                .body(Body::from("access_key_id=AKIA1234567890ABCDEF"))
+                .body(Body::from(
+                    "access_key_id=AKIA1234567890ABCDEF&confirm_immediate_provisioning=1",
+                ))
                 .unwrap();
             let resp_503 = checkout_topup(State(st.clone()), req_503).await;
             let loc_503 = resp_503
@@ -5495,7 +5818,9 @@ mod server {
                 .uri("/checkout/topup")
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
-                .body(Body::from("access_key_id=AKIA1234567890ABCDEF"))
+                .body(Body::from(
+                    "access_key_id=AKIA1234567890ABCDEF&confirm_immediate_provisioning=1",
+                ))
                 .unwrap();
             let resp_400 = checkout_topup(State(st), req_400).await;
             let loc_400 = resp_400
@@ -5962,6 +6287,7 @@ mod server {
                 .post(format!("http://{site_addr}/checkout"))
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
+                .body("confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -6946,7 +7272,7 @@ mod server {
                 .post(format!("http://{site_addr}/checkout/topup"))
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
-                .body("access_key_id=AKIA1234567890ABCDEF")
+                .body("access_key_id=AKIA1234567890ABCDEF&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -7288,6 +7614,7 @@ mod server {
                     .header("origin", "https://s3nomi.com")
                     .header("sec-fetch-site", "same-origin")
                     .header("x-real-ip", "198.51.100.10")
+                    .body("confirm_immediate_provisioning=1")
                     .send()
                     .await
                     .unwrap();
@@ -7298,6 +7625,7 @@ mod server {
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.10")
+                .body("confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -7314,7 +7642,7 @@ mod server {
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-forwarded-for", "198.51.100.25")
-                .body("access_key_id=AKIABADKEY0000000000")
+                .body("access_key_id=AKIABADKEY0000000000&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -7332,7 +7660,7 @@ mod server {
                 .header("sec-fetch-site", "same-origin")
                 .header("x-forwarded-for", "203.0.113.1")
                 .header("x-forwarded-for", "198.51.100.25")
-                .body("access_key_id=AKIAVALIDKEY12345678")
+                .body("access_key_id=AKIAVALIDKEY12345678&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -7358,7 +7686,7 @@ mod server {
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.31")
-                .body("access_key_id=AKIAVALIDKEY12345678&secret_access_key=WRONG_SECRET_GUESS_000000000000000000000")
+                .body("access_key_id=AKIAVALIDKEY12345678&secret_access_key=WRONG_SECRET_GUESS_000000000000000000000&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -7374,7 +7702,7 @@ mod server {
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.32")
-                .body("access_key_id=AKIAVALIDKEY12345678&secret_access_key=WRONG_SECRET_GUESS_111111111111111111111")
+                .body("access_key_id=AKIAVALIDKEY12345678&secret_access_key=WRONG_SECRET_GUESS_111111111111111111111&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -7386,7 +7714,7 @@ mod server {
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.33")
-                .body("access_key_id=AKIAVALIDKEY12345678")
+                .body("access_key_id=AKIAVALIDKEY12345678&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -7407,7 +7735,7 @@ mod server {
                 .header("origin", "https://s3nomi.com")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.34")
-                .body("access_key_id=AKIAVALIDKEY12345678")
+                .body("access_key_id=AKIAVALIDKEY12345678&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -7644,7 +7972,7 @@ mod server {
                         .header("origin", "https://s3nomi.com")
                         .header("sec-fetch-site", "same-origin")
                         .header("x-real-ip", format!("198.51.100.10{i}"))
-                        .body("access_key_id=AKIA1234567890ABCDEF")
+                        .body("access_key_id=AKIA1234567890ABCDEF&confirm_immediate_provisioning=1")
                         .send()
                         .await
                         .unwrap()
@@ -9613,7 +9941,7 @@ mod server {
                 .header("origin", "https://s3nomi.net")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.43")
-                .body("access_key_id=AKIAACTIVE1234567890")
+                .body("access_key_id=AKIAACTIVE1234567890&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -10029,7 +10357,9 @@ mod server {
                     .header("origin", "https://s3nomi.net")
                     .header("sec-fetch-site", "same-origin")
                     .header("x-real-ip", format!("198.51.100.{}", 10 + i))
-                    .body(format!("access_key_id=akiafake0000000000{i:02}&quantity=3"))
+                    .body(format!(
+                        "access_key_id=akiafake0000000000{i:02}&quantity=3&confirm_immediate_provisioning=1"
+                    ))
                     .send()
                     .await
                     .unwrap();
@@ -10049,6 +10379,7 @@ mod server {
                 .header("origin", "https://s3nomi.net")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.90")
+                .body("confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -10062,7 +10393,7 @@ mod server {
                 .header("origin", "https://s3nomi.net")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.41")
-                .body("access_key_id=akiaactive1234567890&secret_access_key=short_typo&quantity=4")
+                .body("access_key_id=akiaactive1234567890&secret_access_key=short_typo&quantity=4&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -10084,7 +10415,7 @@ mod server {
                 .header("origin", "https://s3nomi.net")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.42")
-                .body("access_key_id=akiaactive1234567890&quantity=4")
+                .body("access_key_id=akiaactive1234567890&quantity=4&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -10112,32 +10443,32 @@ mod server {
             for (ip, body_str, expected_loc) in [
                 (
                     "198.51.100.51",
-                    "access_key_id=akiaexpired123456789&quantity=2",
+                    "access_key_id=akiaexpired123456789&quantity=2&confirm_immediate_provisioning=1",
                     "/pricing?topup_error=expired_subscription&ak=AKIAEXPIRED123456789&qty=2#topup",
                 ),
                 (
                     "198.51.100.52",
-                    "access_key_id=akiarevoked123456789",
+                    "access_key_id=akiarevoked123456789&confirm_immediate_provisioning=1",
                     "/pricing?topup_error=deactivated_key&ak=AKIAREVOKED123456789#topup",
                 ),
                 (
                     "198.51.100.53",
-                    "access_key_id=akiainactive12345678&quantity=5",
+                    "access_key_id=akiainactive12345678&quantity=5&confirm_immediate_provisioning=1",
                     "/pricing?topup_error=inactive_account&ak=AKIAINACTIVE12345678&qty=5#topup",
                 ),
                 (
                     "198.51.100.54",
-                    "access_key_id=akiaactive1234567890&quantity=0",
+                    "access_key_id=akiaactive1234567890&quantity=0&confirm_immediate_provisioning=1",
                     "/pricing?topup_error=invalid_quantity&ak=AKIAACTIVE1234567890#topup",
                 ),
                 (
                     "198.51.100.55",
-                    "access_key_id=akiaactive1234567890&quantity=11",
+                    "access_key_id=akiaactive1234567890&quantity=11&confirm_immediate_provisioning=1",
                     "/pricing?topup_error=invalid_quantity&ak=AKIAACTIVE1234567890#topup",
                 ),
                 (
                     "198.51.100.56",
-                    "access_key_id=akiaactive1234567890&quantity=1&quantity=5",
+                    "access_key_id=akiaactive1234567890&quantity=1&quantity=5&confirm_immediate_provisioning=1",
                     "/pricing?topup_error=invalid_key#topup",
                 ),
             ] {
@@ -11742,7 +12073,7 @@ mod server {
                 .header("origin", "https://s3nomi.net")
                 .header("sec-fetch-site", "same-origin")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body("anonymous=1")
+                .body("anonymous=1&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -11861,7 +12192,7 @@ mod server {
                 .header("content-type", "application/json")
                 .header("accept", "application/json")
                 .header("x-real-ip", "198.51.100.77")
-                .body("{\"anonymous\":false}")
+                .body("{\"anonymous\":false,\"confirm_immediate_provisioning\":true}")
                 .send()
                 .await
                 .unwrap();
@@ -11884,7 +12215,7 @@ mod server {
                 .header("sec-fetch-site", "same-origin")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .header("x-real-ip", "198.51.100.78")
-                .body("anonymous=0&anonymous=1")
+                .body("anonymous=0&anonymous=1&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -11930,7 +12261,7 @@ mod server {
                 .header("content-type", "application/json")
                 .header("accept", "application/json")
                 .header("x-real-ip", "198.51.100.79")
-                .body("{\"anonymous\":true}")
+                .body("{\"anonymous\":true,\"confirm_immediate_provisioning\":true}")
                 .send()
                 .await
                 .unwrap();
@@ -11964,6 +12295,7 @@ mod server {
                 .header("origin", "https://s3nomi.net")
                 .header("sec-fetch-site", "same-origin")
                 .header("x-real-ip", "198.51.100.80")
+                .body("confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -12046,6 +12378,898 @@ mod server {
                     }
                 }
             }
+        }
+
+        #[tokio::test]
+        async fn waiver_checkbox_400_non_eea_multi_currency_and_all_30_eea_auto_refund_anti_clawback_6_13()
+         {
+            use axum::extract::Path as AxumPath;
+            use axum::routing::{delete, get, post};
+            use std::sync::Mutex;
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_eea_6_13_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+
+            // 1. Mock `s3nomi` admin daemon counting `validate_key` invocations
+            let admin_calls = Arc::new(AtomicUsize::new(0));
+            let ac_srv = admin_calls.clone();
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move || {
+                        let ac = ac_srv.clone();
+                        async move {
+                            ac.fetch_add(1, Ordering::SeqCst);
+                            axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "valid": true,
+                                "tenant_id": "cus_victim_eea_999"
+                            }))
+                        }
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            // 2. Mock Stripe API tracking outbound checkout posts, subscription deletes, refunds,
+            //    unpaid PI cancels, and supporting conditional hydration + race/outage scenarios.
+            let checkout_posts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let sub_deletes: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let refund_posts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let pi_cancels: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let race_session_gets = Arc::new(AtomicUsize::new(0));
+            let fail_pi_hydration = Arc::new(AtomicBool::new(false));
+
+            let cp_srv = checkout_posts.clone();
+            let sd_srv = sub_deletes.clone();
+            let rp_srv = refund_posts.clone();
+            let pc_srv = pi_cancels.clone();
+            let rsg_srv = race_session_gets.clone();
+            let fph_srv = fail_pi_hydration.clone();
+
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new()
+                    .route(
+                        "/v1/checkout/sessions",
+                        post(move |body: Bytes| {
+                            let cp = cp_srv.clone();
+                            async move {
+                                let body_str = String::from_utf8_lossy(&body).into_owned();
+                                let n = {
+                                    let mut guard = cp.lock().unwrap();
+                                    guard.push(body_str);
+                                    guard.len()
+                                };
+                                let sid = format!("cs_live_eea_minted_{n:012}");
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "url": format!("https://checkout.stripe.com/c/pay/{sid}")
+                                }))
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/checkout/sessions/{sid}",
+                        get(move |AxumPath(sid): AxumPath<String>| {
+                            let rsg = rsg_srv.clone();
+                            async move {
+                                if sid.starts_with("cs_live_eea_race_") {
+                                    rsg.fetch_add(1, Ordering::SeqCst);
+                                    return axum::Json(serde_json::json!({
+                                        "id": sid,
+                                        "object": "checkout.session",
+                                        "livemode": true,
+                                        "mode": "subscription",
+                                        "status": "complete",
+                                        "payment_status": "paid",
+                                        "amount_total": 10000,
+                                        "customer": "cus_eea_race_1",
+                                        "subscription": "sub_eea_race_1",
+                                        "invoice": "in_eea_race_1",
+                                        "customer_details": { "address": { "country": "US" } },
+                                        "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                                        "metadata": { "order_type": "subscription" }
+                                    }));
+                                }
+                                if sid.starts_with("cs_live_eea_outage_") {
+                                    return axum::Json(serde_json::json!({
+                                        "id": sid,
+                                        "object": "checkout.session",
+                                        "livemode": true,
+                                        "mode": "payment",
+                                        "status": "complete",
+                                        "payment_status": "paid",
+                                        "amount_total": 1000,
+                                        "payment_intent": "pi_outage_hyd_1",
+                                        "customer_details": { "address": { "country": "US" } },
+                                        "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                                        "metadata": {
+                                            "order_type": "topup",
+                                            "access_key_id": "AKIAVICTIM9999999999"
+                                        }
+                                    }));
+                                }
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "object": "checkout.session",
+                                    "livemode": true,
+                                    "status": "open"
+                                }))
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/payment_intents/{id}",
+                        get(move |AxumPath(id): AxumPath<String>| {
+                            let fph = fph_srv.clone();
+                            async move {
+                                if fph.load(Ordering::SeqCst) || id == "pi_outage_hyd_1" {
+                                    return (
+                                        StatusCode::SERVICE_UNAVAILABLE,
+                                        axum::Json(serde_json::json!({ "error": { "type": "api_error" } })),
+                                    );
+                                }
+                                if let Some(cc) = id.strip_prefix("pi_hyd_card_") {
+                                    let cc_code = cc.split('_').next().unwrap_or("DE");
+                                    return (
+                                        StatusCode::OK,
+                                        axum::Json(serde_json::json!({
+                                            "id": id,
+                                            "latest_charge": {
+                                                "id": format!("ch_hyd_{id}"),
+                                                "payment_method_details": {
+                                                    "type": "card",
+                                                    "card": { "country": cc_code }
+                                                }
+                                            }
+                                        })),
+                                    );
+                                }
+                                (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": id,
+                                        "latest_charge": {
+                                            "id": format!("ch_for_{id}"),
+                                            "payment_method_details": {
+                                                "type": "card",
+                                                "card": { "country": "US" }
+                                            }
+                                        }
+                                    })),
+                                )
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/invoices/{id}",
+                        get(move |AxumPath(id): AxumPath<String>| async move {
+                            if id == "in_eea_race_1" {
+                                return axum::Json(serde_json::json!({
+                                    "id": id,
+                                    "payment_intent": {
+                                        "id": "pi_eea_race_1",
+                                        "latest_charge": {
+                                            "id": "ch_eea_race_1",
+                                            "payment_method_details": {
+                                                "type": "card",
+                                                "card": { "country": "DE" }
+                                            }
+                                        }
+                                    }
+                                }));
+                            }
+                            axum::Json(serde_json::json!({
+                                "id": id,
+                                "payment_intent": format!("pi_from_{id}"),
+                                "charge": format!("ch_from_{id}")
+                            }))
+                        }),
+                    )
+                    .route(
+                        "/v1/subscriptions/{id}",
+                        delete(move |AxumPath(id): AxumPath<String>| {
+                            let sd = sd_srv.clone();
+                            async move {
+                                sd.lock().unwrap().push(id.clone());
+                                axum::Json(serde_json::json!({ "id": id, "status": "canceled" }))
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/refunds",
+                        post(move |body: Bytes| {
+                            let rp = rp_srv.clone();
+                            async move {
+                                let b = String::from_utf8_lossy(&body).into_owned();
+                                rp.lock().unwrap().push(b.clone());
+                                let pi_echo = reqwest::Url::parse(&format!("http://localhost/?{b}"))
+                                    .ok()
+                                    .and_then(|u| {
+                                        u.query_pairs()
+                                            .find(|(k, _)| k == "payment_intent")
+                                            .map(|(_, v)| v.into_owned())
+                                    })
+                                    .unwrap_or_else(|| "pi_refunded_1".to_string());
+                                axum::Json(serde_json::json!({
+                                    "id": "re_mock_1",
+                                    "charge": format!("ch_ref_{pi_echo}"),
+                                    "payment_intent": pi_echo
+                                }))
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/payment_intents/{id}/cancel",
+                        post(move |AxumPath(id): AxumPath<String>| {
+                            let pc = pc_srv.clone();
+                            async move {
+                                pc.lock().unwrap().push(id);
+                                // Simulate SEPA already locked/uncancelable -> HTTP 400!
+                                (
+                                    StatusCode::BAD_REQUEST,
+                                    axum::Json(serde_json::json!({
+                                        "error": { "code": "payment_intent_unexpected_state" }
+                                    })),
+                                )
+                            }
+                        }),
+                    );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_6_13"),
+            )
+            .await;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_eea_6_13_test"));
+            st.stripe.webhook_secret = Some(stripe::shared_secret("whsec_eea_6_13_test"));
+            st.rate_limiter =
+                stripe::EndpointRateLimiter::with_limits(stripe::EndpointRateLimits {
+                    checkout_per_ip_burst: 500.0,
+                    checkout_global_burst: 500.0,
+                    topup_per_ip_burst: 500.0,
+                    topup_per_key_burst: 500.0,
+                    order_status_per_ip_burst: 500.0,
+                    ..Default::default()
+                });
+
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let app = build_app_router(st.clone());
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(site_listener, app).await;
+            });
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // A. Mandatory `confirm_immediate_provisioning` waiver rejected `400 Bad Request`
+            //    with ZERO `s3nomi` or Stripe API calls on BOTH `/checkout` and `/checkout/topup`!
+            for (bad_body, is_json) in [
+                ("", false),
+                ("anonymous=1", false),
+                ("confirm_immediate_provisioning=0", false),
+                (
+                    "confirm_immediate_provisioning=0&confirm_immediate_provisioning=1",
+                    false,
+                ),
+                ("{\"anonymous\":false}", true),
+                (
+                    "{\"anonymous\":true,\"confirm_immediate_provisioning\":false}",
+                    true,
+                ),
+            ] {
+                let mut req = client
+                    .post(format!("http://{site_addr}/checkout"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin");
+                if is_json {
+                    req = req
+                        .header("content-type", "application/json")
+                        .header("accept", "application/json");
+                } else {
+                    req = req.header("content-type", "application/x-www-form-urlencoded");
+                }
+                let r = req.body(bad_body).send().await.unwrap();
+                assert_eq!(
+                    r.status(),
+                    reqwest::StatusCode::BAD_REQUEST,
+                    "body={bad_body}"
+                );
+                assert!(
+                    r.headers()
+                        .get("cache-control")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .contains("no-store")
+                );
+                assert_eq!(r.headers().get("referrer-policy").unwrap(), "no-referrer");
+                if is_json {
+                    let j: serde_json::Value = r.json().await.unwrap();
+                    assert_eq!(j["status"], "waiver_required");
+                } else {
+                    let csp = r
+                        .headers()
+                        .get("content-security-policy")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_string();
+                    assert!(csp.contains("script-src 'none'"));
+                    let html = r.text().await.unwrap();
+                    assert!(html.contains("/pricing?checkout_error=waiver_required"));
+                }
+            }
+
+            for (bad_topup, is_json, expected_href) in [
+                (
+                    "access_key_id=AKIAVICTIM9999999999&quantity=3",
+                    false,
+                    "/pricing?topup_error=waiver_required&amp;ak=AKIAVICTIM9999999999&amp;qty=3#topup",
+                ),
+                (
+                    "access_key_id=AKIAVICTIM9999999999&confirm_immediate_provisioning=0",
+                    false,
+                    "/pricing?topup_error=waiver_required&amp;ak=AKIAVICTIM9999999999#topup",
+                ),
+                (
+                    "access_key_id=AKIAVICTIM9999999999&confirm_immediate_provisioning=0&confirm_immediate_provisioning=1",
+                    false,
+                    "/pricing?topup_error=waiver_required&amp;ak=AKIAVICTIM9999999999#topup",
+                ),
+                (
+                    "{\"access_key_id\":\"AKIAVICTIM9999999999\",\"confirm_immediate_provisioning\":false}",
+                    true,
+                    "",
+                ),
+                (
+                    "{\"access_key_id\":\"AKIAVICTIM9999999999\",\"secret_access_key\":\"TOP_SECRET_VALUE_0123456789ABCDEF0123456\"}",
+                    true,
+                    "",
+                ),
+            ] {
+                let mut req = client
+                    .post(format!("http://{site_addr}/checkout/topup"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin");
+                if is_json {
+                    req = req
+                        .header("content-type", "application/json")
+                        .header("accept", "application/json");
+                } else {
+                    req = req.header("content-type", "application/x-www-form-urlencoded");
+                }
+                let r = req.body(bad_topup).send().await.unwrap();
+                assert_eq!(
+                    r.status(),
+                    reqwest::StatusCode::BAD_REQUEST,
+                    "topup={bad_topup}"
+                );
+                assert!(
+                    r.headers()
+                        .get("cache-control")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .contains("no-store")
+                );
+                assert_eq!(r.headers().get("referrer-policy").unwrap(), "no-referrer");
+                if is_json {
+                    let j: serde_json::Value = r.json().await.unwrap();
+                    assert_eq!(j["status"], "waiver_required");
+                } else {
+                    let csp = r
+                        .headers()
+                        .get("content-security-policy")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_string();
+                    assert!(csp.contains("script-src 'none'"));
+                    let html = r.text().await.unwrap();
+                    assert!(
+                        html.contains(expected_href),
+                        "expected {expected_href} in:\n{html}"
+                    );
+                }
+            }
+            assert_eq!(admin_calls.load(Ordering::SeqCst), 0);
+            assert!(checkout_posts.lock().unwrap().is_empty());
+
+            // Non-null/non-string/non-integer JSON `quantity` types (`false`, `[10]`, `1.5`) must fail
+            // with `invalid_quantity` rather than silently defaulting to `1` (`0` admin/Stripe calls).
+            for bad_json_qty in ["false", "[10]", "1.5"] {
+                let r = client
+                    .post(format!("http://{site_addr}/checkout/topup"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("content-type", "application/json")
+                    .body(format!(
+                        "{{\"access_key_id\":\"AKIAVICTIM9999999999\",\"quantity\":{bad_json_qty},\"confirm_immediate_provisioning\":true}}"
+                    ))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::SEE_OTHER);
+                assert_eq!(
+                    r.headers().get("location").unwrap(),
+                    "/pricing?topup_error=invalid_quantity&ak=AKIAVICTIM9999999999#topup",
+                    "unexpected location for JSON quantity={bad_json_qty}"
+                );
+            }
+            assert_eq!(admin_calls.load(Ordering::SeqCst), 0);
+            assert!(checkout_posts.lock().unwrap().is_empty());
+
+            // B. Valid `confirm_immediate_provisioning=1` creates Checkout Sessions with
+            //    `billing_address_collection=required` (and NEVER `allowed_countries`)!
+            let sub_ok = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body("confirm_immediate_provisioning=on")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sub_ok.status(), reqwest::StatusCode::OK);
+            let topup_ok = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body("access_key_id=AKIAVICTIM9999999999&confirm_immediate_provisioning=true")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(topup_ok.status(), reqwest::StatusCode::SEE_OTHER);
+            {
+                let forms = checkout_posts.lock().unwrap();
+                assert_eq!(forms.len(), 2);
+                for f in forms.iter() {
+                    assert!(f.contains("billing_address_collection=required"));
+                    assert!(!f.contains("allowed_countries"));
+                }
+            }
+
+            // Helper to send signed webhooks cleanly
+            let now_ts = orders::current_unix_secs() as i64;
+            let post_webhook = |payload: serde_json::Value| {
+                let c = client.clone();
+                let url = format!("http://{site_addr}/stripe/webhook");
+                async move {
+                    let raw = serde_json::to_vec(&payload).unwrap();
+                    let sig = sign_webhook("whsec_eea_6_13_test", now_ts, &raw);
+                    c.post(url)
+                        .header("stripe-signature", sig)
+                        .body(raw)
+                        .send()
+                        .await
+                        .unwrap()
+                        .status()
+                }
+            };
+
+            // C. Non-EEA global multi-currency orders (`GB`, `CH`, `UA`, `CA`, `US`) provision normally!
+            for (idx, cc) in ["GB", "CH", "UA", "CA", "US"].iter().enumerate() {
+                let ev = serde_json::json!({
+                    "id": format!("evt_non_eea_{cc}_{idx}"),
+                    "type": "checkout.session.completed",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": format!("cs_live_non_eea_{cc}_{idx:012}"),
+                        "object": "checkout.session",
+                        "livemode": true,
+                        "mode": "subscription",
+                        "status": "complete",
+                        "payment_status": "paid",
+                        "amount_total": 10000,
+                        "customer": format!("cus_non_eea_{cc}"),
+                        "subscription": format!("sub_non_eea_{cc}"),
+                        "customer_details": {
+                            "email": format!("{cc}@example.net"),
+                            "address": { "country": cc }
+                        },
+                        "payment_intent": {
+                            "id": format!("pi_non_eea_{cc}"),
+                            "latest_charge": {
+                                "id": format!("ch_non_eea_{cc}"),
+                                "payment_method_details": {
+                                    "type": "card",
+                                    "card": { "country": cc }
+                                }
+                            }
+                        },
+                        "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                        "metadata": { "order_type": "subscription" }
+                    }}
+                });
+                assert_eq!(post_webhook(ev).await, reqwest::StatusCode::OK);
+            }
+            assert_eq!(
+                std::fs::read_to_string(&orders_path)
+                    .unwrap()
+                    .lines()
+                    .count(),
+                5,
+                "GB, CH, UA, CA, and US purchases must provision into orders.jsonl"
+            );
+
+            // D. ALL 30 EEA countries trigger automatic refund + sub cancellation + blinded tombstone
+            //    with ZERO entries added to `orders.jsonl` (testing both EEA billing + US card AND US billing + hydrated EEA card)!
+            for (idx, cc) in stripe::EEA_EXCLUDED_COUNTRIES.iter().enumerate() {
+                // 1) EEA billing country + US card (subscription)
+                let sub_ev = serde_json::json!({
+                    "id": format!("evt_eea_bill_{cc}_{idx}"),
+                    "type": "checkout.session.completed",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": format!("cs_live_eea_bill_{cc}_{idx:08}"),
+                        "object": "checkout.session",
+                        "livemode": true,
+                        "mode": "subscription",
+                        "status": "complete",
+                        "payment_status": "paid",
+                        "amount_total": 10000,
+                        "customer": format!("cus_eea_bill_{cc}"),
+                        "subscription": format!("sub_eea_bill_{cc}"),
+                        "invoice": format!("in_eea_bill_{cc}"),
+                        "customer_details": { "address": { "country": cc } },
+                        "payment_intent": {
+                            "id": format!("pi_us_card_for_{cc}"),
+                            "latest_charge": {
+                                "id": format!("ch_us_card_for_{cc}"),
+                                "payment_method_details": {
+                                    "type": "card",
+                                    "card": { "country": "US" }
+                                }
+                            }
+                        },
+                        "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                        "metadata": { "order_type": "subscription" }
+                    }}
+                });
+                assert_eq!(post_webhook(sub_ev).await, reqwest::StatusCode::OK);
+
+                // 2) US billing country + hydrated EEA-issued card (top-up)
+                let topup_ev = serde_json::json!({
+                    "id": format!("evt_eea_card_{cc}_{idx}"),
+                    "type": "checkout.session.completed",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": format!("cs_live_eea_card_{cc}_{idx:08}"),
+                        "object": "checkout.session",
+                        "livemode": true,
+                        "mode": "payment",
+                        "status": "complete",
+                        "payment_status": "paid",
+                        "amount_total": 1000,
+                        "payment_intent": format!("pi_hyd_card_{cc}_{idx}"),
+                        "customer_details": { "address": { "country": "US" } },
+                        "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIAVICTIM9999999999",
+                            "quota_gb": "10"
+                        }
+                    }}
+                });
+                assert_eq!(post_webhook(topup_ev).await, reqwest::StatusCode::OK);
+            }
+            // Still ONLY the 5 non-EEA lines in `orders.jsonl`!
+            assert_eq!(
+                std::fs::read_to_string(&orders_path)
+                    .unwrap()
+                    .lines()
+                    .count(),
+                5
+            );
+            assert_eq!(sub_deletes.lock().unwrap().len(), 30);
+            assert_eq!(refund_posts.lock().unwrap().len(), 60);
+            assert!(
+                refund_posts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.contains("metadata%5Bs3nomi_eea_excluded%5D=1"))
+            );
+
+            // E. Unpaid SEPA (`payment_status == "unpaid"`, `DE`) cancels `sub_` + best-effort cancels `pi_`
+            //    (mock returns 400 locked) without failing 500, then refunds on `async_payment_succeeded`!
+            let sepa_unpaid_ev = serde_json::json!({
+                "id": "evt_eea_sepa_unpaid_1",
+                "type": "checkout.session.completed",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "cs_live_eea_sepa_unpaid_0001",
+                    "object": "checkout.session",
+                    "livemode": true,
+                    "mode": "subscription",
+                    "status": "complete",
+                    "payment_status": "unpaid",
+                    "amount_total": 10000,
+                    "customer": "cus_eea_sepa_1",
+                    "subscription": "sub_eea_sepa_1",
+                    "payment_intent": "pi_eea_sepa_locked_1",
+                    "customer_details": { "address": { "country": "DE" } },
+                    "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                    "metadata": { "order_type": "subscription" }
+                }}
+            });
+            assert_eq!(post_webhook(sepa_unpaid_ev).await, reqwest::StatusCode::OK);
+            assert_eq!(
+                pi_cancels.lock().unwrap().as_slice(),
+                &["pi_eea_sepa_locked_1"]
+            );
+            assert!(
+                sub_deletes
+                    .lock()
+                    .unwrap()
+                    .contains(&"sub_eea_sepa_1".to_string())
+            );
+            // `/welcome` immediately displays EEA refund notice
+            let sepa_welcome = client
+                .get(format!(
+                    "http://{site_addr}/welcome?session_id=cs_live_eea_sepa_unpaid_0001"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sepa_welcome.status(), reqwest::StatusCode::OK);
+            let sepa_html = sepa_welcome.text().await.unwrap();
+            assert!(sepa_html.contains("Order Automatically Refunded — EEA Purchases Excluded"));
+            assert!(!sepa_html.contains("http-equiv=\"refresh\""));
+
+            // Locked SEPA later settles -> `async_payment_succeeded` refunds with `s3nomi_eea_excluded=1`!
+            let refunds_before_sepa_settle = refund_posts.lock().unwrap().len();
+            let sepa_settled_ev = serde_json::json!({
+                "id": "evt_eea_sepa_settled_1",
+                "type": "checkout.session.async_payment_succeeded",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "cs_live_eea_sepa_unpaid_0001",
+                    "object": "checkout.session",
+                    "livemode": true,
+                    "mode": "subscription",
+                    "status": "complete",
+                    "payment_status": "paid",
+                    "amount_total": 10000,
+                    "customer": "cus_eea_sepa_1",
+                    "subscription": "sub_eea_sepa_1",
+                    "payment_intent": "pi_eea_sepa_locked_1",
+                    "customer_details": { "address": { "country": "DE" } },
+                    "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                    "metadata": { "order_type": "subscription" }
+                }}
+            });
+            assert_eq!(post_webhook(sepa_settled_ev).await, reqwest::StatusCode::OK);
+            assert_eq!(
+                refund_posts.lock().unwrap().len(),
+                refunds_before_sepa_settle + 1
+            );
+            assert!(
+                refund_posts
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .contains("payment_intent=pi_eea_sepa_locked_1")
+            );
+
+            // F. Synchronous `/welcome` & `/api/order-status` fallback racing ahead of webhook
+            //    auto-refunds once and caches `"refunded_eea_excluded"` in `.awaiting.jsonl` (0 subsequent Stripe calls)!
+            let race_sid = "cs_live_eea_race_000000000001";
+            st.stripe_lookup_guard.record_minted_session(race_sid);
+            let race_welcome = client
+                .get(format!("http://{site_addr}/welcome?session_id={race_sid}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(race_welcome.status(), reqwest::StatusCode::OK);
+            let race_html = race_welcome.text().await.unwrap();
+            assert!(race_html.contains("Order Automatically Refunded — EEA Purchases Excluded"));
+            assert!(!race_html.contains("http-equiv=\"refresh\""));
+            assert_eq!(race_session_gets.load(Ordering::SeqCst), 1);
+
+            for _ in 0..2 {
+                let api_r = client
+                    .get(format!(
+                        "http://{site_addr}/api/order-status?session_id={race_sid}"
+                    ))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(api_r.status(), reqwest::StatusCode::OK);
+                let api_j: serde_json::Value = api_r.json().await.unwrap();
+                assert_eq!(api_j["status"], "refunded_eea_excluded");
+            }
+            assert_eq!(
+                race_session_gets.load(Ordering::SeqCst),
+                1,
+                "already-refunded EEA session must never re-query Stripe"
+            );
+
+            // G. Transient 503 hydration failure fails closed (`500` on webhook, `503` on `/api/order-status`)
+            let outage_sid = "cs_live_eea_outage_0000000001";
+            st.stripe_lookup_guard.record_minted_session(outage_sid);
+            let outage_api = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id={outage_sid}"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                outage_api.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE
+            );
+
+            fail_pi_hydration.store(true, Ordering::SeqCst);
+            let outage_wh = serde_json::json!({
+                "id": "evt_eea_hyd_503",
+                "type": "checkout.session.completed",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "cs_live_eea_hyd_outage_0001",
+                    "object": "checkout.session",
+                    "livemode": true,
+                    "mode": "payment",
+                    "status": "complete",
+                    "payment_status": "paid",
+                    "amount_total": 1000,
+                    "payment_intent": "pi_outage_hyd_1",
+                    "customer_details": { "address": { "country": "US" } },
+                    "success_url": "https://s3nomi.net/welcome?session_id={CHECKOUT_SESSION_ID}",
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIAVICTIM9999999999"
+                    }
+                }}
+            });
+            assert_eq!(
+                post_webhook(outage_wh).await,
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR
+            );
+            fail_pi_hydration.store(false, Ordering::SeqCst);
+
+            // H. `$0`-Cost Secretless Top-Up Clawback Exploit Blocked!
+            //    When `charge.refunded` / `customer.subscription.deleted` / `charge.dispute.created` arrives
+            //    for an EEA-excluded top-up or subscription (EVEN WITHOUT `s3nomi_eea_excluded` metadata on
+            //    the webhook object, matched solely via `.awaiting.jsonl` blinded refs!), `orders.jsonl`
+            //    receives ZERO `"revoke_topup"` or `"deactivate"` records!
+            let fr_idx = stripe::EEA_EXCLUDED_COUNTRIES
+                .iter()
+                .position(|&c| c == "FR")
+                .unwrap();
+            let fr_pi = format!("pi_hyd_card_FR_{fr_idx}");
+            let fr_ch = format!("ch_hyd_{fr_pi}");
+            let clawback_attempts = [
+                // 1) `charge.refunded` carrying `refunds.data[0].metadata.s3nomi_eea_excluded = "1"`
+                serde_json::json!({
+                    "id": "evt_clawback_rf_meta",
+                    "type": "charge.refunded",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": fr_ch,
+                        "refunded": true,
+                        "amount": 1000,
+                        "amount_refunded": 1000,
+                        "payment_intent": fr_pi,
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIAVICTIM9999999999",
+                            "quota_gb": "10"
+                        },
+                        "refunds": { "data": [{ "id": "re_fr_1", "metadata": { "s3nomi_eea_excluded": "1" } }] }
+                    }}
+                }),
+                // 2) `charge.refunded` WITHOUT `s3nomi_eea_excluded` metadata (matched via `.awaiting.jsonl` blinded refs!)
+                serde_json::json!({
+                    "id": "evt_clawback_rf_local_ref",
+                    "type": "charge.refunded",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": format!("ch_ref_{fr_pi}"),
+                        "refunded": true,
+                        "amount": 1000,
+                        "amount_refunded": 1000,
+                        "payment_intent": fr_pi,
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIAVICTIM9999999999",
+                            "quota_gb": "10"
+                        }
+                    }}
+                }),
+                // 3) `customer.subscription.deleted` for canceled EEA subscription `sub_eea_bill_FR`
+                serde_json::json!({
+                    "id": "evt_clawback_sub_del",
+                    "type": "customer.subscription.deleted",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "sub_eea_bill_FR",
+                        "status": "canceled",
+                        "customer": "cus_victim_eea_999",
+                        "metadata": { "order_type": "subscription" }
+                    }}
+                }),
+                // 4) `charge.dispute.created` referencing the EEA top-up charge `fr_ch`
+                serde_json::json!({
+                    "id": "evt_clawback_dispute",
+                    "type": "charge.dispute.created",
+                    "livemode": true,
+                    "data": { "object": {
+                        "id": "dp_clawback_1",
+                        "charge": {
+                            "id": fr_ch,
+                            "payment_intent": fr_pi,
+                            "metadata": {
+                                "order_type": "topup",
+                                "access_key_id": "AKIAVICTIM9999999999"
+                            }
+                        }
+                    }}
+                }),
+            ];
+            for ev in clawback_attempts {
+                assert_eq!(post_webhook(ev).await, reqwest::StatusCode::OK);
+            }
+            let orders_raw_before_legit = std::fs::read_to_string(&orders_path).unwrap();
+            assert_eq!(orders_raw_before_legit.lines().count(), 5);
+            assert!(!orders_raw_before_legit.contains("revoke_topup"));
+            assert!(!orders_raw_before_legit.contains("deactivate"));
+
+            // Legitimate non-EEA top-up dispute on the same `AKIAVICTIM9999999999` still emits `revoke_topup`!
+            let legit_topup_dispute = serde_json::json!({
+                "id": "evt_legit_non_eea_dispute",
+                "type": "charge.dispute.created",
+                "livemode": true,
+                "data": { "object": {
+                    "id": "dp_legit_non_eea_1",
+                    "charge": {
+                        "id": "ch_legit_non_eea_1",
+                        "payment_intent": "pi_legit_non_eea_1",
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIAVICTIM9999999999",
+                            "quota_gb": "10"
+                        }
+                    }
+                }}
+            });
+            assert_eq!(
+                post_webhook(legit_topup_dispute).await,
+                reqwest::StatusCode::OK
+            );
+            let orders_after_legit = std::fs::read_to_string(&orders_path).unwrap();
+            assert_eq!(orders_after_legit.lines().count(), 6);
+            assert!(orders_after_legit.contains("\"order_type\":\"revoke_topup\""));
+
+            // Verify `.awaiting.jsonl` holds zero plaintext EEA session/PI/charge/sub IDs!
+            let awaiting_raw = std::fs::read_to_string(&awaiting_path).unwrap();
+            assert!(!awaiting_raw.contains(race_sid));
+            assert!(!awaiting_raw.contains(&fr_pi));
+            assert!(!awaiting_raw.contains(&fr_ch));
+            assert!(!awaiting_raw.contains("sub_eea_bill_FR"));
+
+            admin_srv.abort();
+            stripe_srv.abort();
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
 }
