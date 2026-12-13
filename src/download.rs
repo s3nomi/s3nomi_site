@@ -7,6 +7,11 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 
 use crate::app::{CopyButton, PageMeta};
+use crate::i18n::download::{
+    download_copy, format_eyebrow, format_platforms_h2, format_web_vault_trust_notice,
+};
+use crate::i18n::welcome::{format_app_quickstart_grover_note, format_app_quickstart_salt_warning};
+use crate::i18n::{SiteLocale, active_locale, render_prose_with_ltr_code};
 use crate::legal::{
     contains_placeholder_or_template_marker, is_reserved_or_disallowed_production_domain,
 };
@@ -667,660 +672,485 @@ pub fn WelcomeAppQuickstart(
 ) -> impl IntoView {
     let rel = active_app_release_config();
     let web_url = rel.web_app_url;
-    let tid_warn = tenant_id.clone();
     let hydrated_sig = hydrated.unwrap_or_else(|| RwSignal::new(false));
     let ep_copy = zeroize::Zeroizing::new(endpoint_url.clone());
     let tid_copy = zeroize::Zeroizing::new(tenant_id.clone());
     let bkt_copy = zeroize::Zeroizing::new(bucket.clone());
     let ak_copy = zeroize::Zeroizing::new(access_key.clone());
 
-    view! {
-        <div class="creds-card" id="app-quickstart">
-            <h2>"Quickstart with the S3nomi App (Desktop, Mobile & Web)"</h2>
-            <p class="alert" role="note">
-                "Back up your "<code>"Tenant ID"</code>" ("<code>{tid_warn}</code>
-                ") and Master Passphrase together! The S3nomi app (v3 vault) derives its 256-bit Argon2id master key ("
-                <code>"m = 64 MiB, t = 3, p = 1"</code>
-                ") using a 16-byte salt bound to your exact case-sensitive "<code>"Tenant ID"</code>" ("
-                <code>"s3nomi-v3-argon2id-tenant-salt"</code>
-                "). Losing or changing either your "<code>"Tenant ID"</code>
-                " or your Master Passphrase makes your encrypted vault objects permanently undecryptable."
-            </p>
-            <p>
-                "Open the S3nomi app (or Web Vault), navigate to "<strong>"Connection & Vault"</strong>
-                " ("<code>"S3nomi Zero-Knowledge Vault"</code>"), and enter:"
-            </p>
-            <dl class="creds-grid">
-                {(!endpoint_url.is_empty()).then(|| view! {
-                    <dt>"S3nomi Gateway Endpoint URL"</dt>
-                    <dd>
-                        <span class="cred-dd-row">
-                            <code>{endpoint_url}</code>
-                            <CopyButton
-                                value=ep_copy
-                                aria_label="Copy S3nomi Gateway Endpoint URL"
-                                hydrated=hydrated_sig
-                            />
-                        </span>
-                    </dd>
-                })}
-                {(!tenant_id.is_empty()).then(|| view! {
-                    <dt>"Tenant ID (v3 Vault Salt)"</dt>
-                    <dd>
-                        <span class="cred-dd-row">
-                            <code>{tenant_id}</code>
-                            <CopyButton
-                                value=tid_copy
-                                aria_label="Copy Tenant ID"
-                                hydrated=hydrated_sig
-                            />
-                        </span>
-                        " — save alongside your Master Passphrase"
-                    </dd>
-                })}
-                {(!bucket.is_empty()).then(|| view! {
-                    <dt>"Default Bucket"</dt>
-                    <dd>
-                        <span class="cred-dd-row">
-                            <code>{bucket}</code>
-                            <CopyButton
-                                value=bkt_copy
-                                aria_label="Copy Default Bucket"
-                                hydrated=hydrated_sig
-                            />
-                        </span>
-                    </dd>
-                })}
-                {(!access_key.is_empty()).then(|| view! {
-                    <dt>"AWS Access Key ID"</dt>
-                    <dd>
-                        <span class="cred-dd-row">
-                            <code>{access_key}</code>
-                            <CopyButton
-                                value=ak_copy
-                                aria_label="Copy AWS Access Key ID"
-                                hydrated=hydrated_sig
-                            />
-                        </span>
-                    </dd>
-                })}
-                <dt>"AWS Secret Access Key"</dt>
-                <dd>
-                    {match revealed_secret {
-                        Some(sk) => {
-                            let sk_display = sk.as_str().to_owned();
-                            view! {
-                                <span class="cred-dd-row">
-                                    <code>{sk_display}</code>
-                                    <CopyButton
-                                        value=sk
-                                        aria_label="Copy AWS Secret Access Key"
-                                        hydrated=hydrated_sig
-                                    />
-                                </span>
-                            }.into_any()
-                        }
-                        None if secret_claimable => {
-                            "Click \"Reveal One-Time Secret Key\" above when you are ready to copy and paste it.".into_any()
-                        }
-                        None => {
-                            "Paste the 40-character AWS_SECRET_ACCESS_KEY you saved during your one-time claim.".into_any()
-                        }
-                    }}
-                </dd>
-                <dt>"Client-Side Master Passphrase"</dt>
-                <dd>
-                    "Choose a strong zero-knowledge passphrase (confirmed twice via "
-                    <code>"Confirm Passphrase"</code>
-                    " when initializing a new bucket's "<code>".s3nomi-vault-canary.v3"</code>
-                    " sentinel), then click "<strong>"Connect to Gateway"</strong>"."
-                </dd>
-            </dl>
-            <p class="fine">
-                <span>
-                    "Tip: Click "<strong>"Connect to Gateway"</strong>
-                    "—do not click \"Start Local S3nomi Server\" (which is only for local offline gateway development). \
-                     Files uploaded through "<code>"s3nomi_app"</code>" or shared-core "<code>"s3nomi-cli"</code>
-                    " are encrypted automatically in-place with 8 MiB STREAM ChaCha20-Poly1305 ("
-                    <code>"S3N\\x03"</code>"), so do not pre-encrypt them with "<code>"age"</code>"."
-                </span>
-            </p>
-            <p class="fine">
-                <span>
-                    "Path & key privacy: Both "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
-                    " ("<code>"open-share"</code>", "<code>"audit-web"</code>") share prefix-preserving \
-                     SIV path encryption with zero GUI/CLI path collisions alongside your opaque "
-                    <code>"sn-<16-char-base32>"</code>" bucket. "
-                </span>
-                <span>
-                    "Using external S3 tools? Pair "<code>"rclone crypt"</code>" ("
-                    <code>"filename_encryption = standard"</code>" EME) and opt-in "
-                    <code>"--require-opaque-keys"</code>" to keep object keys opaque, and prefer "
-                    <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>") hybrid "
-                    <code>"X25519 + ML-KEM-768"</code>" recipients over classical "<code>"age1..."</code>"."
-                </span>
-            </p>
-            <p class="fine">
+    move || {
+        let loc = active_locale();
+        let dl = download_copy(loc);
+        let tid_warn = tenant_id.clone();
+        let ep_val = endpoint_url.clone();
+        let tid_val = tenant_id.clone();
+        let bkt_val = bucket.clone();
+        let ak_val = access_key.clone();
+        let web_url_btn = web_url.clone();
+        let web_url_note = web_url.clone();
+        let salt_warning = format_app_quickstart_salt_warning(loc, &tid_warn);
+        let grover_view = if loc == SiteLocale::En {
+            let audit_cmd = format!("s3nomi-cli audit-web {web_url_note}");
+            view! {
                 <span>
                     <strong>"Grover passphrase bound & Web-Vault trust boundary: "</strong>
                     "Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys ("
-                    <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
-                    " / 24-word BIP-39 Recovery Kit, and "<code>"age-keygen -pq"</code>" "
-                    <code>"age1pq1..."</code>" recipients) retain 128-bit post-quantum security, \
-                     whereas Master Passphrase Mode or "<code>"age -p"</code>
+                    <code dir="ltr">"ChaCha20-Poly1305"</code>", 256-bit keyless "<code dir="ltr">"Vault Key"</code>
+                    " / 24-word BIP-39 Recovery Kit, and "<code dir="ltr">"age-keygen -pq"</code>" "
+                    <code dir="ltr">"age1pq1..."</code>" recipients) retain 128-bit post-quantum security, \
+                     whereas Master Passphrase Mode or "<code dir="ltr">"age -p"</code>
                     " passphrases should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words). "
                 </span>
                 <span>
-                    "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                    "Unlike native "<code dir="ltr">"s3nomi_app"</code>" and "<code dir="ltr">"s3nomi-cli"</code>
                     " binaries (verified once offline against 2-of-2 "
-                    <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
+                    <code dir="ltr">"Ed25519 + ML-DSA-65"</code>" "<code dir="ltr">"release-manifest.v1.json"</code>" "
                 </span>
                 <span>
-                    "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
-                    "), the browser Web Vault ("<code>{web_url.clone()}</code>
+                    "+ the Autonomi "<code dir="ltr">"ML-DSA-65"</code>" "<code dir="ltr">"Pointer"</code>
+                    "), the browser Web Vault ("<code>{web_url_note}</code>
                     ") inherently trusts the live HTTPS web origin on each load—high-assurance users \
-                     should run "<code>{format!("s3nomi-cli audit-web {web_url}")}</code>
+                     should run "<code dir="ltr">{audit_cmd}</code>
                     " first or use verified native binaries."
                 </span>
-            </p>
-            <div class="cta-row">
-                <a
-                    class="btn btn-primary"
-                    href="/download#platforms"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                >
-                    "Download S3nomi App (new tab)"
-                </a>
-                <a
-                    class="btn btn-ghost"
-                    href=web_url
-                    target="_blank"
-                    rel="noopener noreferrer"
-                >
-                    "Launch Web Vault (new tab)"
-                </a>
+            }
+            .into_any()
+        } else {
+            let formatted = format_app_quickstart_grover_note(loc, &web_url_note);
+            render_prose_with_ltr_code(&formatted)
+        };
+
+        let sk_dd = match revealed_secret.clone() {
+            Some(sk) => {
+                let sk_display = sk.as_str().to_owned();
+                view! {
+                    <span class="cred-dd-row">
+                        <code dir="ltr">{sk_display}</code>
+                        <CopyButton
+                            value=sk
+                            aria_label=move || download_copy(active_locale()).copy_aria_sk
+                            hydrated=hydrated_sig
+                        />
+                    </span>
+                }
+                .into_any()
+            }
+            None if secret_claimable => dl.sk_click_reveal_msg.into_any(),
+            None => render_prose_with_ltr_code(dl.sk_paste_saved_msg),
+        };
+
+        view! {
+            <div class="creds-card" id="app-quickstart">
+                <h2>{dl.h2}</h2>
+                <p class="alert" role="note">
+                    {render_prose_with_ltr_code(&salt_warning)}
+                </p>
+                <p>{render_prose_with_ltr_code(dl.open_app_intro)}</p>
+                <dl class="creds-grid">
+                    {(!ep_val.is_empty()).then(|| view! {
+                        <dt>{dl.dt_endpoint}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{ep_val}</code>
+                                <CopyButton
+                                    value=ep_copy.clone()
+                                    aria_label=move || download_copy(active_locale()).copy_aria_endpoint
+                                    hydrated=hydrated_sig
+                                />
+                            </span>
+                        </dd>
+                    })}
+                    {(!tid_val.is_empty()).then(|| view! {
+                        <dt>{render_prose_with_ltr_code(dl.dt_tenant)}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{tid_val}</code>
+                                <CopyButton
+                                    value=tid_copy.clone()
+                                    aria_label=move || download_copy(active_locale()).copy_aria_tenant
+                                    hydrated=hydrated_sig
+                                />
+                            </span>
+                            {dl.save_alongside_passphrase}
+                        </dd>
+                    })}
+                    {(!bkt_val.is_empty()).then(|| view! {
+                        <dt>{dl.dt_bucket}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{bkt_val}</code>
+                                <CopyButton
+                                    value=bkt_copy.clone()
+                                    aria_label=move || download_copy(active_locale()).copy_aria_bucket
+                                    hydrated=hydrated_sig
+                                />
+                            </span>
+                        </dd>
+                    })}
+                    {(!ak_val.is_empty()).then(|| view! {
+                        <dt>{dl.dt_ak}</dt>
+                        <dd>
+                            <span class="cred-dd-row">
+                                <code dir="ltr">{ak_val}</code>
+                                <CopyButton
+                                    value=ak_copy.clone()
+                                    aria_label=move || download_copy(active_locale()).copy_aria_ak
+                                    hydrated=hydrated_sig
+                                />
+                            </span>
+                        </dd>
+                    })}
+                    <dt>{dl.dt_sk}</dt>
+                    <dd>{sk_dd}</dd>
+                    <dt>{dl.dt_passphrase}</dt>
+                    <dd>{render_prose_with_ltr_code(dl.dd_passphrase)}</dd>
+                </dl>
+                <p class="fine">{render_prose_with_ltr_code(dl.tip_connect_gateway)}</p>
+                <p class="fine">{render_prose_with_ltr_code(dl.path_privacy_note)}</p>
+                <p class="fine">{grover_view}</p>
+                <div class="cta-row">
+                    <a
+                        class="btn btn-primary"
+                        href=loc.localize_path("/download#platforms")
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        {dl.download_app_new_tab}
+                    </a>
+                    <a
+                        class="btn btn-ghost"
+                        href=web_url_btn
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        {dl.launch_web_new_tab}
+                    </a>
+                </div>
             </div>
-        </div>
+        }
     }
-    .into_any()
 }
 
 #[component]
 pub fn Download() -> impl IntoView {
-    let cfg = active_app_release_config();
-    let ver = cfg.app_version.clone();
-    let web_hero_url = cfg.web_app_url.clone();
-    let web_card_url = cfg.web_app_url.clone();
-    let web_ios_url = cfg.web_app_url.clone();
-
-    let linux_file = cfg.linux_filename();
-    let macos_file = cfg.macos_filename();
-    let windows_file = cfg.windows_filename();
-    let android_file = cfg.android_filename();
-    let cli_file = cfg.cli_linux_filename();
-
-    let linux_url = format!("{}/{linux_file}", cfg.releases_base_url);
-    let macos_url = format!("{}/{macos_file}", cfg.releases_base_url);
-    let windows_url = format!("{}/{windows_file}", cfg.releases_base_url);
-    let android_url = format!("{}/{android_file}", cfg.releases_base_url);
-    let cli_url = format!("{}/{cli_file}", cfg.releases_base_url);
-    let sums_url = cfg.sha256sums_url();
-    let manifest_url = cfg.release_manifest_url();
-    let sums_card_linux = sums_url.clone();
-    let sums_card_macos = sums_url.clone();
-    let sums_card_win = sums_url.clone();
-    let sums_card_android = sums_url.clone();
-    let web_audit_url = cfg.web_app_url.clone();
-
-    let verify_pq_cli_snippet = format!(
-        "# 1. Download the 2-of-2 post-quantum signed release manifest and SHA256SUMS\n\
-         curl -fsSLO {manifest_url}\n\
-         curl -fsSLO {sums_url}\n\n\
-         # 2. Verify 2-of-2 attestation (offline Ed25519 + ML-DSA-65 root AND Autonomi Pointer witness)\n\
-         s3nomi-cli self-verify\n\n\
-         # 3. Audit the live Web Vault origin against the signed release manifest before entering keys\n\
-         s3nomi-cli audit-web {web_audit_url}\n\n\
-         # Cross-check against out-of-band mirror: {CODEBERG_RELEASES_MIRROR_URL}"
-    );
-    let verify_posix_snippet = format!(
-        "# 1. Download SHA256SUMS and release-manifest.v1.json\n\
-         curl -fsSLO {sums_url}\n\
-         curl -fsSLO {manifest_url}\n\n\
-         # 2. Verify your downloaded archive (Linux sha256sum or macOS shasum)\n\
-         sha256sum --ignore-missing -c SHA256SUMS\n\
-         shasum -a 256 --ignore-missing -c SHA256SUMS"
-    );
-    let verify_windows_snippet = format!(
-        "# PowerShell: compute SHA-256 and compare against SHA256SUMS / release-manifest.v1.json\n\
-         Get-FileHash .\\{windows_file} -Algorithm SHA256\n\
-         Invoke-RestMethod {sums_url}\n\
-         Invoke-RestMethod {manifest_url}"
-    );
-
     view! {
         <PageMeta
-            title="Download S3nomi App and Web Vault — S3nomi"
-            description="Download the zero-knowledge S3nomi client (s3nomi_app) for Linux, macOS, Windows, Android, and iOS, verify SHA-256 release checksums, or launch the WebAssembly Vault."
+            title=move || download_copy(active_locale()).meta_title
+            description=move || download_copy(active_locale()).meta_description
             canonical_path="/download"
         />
-        <section class="hero">
-            <div class="wrap">
-                <p class="eyebrow">
-                    {format!("s3nomi_app v{ver} · Open-Source Pure-Rust Core (MIT OR Apache-2.0) · Zero Telemetry")}
-                </p>
-                <h1>"Download the S3nomi app—or launch the "<em>"Web Vault"</em>"."</h1>
-                <p class="lead">
-                    "Encrypt files on your device before a single byte touches the network. Available natively \
-                     for Linux, macOS, Windows, Android, and iOS, or instantly in your browser via WebAssembly \
-                     with 3-way keyless onboarding, 3 local vault postures (zero silent OS Keychain writes), \
-                     default Out-of-Band QUIC / WebRTC Direct P2P reads (< 1.2 MiB RAM), S3G\\x01 2-of-3 \
-                     Family Guardian recovery, 6 WCAG 2.1 AAA presets, and 2-of-2 post-quantum release attestation."
-                </p>
-                <div class="cta-row">
-                    <a
-                        class="btn btn-primary btn-lg"
-                        href=web_hero_url
-                        target="_blank"
-                        rel="noopener noreferrer"
-                    >
-                        "Launch Web Vault"
-                    </a>
-                    <a class="btn btn-ghost btn-lg" href="#platforms">"Platform binaries"</a>
-                    <a class="btn btn-ghost" href="#verify">"Verify PQ attestation & SHA-256"</a>
-                    <a class="btn btn-ghost" href="#setup">"Connection & Vault setup"</a>
-                </div>
-            </div>
-        </section>
+        {move || {
+            let loc = active_locale();
+            let dl = download_copy(loc);
+            let cfg = active_app_release_config();
+            let ver = cfg.app_version.clone();
+            let web_hero_url = cfg.web_app_url.clone();
+            let web_card_url = cfg.web_app_url.clone();
+            let web_ios_url = cfg.web_app_url.clone();
 
-        <section class="wrap section" id="platforms" aria-labelledby="platforms-title">
-            <h2 id="platforms-title">{format!("Platform downloads (v{ver})")}</h2>
-            <p class="lead">
-                <span>
-                    "Every build—including desktop, mobile, Web Vault, and shared-core "
-                    <code>"s3nomi-cli"</code>" ("<code>"open-share"</code>", "<code>"audit-web"</code>
-                    ", "<code>"self-verify"</code>")—shares the same pure-Rust engine: 64 MiB Argon2id v0x13, \
-                     keyed BLAKE3 subkeys, 8 MiB STREAM ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
-                    "), and prefix-preserving SIV path encryption with zero GUI/CLI path collisions. "
-                </span>
-                <span>
-                    "Start via 3-way keyless onboarding (256-bit Vault Key "<code>".s3nomi-kit"</code>
-                    " / 24-word BIP-39 / QR, 12-character "<code>"SLOT4-SAS4-PIN4"</code>" "
-                    <code>"K7M4-9R2W-T8X3"</code>" "<code>"X-Wing"</code>
-                    " pairing, or Master Passphrase) and choose 1 of 3 local vault postures (RAM-only, \
-                     passphrase/PIN-encrypted profile, or explicit opt-in OS Keychain / hardware keystore—zero \
-                     silent OS Keychain writes). "
-                </span>
-                <span>
-                    "Reads default to Out-of-Band "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>
-                    " P2P streams in "<code>"< 1.2 MiB"</code>" RAM with zero gateway egress, paired with "
-                    <code>"/s/<share_id>#<capsule_key>"</code>" shares and "
-                </span>
-                <span>
-                    <code>".s3nomi-manifest.v3"</code>" gateway-offline sovereign recovery plus "
-                    <code>"S3G\\x01"</code>" 2-of-3 Shamir Family Guardian Recovery (Grandparent Preset, \
-                     0 server key or guardian custody)."
-                </span>
-            </p>
-            <ul class="cards platform-cards">
-                <li class="card">
-                    <p class="platform-badge">"Linux · x86_64 (GTK / Material 3)"</p>
-                    <h3>"Linux Desktop"</h3>
-                    <p>
-                        "Standalone tarball with native zero-copy file streaming and background-isolate \
-                         recursive folder transfers."
-                    </p>
-                    <p class="fine">
-                        "Artifact: "<code>{linux_file}</code>
-                        {cfg.sha256_linux.map(|h| view! {
-                            <br />"SHA-256: "<code>{h}</code>
-                        })}
-                    </p>
-                    <div class="cta-row">
-                        <a class="btn btn-primary" href=linux_url rel="noopener noreferrer">
-                            "Download .tar.gz"
-                        </a>
-                        <a class="btn btn-ghost" href=sums_card_linux rel="noopener noreferrer">
-                            "SHA256SUMS"
-                        </a>
-                    </div>
-                </li>
+            let linux_file = cfg.linux_filename();
+            let macos_file = cfg.macos_filename();
+            let windows_file = cfg.windows_filename();
+            let android_file = cfg.android_filename();
+            let cli_file = cfg.cli_linux_filename();
 
-                <li class="card">
-                    <p class="platform-badge">"macOS 12+ · Universal (Apple Silicon & Intel)"</p>
-                    <h3>"macOS Universal"</h3>
-                    <p>
-                        "Native Cupertino shell for M-series and Intel Macs with zero-copy disk-to-S3 \
-                         ciphertext streaming."
-                    </p>
-                    <p class="fine">
-                        "Artifact: "<code>{macos_file}</code>
-                        {cfg.sha256_macos.map(|h| view! {
-                            <br />"SHA-256: "<code>{h}</code>
-                        })}
-                    </p>
-                    <div class="cta-row">
-                        <a class="btn btn-primary" href=macos_url rel="noopener noreferrer">
-                            "Download .dmg"
-                        </a>
-                        <a class="btn btn-ghost" href=sums_card_macos rel="noopener noreferrer">
-                            "SHA256SUMS"
-                        </a>
-                    </div>
-                </li>
+            let linux_url = format!("{}/{linux_file}", cfg.releases_base_url);
+            let macos_url = format!("{}/{macos_file}", cfg.releases_base_url);
+            let windows_url = format!("{}/{windows_file}", cfg.releases_base_url);
+            let android_url = format!("{}/{android_file}", cfg.releases_base_url);
+            let cli_url = format!("{}/{cli_file}", cfg.releases_base_url);
+            let sums_url = cfg.sha256sums_url();
+            let manifest_url = cfg.release_manifest_url();
+            let sums_card_linux = sums_url.clone();
+            let sums_card_macos = sums_url.clone();
+            let sums_card_win = sums_url.clone();
+            let sums_card_android = sums_url.clone();
+            let web_audit_url = cfg.web_app_url.clone();
 
-                <li class="card">
-                    <p class="platform-badge">"Windows 10/11 · x86_64 (Fluent UI)"</p>
-                    <h3>"Windows Desktop"</h3>
-                    <p>
-                        "Portable x86_64 archive with native Fluent UI shell, high-contrast forced-colors \
-                         support, and multipart transfers up to ~80 GiB."
-                    </p>
-                    <p class="fine">
-                        "Artifact: "<code>{windows_file}</code>
-                        {cfg.sha256_windows.map(|h| view! {
-                            <br />"SHA-256: "<code>{h}</code>
-                        })}
-                    </p>
-                    <div class="cta-row">
-                        <a class="btn btn-primary" href=windows_url rel="noopener noreferrer">
-                            "Download .zip"
-                        </a>
-                        <a class="btn btn-ghost" href=sums_card_win rel="noopener noreferrer">
-                            "SHA256SUMS"
-                        </a>
-                    </div>
-                </li>
+            let verify_pq_cli_snippet = format!(
+                "# 1. Download the 2-of-2 post-quantum signed release manifest and SHA256SUMS\n\
+                 curl -fsSLO {manifest_url}\n\
+                 curl -fsSLO {sums_url}\n\n\
+                 # 2. Verify 2-of-2 attestation (offline Ed25519 + ML-DSA-65 root AND Autonomi Pointer witness)\n\
+                 s3nomi-cli self-verify\n\n\
+                 # 3. Audit the live Web Vault origin against the signed release manifest before entering keys\n\
+                 s3nomi-cli audit-web {web_audit_url}\n\n\
+                 # Cross-check against out-of-band mirror: {CODEBERG_RELEASES_MIRROR_URL}"
+            );
+            let verify_posix_snippet = format!(
+                "# 1. Download SHA256SUMS and release-manifest.v1.json\n\
+                 curl -fsSLO {sums_url}\n\
+                 curl -fsSLO {manifest_url}\n\n\
+                 # 2. Verify your downloaded archive (Linux sha256sum or macOS shasum)\n\
+                 sha256sum --ignore-missing -c SHA256SUMS\n\
+                 shasum -a 256 --ignore-missing -c SHA256SUMS"
+            );
+            let verify_windows_snippet = format!(
+                "# PowerShell: compute SHA-256 and compare against SHA256SUMS / release-manifest.v1.json\n\
+                 Get-FileHash .\\{windows_file} -Algorithm SHA256\n\
+                 Invoke-RestMethod {sums_url}\n\
+                 Invoke-RestMethod {manifest_url}"
+            );
+            let eyebrow_text = format_eyebrow(loc, &ver);
+            let platforms_h2_text = format_platforms_h2(loc, &ver);
+            let trust_notice = format_web_vault_trust_notice(loc, &web_audit_url);
+            let setup_step_items = dl
+                .setup_steps
+                .into_iter()
+                .map(|step| view! { <li>{render_prose_with_ltr_code(step)}</li> })
+                .collect_view();
 
-                <li class="card">
-                    <p class="platform-badge">"Web Browser · Rust WASM + Web Workers"</p>
-                    <h3>"Web Vault"</h3>
-                    <p>
-                        "Zero-install browser client running the Rust Argon2id + ChaCha20-Poly1305 engine \
-                         in isolated WebAssembly ("<code>"COOP/COEP"</code>")—keys never leave your browser."
-                    </p>
-                    <p class="fine">
-                        "Origin: "<code>{web_card_url.clone()}</code>
-                    </p>
-                    <div class="cta-row">
-                        <a
-                            class="btn btn-primary"
-                            href=web_card_url
-                            target="_blank"
-                            rel="noopener noreferrer"
-                        >
-                            "Launch Web App"
-                        </a>
-                    </div>
-                </li>
-
-                <li class="card">
-                    <p class="platform-badge">"Android 8.0+ · Universal APK"</p>
-                    <h3>"Android"</h3>
-                    <p>
-                        "Signed universal APK ("<code>"com.autonomi.s3nomi"</code>") with Material 3 adaptive \
-                         navigation, TalkBack live regions, and hardware keystore storage."
-                    </p>
-                    <p class="fine">
-                        "Artifact: "<code>{android_file}</code>
-                        {cfg.sha256_android.map(|h| view! {
-                            <br />"SHA-256: "<code>{h}</code>
-                        })}
-                    </p>
-                    <div class="cta-row">
-                        <a class="btn btn-primary" href=android_url rel="noopener noreferrer">
-                            "Download .apk"
-                        </a>
-                        <a class="btn btn-ghost" href=sums_card_android rel="noopener noreferrer">
-                            "SHA256SUMS"
-                        </a>
-                    </div>
-                </li>
-
-                <li class="card">
-                    <p class="platform-badge">"iOS & iPadOS 15+ · Cupertino"</p>
-                    <h3>"iOS & iPadOS"</h3>
-                    <p>
-                        "Native Cupertino vault ("<code>"com.autonomi.s3nomi"</code>") with VoiceOver \
-                         rotors and Dynamic Type up to 2.0×. Instant access is also available in mobile Safari \
-                         via the Web Vault."
-                    </p>
-                    <div class="cta-row">
-                        {match cfg.ios_app_url {
-                            Some(ios_href) => view! {
-                                <a
-                                    class="btn btn-primary"
-                                    href=ios_href
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                >
-                                    "Open on App Store / TestFlight"
-                                </a>
-                            }.into_any(),
-                            None => view! {
-                                <a
-                                    class="btn btn-primary"
-                                    href=web_ios_url
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                >
-                                    "Open Web Vault on iOS"
-                                </a>
-                            }.into_any(),
-                        }}
-                    </div>
-                </li>
-            </ul>
-        </section>
-
-        <section class="band" id="verify" aria-labelledby="verify-title">
-            <div class="wrap narrow prose">
-                <h2 id="verify-title">"Verify 2-of-2 post-quantum release attestation & SHA-256 checksums"</h2>
-                <p>
-                    "Releases use a 2-of-2 split-trust hybrid post-quantum attestation—requiring both \
-                     our air-gapped offline composite "<code>"Ed25519 + FIPS 204 ML-DSA-65"</code>
-                    " signature in "
-                    <a href=manifest_url.clone() rel="noopener noreferrer">
-                        <code>"release-manifest.v1.json"</code>
-                    </a>
-                    " and the independent decentralized Autonomi "<code>"ML-DSA-65"</code>" "
-                    <code>"Pointer"</code>" witness—with zero classical PGP or single-CDN trust. \
-                     Cross-check "
-                    <a href=sums_url.clone() rel="noopener noreferrer"><code>"SHA256SUMS"</code></a>
-                    " and "
-                    <a href=manifest_url.clone() rel="noopener noreferrer">
-                        <code>"release-manifest.v1.json"</code>
-                    </a>
-                    " against the out-of-band "
-                    <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
-                        "Codeberg Releases mirror"
-                    </a>
-                    " before entering your S3 credentials or Master Passphrase."
-                </p>
-                <dl class="creds-grid">
-                    <dt>"Release Root Fingerprint (Ed25519 + ML-DSA-65 BLAKE3)"</dt>
-                    <dd><code>{RELEASE_ROOT_COMPOSITE_FINGERPRINT}</code></dd>
-                    <dt>"Autonomi ML-DSA-65 Pointer Witness Address"</dt>
-                    <dd><code>{RELEASE_AUTONOMI_POINTER_WITNESS}</code></dd>
-                    <dt>"Signed Release Manifest"</dt>
-                    <dd>
-                        <a href=manifest_url.clone() rel="noopener noreferrer">
-                            <code>"release-manifest.v1.json"</code>
-                        </a>
-                    </dd>
-                    <dt>"SHA-256 Checksums"</dt>
-                    <dd>
-                        <a href=sums_url.clone() rel="noopener noreferrer">
-                            <code>"SHA256SUMS"</code>
-                        </a>
-                    </dd>
-                    <dt>"Out-of-Band Codeberg Mirror"</dt>
-                    <dd>
-                        <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
-                            {CODEBERG_RELEASES_MIRROR_URL}
-                        </a>
-                    </dd>
-                    {cfg.sha256_cli.map(|h| view! {
-                        <dt>"s3nomi-cli (Linux x86_64)"</dt>
-                        <dd>
-                            <a href=cli_url rel="noopener noreferrer">
-                                <code>{cli_file}</code>
+            view! {
+                <section class="hero">
+                    <div class="wrap">
+                        <p class="eyebrow">{eyebrow_text}</p>
+                        <h1>{dl.h1_before_em}<em>{dl.h1_em}</em>{dl.h1_after_em}</h1>
+                        <p class="lead">{render_prose_with_ltr_code(dl.lead)}</p>
+                        <div class="cta-row">
+                            <a
+                                class="btn btn-primary btn-lg"
+                                href=web_hero_url
+                                target="_blank"
+                                rel="noopener noreferrer"
+                            >
+                                {dl.cta_launch_web}
                             </a>
-                            <br />"SHA-256: "<code>{h}</code>
-                        </dd>
-                    })}
-                </dl>
-                <h3>"2-of-2 Post-Quantum & Web Vault verification (s3nomi-cli)"</h3>
-                <pre tabindex="0" aria-label="s3nomi-cli 2-of-2 post-quantum release and Web Vault audit commands">
-                    <code>{verify_pq_cli_snippet}</code>
-                </pre>
-                <h3>"Linux & macOS"</h3>
-                <pre tabindex="0" aria-label="Linux and macOS SHA-256 verification commands">
-                    <code>{verify_posix_snippet}</code>
-                </pre>
-                <h3>"Windows PowerShell"</h3>
-                <pre tabindex="0" aria-label="Windows PowerShell SHA-256 verification commands">
-                    <code>{verify_windows_snippet}</code>
-                </pre>
-                <p class="fine">
-                    <span>
-                        <strong>"Browser Web-Vault origin trust vs. native binary verification: "</strong>
-                        "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
-                        " binaries (verified once offline against 2-of-2 "
-                        <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
-                    </span>
-                    <span>
-                        "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
-                        "), the browser Web Vault ("<code>{web_audit_url.clone()}</code>
-                        ") inherently trusts the live HTTPS web origin on each load. "
-                    </span>
-                    <span>
-                        "High-assurance users should audit the live origin first with "
-                        <code>{format!("s3nomi-cli audit-web {web_audit_url}")}</code>
-                        " or use verified native binaries."
-                    </span>
-                </p>
-            </div>
-        </section>
+                            <a class="btn btn-ghost btn-lg" href="#platforms">{dl.cta_platforms}</a>
+                            <a class="btn btn-ghost" href="#verify">{dl.cta_verify_pq}</a>
+                            <a class="btn btn-ghost" href="#setup">{dl.cta_setup}</a>
+                        </div>
+                    </div>
+                </section>
 
-        <section class="wrap section narrow prose" id="setup" aria-labelledby="setup-title">
-            <h2 id="setup-title">"Connecting "<code>"s3nomi_app"</code>" to your S3nomi account"</h2>
-            <p>
-                "After subscribing on the "<A href="/pricing">"Pricing page"</A>
-                ", your post-checkout Welcome screen displays your S3 credentials and "
-                <code>"Tenant ID"</code>". Open "<code>"s3nomi_app"</code>", select the "
-                <strong>"Connection & Vault"</strong>" tab ("<code>"S3nomi Zero-Knowledge Vault"</code>
-                "), and populate the six fields:"
-            </p>
+                <section class="wrap section" id="platforms" aria-labelledby="platforms-title">
+                    <h2 id="platforms-title">{platforms_h2_text}</h2>
+                    <p class="lead">{render_prose_with_ltr_code(dl.platforms_lead)}</p>
+                    <ul class="cards platform-cards">
+                        <li class="card">
+                            <p class="platform-badge">{dl.linux_badge}</p>
+                            <h3>{dl.linux_h3}</h3>
+                            <p>{render_prose_with_ltr_code(dl.linux_desc)}</p>
+                            <p class="fine">
+                                {dl.artifact_label}<code dir="ltr">{linux_file}</code>
+                                {cfg.sha256_linux.map(|h| view! {
+                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                })}
+                            </p>
+                            <div class="cta-row">
+                                <a class="btn btn-primary" href=linux_url rel="noopener noreferrer">
+                                    {dl.linux_btn}
+                                </a>
+                                <a class="btn btn-ghost" href=sums_card_linux rel="noopener noreferrer">
+                                    {dl.sha256sums_btn}
+                                </a>
+                            </div>
+                        </li>
 
-            <p class="alert" role="note">
-                "Critical zero-knowledge backup rule: Save both your exact case-sensitive "
-                <code>"Tenant ID"</code>" ("<code>"cus_..."</code>
-                ") and your Master Passphrase together in your password manager! "
-                <code>"s3nomi_app"</code>" v3 derives its 256-bit Argon2id master key ("
-                <code>"m = 64 MiB, t = 3, p = 1"</code>") with a 16-byte salt derived from "
-                <code>"blake3::derive_key(\"s3nomi-v3-argon2id-tenant-salt\", tenant_id.trim())"</code>
-                ". If either your "<code>"Tenant ID"</code>
-                " or your Master Passphrase is lost or altered, a different key is derived and existing vault objects cannot be decrypted."
-            </p>
+                        <li class="card">
+                            <p class="platform-badge">{dl.macos_badge}</p>
+                            <h3>{dl.macos_h3}</h3>
+                            <p>{render_prose_with_ltr_code(dl.macos_desc)}</p>
+                            <p class="fine">
+                                {dl.artifact_label}<code dir="ltr">{macos_file}</code>
+                                {cfg.sha256_macos.map(|h| view! {
+                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                })}
+                            </p>
+                            <div class="cta-row">
+                                <a class="btn btn-primary" href=macos_url rel="noopener noreferrer">
+                                    {dl.macos_btn}
+                                </a>
+                                <a class="btn btn-ghost" href=sums_card_macos rel="noopener noreferrer">
+                                    {dl.sha256sums_btn}
+                                </a>
+                            </div>
+                        </li>
 
-            <ol>
-                <li>
-                    <strong>"S3nomi Gateway Endpoint URL:"</strong>
-                    " Enter the "<code>"S3 Endpoint URL"</code>" from your Welcome screen (default "
-                    <code>"https://s3.s3nomi.net"</code>")."
-                </li>
-                <li>
-                    <strong>"Tenant ID:"</strong>
-                    " Enter your exact case-sensitive "<code>"Tenant ID"</code>" ("<code>"cus_..."</code>
-                    "). Keep this backed up alongside your Master Passphrase."
-                </li>
-                <li>
-                    <strong>"Default Bucket:"</strong>
-                    " Enter your opaque CSPRNG provisioned bucket name (format "
-                    <code>"sn-<16-char-base32>"</code>", e.g. "<code>"sn-a7k9m2p4q8r3t5v2"</code>")."
-                </li>
-                <li>
-                    <strong>"AWS Access Key ID:"</strong>
-                    " Enter your "<code>"AKIA..."</code>" access key."
-                </li>
-                <li>
-                    <strong>"AWS Secret Access Key:"</strong>
-                    " Paste the 40-character secret key revealed once on your Welcome screen."
-                </li>
-                <li>
-                    <span>
-                        <strong>"Client-Side Master Passphrase (Zero-Knowledge):"</strong>
-                        " Enter a high-entropy passphrase (≥ 256 bits of entropy, i.e. ≥ 20 random \
-                         Diceware/EFF words, so Master Passphrase Mode matches the 128-bit post-quantum \
-                         security of 256-bit "<code>"ChaCha20-Poly1305"</code>" and 256-bit keyless "
-                        <code>"Vault Key"</code>" / 24-word BIP-39 Recovery Kits under Grover's 2^(n/2) bound). "
-                    </span>
-                    <span>
-                        "When connecting to a new empty bucket, "<code>"s3nomi_app"</code>
-                        " asks you to confirm it twice ("<code>"Confirm Passphrase"</code>
-                        ") and writes an encrypted "<code>".s3nomi-vault-canary.v3"</code>
-                        " sentinel so future sessions immediately detect passphrase or "
-                        <code>"Tenant ID"</code>" typos before uploading."
-                    </span>
-                </li>
-            </ol>
-            <p>
-                "Click "<strong>"Connect to Gateway"</strong>
-                " to unlock your vault. Do not click \"Start Local S3nomi Server\" (that developer utility launches a local loopback daemon rather than connecting to your cloud S3nomi account), and do not pre-encrypt files with "
-                <code>"age"</code>" when uploading through "<code>"s3nomi_app"</code>" or shared-core "
-                <code>"s3nomi-cli"</code>"."
-            </p>
-            <p>
-                <span>
-                    <strong>"3-way keyless onboarding & 3 local vault postures: "</strong>
-                    "Initialize or unlock with a 256-bit Vault Key ("<code>".s3nomi-kit"</code>
-                    " / 24-word BIP-39 Recovery Kit / QR), 12-character "<code>"SLOT4-SAS4-PIN4"</code>
-                    " ("<code>"K7M4-9R2W-T8X3"</code>") "<code>"X-Wing"</code>" ("
-                    <code>"X25519 + ML-KEM-768"</code>") cross-device pairing, or a local Master Passphrase. "
-                </span>
-                <span>
-                    "Choose RAM-only session unlock, a local passphrase/PIN-encrypted vault profile, or explicit \
-                     opt-in OS Keychain / hardware keystore persistence—S3nomi never writes secrets silently to \
-                     the OS Keychain."
-                </span>
-            </p>
-            <p>
-                <span>
-                    <strong>"Out-of-Band P2P, shares & S3G\\x01 Family Guardian recovery: "</strong>
-                    "Downloads default to Out-of-Band "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>
-                    " P2P reads bounded under "<code>"< 1.2 MiB"</code>" RAM with zero gateway egress, "
-                    <code>"/s/<share_id>#<capsule_key>"</code>" ("<code>"S3S\\x01"</code>
-                    ") keeps decryption fragments client-side, and "<code>".s3nomi-manifest.v3"</code>
-                    " snapshots enable gateway-offline sovereign recovery. "
-                </span>
-                <span>
-                    "Enable "<code>"S3G\\x01"</code>" 2-of-3 Information-Theoretic Shamir Family Guardian \
-                     Recovery ("<strong>"Grandparent Preset"</strong>": printed Fridge Safety Card + remote "
-                    <code>"SLOT4-SAS4-PIN4"</code>" "<code>"X-Wing"</code>" phone-call rescue + 2-scan offline \
-                     optical rescue) with "<strong>"0"</strong>" server key or guardian custody."
-                </span>
-            </p>
-            <p class="fine">
-                <span>
-                    "Both "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
-                    " ("<code>"open-share"</code>", "<code>"audit-web"</code>") share prefix-preserving \
-                     SIV path encryption so GUI and CLI uploads never collide on object keys. "
-                </span>
-                <span>
-                    "For third-party S3 tools, pair "<code>"rclone crypt"</code>" ("
-                    <code>"filename_encryption = standard"</code>" EME) and opt-in "
-                    <code>"--require-opaque-keys"</code>" so filenames stay encrypted too, and prefer "
-                    <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>") hybrid "
-                    <code>"X25519 + ML-KEM-768"</code>" recipients (or "<code>"age -p"</code>
-                    " with ≥ 20 random Diceware/EFF words / ≥ 256 bits of entropy under Grover's 2^(n/2) bound)."
-                </span>
-            </p>
-            <p>
-                "Building custom S3 or direct-Autonomi integrations instead? Read the "
-                <A href="/docs">"Developer documentation"</A>"."
-            </p>
-        </section>
+                        <li class="card">
+                            <p class="platform-badge">{dl.windows_badge}</p>
+                            <h3>{dl.windows_h3}</h3>
+                            <p>{render_prose_with_ltr_code(dl.windows_desc)}</p>
+                            <p class="fine">
+                                {dl.artifact_label}<code dir="ltr">{windows_file}</code>
+                                {cfg.sha256_windows.map(|h| view! {
+                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                })}
+                            </p>
+                            <div class="cta-row">
+                                <a class="btn btn-primary" href=windows_url rel="noopener noreferrer">
+                                    {dl.windows_btn}
+                                </a>
+                                <a class="btn btn-ghost" href=sums_card_win rel="noopener noreferrer">
+                                    {dl.sha256sums_btn}
+                                </a>
+                            </div>
+                        </li>
+
+                        <li class="card">
+                            <p class="platform-badge">{dl.web_badge}</p>
+                            <h3>{dl.web_h3}</h3>
+                            <p>{render_prose_with_ltr_code(dl.web_desc)}</p>
+                            <p class="fine">
+                                {dl.origin_label}<code dir="ltr">{web_card_url.clone()}</code>
+                            </p>
+                            <div class="cta-row">
+                                <a
+                                    class="btn btn-primary"
+                                    href=web_card_url
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    {dl.web_btn}
+                                </a>
+                            </div>
+                        </li>
+
+                        <li class="card">
+                            <p class="platform-badge">{dl.android_badge}</p>
+                            <h3>{dl.android_h3}</h3>
+                            <p>{render_prose_with_ltr_code(dl.android_desc)}</p>
+                            <p class="fine">
+                                {dl.artifact_label}<code dir="ltr">{android_file}</code>
+                                {cfg.sha256_android.map(|h| view! {
+                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                })}
+                            </p>
+                            <div class="cta-row">
+                                <a class="btn btn-primary" href=android_url rel="noopener noreferrer">
+                                    {dl.android_btn}
+                                </a>
+                                <a class="btn btn-ghost" href=sums_card_android rel="noopener noreferrer">
+                                    {dl.sha256sums_btn}
+                                </a>
+                            </div>
+                        </li>
+
+                        <li class="card">
+                            <p class="platform-badge">{dl.ios_badge}</p>
+                            <h3>{dl.ios_h3}</h3>
+                            <p>{render_prose_with_ltr_code(dl.ios_desc)}</p>
+                            <div class="cta-row">
+                                {match cfg.ios_app_url {
+                                    Some(ios_href) => view! {
+                                        <a
+                                            class="btn btn-primary"
+                                            href=ios_href
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                        >
+                                            {dl.ios_store_btn}
+                                        </a>
+                                    }.into_any(),
+                                    None => view! {
+                                        <a
+                                            class="btn btn-primary"
+                                            href=web_ios_url
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                        >
+                                            {dl.ios_web_fallback_btn}
+                                        </a>
+                                    }.into_any(),
+                                }}
+                            </div>
+                        </li>
+                    </ul>
+                </section>
+
+                <section class="band" id="verify" aria-labelledby="verify-title">
+                    <div class="wrap narrow prose">
+                        <h2 id="verify-title">{dl.verify_h2}</h2>
+                        <p>
+                            {render_prose_with_ltr_code(dl.intro_before_manifest)}
+                            <a href=manifest_url.clone() rel="noopener noreferrer">
+                                <code dir="ltr">"release-manifest.v1.json"</code>
+                            </a>
+                            {render_prose_with_ltr_code(dl.intro_mid_pointer)}
+                            <a href=sums_url.clone() rel="noopener noreferrer"><code dir="ltr">"SHA256SUMS"</code></a>
+                            {dl.intro_before_sums}
+                            <a href=manifest_url.clone() rel="noopener noreferrer">
+                                <code dir="ltr">"release-manifest.v1.json"</code>
+                            </a>
+                            {dl.intro_before_mirror}
+                            <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
+                                {dl.mirror_link_label}
+                            </a>
+                            {dl.intro_after_mirror}
+                        </p>
+                        <dl class="creds-grid">
+                            <dt>{dl.dt_root_fp}</dt>
+                            <dd><code dir="ltr">{RELEASE_ROOT_COMPOSITE_FINGERPRINT}</code></dd>
+                            <dt>{dl.dt_pointer_witness}</dt>
+                            <dd><code dir="ltr">{RELEASE_AUTONOMI_POINTER_WITNESS}</code></dd>
+                            <dt>{dl.dt_manifest}</dt>
+                            <dd>
+                                <a href=manifest_url.clone() rel="noopener noreferrer">
+                                    <code dir="ltr">"release-manifest.v1.json"</code>
+                                </a>
+                            </dd>
+                            <dt>{dl.dt_sha256sums}</dt>
+                            <dd>
+                                <a href=sums_url.clone() rel="noopener noreferrer">
+                                    <code dir="ltr">"SHA256SUMS"</code>
+                                </a>
+                            </dd>
+                            <dt>{dl.dt_codeberg}</dt>
+                            <dd>
+                                <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
+                                    {CODEBERG_RELEASES_MIRROR_URL}
+                                </a>
+                            </dd>
+                            {cfg.sha256_cli.map(|h| view! {
+                                <dt>{dl.dt_cli_linux}</dt>
+                                <dd>
+                                    <a href=cli_url rel="noopener noreferrer">
+                                        <code dir="ltr">{cli_file}</code>
+                                    </a>
+                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                </dd>
+                            })}
+                        </dl>
+                        <h3>{dl.h3_pq_cli}</h3>
+                        <pre tabindex="0" aria-label=dl.pre_pq_cli_aria dir="ltr">
+                            <code>{verify_pq_cli_snippet}</code>
+                        </pre>
+                        <h3>{dl.h3_posix}</h3>
+                        <pre tabindex="0" aria-label=dl.pre_posix_aria dir="ltr">
+                            <code>{verify_posix_snippet}</code>
+                        </pre>
+                        <h3>{dl.h3_windows}</h3>
+                        <pre tabindex="0" aria-label=dl.pre_windows_aria dir="ltr">
+                            <code>{verify_windows_snippet}</code>
+                        </pre>
+                        <p class="fine">{render_prose_with_ltr_code(&trust_notice)}</p>
+                    </div>
+                </section>
+
+                <section class="wrap section narrow prose" id="setup" aria-labelledby="setup-title">
+                    <h2 id="setup-title">{render_prose_with_ltr_code(dl.setup_h2)}</h2>
+                    <p>
+                        {render_prose_with_ltr_code(dl.intro_before_pricing)}
+                        <A href=loc.localize_path("/pricing")>{dl.pricing_link_label}</A>
+                        {render_prose_with_ltr_code(dl.intro_after_pricing)}
+                    </p>
+
+                    <p class="alert" role="note">
+                        {render_prose_with_ltr_code(dl.backup_rule_alert)}
+                    </p>
+
+                    <ol>{setup_step_items}</ol>
+                    <p>{render_prose_with_ltr_code(dl.connect_note)}</p>
+                    <p>{render_prose_with_ltr_code(dl.onboarding_postures_note)}</p>
+                    <p>{render_prose_with_ltr_code(dl.p2p_guardian_note)}</p>
+                    <p class="fine">{render_prose_with_ltr_code(dl.third_party_tools_note)}</p>
+                    <p>
+                        {dl.dev_docs_before_link}
+                        <A href=loc.localize_path("/docs")>{dl.dev_docs_link_label}</A>
+                        {dl.dev_docs_after_link}
+                    </p>
+                </section>
+            }
+        }}
     }
 }
 

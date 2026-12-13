@@ -26,12 +26,31 @@ mod server {
     use leptos_axum::{LeptosRoutes, file_and_error_handler_with_context};
     use s3nomi_site::{
         app::{
-            AccountNoticeView, AccountStatusSnapshot, account_status_label,
-            cached_leptos_route_list, canonicalize_deactivation_reason, format_gib,
-            format_iec_amount, format_iec_meter_readout, format_unix_ms_utc, is_dmca_notice,
-            is_lapsed_natural_expiry, meter_bounds, shell,
+            AccountNoticeView, AccountStatusSnapshot, cached_leptos_route_list,
+            canonicalize_deactivation_reason, format_iec_amount, format_unix_ms_utc,
+            is_dmca_notice, is_lapsed_natural_expiry, meter_bounds, shell,
         },
         download::AppReleaseConfig,
+        i18n::{
+            ALL_LOCALES, PREFIXED_LOCALES, SiteLocale,
+            chrome::{chrome_copy, format_rate_limit_body},
+            format_backtick_html_escaped,
+            pricing::{
+                account_status_state_label, format_claim_ticket_txt,
+                format_guard_rate_billing_pre_msg, format_guard_rate_billing_target_msg,
+                format_guard_rate_checkout_msg, format_guard_rate_rotate_no_revoke_msg,
+                format_guard_rate_rotate_pre_msg, format_guard_rate_status_target_msg,
+                format_guard_rate_ticket_msg, format_guard_rate_topup_global_msg,
+                format_guard_rate_topup_pre_msg, format_guard_rate_topup_target_msg,
+                format_meter_fallback_localized, format_meter_readout_localized,
+                format_notices_heading, format_rotated_alert, format_rotated_app_note,
+                pricing_copy,
+            },
+            welcome::{
+                format_app_quickstart_grover_note, format_app_quickstart_salt_warning,
+                format_claim_err_zerojs_rate_limited, format_gib_localized, welcome_copy,
+            },
+        },
         legal::LegalConfig,
         orders::{
             self, ClaimedCredentials, OrderQueue, OrderStatusResolution, ProvisionedOrderMetadata,
@@ -1556,34 +1575,50 @@ mod server {
             || (accept.contains("application/json") && !accept.contains("text/html"))
     }
 
-    /// Response-extension marker set on standalone HTML pages (`build_standalone_welcome_page_zeroizing`)
+    /// Response-extension marker set on standalone HTML pages (`build_standalone_welcome_page_for_locale_zeroizing`)
     /// that contain zero `<script>` tags so the outermost CSP middleware enforces `script-src 'none'`.
+    fn resolve_locale_from_referer_header(headers: &HeaderMap) -> SiteLocale {
+        let Some(ref_val) = headers
+            .get(axum::http::header::REFERER)
+            .and_then(|v| v.to_str().ok())
+        else {
+            return SiteLocale::En;
+        };
+        let Ok(uri) = ref_val.trim().parse::<axum::http::Uri>() else {
+            return SiteLocale::En;
+        };
+        s3nomi_site::i18n::resolve_locale_from_path_and_query(uri.path(), uri.query())
+    }
+
+    fn resolve_locale_from_code_or_referer(
+        code_opt: Option<&str>,
+        headers: &HeaderMap,
+    ) -> SiteLocale {
+        if let Some(code) = code_opt.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(loc) = SiteLocale::from_code(code)
+        {
+            return loc;
+        }
+        resolve_locale_from_referer_header(headers)
+    }
+
+    fn parse_unique_locale_from_form(
+        encoded: &str,
+        headers: &HeaderMap,
+    ) -> Result<SiteLocale, &'static str> {
+        let code_opt = parse_unique_form_field_zeroizing(encoded, "lang")?;
+        Ok(resolve_locale_from_code_or_referer(
+            code_opt.as_ref().map(|z| z.as_str()),
+            headers,
+        ))
+    }
+
     #[derive(Clone, Copy, Debug)]
     struct StandaloneZeroJsHtml;
 
-    fn render_checkout_guard_error(
-        status_code: StatusCode,
-        json_status: &'static str,
-        retry_after_secs: Option<u64>,
-        heading: &str,
-        message_html: &str,
-        prefers_json: bool,
-        legal: &LegalConfig,
-    ) -> Response {
-        render_checkout_guard_error_with_return(
-            status_code,
-            json_status,
-            retry_after_secs,
-            heading,
-            message_html,
-            prefers_json,
-            legal,
-            "/pricing",
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn render_checkout_guard_error_with_return(
+    fn render_checkout_guard_error_for_locale(
+        loc: SiteLocale,
         status_code: StatusCode,
         json_status: &'static str,
         retry_after_secs: Option<u64>,
@@ -1603,19 +1638,26 @@ mod server {
             };
             (status_code, axum::Json(payload)).into_response()
         } else {
+            let p = pricing_copy(loc);
             let h_esc = escape_html_zeroizing(heading);
             let href_esc = escape_html_zeroizing(return_href);
+            let btn_esc = escape_html_zeroizing(p.guard_return_btn);
             let inner = format!(
                 "<h1>{}</h1>\
                  <p class=\"alert\" role=\"alert\">{message_html}</p>\
-                 <p><a class=\"btn btn-primary\" href=\"{}\">Return to Pricing</a></p>",
+                 <p><a class=\"btn btn-primary\" href=\"{}\">{}</a></p>",
                 h_esc.as_str(),
-                href_esc.as_str()
+                href_esc.as_str(),
+                btn_esc.as_str()
             );
-            let page = build_standalone_welcome_page_zeroizing(
-                "Checkout Security Check — S3nomi",
+            let page = build_standalone_welcome_page_for_locale_zeroizing(
+                loc,
+                p.guard_page_title,
                 &inner,
                 legal,
+                false,
+                "/pricing",
+                None,
             );
             let mut r = (status_code, Html(page.as_str().to_owned())).into_response();
             r.extensions_mut().insert(StandaloneZeroJsHtml);
@@ -1631,7 +1673,8 @@ mod server {
         resp
     }
 
-    fn build_topup_error_redirect_url(
+    fn build_topup_error_redirect_url_for_locale(
+        loc: SiteLocale,
         error_code: &str,
         raw_ak: &str,
         quantity: Option<u32>,
@@ -1650,16 +1693,27 @@ mod server {
         {
             query_parts.push(format!("qty={q}"));
         }
-        format!("/pricing?{}#topup", query_parts.join("&"))
+        format!(
+            "{}?{}#topup",
+            loc.localize_path("/pricing"),
+            query_parts.join("&")
+        )
     }
 
-    fn build_topup_error_redirect(
+    fn build_topup_error_redirect_for_locale(
+        loc: SiteLocale,
         error_code: &str,
         raw_ak: &str,
         quantity: Option<u32>,
         error_ref_opt: Option<&str>,
     ) -> Response {
-        let target = build_topup_error_redirect_url(error_code, raw_ak, quantity, error_ref_opt);
+        let target = build_topup_error_redirect_url_for_locale(
+            loc,
+            error_code,
+            raw_ak,
+            quantity,
+            error_ref_opt,
+        );
         let mut resp = Redirect::to(&target).into_response();
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
@@ -1759,51 +1813,65 @@ mod server {
         )
     }
 
-    const WAIVER_REQUIRED_ERROR_MSG: &str = "Please check the required confirmation box confirming you are purchasing outside the \
-         European Economic Area (EEA), requesting immediate storage provisioning, and acknowledging \
-         that claiming credentials or uploading data waives any 14-day statutory cancellation right \
-         and that S3nomi holds zero copy of your encryption keys.";
-
     fn build_claim_ticket_page_zeroizing(
+        loc: SiteLocale,
         sid: &str,
         claim_url: &str,
         checkout_url: &str,
         anonymous: bool,
         legal: &LegalConfig,
     ) -> Zeroizing<String> {
+        let p = pricing_copy(loc);
+        let h1_esc = escape_html_zeroizing(p.ticket_h1);
         let sid_esc = escape_html_zeroizing(sid);
         let claim_url_esc = escape_html_zeroizing(claim_url);
         let checkout_url_esc = escape_html_zeroizing(checkout_url);
+        let url_label_esc = escape_html_zeroizing(p.ticket_url_label);
+        let dl_btn_esc = escape_html_zeroizing(p.ticket_download_txt_btn);
+        let cont_btn_esc = escape_html_zeroizing(p.ticket_continue_stripe_btn);
         let anon_notice = if anonymous {
-            "<p class=\"alert\" role=\"note\"><strong>Anonymous zero-email checkout selected:</strong> \
-             no recovery email can be sent by Stripe or S3nomi. Save this ticket before paying.</p>"
+            format!(
+                "<p class=\"alert\" role=\"note\">{}</p>",
+                escape_html_zeroizing(p.ticket_lead_anon).as_str()
+            )
         } else {
-            "<p class=\"fine\">Save your one-time Welcome URL before paying on Stripe so closing your \
-             browser tab or losing cookies never orphans your credentials.</p>"
+            format!(
+                "<p class=\"fine\">{}</p>",
+                escape_html_zeroizing(p.ticket_lead_standard).as_str()
+            )
         };
         let inner = format!(
-            "<h1>Save Your One-Time Claim Ticket</h1>\
+            "<h1>{}</h1>\
              {anon_notice}\
              <div class=\"card\">\
-                 <p><strong>One-Time Welcome URL</strong> (bookmark, copy, or download before paying):</p>\
+                 <p><strong>{}</strong></p>\
                  <p class=\"ticket-url\"><code dir=\"ltr\">{}</code></p>\
                  <div class=\"cta-row\">\
                      <form method=\"post\" action=\"/checkout/claim-ticket\" class=\"inline-action-form\">\
                          <input type=\"hidden\" name=\"session_id\" value=\"{}\" />\
-                         <button class=\"btn btn-ghost\" type=\"submit\">Download Claim Ticket (.txt)</button>\
+                         <input type=\"hidden\" name=\"lang\" value=\"{}\" />\
+                         <button class=\"btn btn-ghost\" type=\"submit\">{}</button>\
                      </form>\
-                     <a class=\"btn btn-primary\" href=\"{}\" rel=\"noreferrer noopener\">I Saved My Claim Ticket — Continue to Stripe Checkout →</a>\
+                     <a class=\"btn btn-primary\" href=\"{}\" rel=\"noreferrer noopener\">{}</a>\
                  </div>\
              </div>",
+            h1_esc.as_str(),
+            url_label_esc.as_str(),
             claim_url_esc.as_str(),
             sid_esc.as_str(),
+            loc.code(),
+            dl_btn_esc.as_str(),
             checkout_url_esc.as_str(),
+            cont_btn_esc.as_str(),
         );
-        build_standalone_welcome_page_with_nav_mode_zeroizing(
-            "Save Your One-Time Claim Ticket — S3nomi",
+        build_standalone_welcome_page_for_locale_zeroizing(
+            loc,
+            p.ticket_page_title,
             &inner,
             legal,
             true,
+            "/pricing",
+            None,
         )
     }
 
@@ -1819,32 +1887,39 @@ mod server {
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
+        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let pre_pricing_href = pre_loc.localize_path("/pricing");
         if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
-            return render_checkout_guard_error(
+            let p = pricing_copy(pre_loc);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 None,
-                "Cross-Origin Checkout Blocked",
-                "For security, checkout sessions must be started directly from the S3nomi website.",
+                p.guard_csrf_checkout_h1,
+                &format_backtick_html_escaped(p.guard_csrf_checkout_msg),
                 prefers_json,
                 &st.legal,
+                &pre_pricing_href,
             );
         }
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_checkout(&client_key) {
-            return render_checkout_guard_error(
+            let p = pricing_copy(pre_loc);
+            let msg = format_guard_rate_checkout_msg(pre_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Checkout Attempts",
-                &format!(
-                    "Please wait {retry_secs} seconds before starting another checkout session."
-                ),
+                p.guard_rate_checkout_h1,
+                &format_backtick_html_escaped(&msg),
                 prefers_json,
                 &st.legal,
+                &pre_pricing_href,
             );
         }
-        let (_parts, body) = req.into_parts();
+        let (parts, body) = req.into_parts();
         let body_bytes = match read_bounded_body_with_timeout(
             body,
             MAX_CHECKOUT_FORM_BYTES,
@@ -1860,57 +1935,101 @@ mod server {
             }
         };
         let Ok(body_str) = std::str::from_utf8(&body_bytes) else {
-            return render_checkout_guard_error(
+            let p = pricing_copy(pre_loc);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 None,
-                "Invalid Checkout Request",
-                "Checkout form payload must be valid UTF-8.",
+                p.guard_invalid_checkout_h1,
+                &format_backtick_html_escaped(p.guard_invalid_utf8_msg),
                 prefers_json,
                 &st.legal,
+                &pre_pricing_href,
             );
         };
+        let req_loc = if is_json_ct {
+            let parsed_lang = serde_json::from_str::<serde_json::Value>(body_str.trim())
+                .ok()
+                .and_then(|v| {
+                    v.get("lang")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                });
+            resolve_locale_from_code_or_referer(parsed_lang.as_deref(), &parts.headers)
+        } else {
+            match parse_unique_locale_from_form(body_str, &parts.headers) {
+                Ok(l) => l,
+                Err(_msg) => {
+                    let p = pricing_copy(pre_loc);
+                    return render_checkout_guard_error_for_locale(
+                        pre_loc,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        None,
+                        p.guard_invalid_checkout_h1,
+                        &format_backtick_html_escaped(p.guard_dup_form_msg),
+                        prefers_json,
+                        &st.legal,
+                        &pre_pricing_href,
+                    );
+                }
+            }
+        };
+        let pricing_href = req_loc.localize_path("/pricing");
         let anonymous = match parse_checkout_anonymous_flag(body_str, is_json_ct) {
             Ok(flag) => flag,
             Err(msg) => {
-                return render_checkout_guard_error(
+                let p = pricing_copy(req_loc);
+                let localized_msg = if msg == "duplicate form field" {
+                    p.guard_dup_form_msg
+                } else {
+                    p.guard_invalid_anon_flag_msg
+                };
+                return render_checkout_guard_error_for_locale(
+                    req_loc,
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     None,
-                    "Invalid Checkout Request",
-                    msg,
+                    p.guard_invalid_checkout_h1,
+                    &format_backtick_html_escaped(localized_msg),
                     prefers_json,
                     &st.legal,
+                    &pricing_href,
                 );
             }
         };
         match parse_checkout_waiver_flag(body_str, is_json_ct) {
             Ok(true) => {}
             Ok(false) | Err(_) => {
-                return render_checkout_guard_error_with_return(
+                let p = pricing_copy(req_loc);
+                return render_checkout_guard_error_for_locale(
+                    req_loc,
                     StatusCode::BAD_REQUEST,
                     "waiver_required",
                     None,
-                    "Non-EEA & Immediate-Provisioning Confirmation Required",
-                    WAIVER_REQUIRED_ERROR_MSG,
+                    p.guard_waiver_h1,
+                    &format_backtick_html_escaped(p.waiver_required_alert),
                     prefers_json,
                     &st.legal,
-                    "/pricing?checkout_error=waiver_required",
+                    &format!("{pricing_href}?checkout_error=waiver_required"),
                 );
             }
         }
 
-        let mut resp = match stripe::create_checkout_session_with_options_tracked(
+        let mut resp = match stripe::create_checkout_session_with_options_and_locale_tracked(
             &st.stripe,
             anonymous,
+            req_loc,
             Some(&st.stripe_lookup_guard),
         )
         .await
         {
             Ok((sid, checkout_url)) => {
                 let claim_url = format!(
-                    "{}/welcome?session_id={sid}",
-                    st.stripe.site_url.trim_end_matches('/')
+                    "{}{}?session_id={sid}",
+                    st.stripe.site_url.trim_end_matches('/'),
+                    req_loc.localize_path("/welcome")
                 );
                 if prefers_json {
                     (
@@ -1925,6 +2044,7 @@ mod server {
                         .into_response()
                 } else {
                     let page = build_claim_ticket_page_zeroizing(
+                        req_loc,
                         &sid,
                         &claim_url,
                         &checkout_url,
@@ -1953,7 +2073,7 @@ mod server {
                     )
                         .into_response()
                 } else {
-                    Redirect::to(&format!("/pricing?error=1&ref={reference}")).into_response()
+                    Redirect::to(&format!("{pricing_href}?error=1&ref={reference}")).into_response()
                 }
             }
         };
@@ -1973,32 +2093,39 @@ mod server {
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
+        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let pre_pricing_href = pre_loc.localize_path("/pricing");
         if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
-            return render_checkout_guard_error(
+            let p = pricing_copy(pre_loc);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 None,
-                "Cross-Origin Claim Ticket Request Blocked",
-                "For security, checkout claim tickets must be downloaded directly from S3nomi.",
+                p.guard_csrf_ticket_h1,
+                &format_backtick_html_escaped(p.guard_csrf_ticket_msg),
                 prefers_json,
                 &st.legal,
+                &pre_pricing_href,
             );
         }
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_order_status(&client_key) {
-            return render_checkout_guard_error(
+            let p = pricing_copy(pre_loc);
+            let msg = format_guard_rate_ticket_msg(pre_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Requests",
-                &format!(
-                    "Please wait {retry_secs} seconds before requesting another claim ticket."
-                ),
+                p.guard_rate_ticket_h1,
+                &format_backtick_html_escaped(&msg),
                 prefers_json,
                 &st.legal,
+                &pre_pricing_href,
             );
         }
-        let (_parts, body) = req.into_parts();
+        let (parts, body) = req.into_parts();
         let body_bytes = match read_bounded_body_with_timeout(
             body,
             MAX_CHECKOUT_FORM_BYTES,
@@ -2014,49 +2141,83 @@ mod server {
             }
         };
         let Ok(body_str) = std::str::from_utf8(&body_bytes) else {
-            return render_checkout_guard_error(
+            let p = pricing_copy(pre_loc);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 None,
-                "Invalid Claim Ticket Request",
-                "Request payload must be valid UTF-8.",
+                p.guard_invalid_ticket_h1,
+                &format_backtick_html_escaped(p.guard_invalid_utf8_msg),
                 prefers_json,
                 &st.legal,
+                &pre_pricing_href,
             );
         };
-        let sid_opt: Result<Option<Zeroizing<String>>, &'static str> = if is_json_ct {
+        let (sid_opt, req_loc) = if is_json_ct {
             match serde_json::from_str::<serde_json::Value>(body_str.trim()) {
-                Ok(v) => Ok(v
-                    .get("session_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|s| Zeroizing::new(s.trim().to_owned()))),
-                Err(_) => Err("invalid JSON payload"),
+                Ok(v) => {
+                    let l = resolve_locale_from_code_or_referer(
+                        v.get("lang").and_then(serde_json::Value::as_str),
+                        &parts.headers,
+                    );
+                    let s = v
+                        .get("session_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|s| Zeroizing::new(s.trim().to_owned()));
+                    (Ok(s), l)
+                }
+                Err(_) => (Err("invalid JSON payload"), pre_loc),
             }
         } else {
-            parse_unique_form_field_zeroizing(body_str, "session_id")
+            let l = match parse_unique_locale_from_form(body_str, &parts.headers) {
+                Ok(l) => l,
+                Err(_msg) => {
+                    let p = pricing_copy(pre_loc);
+                    return render_checkout_guard_error_for_locale(
+                        pre_loc,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        None,
+                        p.guard_invalid_ticket_h1,
+                        &format_backtick_html_escaped(p.guard_dup_form_msg),
+                        prefers_json,
+                        &st.legal,
+                        &pre_pricing_href,
+                    );
+                }
+            };
+            (parse_unique_form_field_zeroizing(body_str, "session_id"), l)
         };
+        let pricing_href = req_loc.localize_path("/pricing");
         let sid = match sid_opt {
             Ok(Some(s)) if !s.trim().is_empty() => Zeroizing::new(s.trim().to_owned()),
             Ok(_) => {
-                return render_checkout_guard_error(
+                let p = pricing_copy(req_loc);
+                return render_checkout_guard_error_for_locale(
+                    req_loc,
                     StatusCode::BAD_REQUEST,
                     "missing_session_id",
                     None,
-                    "Missing Checkout Session ID",
-                    "Checkout session ID is required to download a claim ticket.",
+                    p.guard_missing_sid_ticket_h1,
+                    &format_backtick_html_escaped(p.guard_missing_sid_ticket_msg),
                     prefers_json,
                     &st.legal,
+                    &pricing_href,
                 );
             }
             Err(_) => {
-                return render_checkout_guard_error(
+                let p = pricing_copy(req_loc);
+                return render_checkout_guard_error_for_locale(
+                    req_loc,
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     None,
-                    "Invalid Claim Ticket Request",
-                    "Duplicate or malformed session_id parameter.",
+                    p.guard_invalid_ticket_h1,
+                    &format_backtick_html_escaped(p.guard_dup_sid_ticket_msg),
                     prefers_json,
                     &st.legal,
+                    &pricing_href,
                 );
             }
         };
@@ -2064,33 +2225,27 @@ mod server {
         if !stripe::is_valid_stripe_checkout_session_id(&st.stripe, &sid)
             || !st.stripe_lookup_guard.is_locally_minted(&sid)
         {
-            return render_checkout_guard_error(
+            let p = pricing_copy(req_loc);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
                 StatusCode::NOT_FOUND,
                 "not_found",
                 None,
-                "Claim Ticket Not Found",
-                "This checkout session was not minted by this server or has expired from active checkout tracking.",
+                p.guard_not_found_ticket_h1,
+                &format_backtick_html_escaped(p.guard_not_found_ticket_msg),
                 prefers_json,
                 &st.legal,
+                &pricing_href,
             );
         }
 
         let claim_url = format!(
-            "{}/welcome?session_id={}",
+            "{}{}?session_id={}",
             st.stripe.site_url.trim_end_matches('/'),
+            req_loc.localize_path("/welcome"),
             sid.as_str()
         );
-        let ticket = Zeroizing::new(format!(
-            "S3nomi Checkout Claim Ticket\n\
-             ===========================\n\
-             Save this ticket before completing payment on Stripe.\n\
-             Closing your browser, losing cookies, or using an anonymous zero-email\n\
-             checkout makes this Claim URL the ONLY way to reveal your one-time\n\
-             AWS_SECRET_ACCESS_KEY after provisioning completes.\n\n\
-             Session ID: {}\n\
-             Claim URL:  {claim_url}\n",
-            sid.as_str()
-        ));
+        let ticket = Zeroizing::new(format_claim_ticket_txt(req_loc, sid.as_str(), &claim_url));
         let mut resp = Response::new(Body::from(Bytes::from_owner(ticket)));
         *resp.status_mut() = StatusCode::OK;
         resp.headers_mut().insert(
@@ -2117,35 +2272,40 @@ mod server {
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
+        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let pre_topup_href = format!("{}#topup", pre_loc.localize_path("/pricing"));
         if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
-            return render_checkout_guard_error_with_return(
+            let p = pricing_copy(pre_loc);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 None,
-                "Cross-Origin Top-Up Blocked",
-                "For security, storage top-up checkouts must be submitted directly from the S3nomi Pricing page.",
+                p.guard_csrf_topup_h1,
+                &format_backtick_html_escaped(p.guard_csrf_topup_msg),
                 prefers_json,
                 &st.legal,
-                "/pricing#topup",
+                &pre_topup_href,
             );
         }
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_topup_pre_body(&client_key) {
-            return render_checkout_guard_error_with_return(
+            let p = pricing_copy(pre_loc);
+            let msg = format_guard_rate_topup_pre_msg(pre_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Top-Up Attempts",
-                &format!(
-                    "Too many top-up key checks from this address. Please wait {retry_secs} seconds and try again."
-                ),
+                p.guard_rate_topup_h1,
+                &format_backtick_html_escaped(&msg),
                 prefers_json,
                 &st.legal,
-                "/pricing#topup",
+                &pre_topup_href,
             );
         }
 
-        let (_parts, body) = req.into_parts();
+        let (parts, body) = req.into_parts();
         let body = match read_bounded_body_with_timeout(
             body,
             MAX_CHECKOUT_FORM_BYTES,
@@ -2162,11 +2322,11 @@ mod server {
         };
 
         let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
-        let (waiver_res, parsed_ak, mut parsed_sk, parsed_qty, json_qty_type_invalid) =
+        let (waiver_res, parsed_ak, mut parsed_sk, parsed_qty, json_qty_type_invalid, req_loc) =
             if is_json_ct {
                 let trimmed = form_str.trim();
                 if trimmed.is_empty() {
-                    (Ok(false), Ok(None), Ok(None), Ok(None), false)
+                    (Ok(false), Ok(None), Ok(None), Ok(None), false, pre_loc)
                 } else {
                     match serde_json::from_str::<serde_json::Value>(trimmed) {
                         Ok(mut parsed_json) => {
@@ -2174,6 +2334,10 @@ mod server {
                                 &parsed_json,
                                 "confirm_immediate_provisioning",
                                 "unrecognized immediate-provisioning confirmation flag",
+                            );
+                            let json_loc = resolve_locale_from_code_or_referer(
+                                parsed_json.get("lang").and_then(serde_json::Value::as_str),
+                                &parts.headers,
                             );
                             let (ak_res, sk_res, qty_res, qty_bad_type) = match parsed_json
                                 .as_object()
@@ -2217,7 +2381,7 @@ mod server {
                                 ),
                             };
                             orders::zeroize_json_value(&mut parsed_json);
-                            (w_res, ak_res, sk_res, qty_res, qty_bad_type)
+                            (w_res, ak_res, sk_res, qty_res, qty_bad_type, json_loc)
                         }
                         Err(_) => (
                             Err("invalid JSON checkout payload"),
@@ -2225,22 +2389,41 @@ mod server {
                             Ok(None),
                             Ok(None),
                             false,
+                            pre_loc,
                         ),
                     }
                 }
             } else {
+                let f_loc = match parse_unique_locale_from_form(&form_str, &parts.headers) {
+                    Ok(l) => l,
+                    Err(_msg) => {
+                        form_str.zeroize();
+                        let p = pricing_copy(pre_loc);
+                        return render_checkout_guard_error_for_locale(
+                            pre_loc,
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request",
+                            None,
+                            p.guard_invalid_topup_h1,
+                            &format_backtick_html_escaped(p.guard_dup_form_msg),
+                            prefers_json,
+                            &st.legal,
+                            &pre_topup_href,
+                        );
+                    }
+                };
                 (
                     parse_checkout_waiver_flag(&form_str, false),
                     parse_unique_form_field_zeroizing(&form_str, "access_key_id"),
                     parse_unique_form_field_zeroizing(&form_str, "secret_access_key"),
                     parse_unique_form_field_zeroizing(&form_str, "quantity"),
                     false,
+                    f_loc,
                 )
             };
         form_str.zeroize();
+        let topup_href = format!("{}#topup", req_loc.localize_path("/pricing"));
 
-        // Fail closed on missing/invalid non-EEA + immediate-provisioning waiver BEFORE any
-        // `s3nomi` loopback admin check, rate-limit invalid-key penalty, or outbound Stripe API call.
         match waiver_res {
             Ok(true) => {}
             Ok(false) | Err(_) => {
@@ -2260,18 +2443,21 @@ mod server {
                         parse_topup_quantity_field(o.as_ref().map(|z| z.as_str())).ok()
                     })
                 };
-                let return_href = build_topup_error_redirect_url(
+                let return_href = build_topup_error_redirect_url_for_locale(
+                    req_loc,
                     "waiver_required",
                     &raw_ak_for_href,
                     qty_for_href,
                     None,
                 );
-                return render_checkout_guard_error_with_return(
+                let p = pricing_copy(req_loc);
+                return render_checkout_guard_error_for_locale(
+                    req_loc,
                     StatusCode::BAD_REQUEST,
                     "waiver_required",
                     None,
-                    "Non-EEA & Immediate-Provisioning Confirmation Required",
-                    WAIVER_REQUIRED_ERROR_MSG,
+                    p.guard_waiver_h1,
+                    &format_backtick_html_escaped(p.topup_err_waiver_required),
                     prefers_json,
                     &st.legal,
                     &return_href,
@@ -2285,7 +2471,7 @@ mod server {
                 s.zeroize();
             }
             let _ = st.rate_limiter.record_topup_invalid_key(&client_key, None);
-            return build_topup_error_redirect("invalid_key", "", None, None);
+            return build_topup_error_redirect_for_locale(req_loc, "invalid_key", "", None, None);
         };
 
         let ak_raw = ak_field
@@ -2299,7 +2485,13 @@ mod server {
             if let Some(ref mut s) = sk {
                 s.zeroize();
             }
-            return build_topup_error_redirect("invalid_quantity", &ak_norm, None, None);
+            return build_topup_error_redirect_for_locale(
+                req_loc,
+                "invalid_quantity",
+                &ak_norm,
+                None,
+                None,
+            );
         } else {
             match parse_topup_quantity_field(qty_field.as_ref().map(|z| z.as_str())) {
                 Ok(q) => q,
@@ -2307,7 +2499,13 @@ mod server {
                     if let Some(ref mut s) = sk {
                         s.zeroize();
                     }
-                    return build_topup_error_redirect("invalid_quantity", &ak_norm, None, None);
+                    return build_topup_error_redirect_for_locale(
+                        req_loc,
+                        "invalid_quantity",
+                        &ak_norm,
+                        None,
+                        None,
+                    );
                 }
             }
         };
@@ -2317,7 +2515,13 @@ mod server {
                 s.zeroize();
             }
             let _ = st.rate_limiter.record_topup_invalid_key(&client_key, None);
-            return build_topup_error_redirect("invalid_key", &ak_norm, Some(quantity), None);
+            return build_topup_error_redirect_for_locale(
+                req_loc,
+                "invalid_key",
+                &ak_norm,
+                Some(quantity),
+                None,
+            );
         }
 
         if let Some(ref mut bad_sk) = sk
@@ -2327,7 +2531,13 @@ mod server {
             let _ = st
                 .rate_limiter
                 .record_topup_invalid_key(&client_key, Some(&ak_norm));
-            return build_topup_error_redirect("secret_mismatch", &ak_norm, Some(quantity), None);
+            return build_topup_error_redirect_for_locale(
+                req_loc,
+                "secret_mismatch",
+                &ak_norm,
+                Some(quantity),
+                None,
+            );
         }
 
         let has_secret = sk.is_some();
@@ -2338,17 +2548,18 @@ mod server {
             if let Some(ref mut s) = sk {
                 s.zeroize();
             }
-            return render_checkout_guard_error_with_return(
+            let p = pricing_copy(req_loc);
+            let msg = format_guard_rate_topup_target_msg(req_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Top-Up Attempts",
-                &format!(
-                    "Please wait {retry_secs} seconds before starting another top-up for this key."
-                ),
+                p.guard_rate_topup_h1,
+                &format_backtick_html_escaped(&msg),
                 prefers_json,
                 &st.legal,
-                "/pricing#topup",
+                &topup_href,
             );
         }
 
@@ -2368,13 +2579,20 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect("invalid_key", &ak_norm, Some(quantity), None);
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
+                    "invalid_key",
+                    &ak_norm,
+                    Some(quantity),
+                    None,
+                );
             }
             KeyValidationOutcome::SecretMismatch => {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, Some(&ak_norm));
-                return build_topup_error_redirect(
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
                     "secret_mismatch",
                     &ak_norm,
                     Some(quantity),
@@ -2385,7 +2603,8 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect(
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
                     "expired_subscription",
                     &ak_norm,
                     Some(quantity),
@@ -2396,7 +2615,8 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect(
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
                     "deactivated_key",
                     &ak_norm,
                     Some(quantity),
@@ -2407,7 +2627,8 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect(
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
                     "inactive_account",
                     &ak_norm,
                     Some(quantity),
@@ -2420,7 +2641,8 @@ mod server {
                     error_ref = %reference,
                     "top-up key validation unavailable (failing closed): {reason}"
                 );
-                return build_topup_error_redirect(
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
                     "unavailable",
                     &ak_norm,
                     Some(quantity),
@@ -2430,17 +2652,18 @@ mod server {
         };
 
         if let Err(retry_secs) = st.rate_limiter.check_topup_global_checkout() {
-            return render_checkout_guard_error_with_return(
+            let p = pricing_copy(req_loc);
+            let msg = format_guard_rate_topup_global_msg(req_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Checkout Attempts",
-                &format!(
-                    "Checkout session creation is temporarily busy. Please wait {retry_secs} seconds and try again."
-                ),
+                p.guard_rate_checkout_h1,
+                &format_backtick_html_escaped(&msg),
                 prefers_json,
                 &st.legal,
-                "/pricing#topup",
+                &topup_href,
             );
         }
 
@@ -2453,12 +2676,13 @@ mod server {
             None
         };
         let (minted_session_id, checkout_url) =
-            match stripe::create_topup_checkout_session_with_auth_and_quantity_tracked(
+            match stripe::create_topup_checkout_session_with_auth_quantity_and_locale_tracked(
                 &st.stripe,
                 &ak_norm,
                 quantity,
                 stripe_customer_id,
                 secret_authenticated,
+                req_loc,
                 Some(&st.stripe_lookup_guard),
             )
             .await
@@ -2467,7 +2691,8 @@ mod server {
                 Err(e) => {
                     let reference = error_ref();
                     tracing::error!(error_ref = %reference, "top-up checkout failed: {e}");
-                    return build_topup_error_redirect(
+                    return build_topup_error_redirect_for_locale(
+                        req_loc,
                         "unavailable",
                         &ak_norm,
                         Some(quantity),
@@ -2489,7 +2714,8 @@ mod server {
                     error_ref = %reference,
                     "cannot persist secretless top-up marker: {e}"
                 );
-                return build_topup_error_redirect(
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
                     "unavailable",
                     &ak_norm,
                     Some(quantity),
@@ -2509,15 +2735,9 @@ mod server {
         }
     }
 
-    /// Shared anti-oracle `401` / `invalid_credentials` responder for account-management endpoints
-    /// (`POST /billing-portal`, `POST /account/rotate-key`, and `6.15` `POST /account/status`).
-    ///
-    /// Guarantees byte-identical status (`401 Unauthorized` in JSON mode; `303 See Other` in form
-    /// mode), `Cache-Control: no-store` / `Referrer-Policy: no-referrer` headers, body/redirect
-    /// target, and backoff accounting across unknown `AKIA...`, malformed `AKIA...` or
-    /// `secret_access_key`, wrong `secret_access_key`, and revoked/rotated `AKIA...` keys (`6.10`).
     #[allow(clippy::too_many_arguments)]
     fn reject_account_mgmt_invalid_credentials(
+        loc: SiteLocale,
         rate_limiter: &stripe::EndpointRateLimiter,
         client_key: &stripe::CanonicalClientIp,
         backoff_target_access_key: Option<&str>,
@@ -2528,6 +2748,7 @@ mod server {
     ) -> Response {
         let _ = rate_limiter
             .record_account_mgmt_invalid_credentials(client_key, backoff_target_access_key);
+        let localized_return = loc.localize_path(return_page);
         let mut resp = if is_json_out {
             (
                 StatusCode::UNAUTHORIZED,
@@ -2536,7 +2757,7 @@ mod server {
                 .into_response()
         } else {
             Redirect::to(&format!(
-                "{return_page}?{error_query_key}=invalid_credentials#{return_anchor}"
+                "{localized_return}?{error_query_key}=invalid_credentials#{return_anchor}"
             ))
             .into_response()
         };
@@ -2544,10 +2765,6 @@ mod server {
         resp
     }
 
-    /// Handles `POST /billing-portal`: authenticates `(access_key_id, secret_access_key)` against
-    /// local `s3nomi` (strictly requiring BOTH fields so secretless `AKIA...` strings cannot hijack
-    /// billing sessions), resolves `tenant_id` (`cus_...`), and redirects (`303 See Other`) to a
-    /// single-use Stripe Billing Portal session (`POST /v1/billing_portal/sessions`).
     pub(crate) async fn billing_portal(State(st): State<AppState>, req: Request) -> Response {
         if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
             let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
@@ -2555,35 +2772,40 @@ mod server {
             return resp;
         }
         let prefers_json = prefers_json_response(req.headers());
+        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let pre_billing_href = format!("{}#manage-billing", pre_loc.localize_path("/pricing"));
         if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
-            return render_checkout_guard_error_with_return(
+            let p = pricing_copy(pre_loc);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 None,
-                "Cross-Origin Billing Request Blocked",
-                "For security, Stripe Billing Portal sessions must be started directly from the S3nomi website.",
+                p.guard_csrf_billing_h1,
+                &format_backtick_html_escaped(p.guard_csrf_billing_msg),
                 prefers_json,
                 &st.legal,
-                "/pricing#manage-billing",
+                &pre_billing_href,
             );
         }
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_account_mgmt_pre_body(&client_key) {
-            return render_checkout_guard_error_with_return(
+            let p = pricing_copy(pre_loc);
+            let msg = format_guard_rate_billing_pre_msg(pre_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Billing Portal Attempts",
-                &format!(
-                    "Too many credential checks from this address. Please wait {retry_secs} seconds and try again."
-                ),
+                p.guard_rate_billing_h1,
+                &format_backtick_html_escaped(&msg),
                 prefers_json,
                 &st.legal,
-                "/pricing#manage-billing",
+                &pre_billing_href,
             );
         }
 
-        let (_parts, body) = req.into_parts();
+        let (parts, body) = req.into_parts();
         let body = match read_bounded_body_with_timeout(
             body,
             MAX_CHECKOUT_FORM_BYTES,
@@ -2610,13 +2832,35 @@ mod server {
                 .as_ref()
                 .map(|z| z.as_str()),
         );
+        let req_loc = match parse_unique_locale_from_form(&form_str, &parts.headers) {
+            Ok(l) => l,
+            Err(_msg) => {
+                form_str.zeroize();
+                sk.zeroize();
+                let p = pricing_copy(pre_loc);
+                return render_checkout_guard_error_for_locale(
+                    pre_loc,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    None,
+                    p.guard_invalid_billing_h1,
+                    &format_backtick_html_escaped(p.guard_dup_form_msg),
+                    prefers_json,
+                    &st.legal,
+                    &pre_billing_href,
+                );
+            }
+        };
         form_str.zeroize();
+        let localized_return = req_loc.localize_path(return_page);
+        let billing_return_href = format!("{localized_return}#manage-billing");
 
         let ak_valid = stripe::is_valid_access_key_id(&ak_norm);
         let sk_valid = stripe::is_valid_secret_access_key(sk.as_str());
         if !ak_valid || !sk_valid {
             sk.zeroize();
             return reject_account_mgmt_invalid_credentials(
+                req_loc,
                 &st.rate_limiter,
                 &client_key,
                 ak_valid.then_some(&ak_norm),
@@ -2632,17 +2876,18 @@ mod server {
             .check_billing_portal_target_and_global(&ak_norm)
         {
             sk.zeroize();
-            return render_checkout_guard_error_with_return(
+            let p = pricing_copy(req_loc);
+            let msg = format_guard_rate_billing_target_msg(req_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Billing Portal Attempts",
-                &format!(
-                    "Please wait {retry_secs} seconds before opening another Billing Portal session for this key."
-                ),
+                p.guard_rate_billing_h1,
+                &format_backtick_html_escaped(&msg),
                 prefers_json,
                 &st.legal,
-                "/pricing#manage-billing",
+                &billing_return_href,
             );
         }
 
@@ -2658,6 +2903,7 @@ mod server {
             }
             BillingAuthOutcome::InvalidCredentials => {
                 return reject_account_mgmt_invalid_credentials(
+                    req_loc,
                     &st.rate_limiter,
                     &client_key,
                     Some(&ak_norm),
@@ -2679,7 +2925,7 @@ mod server {
                         .into_response()
                 } else {
                     Redirect::to(&format!(
-                        "{return_page}?billing_error=inactive_account#manage-billing"
+                        "{localized_return}?billing_error=inactive_account#manage-billing"
                     ))
                     .into_response()
                 };
@@ -2703,7 +2949,7 @@ mod server {
                         .into_response()
                 } else {
                     Redirect::to(&format!(
-                        "{return_page}?billing_error=unavailable&ref={reference}#manage-billing"
+                        "{localized_return}?billing_error=unavailable&ref={reference}#manage-billing"
                     ))
                     .into_response()
                 };
@@ -2724,7 +2970,7 @@ mod server {
                     .into_response()
             } else {
                 Redirect::to(&format!(
-                    "{return_page}?billing_error=no_stripe_customer#manage-billing"
+                    "{localized_return}?billing_error=no_stripe_customer#manage-billing"
                 ))
                 .into_response()
             };
@@ -2732,65 +2978,71 @@ mod server {
             return resp;
         };
 
-        let mut resp =
-            match stripe::create_billing_portal_session(&st.stripe, cid, return_page).await {
-                Ok(url) => {
-                    if prefers_json {
-                        (
-                            StatusCode::OK,
-                            axum::Json(serde_json::json!({
-                                "status": "ok",
-                                "url": url,
-                            })),
-                        )
-                            .into_response()
-                    } else {
-                        Redirect::to(&url).into_response()
-                    }
-                }
-                Err(
-                    stripe::BillingPortalError::InvalidCustomerId
-                    | stripe::BillingPortalError::MissingStripeCustomer,
-                ) => {
-                    if prefers_json {
-                        (
-                            StatusCode::NOT_FOUND,
-                            axum::Json(serde_json::json!({ "status": "no_stripe_customer" })),
-                        )
-                            .into_response()
-                    } else {
-                        Redirect::to(&format!(
-                            "{return_page}?billing_error=no_stripe_customer#manage-billing"
-                        ))
+        let mut resp = match stripe::create_billing_portal_session_for_locale(
+            &st.stripe,
+            cid,
+            return_page,
+            req_loc,
+        )
+        .await
+        {
+            Ok(url) => {
+                if prefers_json {
+                    (
+                        StatusCode::OK,
+                        axum::Json(serde_json::json!({
+                            "status": "ok",
+                            "url": url,
+                        })),
+                    )
                         .into_response()
-                    }
+                } else {
+                    Redirect::to(&url).into_response()
                 }
-                Err(
-                    stripe::BillingPortalError::PortalNotConfigured(e)
-                    | stripe::BillingPortalError::Other(e),
-                ) => {
-                    let reference = error_ref();
-                    tracing::error!(
-                        error_ref = %reference,
-                        "stripe billing portal session creation failed: {e}"
-                    );
-                    if prefers_json {
-                        (
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            axum::Json(serde_json::json!({
-                                "status": "service_unavailable",
-                                "ref": reference,
-                            })),
-                        )
-                            .into_response()
-                    } else {
-                        Redirect::to(&format!(
-                            "{return_page}?billing_error=unavailable&ref={reference}#manage-billing"
-                        ))
+            }
+            Err(
+                stripe::BillingPortalError::InvalidCustomerId
+                | stripe::BillingPortalError::MissingStripeCustomer,
+            ) => {
+                if prefers_json {
+                    (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(serde_json::json!({ "status": "no_stripe_customer" })),
+                    )
                         .into_response()
-                    }
+                } else {
+                    Redirect::to(&format!(
+                        "{localized_return}?billing_error=no_stripe_customer#manage-billing"
+                    ))
+                    .into_response()
                 }
-            };
+            }
+            Err(
+                stripe::BillingPortalError::PortalNotConfigured(e)
+                | stripe::BillingPortalError::Other(e),
+            ) => {
+                let reference = error_ref();
+                tracing::error!(
+                    error_ref = %reference,
+                    "stripe billing portal session creation failed: {e}"
+                );
+                if prefers_json {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({
+                            "status": "service_unavailable",
+                            "ref": reference,
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!(
+                        "{localized_return}?billing_error=unavailable&ref={reference}#manage-billing"
+                    ))
+                    .into_response()
+                }
+            }
+        };
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
     }
@@ -3148,10 +3400,16 @@ mod server {
     }
 
     fn is_sensitive_no_store_path(path: &str) -> bool {
+        let (base_path, loc_opt) = s3nomi_site::i18n::strip_locale_prefix(path);
+        let base_trimmed = base_path.trim_end_matches('/');
+        if base_trimmed == "/welcome" || base_path.starts_with("/welcome/") {
+            return true;
+        }
+        if loc_opt.is_some() {
+            return false;
+        }
         let trimmed = path.trim_end_matches('/');
-        trimmed == "/welcome"
-            || path.starts_with("/welcome/")
-            || trimmed == "/api"
+        trimmed == "/api"
             || path.starts_with("/api/")
             || trimmed == "/checkout"
             || path.starts_with("/checkout/")
@@ -3164,10 +3422,16 @@ mod server {
     }
 
     fn is_welcome_or_api_path(path: &str) -> bool {
+        let (base_path, loc_opt) = s3nomi_site::i18n::strip_locale_prefix(path);
+        let base_trimmed = base_path.trim_end_matches('/');
+        if base_trimmed == "/welcome" || base_path.starts_with("/welcome/") {
+            return true;
+        }
+        if loc_opt.is_some() {
+            return false;
+        }
         let trimmed = path.trim_end_matches('/');
-        trimmed == "/welcome"
-            || path.starts_with("/welcome/")
-            || trimmed == "/api"
+        trimmed == "/api"
             || path.starts_with("/api/")
             || trimmed == "/account"
             || path.starts_with("/account/")
@@ -3247,20 +3511,6 @@ mod server {
     /// - `Strict-Transport-Security` when `st.is_production()` is `true`,
     /// - `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Permissions-Policy`, and
     /// - `Cache-Control: no-store`, `Pragma: no-cache`, and `Referrer-Policy: no-referrer` on all sensitive paths.
-    fn strip_locale_prefix(path: &str) -> (&str, bool) {
-        for prefix in ["/es", "/ar", "/zh", "/ru", "/hi"] {
-            if let Some(rest) = path.strip_prefix(prefix) {
-                if rest.is_empty() || rest == "/" {
-                    return ("/", true);
-                }
-                if rest.starts_with('/') {
-                    return (rest, true);
-                }
-            }
-        }
-        (path, false)
-    }
-
     fn is_safe_pkg_asset_path(path: &str) -> bool {
         let Some(asset) = path.strip_prefix("/pkg/") else {
             return false;
@@ -3282,7 +3532,7 @@ mod server {
     /// optional `6.16` locale prefix (`/(es|ar|zh|ru|hi)(/|$)`) before matching known public routes.
     /// Returns `false` for unknown `404` scanner paths (`/.env`, `/wp-admin`, `/phpmyadmin`, etc.).
     pub(crate) fn is_known_get_route_or_asset(path: &str) -> bool {
-        let (normalized, had_locale_prefix) = strip_locale_prefix(path);
+        let (normalized, loc_opt) = s3nomi_site::i18n::strip_locale_prefix(path);
         if matches!(
             normalized,
             "/" | "/pricing"
@@ -3308,7 +3558,7 @@ mod server {
         ) {
             return true;
         }
-        if had_locale_prefix {
+        if loc_opt.is_some() {
             return false;
         }
         matches!(
@@ -3347,15 +3597,30 @@ mod server {
             )
                 .into_response()
         } else if is_known && !is_non_html_asset {
+            let loc = s3nomi_site::i18n::resolve_locale_from_path_and_query(path, None);
+            let ch = chrome_copy(loc);
+            let h1_esc = escape_html_zeroizing(ch.rate_limit_h1);
+            let body_esc = escape_html_zeroizing(&format_rate_limit_body(loc, retry_secs));
+            let home_esc = escape_html_zeroizing(&loc.localize_path("/"));
+            let back_esc = escape_html_zeroizing(ch.back_to_home);
             let inner = format!(
-                "<h1>Too Many Requests</h1>\
-                 <p class=\"alert\" role=\"alert\">Too many requests from this address. Please wait {retry_secs} seconds and try again.</p>\
-                 <p><a class=\"btn btn-primary\" href=\"/\">Back to home</a></p>"
+                "<h1>{}</h1>\
+                 <p class=\"alert\" role=\"alert\">{}</p>\
+                 <p><a class=\"btn btn-primary\" href=\"{}\">{}</a></p>",
+                h1_esc.as_str(),
+                body_esc.as_str(),
+                home_esc.as_str(),
+                back_esc.as_str()
             );
-            let page = build_standalone_welcome_page_zeroizing(
-                "Too Many Requests — S3nomi",
+            let base_switcher = s3nomi_site::i18n::strip_locale_prefix(path).0;
+            let page = build_standalone_welcome_page_for_locale_zeroizing(
+                loc,
+                ch.rate_limit_title,
                 &inner,
                 legal,
+                false,
+                base_switcher,
+                None,
             );
             let mut r = (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -3434,7 +3699,8 @@ mod server {
         if !has_query {
             return false;
         }
-        let trimmed = path.trim_end_matches('/');
+        let (base_path, _) = s3nomi_site::i18n::strip_locale_prefix(path);
+        let trimmed = base_path.trim_end_matches('/');
         trimmed == "/pricing" || trimmed == "/faq"
     }
 
@@ -3608,7 +3874,7 @@ mod server {
             .and_then(|hv| hv.to_str().ok().map(str::to_owned));
         if let Some(refresh_val) = noscript_refresh
             && req_method == axum::http::Method::GET
-            && path == "/welcome"
+            && s3nomi_site::i18n::strip_locale_prefix(&path).0 == "/welcome"
         {
             let (mut parts, body) = resp.into_parts();
             if let Ok(collected) = body.collect().await {
@@ -3634,7 +3900,7 @@ mod server {
     }
 
     fn redirect_canonical_trailing_slash(
-        canonical_path: &'static str,
+        canonical_path: &str,
         sensitive: bool,
         uri: axum::http::Uri,
     ) -> Response {
@@ -3981,33 +4247,100 @@ mod server {
         }
     }
 
-    fn build_standalone_welcome_page_zeroizing(
-        title: &str,
-        main_inner_html: &str,
-        legal: &LegalConfig,
-    ) -> Zeroizing<String> {
-        build_standalone_welcome_page_with_nav_mode_zeroizing(title, main_inner_html, legal, false)
+    fn build_standalone_lang_switcher_html(
+        locale: SiteLocale,
+        base_path: &str,
+        query: Option<&str>,
+        nav_target: &str,
+    ) -> String {
+        let c = chrome_copy(locale);
+        let menu_aria = escape_html_zeroizing(c.lang_menu_label);
+        let summary_aria =
+            escape_html_zeroizing(&format!("{}: {}", c.lang_switcher_aria, locale.endonym()));
+        let current_endonym = escape_html_zeroizing(locale.endonym());
+        let mut items = String::new();
+        for opt in ALL_LOCALES {
+            let href = escape_html_zeroizing(&opt.build_safe_switcher_href(base_path, query));
+            let endonym = escape_html_zeroizing(opt.endonym());
+            let aria_cur = if opt == locale {
+                " aria-current=\"true\""
+            } else {
+                ""
+            };
+            items.push_str(&format!(
+                "<li><a href=\"{}\" lang=\"{}\" dir=\"{}\" hreflang=\"{}\"{}{nav_target}>{}</a></li>",
+                href.as_str(),
+                opt.code(),
+                opt.dir(),
+                opt.code(),
+                aria_cur,
+                endonym.as_str(),
+            ));
+        }
+        format!(
+            "<details class=\"lang-menu\">\
+                 <summary aria-label=\"{}\"><span lang=\"{}\" dir=\"{}\">{}</span></summary>\
+                 <ul class=\"lang-menu-list\" role=\"list\" aria-label=\"{}\">{items}</ul>\
+             </details>",
+            summary_aria.as_str(),
+            locale.code(),
+            locale.dir(),
+            current_endonym.as_str(),
+            menu_aria.as_str(),
+        )
     }
 
-    fn build_standalone_welcome_page_with_nav_mode_zeroizing(
+    fn build_standalone_welcome_page_for_locale_zeroizing(
+        locale: SiteLocale,
         title: &str,
         main_inner_html: &str,
         legal: &LegalConfig,
         protect_one_time_tab: bool,
+        switcher_base_path: &str,
+        switcher_query: Option<&str>,
     ) -> Zeroizing<String> {
+        let c = chrome_copy(locale);
         let title_esc = escape_html_zeroizing(title);
         let safe_legal = legal.sanitized_for_render();
         let company_esc = escape_html_zeroizing(&safe_legal.company_name);
         let address_esc = escape_html_zeroizing(&safe_legal.company_address);
         let email_esc = escape_html_zeroizing(&safe_legal.contact_email);
+        let skip_esc = escape_html_zeroizing(c.skip_to_main);
+        let brand_aria_esc = escape_html_zeroizing(c.brand_home_aria);
+        let nav_main_aria_esc = escape_html_zeroizing(c.nav_main_aria);
+        let nav_footer_aria_esc = escape_html_zeroizing(c.nav_footer_aria);
+        let pricing_lbl = escape_html_zeroizing(c.nav_pricing);
+        let download_lbl = escape_html_zeroizing(c.nav_download);
+        let docs_lbl = escape_html_zeroizing(c.nav_developers);
+        let mission_lbl = escape_html_zeroizing(c.nav_mission);
+        let faq_lbl = escape_html_zeroizing(c.nav_faq);
+        let terms_lbl = escape_html_zeroizing(c.nav_terms);
+        let privacy_lbl = escape_html_zeroizing(c.nav_privacy);
+        let law_lbl = escape_html_zeroizing(c.nav_law_enforcement);
+        let footer_clause = escape_html_zeroizing(c.footer_storage_clause);
+        let home_href = escape_html_zeroizing(&locale.localize_path("/"));
+        let pricing_href = escape_html_zeroizing(&locale.localize_path("/pricing"));
+        let download_href = escape_html_zeroizing(&locale.localize_path("/download"));
+        let docs_href = escape_html_zeroizing(&locale.localize_path("/docs"));
+        let mission_href = escape_html_zeroizing(&locale.localize_path("/mission"));
+        let faq_href = escape_html_zeroizing(&locale.localize_path("/faq"));
+        let terms_href = escape_html_zeroizing(&locale.localize_path("/terms"));
+        let privacy_href = escape_html_zeroizing(&locale.localize_path("/privacy"));
+        let law_href = escape_html_zeroizing(&locale.localize_path("/law-enforcement"));
         let nav_target = if protect_one_time_tab {
             " target=\"_blank\" rel=\"noopener noreferrer\""
         } else {
             ""
         };
+        let switcher_html = build_standalone_lang_switcher_html(
+            locale,
+            switcher_base_path,
+            switcher_query,
+            nav_target,
+        );
         Zeroizing::new(format!(
             "<!DOCTYPE html>\
-            <html lang=\"en\">\
+            <html lang=\"{}\" dir=\"{}\">\
             <head>\
                 <meta charset=\"utf-8\" />\
                 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\
@@ -4019,10 +4352,10 @@ mod server {
                 <title>{}</title>\
             </head>\
             <body>\
-                <a class=\"skip-link\" href=\"#main\">Skip to main content</a>\
+                <a class=\"skip-link\" href=\"#main\">{}</a>\
                 <header class=\"site-header\">\
                     <div class=\"wrap header-row\">\
-                        <a class=\"brand\" href=\"/\"{nav_target} aria-label=\"S3nomi home\">\
+                        <a class=\"brand\" href=\"{}\"{nav_target} aria-label=\"{}\">\
                             <svg id=\"s3nomi-snake-icon\" class=\"brand-mark s3nomi-snake-icon\" viewBox=\"0 0 32 32\" aria-hidden=\"true\" focusable=\"false\">\
                                 <rect width=\"32\" height=\"32\" rx=\"9\" fill=\"currentColor\" />\
                                 <path class=\"snake-tongue\" d=\"M20.8 10.5L22.8 12.3L24.8 12.0M22.8 12.3L23.1 14.3\" fill=\"none\" stroke=\"var(--snake-tongue, #ff9ec0)\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" />\
@@ -4030,15 +4363,16 @@ mod server {
                             </svg>\
                             <span>S3nomi</span>\
                         </a>\
-                        <nav aria-label=\"Main\">\
+                        <nav aria-label=\"{}\">\
                             <ul class=\"nav-list\">\
-                                <li><a href=\"/pricing\"{nav_target}>Pricing</a></li>\
-                                <li><a href=\"/download\"{nav_target}>Download</a></li>\
-                                <li><a href=\"/docs\"{nav_target}>Developers</a></li>\
-                                <li><a href=\"/mission\"{nav_target}>Mission</a></li>\
-                                <li><a href=\"/faq\"{nav_target}>FAQ</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
                             </ul>\
                         </nav>\
+                        {switcher_html}\
                     </div>\
                 </header>\
                 <main id=\"main\" tabindex=\"-1\">\
@@ -4046,32 +4380,84 @@ mod server {
                 </main>\
                 <footer class=\"site-footer\">\
                     <div class=\"wrap footer-row\">\
-                        <p>© 2026 {}. {} · <a href=\"mailto:{}\">{}</a>. Storage lives on the Autonomi network; we never hold your encryption keys.</p>\
-                        <nav aria-label=\"Footer\">\
+                        <p>© 2026 {}. {} · <a href=\"mailto:{}\">{}</a>{}</p>\
+                        <nav aria-label=\"{}\">\
                             <ul class=\"nav-list\">\
-                                <li><a href=\"/pricing\"{nav_target}>Pricing</a></li>\
-                                <li><a href=\"/download\"{nav_target}>Download</a></li>\
-                                <li><a href=\"/docs\"{nav_target}>Developers</a></li>\
-                                <li><a href=\"/mission\"{nav_target}>Mission</a></li>\
-                                <li><a href=\"/faq\"{nav_target}>FAQ</a></li>\
-                                <li><a href=\"/terms\"{nav_target}>Terms</a></li>\
-                                <li><a href=\"/privacy\"{nav_target}>Privacy</a></li>\
-                                <li><a href=\"/law-enforcement\"{nav_target}>Law Enforcement</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\"{nav_target}>{}</a></li>\
                             </ul>\
                         </nav>\
+                        {switcher_html}\
                     </div>\
                 </footer>\
             </body>\
             </html>",
+            locale.code(),
+            locale.dir(),
             title_esc.as_str(),
+            skip_esc.as_str(),
+            home_href.as_str(),
+            brand_aria_esc.as_str(),
+            nav_main_aria_esc.as_str(),
+            pricing_href.as_str(),
+            pricing_lbl.as_str(),
+            download_href.as_str(),
+            download_lbl.as_str(),
+            docs_href.as_str(),
+            docs_lbl.as_str(),
+            mission_href.as_str(),
+            mission_lbl.as_str(),
+            faq_href.as_str(),
+            faq_lbl.as_str(),
             company_esc.as_str(),
             address_esc.as_str(),
             email_esc.as_str(),
             email_esc.as_str(),
+            footer_clause.as_str(),
+            nav_footer_aria_esc.as_str(),
+            pricing_href.as_str(),
+            pricing_lbl.as_str(),
+            download_href.as_str(),
+            download_lbl.as_str(),
+            docs_href.as_str(),
+            docs_lbl.as_str(),
+            mission_href.as_str(),
+            mission_lbl.as_str(),
+            faq_href.as_str(),
+            faq_lbl.as_str(),
+            terms_href.as_str(),
+            terms_lbl.as_str(),
+            privacy_href.as_str(),
+            privacy_lbl.as_str(),
+            law_href.as_str(),
+            law_lbl.as_str(),
         ))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn render_claimed_credentials_response(
+        creds: ClaimedCredentials,
+        output_mode: &str,
+        legal: &LegalConfig,
+        app_release: &AppReleaseConfig,
+    ) -> Response {
+        render_claimed_credentials_response_for_locale(
+            SiteLocale::En,
+            creds,
+            output_mode,
+            legal,
+            app_release,
+        )
+    }
+
+    fn render_claimed_credentials_response_for_locale(
+        locale: SiteLocale,
         creds: ClaimedCredentials,
         output_mode: &str,
         legal: &LegalConfig,
@@ -4121,6 +4507,8 @@ mod server {
                     .unwrap()
             }
             _ => {
+                let w = welcome_copy(locale);
+                let c = chrome_copy(locale);
                 let safe_app_rel = app_release.sanitized_for_render();
                 let web_app_html = escape_html_zeroizing(&safe_app_rel.web_app_url);
                 let ak_html = escape_html_zeroizing(&creds.metadata.access_key);
@@ -4128,10 +4516,14 @@ mod server {
                 let bkt_html = escape_html_zeroizing(&creds.metadata.bucket);
                 let ep_html = escape_html_zeroizing(&creds.metadata.endpoint_url);
                 let tid_html = escape_html_zeroizing(&creds.metadata.tenant_id);
-                let monthly_html =
-                    escape_html_zeroizing(&format_gib(creds.metadata.monthly_quota_bytes));
-                let yearly_html =
-                    escape_html_zeroizing(&format_gib(creds.metadata.yearly_quota_bytes));
+                let monthly_html = escape_html_zeroizing(&format_gib_localized(
+                    locale,
+                    creds.metadata.monthly_quota_bytes,
+                ));
+                let yearly_html = escape_html_zeroizing(&format_gib_localized(
+                    locale,
+                    creds.metadata.yearly_quota_bytes,
+                ));
 
                 let raw_cli = s3nomi_site::app::build_aws_cli_quickstart_zeroizing(
                     &creds.metadata.access_key,
@@ -4141,113 +4533,148 @@ mod server {
                 );
                 let cli_html = escape_html_zeroizing(&raw_cli);
 
+                let h1_html = escape_html_zeroizing(w.revealed_h1);
+                let alert_html = format_backtick_html_escaped(w.revealed_alert);
+                let card_h2_html = escape_html_zeroizing(w.revealed_card_h2);
+                let cli_h3_html = escape_html_zeroizing(w.quickstart_cli_h3);
+                let cli_aria_html = escape_html_zeroizing(w.cli_pre_aria);
+                let app_h2_html = escape_html_zeroizing(w.app_quickstart_h2);
+                let salt_warn_html = format_backtick_html_escaped(
+                    &format_app_quickstart_salt_warning(locale, &creds.metadata.tenant_id),
+                );
+                let open_lead_html = format_backtick_html_escaped(w.app_quickstart_open_lead);
+                let passphrase_desc_html =
+                    format_backtick_html_escaped(w.app_field_passphrase_desc);
+                let connect_note_html = format_backtick_html_escaped(w.app_quickstart_connect_note);
+                let privacy_note_html = format_backtick_html_escaped(w.app_quickstart_privacy_note);
+                let grover_note_html = if locale == SiteLocale::En {
+                    format!(
+                        "<strong>Grover passphrase bound &amp; Web-Vault trust boundary:</strong> \
+                         Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys (<code>ChaCha20-Poly1305</code>, \
+                         256-bit keyless <code>Vault Key</code> / 24-word BIP-39 Recovery Kit, and <code>age-keygen -pq</code> \
+                         <code>age1pq1...</code> recipients) retain 128-bit post-quantum security, whereas Master Passphrase \
+                         Mode or <code>age -p</code> passphrases should carry &ge; 256 bits of entropy (&ge; 20 random \
+                         Diceware/EFF words). Unlike native <code>s3nomi_app</code> and <code>s3nomi-cli</code> binaries \
+                         (verified once offline against 2-of-2 <code>Ed25519 + ML-DSA-65</code> \
+                         <code>release-manifest.v1.json</code> + the Autonomi <code>ML-DSA-65</code> <code>Pointer</code>), \
+                         the browser Web Vault (<code>{}</code>) inherently trusts the live HTTPS web \
+                         origin on each load—high-assurance users should run \
+                         <code>s3nomi-cli audit-web {}</code> first or use verified native binaries.",
+                        web_app_html.as_str(),
+                        web_app_html.as_str(),
+                    )
+                } else {
+                    format_backtick_html_escaped(&format_app_quickstart_grover_note(
+                        locale,
+                        &safe_app_rel.web_app_url,
+                    ))
+                };
+                let dl_href = escape_html_zeroizing(&format!(
+                    "{}#platforms",
+                    locale.localize_path("/download")
+                ));
+                let dl_btn = escape_html_zeroizing(w.app_download_new_tab_btn);
+                let wv_btn = escape_html_zeroizing(w.app_webvault_new_tab_btn);
+                let leave_summary = escape_html_zeroizing(w.confirm_leave_summary);
+                let leave_fine = escape_html_zeroizing(w.confirm_leave_fine);
+                let home_href = escape_html_zeroizing(&locale.localize_path("/"));
+                let home_lbl = escape_html_zeroizing(c.back_to_home);
+
                 let inner = Zeroizing::new(format!(
-                    "<h1>Your S3nomi Credentials</h1>\
-                     <p class=\"alert\" role=\"alert\">\
-                         Save your <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code>, and \
-                         <code>Tenant ID</code> now before closing or navigating away from this tab—this secret key \
-                         is shown only once and has now been permanently erased from our server. S3nomi is zero-knowledge and \
-                         never emails your secret key. Keep your <code>AWS_ACCESS_KEY_ID</code> handy—you will also use it \
-                         whenever you purchase a 10 GiB quota top-up.\
-                     </p>\
+                    "<h1>{}</h1>\
+                     <p class=\"alert\" role=\"alert\">{alert_html}</p>\
                      <div class=\"creds-card\">\
-                         <h2>S3 Account &amp; Access Keys</h2>\
+                         <h2>{}</h2>\
                          <dl class=\"creds-grid\">\
-                             <dt>AWS_ACCESS_KEY_ID</dt><dd><code>{}</code></dd>\
-                             <dt>AWS_SECRET_ACCESS_KEY</dt><dd><code>{}</code></dd>\
-                             <dt>Default Bucket</dt><dd><code>{}</code></dd>\
-                             <dt>S3 Endpoint URL</dt><dd><code>{}</code></dd>\
-                             <dt>S3 Region</dt><dd><code>us-east-1</code></dd>\
-                             <dt>Tenant ID</dt><dd><code>{}</code></dd>\
-                             <dt>Monthly Quota Cap</dt><dd>{}</dd>\
-                             <dt>Annual Quota Cap</dt><dd>{}</dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">us-east-1</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd>{}</dd>\
+                             <dt>{}</dt><dd>{}</dd>\
                          </dl>\
-                         <h3>Quickstart with AWS CLI</h3>\
-                         <pre tabindex=\"0\" aria-label=\"AWS CLI environment variables and upload command\"><code>{}</code></pre>\
+                         <h3>{}</h3>\
+                         <pre dir=\"ltr\" tabindex=\"0\" aria-label=\"{}\"><code>{}</code></pre>\
                      </div>\
                      <div class=\"creds-card\" id=\"app-quickstart\">\
-                         <h2>Quickstart with the S3nomi App (Desktop, Mobile &amp; Web)</h2>\
-                         <p class=\"alert\" role=\"note\">\
-                             Back up your <code>Tenant ID</code> (<code>{}</code>) and Master Passphrase together! \
-                             The S3nomi app (v3 vault) derives its 256-bit Argon2id master key \
-                             (<code>m = 64 MiB, t = 3, p = 1</code>) using a 16-byte salt bound to your exact \
-                             case-sensitive <code>Tenant ID</code> (<code>s3nomi-v3-argon2id-tenant-salt</code>). \
-                             Losing or changing either your <code>Tenant ID</code> or your Master Passphrase makes \
-                             your encrypted vault objects permanently undecryptable.\
-                         </p>\
-                         <p>\
-                             Open <code>s3nomi_app</code> (or the Web Vault), select <strong>Connection &amp; Vault</strong> \
-                             (<code>S3nomi Zero-Knowledge Vault</code>), and enter:\
-                         </p>\
+                         <h2>{}</h2>\
+                         <p class=\"alert\" role=\"note\">{salt_warn_html}</p>\
+                         <p>{open_lead_html}</p>\
                          <dl class=\"creds-grid\">\
-                             <dt>S3nomi Gateway Endpoint URL</dt><dd><code>{}</code></dd>\
-                             <dt>Tenant ID (v3 Vault Salt)</dt><dd><code>{}</code> — save alongside your Master Passphrase</dd>\
-                             <dt>Default Bucket</dt><dd><code>{}</code></dd>\
-                             <dt>AWS Access Key ID</dt><dd><code>{}</code></dd>\
-                             <dt>AWS Secret Access Key</dt><dd><code>{}</code></dd>\
-                             <dt>Client-Side Master Passphrase</dt><dd>Choose a strong passphrase (confirmed twice via <code>Confirm Passphrase</code> on first connect to initialize <code>.s3nomi-vault-canary.v3</code>), then click <strong>Connect to Gateway</strong>.</dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code>{}</dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd>{passphrase_desc_html}</dd>\
                          </dl>\
-                         <p class=\"fine\">\
-                             Click <strong>Connect to Gateway</strong>—do not click &quot;Start Local S3nomi Server&quot; \
-                             (local developer utility), and do not pre-encrypt files with <code>age</code> when uploading \
-                             through <code>s3nomi_app</code> or shared-core <code>s3nomi-cli</code> (both encrypt in-place with 8 MiB STREAM ChaCha20-Poly1305, <code>S3N\\x03</code>).\
-                         </p>\
-                         <p class=\"fine\">\
-                             Path &amp; key privacy: Both <code>s3nomi_app</code> and <code>s3nomi-cli</code> \
-                             (<code>open-share</code>, <code>audit-web</code>) share prefix-preserving SIV path encryption \
-                             with zero GUI/CLI path collisions alongside your opaque <code>sn-&lt;16-char-base32&gt;</code> bucket. \
-                             Using external S3 tools? Pair <code>rclone crypt</code> (<code>filename_encryption = standard</code> EME) \
-                             and opt-in <code>--require-opaque-keys</code> to keep object keys opaque, and prefer \
-                             <code>age-keygen -pq</code> (<code>age1pq1...</code>) hybrid <code>X25519 + ML-KEM-768</code> recipients.\
-                         </p>\
-                         <p class=\"fine\">\
-                             <strong>Grover passphrase bound &amp; Web-Vault trust boundary:</strong> \
-                             Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys (<code>ChaCha20-Poly1305</code>, \
-                             256-bit keyless <code>Vault Key</code> / 24-word BIP-39 Recovery Kit, and <code>age-keygen -pq</code> \
-                             <code>age1pq1...</code> recipients) retain 128-bit post-quantum security, whereas Master Passphrase \
-                             Mode or <code>age -p</code> passphrases should carry &ge; 256 bits of entropy (&ge; 20 random \
-                             Diceware/EFF words). Unlike native <code>s3nomi_app</code> and <code>s3nomi-cli</code> binaries \
-                             (verified once offline against 2-of-2 <code>Ed25519 + ML-DSA-65</code> \
-                             <code>release-manifest.v1.json</code> + the Autonomi <code>ML-DSA-65</code> <code>Pointer</code>), \
-                             the browser Web Vault (<code>{}</code>) inherently trusts the live HTTPS web \
-                             origin on each load—high-assurance users should run \
-                             <code>s3nomi-cli audit-web {}</code> first or use verified native binaries.\
-                         </p>\
+                         <p class=\"fine\">{connect_note_html}</p>\
+                         <p class=\"fine\">{privacy_note_html}</p>\
+                         <p class=\"fine\">{grover_note_html}</p>\
                          <div class=\"cta-row\">\
-                             <a class=\"btn btn-primary\" href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\">Download S3nomi App (new tab)</a>\
-                             <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Launch Web Vault (new tab)</a>\
+                             <a class=\"btn btn-primary\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
+                             <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
                          </div>\
                      </div>\
                      <details class=\"confirm-leave-gate\">\
-                         <summary class=\"btn btn-ghost\">I have saved my AWS_SECRET_ACCESS_KEY &amp; Tenant ID…</summary>\
+                         <summary class=\"btn btn-ghost\">{}</summary>\
                          <div class=\"confirm-leave-body\">\
-                             <p class=\"fine\">Leaving this page permanently closes your one-time secret view.</p>\
-                             <p><a class=\"btn btn-ghost\" href=\"/\">Back to home</a></p>\
+                             <p class=\"fine\">{}</p>\
+                             <p><a class=\"btn btn-ghost\" href=\"{}\">{}</a></p>\
                          </div>\
                      </details>",
+                    h1_html.as_str(),
+                    card_h2_html.as_str(),
+                    escape_html_zeroizing(w.field_ak).as_str(),
                     ak_html.as_str(),
+                    escape_html_zeroizing(w.field_sk).as_str(),
                     sk_html.as_str(),
+                    escape_html_zeroizing(w.field_bucket).as_str(),
                     bkt_html.as_str(),
+                    escape_html_zeroizing(w.field_endpoint).as_str(),
                     ep_html.as_str(),
+                    escape_html_zeroizing(w.field_region).as_str(),
+                    escape_html_zeroizing(w.field_tid).as_str(),
                     tid_html.as_str(),
+                    escape_html_zeroizing(w.field_monthly_cap).as_str(),
                     monthly_html.as_str(),
+                    escape_html_zeroizing(w.field_annual_cap).as_str(),
                     yearly_html.as_str(),
+                    cli_h3_html.as_str(),
+                    cli_aria_html.as_str(),
                     cli_html.as_str(),
-                    tid_html.as_str(),
+                    app_h2_html.as_str(),
+                    escape_html_zeroizing(w.app_field_ep).as_str(),
                     ep_html.as_str(),
+                    escape_html_zeroizing(w.app_field_tid).as_str(),
                     tid_html.as_str(),
+                    escape_html_zeroizing(w.app_field_tid_suffix).as_str(),
+                    escape_html_zeroizing(w.field_bucket).as_str(),
                     bkt_html.as_str(),
+                    escape_html_zeroizing(w.app_field_ak).as_str(),
                     ak_html.as_str(),
+                    escape_html_zeroizing(w.app_field_sk).as_str(),
                     sk_html.as_str(),
+                    escape_html_zeroizing(w.app_field_passphrase).as_str(),
+                    dl_href.as_str(),
+                    dl_btn.as_str(),
                     web_app_html.as_str(),
-                    web_app_html.as_str(),
-                    web_app_html.as_str(),
+                    wv_btn.as_str(),
+                    leave_summary.as_str(),
+                    leave_fine.as_str(),
+                    home_href.as_str(),
+                    home_lbl.as_str(),
                 ));
-                let full_page = build_standalone_welcome_page_with_nav_mode_zeroizing(
-                    "Your S3nomi Credentials — S3nomi",
+                let full_page = build_standalone_welcome_page_for_locale_zeroizing(
+                    locale,
+                    w.revealed_page_title,
                     &inner,
                     legal,
                     true,
+                    "/",
+                    None,
                 );
                 let mut r = Response::builder()
                     .status(StatusCode::OK)
@@ -4262,7 +4689,8 @@ mod server {
         resp
     }
 
-    fn render_rotated_credentials_response(
+    fn render_rotated_credentials_response_for_locale(
+        locale: SiteLocale,
         creds: RotatedCredentials,
         output_mode: &str,
         legal: &LegalConfig,
@@ -4312,96 +4740,116 @@ mod server {
                     .unwrap()
             }
             _ => {
+                let p = pricing_copy(locale);
                 let safe_app_rel = app_release.sanitized_for_render();
                 let web_app_html = escape_html_zeroizing(&safe_app_rel.web_app_url);
                 let old_ak_html = escape_html_zeroizing(&creds.old_access_key);
                 let ak_html = escape_html_zeroizing(&creds.access_key);
                 let sk_html = escape_html_zeroizing(&creds.secret_key);
-                let bkt_html = escape_html_zeroizing(if creds.bucket.is_empty() {
+                let bkt_raw = if creds.bucket.is_empty() {
                     "your-existing-bucket"
                 } else {
                     &creds.bucket
-                });
+                };
+                let bkt_html = escape_html_zeroizing(bkt_raw);
                 let ep_html = escape_html_zeroizing(&creds.endpoint_url);
                 let tid_html = escape_html_zeroizing(&creds.tenant_id);
                 let raw_cli = s3nomi_site::app::build_aws_cli_quickstart_zeroizing(
                     &creds.access_key,
                     &creds.secret_key,
                     &creds.endpoint_url,
-                    if creds.bucket.is_empty() {
-                        "your-existing-bucket"
-                    } else {
-                        &creds.bucket
-                    },
+                    bkt_raw,
                 );
                 let cli_html = escape_html_zeroizing(&raw_cli);
 
+                let alert_html = format_backtick_html_escaped(&format_rotated_alert(
+                    locale,
+                    &creds.old_access_key,
+                ));
+                let app_note_html = format_backtick_html_escaped(&format_rotated_app_note(
+                    locale,
+                    &creds.tenant_id,
+                    &creds.access_key,
+                ));
+                let unchanged_html = format_backtick_html_escaped(p.rotated_unchanged_note);
+                let dl_href = escape_html_zeroizing(&format!(
+                    "{}#platforms",
+                    locale.localize_path("/download")
+                ));
+                let return_href = escape_html_zeroizing(&format!(
+                    "{}#rotate-keys",
+                    locale.localize_path("/pricing")
+                ));
+
                 let inner = Zeroizing::new(format!(
-                    "<h1>Your Rotated S3nomi Credentials</h1>\
-                     <p class=\"alert\" role=\"alert\">\
-                         Previous access key <code>{}</code> has been immediately and permanently revoked. \
-                         Save your new <code>AWS_ACCESS_KEY_ID</code> and one-time <code>AWS_SECRET_ACCESS_KEY</code> \
-                         now before closing or leaving this tab—this secret key is shown only once and is never emailed.\
-                     </p>\
+                    "<h1>{}</h1>\
+                     <p class=\"alert\" role=\"alert\">{alert_html}</p>\
                      <div class=\"creds-card\">\
-                         <h2>Replacement S3 Access Keys</h2>\
+                         <h2>{}</h2>\
                          <dl class=\"creds-grid\">\
-                             <dt>New AWS_ACCESS_KEY_ID</dt><dd><code>{}</code></dd>\
-                             <dt>New AWS_SECRET_ACCESS_KEY</dt><dd><code>{}</code></dd>\
-                             <dt>Revoked Previous Key</dt><dd><code>{}</code></dd>\
-                             <dt>Default Bucket</dt><dd><code>{}</code></dd>\
-                             <dt>S3 Endpoint URL</dt><dd><code>{}</code></dd>\
-                             <dt>S3 Region</dt><dd><code>us-east-1</code></dd>\
-                             <dt>Tenant ID (unchanged)</dt><dd><code>{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">us-east-1</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                          </dl>\
-                         <h3>Updated AWS CLI Environment</h3>\
-                         <pre tabindex=\"0\" aria-label=\"Updated AWS CLI environment variables\"><code>{}</code></pre>\
+                         <h3>{}</h3>\
+                         <pre dir=\"ltr\" tabindex=\"0\" aria-label=\"{}\"><code>{}</code></pre>\
                      </div>\
                      <div class=\"creds-card\" id=\"app-quickstart\">\
-                         <h2>Updating the S3nomi App (Desktop, Mobile &amp; Web)</h2>\
-                         <p class=\"alert\" role=\"note\">\
-                             Your <code>Tenant ID</code> (<code>{}</code>), Master Passphrase, buckets, quotas, and \
-                             all stored encrypted objects are <strong>unchanged</strong>! Simply open \
-                             <code>s3nomi_app</code> &rarr; <strong>Connection &amp; Vault</strong>, replace \
-                             <strong>AWS Access Key ID</strong> (<code>{}</code>) and <strong>AWS Secret Access Key</strong>, \
-                             and click <strong>Connect to Gateway</strong>.\
-                         </p>\
-                         <p class=\"fine\">\
-                             Both <code>s3nomi_app</code> and shared-core <code>s3nomi-cli</code> (<code>open-share</code>, \
-                             <code>audit-web</code>) share prefix-preserving SIV path encryption with zero GUI/CLI path \
-                             collisions alongside your opaque <code>sn-&lt;16-char-base32&gt;</code> bucket; external S3 \
-                             tools can pair <code>rclone crypt</code> (<code>filename_encryption = standard</code> EME) and \
-                             opt-in <code>--require-opaque-keys</code>.\
-                         </p>\
+                         <h2>{}</h2>\
+                         <p class=\"alert\" role=\"note\">{app_note_html}</p>\
+                         <p class=\"fine\">{unchanged_html}</p>\
                          <div class=\"cta-row\">\
-                             <a class=\"btn btn-primary\" href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\">Download S3nomi App (new tab)</a>\
-                             <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Launch Web Vault (new tab)</a>\
+                             <a class=\"btn btn-primary\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
+                             <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
                          </div>\
                      </div>\
                      <details class=\"confirm-leave-gate\">\
-                         <summary class=\"btn btn-ghost\">I have saved my new AWS_SECRET_ACCESS_KEY…</summary>\
+                         <summary class=\"btn btn-ghost\">{}</summary>\
                          <div class=\"confirm-leave-body\">\
-                             <p class=\"fine\">Leaving this page permanently closes your one-time secret view.</p>\
-                             <p><a class=\"btn btn-ghost\" href=\"/pricing#rotate-keys\">Return to Pricing</a></p>\
+                             <p class=\"fine\">{}</p>\
+                             <p><a class=\"btn btn-ghost\" href=\"{}\">{}</a></p>\
                          </div>\
                      </details>",
-                    old_ak_html.as_str(),
+                    escape_html_zeroizing(p.rotated_h1).as_str(),
+                    escape_html_zeroizing(p.rotated_card_h2).as_str(),
+                    escape_html_zeroizing(p.rotated_new_ak_label).as_str(),
                     ak_html.as_str(),
+                    escape_html_zeroizing(p.rotated_new_sk_label).as_str(),
                     sk_html.as_str(),
+                    escape_html_zeroizing(p.rotated_old_ak_label).as_str(),
                     old_ak_html.as_str(),
+                    escape_html_zeroizing(p.rotated_bucket_label).as_str(),
                     bkt_html.as_str(),
+                    escape_html_zeroizing(p.rotated_endpoint_label).as_str(),
                     ep_html.as_str(),
+                    escape_html_zeroizing(p.rotated_region_label).as_str(),
+                    escape_html_zeroizing(p.rotated_tid_label).as_str(),
                     tid_html.as_str(),
+                    escape_html_zeroizing(p.rotated_cli_h3).as_str(),
+                    escape_html_zeroizing(p.rotated_cli_aria).as_str(),
                     cli_html.as_str(),
-                    tid_html.as_str(),
-                    ak_html.as_str(),
+                    escape_html_zeroizing(p.rotated_app_h2).as_str(),
+                    dl_href.as_str(),
+                    escape_html_zeroizing(p.rotated_app_download_btn).as_str(),
                     web_app_html.as_str(),
+                    escape_html_zeroizing(p.rotated_app_webvault_btn).as_str(),
+                    escape_html_zeroizing(p.rotated_leave_summary).as_str(),
+                    escape_html_zeroizing(p.rotated_leave_fine).as_str(),
+                    return_href.as_str(),
+                    escape_html_zeroizing(p.rotated_return_pricing_btn).as_str(),
                 ));
-                let full_page = build_standalone_welcome_page_with_nav_mode_zeroizing(
-                    "Your Rotated S3nomi Credentials — S3nomi",
+                let full_page = build_standalone_welcome_page_for_locale_zeroizing(
+                    locale,
+                    p.rotated_page_title,
                     &inner,
                     legal,
                     true,
+                    "/pricing",
+                    None,
                 );
                 let mut r = Response::builder()
                     .status(StatusCode::OK)
@@ -4434,6 +4882,9 @@ mod server {
             .to_ascii_lowercase()
             .contains("application/json");
         let prefers_json = prefers_json_response(req.headers());
+        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let p_pre = pricing_copy(pre_loc);
+        let pre_return_href = format!("{}#rotate-keys", pre_loc.localize_path("/pricing"));
 
         if !verify_same_origin_post_ext(
             req.headers(),
@@ -4441,35 +4892,37 @@ mod server {
             st.is_production(),
             true,
         ) {
-            return render_checkout_guard_error_with_return(
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 None,
-                "Cross-Origin Credential Rotation Blocked",
-                "For security, S3 credential rotation must be submitted directly from the S3nomi website.",
+                p_pre.guard_csrf_rotate_h1,
+                &format_backtick_html_escaped(p_pre.guard_csrf_rotate_msg),
                 prefers_json,
                 &st.legal,
-                "/pricing#rotate-keys",
+                &pre_return_href,
             );
         }
 
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_account_mgmt_pre_body(&client_key) {
-            return render_checkout_guard_error_with_return(
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Credential Rotation Attempts",
-                &format!(
-                    "Too many credential checks from this address. Please wait {retry_secs} seconds and try again."
-                ),
+                p_pre.guard_rate_rotate_h1,
+                &format_backtick_html_escaped(&format_guard_rate_rotate_pre_msg(
+                    pre_loc, retry_secs,
+                )),
                 prefers_json,
                 &st.legal,
-                "/pricing#rotate-keys",
+                &pre_return_href,
             );
         }
 
-        let (_parts, raw_body) = req.into_parts();
+        let (parts, raw_body) = req.into_parts();
         let body = match read_bounded_body_with_timeout(
             raw_body,
             MAX_CHECKOUT_FORM_BYTES,
@@ -4485,7 +4938,7 @@ mod server {
             }
         };
 
-        let (ak_norm, mut sk, confirmed, fmt_owned, return_page) = if is_json_body {
+        let (ak_norm, mut sk, confirmed, fmt_owned, return_page, req_loc) = if is_json_body {
             match serde_json::from_slice::<serde_json::Value>(&body) {
                 Ok(mut j) => {
                     let ak =
@@ -4504,8 +4957,10 @@ mod server {
                         .trim()
                         .to_ascii_lowercase();
                     let ret = resolve_account_return_base_page(j["return_to"].as_str());
+                    let loc =
+                        resolve_locale_from_code_or_referer(j["lang"].as_str(), &parts.headers);
                     orders::zeroize_json_value(&mut j);
-                    (ak, sk_z, conf, fmt, ret)
+                    (ak, sk_z, conf, fmt, ret, loc)
                 }
                 Err(_) => (
                     String::new(),
@@ -4513,6 +4968,7 @@ mod server {
                     false,
                     "json".to_string(),
                     "/pricing",
+                    pre_loc,
                 ),
             }
         } else {
@@ -4520,7 +4976,7 @@ mod server {
             let ak = parse_query_or_form_field_zeroizing(&form_str, "access_key_id")
                 .map(|z| stripe::normalize_access_key_id(z.as_str()))
                 .unwrap_or_default();
-            let sk_z = parse_query_or_form_field_zeroizing(&form_str, "secret_access_key")
+            let mut sk_z = parse_query_or_form_field_zeroizing(&form_str, "secret_access_key")
                 .unwrap_or_else(|| Zeroizing::new(String::new()));
             let conf = parse_query_or_form_field_zeroizing(&form_str, "confirm_rotate")
                 .is_some_and(|z| {
@@ -4537,10 +4993,35 @@ mod server {
                     .as_ref()
                     .map(|z| z.as_str()),
             );
+            let loc = match parse_unique_locale_from_form(&form_str, &parts.headers) {
+                Ok(l) => l,
+                Err(_msg) => {
+                    form_str.zeroize();
+                    sk_z.zeroize();
+                    let err_is_json = match fmt.as_str() {
+                        "json" => true,
+                        "html" | "env" | "download" => false,
+                        _ => prefers_json,
+                    };
+                    return render_checkout_guard_error_for_locale(
+                        pre_loc,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        None,
+                        p_pre.guard_invalid_rotate_h1,
+                        &format_backtick_html_escaped(p_pre.guard_dup_form_msg),
+                        err_is_json,
+                        &st.legal,
+                        &pre_return_href,
+                    );
+                }
+            };
             form_str.zeroize();
-            (ak, sk_z, conf, fmt, ret)
+            (ak, sk_z, conf, fmt, ret, loc)
         };
 
+        let p = pricing_copy(req_loc);
+        let localized_return_page = req_loc.localize_path(return_page);
         let output_mode = match fmt_owned.as_str() {
             "json" => "json",
             "env" | "download" => "env",
@@ -4560,7 +5041,7 @@ mod server {
                     .into_response()
             } else {
                 Redirect::to(&format!(
-                    "{return_page}?rotate_error=confirm_required#rotate-keys"
+                    "{localized_return_page}?rotate_error=confirm_required#rotate-keys"
                 ))
                 .into_response()
             };
@@ -4573,6 +5054,7 @@ mod server {
         if !ak_valid || !sk_valid {
             sk.zeroize();
             return reject_account_mgmt_invalid_credentials(
+                req_loc,
                 &st.rate_limiter,
                 &client_key,
                 ak_valid.then_some(&ak_norm),
@@ -4583,25 +5065,22 @@ mod server {
             );
         }
 
-        let rotate_return_href = if return_page == "/faq" {
-            "/faq#rotate-keys"
-        } else {
-            "/pricing#rotate-keys"
-        };
+        let rotate_return_href = format!("{localized_return_page}#rotate-keys");
 
         if let Err(retry_secs) = st.rate_limiter.check_rotate_key_target(&ak_norm) {
             sk.zeroize();
-            return render_checkout_guard_error_with_return(
+            return render_checkout_guard_error_for_locale(
+                req_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Credential Rotation Attempts",
-                &format!(
-                    "Please wait {retry_secs} seconds before attempting another key rotation."
-                ),
+                p.guard_rate_rotate_h1,
+                &format_backtick_html_escaped(&format_guard_rate_rotate_no_revoke_msg(
+                    req_loc, retry_secs,
+                )),
                 is_json_out,
                 &st.legal,
-                rotate_return_href,
+                &rotate_return_href,
             );
         }
 
@@ -4620,23 +5099,25 @@ mod server {
                         }));
                     if let Some(retry_secs) = cooldown_retry {
                         sk.zeroize();
-                        return render_checkout_guard_error_with_return(
+                        return render_checkout_guard_error_for_locale(
+                            req_loc,
                             StatusCode::TOO_MANY_REQUESTS,
                             "rate_limited",
                             Some(retry_secs),
-                            "Too Many Credential Rotation Attempts",
-                            &format!(
-                                "Please wait {retry_secs} seconds before rotating your credentials again—your existing key was NOT revoked."
-                            ),
+                            p.guard_rate_rotate_h1,
+                            &format_backtick_html_escaped(&format_guard_rate_rotate_no_revoke_msg(
+                                req_loc, retry_secs,
+                            )),
                             is_json_out,
                             &st.legal,
-                            rotate_return_href,
+                            &rotate_return_href,
                         );
                     }
                 }
                 BillingAuthOutcome::InvalidCredentials => {
                     sk.zeroize();
                     return reject_account_mgmt_invalid_credentials(
+                        req_loc,
                         &st.rate_limiter,
                         &client_key,
                         Some(&ak_norm),
@@ -4659,7 +5140,7 @@ mod server {
                             .into_response()
                     } else {
                         Redirect::to(&format!(
-                            "{return_page}?rotate_error=inactive_account#rotate-keys"
+                            "{localized_return_page}?rotate_error=inactive_account#rotate-keys"
                         ))
                         .into_response()
                     };
@@ -4684,7 +5165,7 @@ mod server {
                             .into_response()
                     } else {
                         Redirect::to(&format!(
-                            "{return_page}?rotate_error=unavailable&ref={reference}#rotate-keys"
+                            "{localized_return_page}?rotate_error=unavailable&ref={reference}#rotate-keys"
                         ))
                         .into_response()
                     };
@@ -4725,23 +5206,32 @@ mod server {
                         "rotated credentials in s3nomi, but failed to scrub results.jsonl: {e}"
                     );
                 }
-                render_rotated_credentials_response(creds, output_mode, &st.legal, &st.app_release)
+                render_rotated_credentials_response_for_locale(
+                    req_loc,
+                    creds,
+                    output_mode,
+                    &st.legal,
+                    &st.app_release,
+                )
             }
             KeyRotationOutcome::RateLimited { retry_after_secs } => {
-                render_checkout_guard_error_with_return(
+                render_checkout_guard_error_for_locale(
+                    req_loc,
                     StatusCode::TOO_MANY_REQUESTS,
                     "rate_limited",
                     Some(retry_after_secs),
-                    "Too Many Credential Rotation Attempts",
-                    &format!(
-                        "Please wait {retry_after_secs} seconds before rotating your credentials again—your existing key was NOT revoked."
-                    ),
+                    p.guard_rate_rotate_h1,
+                    &format_backtick_html_escaped(&format_guard_rate_rotate_no_revoke_msg(
+                        req_loc,
+                        retry_after_secs,
+                    )),
                     is_json_out,
                     &st.legal,
-                    rotate_return_href,
+                    &rotate_return_href,
                 )
             }
             KeyRotationOutcome::InvalidCredentials => reject_account_mgmt_invalid_credentials(
+                req_loc,
                 &st.rate_limiter,
                 &client_key,
                 Some(&ak_norm),
@@ -4762,7 +5252,7 @@ mod server {
                         .into_response()
                 } else {
                     Redirect::to(&format!(
-                        "{return_page}?rotate_error=inactive_account#rotate-keys"
+                        "{localized_return_page}?rotate_error=inactive_account#rotate-keys"
                     ))
                     .into_response()
                 };
@@ -4787,7 +5277,7 @@ mod server {
                         .into_response()
                 } else {
                     Redirect::to(&format!(
-                        "{return_page}?rotate_error=unavailable&ref={reference}#rotate-keys"
+                        "{localized_return_page}?rotate_error=unavailable&ref={reference}#rotate-keys"
                     ))
                     .into_response()
                 };
@@ -4797,12 +5287,13 @@ mod server {
         }
     }
 
-    fn render_account_status_meter_row_html(
+    fn render_account_status_meter_row_html_for_locale(
+        locale: SiteLocale,
         id_slug: &str,
         label: &str,
         used: Option<i64>,
         max: i64,
-        unit_label: &str,
+        meter_kind: &'static str,
         fallback_note: &str,
     ) -> String {
         let lbl_esc = escape_html_zeroizing(label);
@@ -4810,7 +5301,11 @@ mod server {
         match used {
             Some(u) => {
                 let (min_v, max_v, val_v, high_v) = meter_bounds(u, max);
-                let readout = format_iec_meter_readout(u, max, unit_label);
+                let force_mib = max > 0 && max < 1_073_741_824;
+                let used_str = format_iec_amount(u, force_mib);
+                let max_str = format_iec_amount(max, force_mib);
+                let readout =
+                    format_meter_readout_localized(locale, &used_str, &max_str, meter_kind);
                 let readout_esc = escape_html_zeroizing(&readout);
                 format!(
                     "<dt id=\"status-meter-lbl-{id_slug}\">{}</dt>\
@@ -4830,7 +5325,8 @@ mod server {
         }
     }
 
-    fn render_account_status_response(
+    fn render_account_status_response_for_locale(
+        locale: SiteLocale,
         snapshot: &AccountStatusSnapshot,
         output_mode: &str,
         return_page: &str,
@@ -4885,22 +5381,35 @@ mod server {
                 .body(Body::from(Bytes::from_owner(body)))
                 .unwrap()
         } else {
-            let status_label_esc = escape_html_zeroizing(account_status_label(snapshot));
+            let p = pricing_copy(locale);
+            let canonical_reason = snapshot
+                .deactivation_reason
+                .as_deref()
+                .and_then(canonicalize_deactivation_reason);
+            let status_label_esc = escape_html_zeroizing(account_status_state_label(
+                locale,
+                snapshot.is_active,
+                canonical_reason.as_deref(),
+            ));
             let ak_esc = escape_html_zeroizing(&snapshot.access_key);
             let tid_row = if snapshot.tenant_id.is_empty() {
                 String::new()
             } else {
                 let tid_esc = escape_html_zeroizing(&snapshot.tenant_id);
+                let tid_lbl = escape_html_zeroizing(p.status_field_tid);
                 format!(
-                    "<dt>Tenant ID (v3 Vault Salt)</dt><dd><code>{}</code></dd>",
+                    "<dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>",
+                    tid_lbl.as_str(),
                     tid_esc.as_str()
                 )
             };
             let bkt_row = match snapshot.bucket.as_deref() {
                 Some(b) => {
                     let b_esc = escape_html_zeroizing(b);
+                    let b_lbl = escape_html_zeroizing(p.status_field_bucket);
                     format!(
-                        "<dt>Default Bucket</dt><dd><code>{}</code></dd>",
+                        "<dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>",
+                        b_lbl.as_str(),
                         b_esc.as_str()
                     )
                 }
@@ -4910,13 +5419,13 @@ mod server {
                 snapshot
                     .subscription_expires_at_utc
                     .as_deref()
-                    .unwrap_or("Not reported"),
+                    .unwrap_or(p.status_not_reported),
             );
             let reset_esc = escape_html_zeroizing(
                 snapshot
                     .next_monthly_reset_at_utc
                     .as_deref()
-                    .unwrap_or("Not reported"),
+                    .unwrap_or(p.status_not_reported),
             );
 
             let safe_legal = legal.sanitized_for_render();
@@ -4926,25 +5435,48 @@ mod server {
             } else if is_lapsed_natural_expiry(snapshot) {
                 let bkt_raw = snapshot.bucket.as_deref().unwrap_or("YOUR_BUCKET");
                 let bkt_cmd_esc = escape_html_zeroizing(bkt_raw);
+                let dl_setup_href =
+                    escape_html_zeroizing(&format!("{}#setup", locale.localize_path("/download")));
+                let docs_sources_href =
+                    escape_html_zeroizing(&format!("{}#sources", locale.localize_path("/docs")));
                 format!(
-                    "<div class=\"creds-card status-rescue-card\" role=\"region\" aria-label=\"64 MiB Sovereign Manifest Rescue Instructions\">\
-                         <h2>64 MiB Read-Only Manifest Rescue Available (LapsedNaturalExpiry)</h2>\
-                         <p>Your subscription expired naturally (<code>LapsedNaturalExpiry</code>). New uploads and general <code>GetObject</code> downloads are paused, but unlike <code>PaymentRevoked</code> (chargebacks/refunds) or <code>SuspendedAbuse</code>, your account retains a protected <strong>64 MiB/month</strong> read-only <code>GET /_s3nomi/manifest/{{bucket}}</code> reserve for Out-of-Band Autonomi P2P recovery:</p>\
-                         <pre tabindex=\"0\" aria-label=\"Read-only manifest rescue export command\"><code>printf 'x-api-key: %s:%s\\n' \"$AWS_ACCESS_KEY_ID\" \"$AWS_SECRET_ACCESS_KEY\" | \\\n  curl -fsS -H @- 'https://s3.s3nomi.net/_s3nomi/manifest/{}' &gt; s3nomi-manifest.json</code></pre>\
-                         <p class=\"fine\">Pipe credentials via stdin (<code>-H @-</code>) so your secret never appears in process lists, then open <code>s3nomi-manifest.json</code> in <a href=\"/download#setup\">s3nomi_app / s3nomi-cli</a> or follow the <a href=\"/docs#sources\">Out-of-Band P2P guide</a>.</p>\
+                    "<div class=\"creds-card status-rescue-card\" role=\"region\" aria-label=\"{}\">\
+                         <h2>{}</h2>\
+                         <p>{}</p>\
+                         <pre dir=\"ltr\" tabindex=\"0\" aria-label=\"{}\"><code>printf 'x-api-key: %s:%s\\n' \"$AWS_ACCESS_KEY_ID\" \"$AWS_SECRET_ACCESS_KEY\" | \\\n  curl -fsS -H @- 'https://s3.s3nomi.net/_s3nomi/manifest/{}' &gt; s3nomi-manifest.json</code></pre>\
+                         <p class=\"fine\">{}<a href=\"{}\">{}</a>{}<a href=\"{}\">{}</a>{}</p>\
                      </div>",
+                    escape_html_zeroizing(p.rescue_region_aria).as_str(),
+                    format_backtick_html_escaped(p.rescue_h3),
+                    format_backtick_html_escaped(p.rescue_body),
+                    escape_html_zeroizing(p.rescue_cmd_aria).as_str(),
                     bkt_cmd_esc.as_str(),
+                    format_backtick_html_escaped(p.rescue_fine_before),
+                    dl_setup_href.as_str(),
+                    escape_html_zeroizing(p.rescue_fine_app_link).as_str(),
+                    format_backtick_html_escaped(p.rescue_fine_mid),
+                    docs_sources_href.as_str(),
+                    escape_html_zeroizing(p.rescue_fine_docs_link).as_str(),
+                    format_backtick_html_escaped(p.rescue_fine_after),
                 )
-            } else if snapshot.deactivation_reason.as_deref() == Some("PaymentRevoked") {
+            } else if canonical_reason.as_deref() == Some("PaymentRevoked") {
                 format!(
-                    "<p class=\"alert\" role=\"alert\">Account disabled under <code>PaymentRevoked</code> (chargeback or refund). Unlike <code>LapsedNaturalExpiry</code>, all gateway endpoints—including the 64 MiB <code>/_s3nomi/manifest</code> rescue endpoint—are blocked. Previously exported local <code>.s3nomi-manifest.v3</code> snapshots still work directly against Autonomi; email <a href=\"mailto:{}\">{}</a> for billing resolution.</p>",
+                    "<p class=\"alert\" role=\"alert\">{}<a href=\"mailto:{}\">{}</a>{}</p>",
+                    format_backtick_html_escaped(p.inactive_payment_revoked_before_email),
                     contact_esc.as_str(),
                     contact_esc.as_str(),
+                    format_backtick_html_escaped(p.inactive_payment_revoked_after_email),
                 )
-            } else if snapshot.deactivation_reason.as_deref() == Some("SuspendedAbuse") {
-                "<p class=\"alert\" role=\"alert\">Account terminated under <code>SuspendedAbuse</code> (Acceptable Use or 3-strike DMCA repeat-infringer enforcement). Unlike <code>LapsedNaturalExpiry</code>, all gateway endpoints—including the 64 MiB <code>/_s3nomi/manifest</code> rescue endpoint—are blocked.</p>".to_string()
+            } else if canonical_reason.as_deref() == Some("SuspendedAbuse") {
+                format!(
+                    "<p class=\"alert\" role=\"alert\">{}</p>",
+                    format_backtick_html_escaped(p.inactive_suspended_abuse)
+                )
             } else {
-                "<p class=\"alert\" role=\"alert\">This account is currently inactive. Sovereign 64 MiB read-only <code>/_s3nomi/manifest</code> gateway rescue is preserved exclusively for <code>LapsedNaturalExpiry</code> expirations (not <code>PaymentRevoked</code> or <code>SuspendedAbuse</code>).</p>".to_string()
+                format!(
+                    "<p class=\"alert\" role=\"alert\">{}</p>",
+                    format_backtick_html_escaped(p.inactive_generic)
+                )
             };
 
             let ingress_cap = snapshot
@@ -4957,82 +5489,103 @@ mod server {
                 .unwrap_or(0);
             let meters_html = format!(
                 "{}{}{}{}{}",
-                render_account_status_meter_row_html(
+                render_account_status_meter_row_html_for_locale(
+                    locale,
                     "monthly",
-                    "Monthly Storage",
+                    p.meter_label_monthly,
                     snapshot.monthly_used_bytes,
                     snapshot.monthly_quota_bytes,
-                    "monthly storage",
-                    &format!(
-                        "{} monthly storage allowance (usage counter not reported)",
-                        format_iec_amount(snapshot.monthly_quota_bytes, false)
+                    "monthly",
+                    &format_meter_fallback_localized(
+                        locale,
+                        &format_iec_amount(snapshot.monthly_quota_bytes, false),
+                        "monthly",
                     ),
                 ),
-                render_account_status_meter_row_html(
+                render_account_status_meter_row_html_for_locale(
+                    locale,
                     "annual",
-                    "Annual Storage",
+                    p.meter_label_annual,
                     snapshot.yearly_used_bytes,
                     snapshot.yearly_quota_bytes,
-                    "annual storage",
-                    &format!(
-                        "{} annual storage allowance (usage counter not reported)",
-                        format_iec_amount(snapshot.yearly_quota_bytes, false)
+                    "annual",
+                    &format_meter_fallback_localized(
+                        locale,
+                        &format_iec_amount(snapshot.yearly_quota_bytes, false),
+                        "annual",
                     ),
                 ),
-                render_account_status_meter_row_html(
+                render_account_status_meter_row_html_for_locale(
+                    locale,
                     "ingress",
-                    "Annual Ingress (3×)",
+                    p.meter_label_ingress,
                     snapshot.total_uploaded_bytes,
                     ingress_cap,
-                    "annual ingress",
-                    &format!(
-                        "{} annual ingress cap (3× annual quota; counter not reported)",
-                        format_iec_amount(ingress_cap, false)
+                    "ingress",
+                    &format_meter_fallback_localized(
+                        locale,
+                        &format_iec_amount(ingress_cap, false),
+                        "ingress",
                     ),
                 ),
-                render_account_status_meter_row_html(
+                render_account_status_meter_row_html_for_locale(
+                    locale,
                     "egress",
-                    "Annual Egress (10×)",
+                    p.meter_label_egress,
                     snapshot.total_egress_bytes,
                     egress_cap,
-                    "annual egress",
-                    &format!(
-                        "{} annual egress cap (10× annual quota; counter not reported)",
-                        format_iec_amount(egress_cap, false)
+                    "egress",
+                    &format_meter_fallback_localized(
+                        locale,
+                        &format_iec_amount(egress_cap, false),
+                        "egress",
                     ),
                 ),
-                render_account_status_meter_row_html(
+                render_account_status_meter_row_html_for_locale(
+                    locale,
                     "rescue",
-                    "Manifest Rescue Reserve",
+                    p.meter_label_rescue,
                     snapshot.manifest_rescue_bytes_used,
                     snapshot.manifest_rescue_reserve_bytes,
-                    "manifest rescue reserve",
-                    &format!(
-                        "{} protected monthly read-only /_s3nomi/manifest reserve (counter not reported)",
-                        format_iec_amount(snapshot.manifest_rescue_reserve_bytes, true)
+                    "rescue",
+                    &format_meter_fallback_localized(
+                        locale,
+                        &format_iec_amount(snapshot.manifest_rescue_reserve_bytes, true),
+                        "rescue",
                     ),
                 ),
             );
 
             let total_notices = snapshot.notices.len();
             let unread_notices = snapshot.notices.iter().filter(|n| !n.acknowledged).count();
+            let notices_heading_esc = escape_html_zeroizing(&format_notices_heading(
+                locale,
+                unread_notices,
+                total_notices,
+            ));
+            let terms_dmca_href =
+                escape_html_zeroizing(&format!("{}#dmca", locale.localize_path("/terms")));
             let notices_html = if snapshot.notices.is_empty() {
-                "<p class=\"fine\">No pending statutory or account notices.</p>".to_string()
+                format!(
+                    "<p class=\"fine\">{}</p>",
+                    escape_html_zeroizing(p.notices_empty).as_str()
+                )
             } else {
                 let mut items = String::from("<ul class=\"faq\">");
                 for n in &snapshot.notices {
                     let kind_esc = escape_html_zeroizing(&n.kind);
-                    let ack_label = if n.acknowledged {
-                        "Acknowledged"
+                    let ack_label = escape_html_zeroizing(if n.acknowledged {
+                        p.notice_ack
                     } else {
-                        "Unread"
-                    };
+                        p.notice_unread
+                    });
                     let nid_row = if n.notice_id.is_empty() {
                         String::new()
                     } else {
                         let nid_esc = escape_html_zeroizing(&n.notice_id);
                         format!(
-                            "<dt>Notice ID</dt><dd><code>{}</code></dd>",
+                            "<dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>",
+                            escape_html_zeroizing(p.notice_id_label).as_str(),
                             nid_esc.as_str()
                         )
                     };
@@ -5043,7 +5596,11 @@ mod server {
                     let bkt_n_row = match n.bucket.as_deref() {
                         Some(b) => {
                             let b_esc = escape_html_zeroizing(b);
-                            format!("<dt>Bucket</dt><dd><code>{}</code></dd>", b_esc.as_str())
+                            format!(
+                                "<dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>",
+                                escape_html_zeroizing(p.notice_bucket_label).as_str(),
+                                b_esc.as_str()
+                            )
                         }
                         None => String::new(),
                     };
@@ -5051,7 +5608,8 @@ mod server {
                         Some(s) => {
                             let s_esc = escape_html_zeroizing(s);
                             format!(
-                                "<dt>Share Link</dt><dd><code>/s/{}</code></dd>",
+                                "<dt>{}</dt><dd><code dir=\"ltr\">/s/{}</code></dd>",
+                                escape_html_zeroizing(p.notice_share_label).as_str(),
                                 s_esc.as_str()
                             )
                         }
@@ -5061,7 +5619,8 @@ mod server {
                         Some(rc) => {
                             let rc_esc = escape_html_zeroizing(rc);
                             format!(
-                                "<dt>Reason Code</dt><dd><code>{}</code></dd>",
+                                "<dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>",
+                                escape_html_zeroizing(p.notice_reason_label).as_str(),
                                 rc_esc.as_str()
                             )
                         }
@@ -5074,24 +5633,33 @@ mod server {
                                 n.restore_eligible_after_utc.as_deref().unwrap_or(&fallback),
                             );
                             format!(
-                                "<dt>Restore Eligible After (UTC)</dt><dd><code>{}</code></dd>",
+                                "<dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>",
+                                escape_html_zeroizing(p.notice_restore_label).as_str(),
                                 r_esc.as_str()
                             )
                         }
                         None => String::new(),
                     };
                     let dmca_warn = if is_dmca_notice(n) {
-                        "<p class=\"alert\" role=\"alert\">OpSec Warning (<code>17 U.S.C. § 512(g)(3)</code>): Submitting a DMCA counter-notification requires disclosing your full legal name, physical address, telephone number, and consent to federal judicial district court jurisdiction to the complaining party—even if this account has no email address on file. See <a href=\"/terms#dmca\">Terms §9.3</a>.</p>"
+                        format!(
+                            "<p class=\"alert\" role=\"alert\">{}<a href=\"{}\">{}</a>{}</p>",
+                            format_backtick_html_escaped(p.dmca_opsec_before_link),
+                            terms_dmca_href.as_str(),
+                            escape_html_zeroizing(p.dmca_opsec_link).as_str(),
+                            escape_html_zeroizing(p.dmca_opsec_after_link).as_str(),
+                        )
                     } else {
-                        ""
+                        String::new()
                     };
                     items.push_str(&format!(
                         "<li class=\"card status-notice-card\">\
-                             <p><strong>{}</strong> — <code>{ack_label}</code></p>\
-                             <dl class=\"creds-grid\">{nid_row}<dt>Issued (UTC)</dt><dd><code>{}</code></dd>{bkt_n_row}{share_row}{reason_row}{restore_row}</dl>\
+                             <p><strong>{}</strong> — <code>{}</code></p>\
+                             <dl class=\"creds-grid\">{nid_row}<dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>{bkt_n_row}{share_row}{reason_row}{restore_row}</dl>\
                              {dmca_warn}\
                          </li>",
                         kind_esc.as_str(),
+                        ack_label.as_str(),
+                        escape_html_zeroizing(p.notice_issued_label).as_str(),
                         created_esc.as_str(),
                     ));
                 }
@@ -5099,40 +5667,55 @@ mod server {
                 items
             };
 
-            let return_href_esc = escape_html_zeroizing(&format!("{return_page}#account-status"));
+            let return_href_esc = escape_html_zeroizing(&format!(
+                "{}#account-status",
+                locale.localize_path(return_page)
+            ));
             let inner = format!(
-                "<h1>Your S3nomi Account Status</h1>\
+                "<h1>{}</h1>\
                  <div class=\"creds-card\">\
-                     <h2>Account Summary</h2>\
+                     <h2>{}</h2>\
                      <dl class=\"creds-grid\">\
-                         <dt>Account Status</dt><dd><strong>{}</strong></dd>\
-                         <dt>AWS_ACCESS_KEY_ID</dt><dd><code>{}</code></dd>\
+                         <dt>{}</dt><dd><strong>{}</strong></dd>\
+                         <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                          {tid_row}{bkt_row}\
-                         <dt>Subscription Expires (UTC)</dt><dd><code>{}</code></dd>\
-                         <dt>Next Monthly Quota Reset (UTC)</dt><dd><code>{}</code></dd>\
+                         <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
+                         <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                      </dl>\
                  </div>\
                  {rescue_html}\
                  <div class=\"creds-card\">\
-                     <h2>Storage, Bandwidth &amp; Manifest Rescue Quotas</h2>\
+                     <h2>{}</h2>\
                      <dl class=\"creds-grid\">{meters_html}</dl>\
                  </div>\
                  <div class=\"creds-card\" id=\"account-notices\">\
-                     <h2>Statutory &amp; Account Notices ({unread_notices} unread / {total_notices} total)</h2>\
+                     <h2>{}</h2>\
                      {notices_html}\
                  </div>\
-                 <p><a class=\"btn btn-primary\" href=\"{}\">Return to Account Management</a></p>",
+                 <p><a class=\"btn btn-primary\" href=\"{}\">{}</a></p>",
+                escape_html_zeroizing(p.status_page_h1).as_str(),
+                escape_html_zeroizing(p.status_summary_h3).as_str(),
+                escape_html_zeroizing(p.status_field_status).as_str(),
                 status_label_esc.as_str(),
+                escape_html_zeroizing(p.status_field_ak).as_str(),
                 ak_esc.as_str(),
+                escape_html_zeroizing(p.status_field_expires).as_str(),
                 expires_esc.as_str(),
+                escape_html_zeroizing(p.status_field_reset).as_str(),
                 reset_esc.as_str(),
+                escape_html_zeroizing(p.status_meters_h3).as_str(),
+                notices_heading_esc.as_str(),
                 return_href_esc.as_str(),
+                escape_html_zeroizing(p.status_return_btn).as_str(),
             );
-            let full_page = build_standalone_welcome_page_with_nav_mode_zeroizing(
-                "Your S3nomi Account Status — S3nomi",
+            let full_page = build_standalone_welcome_page_for_locale_zeroizing(
+                locale,
+                p.status_page_title,
                 &inner,
                 legal,
                 false,
+                return_page,
+                None,
             );
             let mut r = Response::builder()
                 .status(StatusCode::OK)
@@ -5165,6 +5748,9 @@ mod server {
             .to_ascii_lowercase()
             .contains("application/json");
         let prefers_json = prefers_json_response(req.headers());
+        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let p_pre = pricing_copy(pre_loc);
+        let pre_return_href = format!("{}#account-status", pre_loc.localize_path("/pricing"));
 
         if !verify_same_origin_post_ext(
             req.headers(),
@@ -5172,35 +5758,37 @@ mod server {
             st.is_production(),
             true,
         ) {
-            return render_checkout_guard_error_with_return(
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
                 None,
-                "Cross-Origin Account Status Request Blocked",
-                "For security, S3 account status lookups must be submitted directly from the S3nomi website.",
+                p_pre.guard_csrf_status_h1,
+                &format_backtick_html_escaped(p_pre.guard_csrf_status_msg),
                 prefers_json,
                 &st.legal,
-                "/pricing#account-status",
+                &pre_return_href,
             );
         }
 
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_account_mgmt_pre_body(&client_key) {
-            return render_checkout_guard_error_with_return(
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Account Status Attempts",
-                &format!(
-                    "Too many credential checks from this address. Please wait {retry_secs} seconds and try again."
-                ),
+                p_pre.guard_rate_status_h1,
+                &format_backtick_html_escaped(&format_guard_rate_billing_pre_msg(
+                    pre_loc, retry_secs,
+                )),
                 prefers_json,
                 &st.legal,
-                "/pricing#account-status",
+                &pre_return_href,
             );
         }
 
-        let (_parts, raw_body) = req.into_parts();
+        let (parts, raw_body) = req.into_parts();
         let body = match read_bounded_body_with_timeout(
             raw_body,
             MAX_CHECKOUT_FORM_BYTES,
@@ -5216,7 +5804,7 @@ mod server {
             }
         };
 
-        let (ak_norm, mut sk, fmt_owned, return_page, has_dup_hpp) = if is_json_body {
+        let (ak_norm, mut sk, fmt_owned, return_page, req_loc, has_dup_hpp) = if is_json_body {
             match serde_json::from_slice::<serde_json::Value>(&body) {
                 Ok(mut j) => {
                     let ak =
@@ -5229,14 +5817,17 @@ mod server {
                         .trim()
                         .to_ascii_lowercase();
                     let ret = resolve_account_return_base_page(j["return_to"].as_str());
+                    let loc =
+                        resolve_locale_from_code_or_referer(j["lang"].as_str(), &parts.headers);
                     orders::zeroize_json_value(&mut j);
-                    (ak, sk_z, fmt, ret, false)
+                    (ak, sk_z, fmt, ret, loc, false)
                 }
                 Err(_) => (
                     String::new(),
                     Zeroizing::new(String::new()),
                     "json".to_string(),
                     "/pricing",
+                    pre_loc,
                     false,
                 ),
             }
@@ -5246,6 +5837,7 @@ mod server {
             let sk_res = parse_unique_form_field_zeroizing(&form_str, "secret_access_key");
             let fmt_res = parse_unique_form_field_zeroizing(&form_str, "format");
             let ret_res = parse_unique_form_field_zeroizing(&form_str, "return_to");
+            let lang_res = parse_unique_form_field_zeroizing(&form_str, "lang");
             form_str.zeroize();
 
             let ret = resolve_account_return_base_page(
@@ -5261,21 +5853,39 @@ mod server {
                 .and_then(|o| o.as_ref())
                 .map(|z| z.as_str().trim().to_ascii_lowercase())
                 .unwrap_or_default();
+            let loc = resolve_locale_from_code_or_referer(
+                lang_res
+                    .as_ref()
+                    .ok()
+                    .and_then(|o| o.as_ref())
+                    .map(|z| z.as_str()),
+                &parts.headers,
+            );
 
-            match (ak_res, sk_res, fmt_res, ret_res) {
-                (Ok(ak_opt), Ok(sk_opt), Ok(_), Ok(_)) => (
+            match (ak_res, sk_res, fmt_res, ret_res, lang_res) {
+                (Ok(ak_opt), Ok(sk_opt), Ok(_), Ok(_), Ok(_)) => (
                     ak_opt
                         .map(|z| stripe::normalize_access_key_id(z.as_str()))
                         .unwrap_or_default(),
                     sk_opt.unwrap_or_else(|| Zeroizing::new(String::new())),
                     fmt,
                     ret,
+                    loc,
                     false,
                 ),
-                _ => (String::new(), Zeroizing::new(String::new()), fmt, ret, true),
+                _ => (
+                    String::new(),
+                    Zeroizing::new(String::new()),
+                    fmt,
+                    ret,
+                    loc,
+                    true,
+                ),
             }
         };
 
+        let p = pricing_copy(req_loc);
+        let localized_return_page = req_loc.localize_path(return_page);
         let output_mode = match fmt_owned.as_str() {
             "json" => "json",
             "html" => "html",
@@ -5283,16 +5893,17 @@ mod server {
             _ => "html",
         };
         let is_json_out = output_mode == "json";
-        let status_return_href = format!("{return_page}#account-status");
+        let status_return_href = format!("{localized_return_page}#account-status");
 
         if has_dup_hpp {
             sk.zeroize();
-            return render_checkout_guard_error_with_return(
+            return render_checkout_guard_error_for_locale(
+                req_loc,
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 None,
-                "Invalid Account Status Request",
-                "Duplicate or malformed form parameters were submitted.",
+                p.guard_invalid_status_h1,
+                &format_backtick_html_escaped(p.guard_dup_status_msg),
                 is_json_out,
                 &st.legal,
                 &status_return_href,
@@ -5304,6 +5915,7 @@ mod server {
         if !ak_valid || !sk_valid {
             sk.zeroize();
             return reject_account_mgmt_invalid_credentials(
+                req_loc,
                 &st.rate_limiter,
                 &client_key,
                 ak_valid.then_some(&ak_norm),
@@ -5316,14 +5928,15 @@ mod server {
 
         if let Err(retry_secs) = st.rate_limiter.check_account_status_target(&ak_norm) {
             sk.zeroize();
-            return render_checkout_guard_error_with_return(
+            return render_checkout_guard_error_for_locale(
+                req_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
-                "Too Many Account Status Attempts",
-                &format!(
-                    "Too many credential checks for this key. Please wait {retry_secs} seconds and try again."
-                ),
+                p.guard_rate_status_h1,
+                &format_backtick_html_escaped(&format_guard_rate_status_target_msg(
+                    req_loc, retry_secs,
+                )),
                 is_json_out,
                 &st.legal,
                 &status_return_href,
@@ -5337,7 +5950,13 @@ mod server {
             AccountStatusOutcome::Ok(snapshot) => {
                 st.rate_limiter
                     .record_account_mgmt_valid_credentials(&client_key, &ak_norm);
-                render_account_status_response(&snapshot, output_mode, return_page, &st.legal)
+                render_account_status_response_for_locale(
+                    req_loc,
+                    &snapshot,
+                    output_mode,
+                    return_page,
+                    &st.legal,
+                )
             }
             AccountStatusOutcome::RateLimited { retry_after_secs } => {
                 let mut resp = if is_json_out {
@@ -5351,7 +5970,7 @@ mod server {
                         .into_response()
                 } else {
                     Redirect::to(&format!(
-                        "{return_page}?status_error=rate_limited#account-status"
+                        "{localized_return_page}?status_error=rate_limited#account-status"
                     ))
                     .into_response()
                 };
@@ -5363,6 +5982,7 @@ mod server {
                 resp
             }
             AccountStatusOutcome::InvalidCredentials => reject_account_mgmt_invalid_credentials(
+                req_loc,
                 &st.rate_limiter,
                 &client_key,
                 Some(&ak_norm),
@@ -5388,7 +6008,7 @@ mod server {
                         .into_response()
                 } else {
                     Redirect::to(&format!(
-                        "{return_page}?status_error=unavailable&ref={reference}#account-status"
+                        "{localized_return_page}?status_error=unavailable&ref={reference}#account-status"
                     ))
                     .into_response()
                 };
@@ -5399,7 +6019,8 @@ mod server {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_claim_error_response_ext(
+    fn render_claim_error_response_ext_for_locale(
+        locale: SiteLocale,
         status_code: StatusCode,
         json_status: &'static str,
         retry_after_secs: Option<u64>,
@@ -5419,27 +6040,44 @@ mod server {
             };
             (status_code, axum::Json(payload)).into_response()
         } else {
+            let w = welcome_copy(locale);
+            let c = chrome_copy(locale);
             let h_esc = escape_html_zeroizing(heading);
+            let welcome_path = escape_html_zeroizing(&locale.localize_path("/welcome"));
+            let return_lbl = escape_html_zeroizing(w.return_welcome_btn);
+            let home_href = escape_html_zeroizing(&locale.localize_path("/"));
+            let home_lbl = escape_html_zeroizing(c.back_to_home);
             let return_btn = return_sid
                 .filter(|s| orders::is_valid_checkout_session_id(s))
                 .map(|s| {
                     let s_esc = escape_html_zeroizing(s);
                     format!(
-                        "<a class=\"btn btn-primary\" href=\"/welcome?session_id={}\">Return to Welcome summary</a> ",
-                        s_esc.as_str()
+                        "<a class=\"btn btn-primary\" href=\"{}?session_id={}\">{}</a> ",
+                        welcome_path.as_str(),
+                        s_esc.as_str(),
+                        return_lbl.as_str(),
                     )
                 })
                 .unwrap_or_default();
             let inner = format!(
                 "<h1>{}</h1>\
                  <p class=\"alert\" role=\"alert\">{message_html}</p>\
-                 <p>{return_btn}<a class=\"btn btn-ghost\" href=\"/\">Back to home</a></p>",
-                h_esc.as_str()
+                 <p>{return_btn}<a class=\"btn btn-ghost\" href=\"{}\">{}</a></p>",
+                h_esc.as_str(),
+                home_href.as_str(),
+                home_lbl.as_str(),
             );
-            let page = build_standalone_welcome_page_zeroizing(
-                "S3nomi Credential Claim — S3nomi",
+            let switcher_q = return_sid
+                .filter(|s| orders::is_valid_checkout_session_id(s))
+                .map(|s| format!("session_id={s}"));
+            let page = build_standalone_welcome_page_for_locale_zeroizing(
+                locale,
+                w.claim_err_page_title,
                 &inner,
                 legal,
+                false,
+                "/welcome",
+                switcher_q.as_deref(),
             );
             let mut r = (status_code, Html(page.as_str().to_owned())).into_response();
             r.extensions_mut().insert(StandaloneZeroJsHtml);
@@ -5455,7 +6093,8 @@ mod server {
         resp
     }
 
-    fn render_claim_error_response(
+    fn render_claim_error_response_for_locale(
+        locale: SiteLocale,
         status_code: StatusCode,
         json_status: &'static str,
         heading: &str,
@@ -5463,7 +6102,8 @@ mod server {
         output_mode: &str,
         legal: &LegalConfig,
     ) -> Response {
-        render_claim_error_response_ext(
+        render_claim_error_response_ext_for_locale(
+            locale,
             status_code,
             json_status,
             None,
@@ -5490,6 +6130,8 @@ mod server {
             .contains("application/json");
         let prefers_json = prefers_json_response(req.headers());
         let pre_output_mode = if prefers_json { "json" } else { "html" };
+        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let w_pre = welcome_copy(pre_loc);
 
         if !verify_same_origin_post_ext(
             req.headers(),
@@ -5497,11 +6139,12 @@ mod server {
             st.is_production(),
             true,
         ) {
-            return render_claim_error_response(
+            return render_claim_error_response_for_locale(
+                pre_loc,
                 StatusCode::FORBIDDEN,
                 "csrf_rejected",
-                "Cross-Origin Request Blocked",
-                "For security, one-time secret claims must be submitted directly from the S3nomi Welcome page.",
+                w_pre.claim_err_csrf_rejected_h1,
+                &escape_html_zeroizing(w_pre.claim_err_csrf_rejected_msg),
                 pre_output_mode,
                 &st.legal,
             );
@@ -5509,21 +6152,20 @@ mod server {
 
         let client_key = extract_request_rate_key(&req);
         if let Err(retry_secs) = st.rate_limiter.check_claim_secret(&client_key) {
-            return render_claim_error_response_ext(
+            return render_claim_error_response_ext_for_locale(
+                pre_loc,
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 Some(retry_secs),
                 None,
-                "Too Many Credential Claim Attempts",
-                &format!(
-                    "Too many requests from this address. Please wait {retry_secs} seconds and try again."
-                ),
+                w_pre.claim_err_rate_limited_h1,
+                &escape_html_zeroizing(&format_claim_err_zerojs_rate_limited(pre_loc, retry_secs)),
                 pre_output_mode,
                 &st.legal,
             );
         }
 
-        let (_parts, raw_body) = req.into_parts();
+        let (parts, raw_body) = req.into_parts();
         let body = match read_bounded_body_with_timeout(
             raw_body,
             MAX_CHECKOUT_FORM_BYTES,
@@ -5539,7 +6181,7 @@ mod server {
             }
         };
 
-        let (sid_owned, fmt_owned) = if is_json_body {
+        let (sid_owned, fmt_owned, req_loc) = if is_json_body {
             match serde_json::from_slice::<serde_json::Value>(&body) {
                 Ok(mut j) => {
                     let s = j["session_id"].as_str().unwrap_or("").trim().to_string();
@@ -5548,10 +6190,12 @@ mod server {
                         .unwrap_or("json")
                         .trim()
                         .to_ascii_lowercase();
+                    let loc =
+                        resolve_locale_from_code_or_referer(j["lang"].as_str(), &parts.headers);
                     orders::zeroize_json_value(&mut j);
-                    (s, f)
+                    (s, f, loc)
                 }
-                Err(_) => (String::new(), "json".to_string()),
+                Err(_) => (String::new(), "json".to_string(), pre_loc),
             }
         } else {
             let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
@@ -5561,10 +6205,36 @@ mod server {
             let f = parse_query_or_form_field_zeroizing(&form_str, "format")
                 .map(|z| z.as_str().trim().to_ascii_lowercase())
                 .unwrap_or_default();
+            let loc = match parse_unique_locale_from_form(&form_str, &parts.headers) {
+                Ok(l) => l,
+                Err(_msg) => {
+                    form_str.zeroize();
+                    let err_output_mode = match f.as_str() {
+                        "json" => "json",
+                        "env" | "download" => "env",
+                        "html" => "html",
+                        _ if prefers_json => "json",
+                        _ => "html",
+                    };
+                    let return_sid = (!s.is_empty()).then_some(s.as_str());
+                    return render_claim_error_response_ext_for_locale(
+                        pre_loc,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        None,
+                        return_sid,
+                        w_pre.claim_err_invalid_req_h1,
+                        &format_backtick_html_escaped(w_pre.claim_err_dup_form_msg),
+                        err_output_mode,
+                        &st.legal,
+                    );
+                }
+            };
             form_str.zeroize();
-            (s, f)
+            (s, f, loc)
         };
 
+        let w = welcome_copy(req_loc);
         let output_mode = match fmt_owned.as_str() {
             "json" => "json",
             "env" | "download" => "env",
@@ -5575,25 +6245,35 @@ mod server {
 
         let sid = sid_owned.trim();
         if sid.is_empty() {
-            return render_claim_error_response(
+            return render_claim_error_response_for_locale(
+                req_loc,
                 StatusCode::BAD_REQUEST,
                 "missing_session_id",
-                "Missing Session ID",
-                "A valid Stripe Checkout <code>session_id</code> is required to claim credentials.",
+                w.claim_err_missing_sid_h1,
+                &format_backtick_html_escaped(w.claim_err_missing_sid_msg),
                 output_mode,
                 &st.legal,
             );
         }
         if !orders::is_valid_checkout_session_id(sid) {
-            return render_claim_error_response(
+            return render_claim_error_response_for_locale(
+                req_loc,
                 StatusCode::BAD_REQUEST,
                 "invalid_session_id",
-                "Invalid Session ID",
-                "The supplied <code>session_id</code> format is invalid.",
+                w.claim_err_invalid_sid_h1,
+                &format_backtick_html_escaped(w.claim_err_invalid_sid_msg),
                 output_mode,
                 &st.legal,
             );
         }
+
+        let sid_esc = escape_html_zeroizing(sid);
+        let welcome_href = format!(
+            "{}?session_id={}",
+            req_loc.localize_path("/welcome"),
+            sid_esc.as_str()
+        );
+        let welcome_href_esc = escape_html_zeroizing(&welcome_href);
 
         let orders_path = st.stripe.orders_path.clone();
         let orders_path_claim = orders_path.clone();
@@ -5613,9 +6293,13 @@ mod server {
         };
 
         match claim_attempt {
-            SecretClaimAttempt::Claimed(creds) => {
-                render_claimed_credentials_response(creds, output_mode, &st.legal, &st.app_release)
-            }
+            SecretClaimAttempt::Claimed(creds) => render_claimed_credentials_response_for_locale(
+                req_loc,
+                creds,
+                output_mode,
+                &st.legal,
+                &st.app_release,
+            ),
             SecretClaimAttempt::NeedsAdminRecovery {
                 metadata,
                 payment_ref,
@@ -5631,7 +6315,8 @@ mod server {
                         })
                         .await;
                         match fin_res {
-                            Ok(true) => render_claimed_credentials_response(
+                            Ok(true) => render_claimed_credentials_response_for_locale(
+                                req_loc,
                                 ClaimedCredentials {
                                     metadata: ProvisionedOrderMetadata {
                                         secret_claimable: false,
@@ -5647,13 +6332,14 @@ mod server {
                             ),
                             Ok(false) => {
                                 secret_key.zeroize();
-                                render_claim_error_response_ext(
+                                render_claim_error_response_ext_for_locale(
+                                    req_loc,
                                     StatusCode::GONE,
                                     "already_claimed",
                                     None,
                                     Some(sid),
-                                    "Secret Key Already Claimed",
-                                    "Your <code>AWS_SECRET_ACCESS_KEY</code> has already been claimed and permanently wiped from our server.",
+                                    w.claim_err_already_claimed_h1,
+                                    &format_backtick_html_escaped(w.claim_err_already_claimed_msg),
                                     output_mode,
                                     &st.legal,
                                 )
@@ -5665,16 +6351,21 @@ mod server {
                                     error_ref = %reference,
                                     "failed to persist finalized secret claim (failing closed): {e}"
                                 );
-                                let sid_esc = escape_html_zeroizing(sid);
-                                render_claim_error_response_ext(
+                                render_claim_error_response_ext_for_locale(
+                                    req_loc,
                                     StatusCode::INTERNAL_SERVER_ERROR,
                                     "internal_error",
                                     None,
                                     Some(sid),
-                                    "Temporary Storage Error",
+                                    w.claim_err_temp_storage_h1,
                                     &format!(
-                                        "We could not record your secret claim right now (ref <code>{reference}</code>). Your secret key was <strong>not</strong> burned—please <a href=\"/welcome?session_id={}\">return to your Welcome page</a> and try again.",
-                                        sid_esc.as_str()
+                                        "{}<code dir=\"ltr\">{reference}</code>{}<a href=\"{}\">{}</a>{}",
+                                        escape_html_zeroizing(w.claim_err_internal_before_ref)
+                                            .as_str(),
+                                        escape_html_zeroizing(w.claim_err_internal_mid).as_str(),
+                                        welcome_href_esc.as_str(),
+                                        escape_html_zeroizing(w.claim_err_internal_link).as_str(),
+                                        escape_html_zeroizing(w.claim_err_internal_after).as_str(),
                                     ),
                                     output_mode,
                                     &st.legal,
@@ -5692,13 +6383,14 @@ mod server {
                             Ok(())
                         })
                         .await;
-                        render_claim_error_response_ext(
+                        render_claim_error_response_ext_for_locale(
+                            req_loc,
                             StatusCode::GONE,
                             "expired",
                             None,
                             Some(sid),
-                            "Secret Key No Longer Available",
-                            "Your one-time <code>AWS_SECRET_ACCESS_KEY</code> is no longer available for retrieval.",
+                            w.claim_err_expired_h1,
+                            &format_backtick_html_escaped(w.claim_err_expired_permanent_msg),
                             output_mode,
                             &st.legal,
                         )
@@ -5717,16 +6409,20 @@ mod server {
                             Ok(())
                         })
                         .await;
-                        let sid_esc = escape_html_zeroizing(sid);
-                        render_claim_error_response_ext(
+                        render_claim_error_response_ext_for_locale(
+                            req_loc,
                             StatusCode::SERVICE_UNAVAILABLE,
                             "service_unavailable",
                             None,
                             Some(sid),
-                            "Temporary Error Retrieving Secret Key",
+                            w.claim_err_temp_daemon_h1,
                             &format!(
-                                "Our storage daemon is temporarily busy (ref <code>{reference}</code>). Your secret key was <strong>not</strong> burned—please <a href=\"/welcome?session_id={}\">return to your Welcome page</a> and try again in a moment.",
-                                sid_esc.as_str()
+                                "{}<code dir=\"ltr\">{reference}</code>{}<a href=\"{}\">{}</a>{}",
+                                escape_html_zeroizing(w.claim_err_daemon_before_ref).as_str(),
+                                escape_html_zeroizing(w.claim_err_internal_mid).as_str(),
+                                welcome_href_esc.as_str(),
+                                escape_html_zeroizing(w.claim_err_internal_link).as_str(),
+                                escape_html_zeroizing(w.claim_err_daemon_after).as_str(),
                             ),
                             output_mode,
                             &st.legal,
@@ -5734,33 +6430,36 @@ mod server {
                     }
                 }
             }
-            SecretClaimAttempt::ClaimInProgress => render_claim_error_response_ext(
+            SecretClaimAttempt::ClaimInProgress => render_claim_error_response_ext_for_locale(
+                req_loc,
                 StatusCode::CONFLICT,
                 "claim_in_progress",
                 None,
                 Some(sid),
-                "Secret Claim In Progress",
-                "Another request is currently claiming this secret key. Please wait a moment.",
+                w.claim_err_in_progress_h1,
+                &escape_html_zeroizing(w.claim_err_in_progress_msg),
                 output_mode,
                 &st.legal,
             ),
-            SecretClaimAttempt::AlreadyClaimed(_) => render_claim_error_response_ext(
+            SecretClaimAttempt::AlreadyClaimed(_) => render_claim_error_response_ext_for_locale(
+                req_loc,
                 StatusCode::GONE,
                 "already_claimed",
                 None,
                 Some(sid),
-                "Secret Key Already Claimed",
-                "For zero-knowledge security, your <code>AWS_SECRET_ACCESS_KEY</code> is revealed only once and has already been permanently wiped from our server.",
+                w.claim_err_already_claimed_h1,
+                &format_backtick_html_escaped(w.claim_err_already_claimed_msg),
                 output_mode,
                 &st.legal,
             ),
-            SecretClaimAttempt::Expired(_) => render_claim_error_response_ext(
+            SecretClaimAttempt::Expired(_) => render_claim_error_response_ext_for_locale(
+                req_loc,
                 StatusCode::GONE,
                 "expired",
                 None,
                 Some(sid),
-                "Secret Key Retrieval Window Expired",
-                "For zero-knowledge security, unclaimed plaintext secret keys expire automatically and have been permanently wiped from our server.",
+                w.claim_err_expired_h1,
+                &escape_html_zeroizing(w.claim_err_expired_msg),
                 output_mode,
                 &st.legal,
             ),
@@ -5770,28 +6469,33 @@ mod server {
                     error_ref = %reference,
                     "storage error while claiming provisioned secret (failing closed): {err}"
                 );
-                let sid_esc = escape_html_zeroizing(sid);
-                render_claim_error_response_ext(
+                render_claim_error_response_ext_for_locale(
+                    req_loc,
                     StatusCode::SERVICE_UNAVAILABLE,
                     "service_unavailable",
                     None,
                     Some(sid),
-                    "Temporary Storage Error",
+                    w.claim_err_temp_storage_h1,
                     &format!(
-                        "We could not durably record your secret claim right now (ref <code>{reference}</code>). Your secret key was <strong>not</strong> burned—please <a href=\"/welcome?session_id={}\">return to your Welcome page</a> and try again.",
-                        sid_esc.as_str()
+                        "{}<code dir=\"ltr\">{reference}</code>{}<a href=\"{}\">{}</a>{}",
+                        escape_html_zeroizing(w.claim_err_durable_before_ref).as_str(),
+                        escape_html_zeroizing(w.claim_err_internal_mid).as_str(),
+                        welcome_href_esc.as_str(),
+                        escape_html_zeroizing(w.claim_err_internal_link).as_str(),
+                        escape_html_zeroizing(w.claim_err_internal_after).as_str(),
                     ),
                     output_mode,
                     &st.legal,
                 )
             }
-            SecretClaimAttempt::NotFound => render_claim_error_response_ext(
+            SecretClaimAttempt::NotFound => render_claim_error_response_ext_for_locale(
+                req_loc,
                 StatusCode::NOT_FOUND,
                 "not_found",
                 None,
                 Some(sid),
-                "Order Not Found or Still Provisioning",
-                "No claimable credentials were found for this session ID.",
+                w.claim_err_not_ready_h1,
+                &escape_html_zeroizing(w.claim_err_not_ready_msg),
                 output_mode,
                 &st.legal,
             ),
@@ -5998,11 +6702,23 @@ mod server {
             s3nomi_site::legal::sanitize_public_site_origin(&stripe_ctx.site_url),
         );
         let provide_ssr_ctx = move || {
-            if let Some(req_nonce) = use_context::<axum::http::request::Parts>()
+            let req_parts = use_context::<axum::http::request::Parts>();
+            let req_locale = req_parts
+                .as_ref()
+                .map(|p| {
+                    s3nomi_site::i18n::resolve_locale_from_path_and_query(
+                        p.uri.path(),
+                        p.uri.query(),
+                    )
+                })
+                .unwrap_or_default();
+            if let Some(req_nonce) = req_parts
+                .as_ref()
                 .and_then(|p| p.extensions.get::<leptos::nonce::Nonce>().cloned())
             {
                 provide_context(req_nonce);
             }
+            provide_context(req_locale);
             provide_context(orders_ctx.clone());
             provide_context(stripe_ctx.clone());
             provide_context(lookup_guard_ctx.clone());
@@ -6019,7 +6735,7 @@ mod server {
         let rate_limit_state = state.clone();
         let outer_state = state.clone();
 
-        Router::new()
+        let mut router = Router::new()
             .route("/favicon.svg", get(serve_favicon_svg))
             .route("/robots.txt", get(serve_robots_txt))
             .route("/pkg/s3nomi_site.css", get(serve_main_css))
@@ -6099,7 +6815,70 @@ mod server {
             )
             .route("/stripe/webhook", post(webhook_http))
             .route("/api/order-status", get(order_status_api))
-            .route("/healthz", get(|| async { "ok" }))
+            .route("/healthz", get(|| async { "ok" }));
+
+        for loc in PREFIXED_LOCALES {
+            let pfx = loc.path_prefix();
+            router = router.route(
+                &format!("{pfx}/"),
+                get(move |uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash(pfx, false, uri)
+                }),
+            );
+            let welcome_dst = format!("{pfx}/welcome");
+            router = router.route(
+                &format!("{pfx}/welcome/"),
+                get(move |uri: axum::http::Uri| {
+                    let dst = welcome_dst.clone();
+                    async move { redirect_canonical_trailing_slash(&dst, true, uri) }
+                }),
+            );
+            let dl_dst = format!("{pfx}/download");
+            let dl_dst_app = dl_dst.clone();
+            let dl_dst_app_slash = dl_dst.clone();
+            router = router
+                .route(
+                    &format!("{pfx}/download/"),
+                    get(move |uri: axum::http::Uri| {
+                        let dst = dl_dst.clone();
+                        async move { redirect_canonical_trailing_slash(&dst, false, uri) }
+                    }),
+                )
+                .route(
+                    &format!("{pfx}/app"),
+                    get(move |uri: axum::http::Uri| {
+                        let dst = dl_dst_app.clone();
+                        async move { redirect_canonical_trailing_slash(&dst, false, uri) }
+                    }),
+                )
+                .route(
+                    &format!("{pfx}/app/"),
+                    get(move |uri: axum::http::Uri| {
+                        let dst = dl_dst_app_slash.clone();
+                        async move { redirect_canonical_trailing_slash(&dst, false, uri) }
+                    }),
+                );
+            for slug in [
+                "/pricing",
+                "/docs",
+                "/mission",
+                "/faq",
+                "/terms",
+                "/privacy",
+                "/law-enforcement",
+            ] {
+                let dst = format!("{pfx}{slug}");
+                router = router.route(
+                    &format!("{dst}/"),
+                    get(move |uri: axum::http::Uri| {
+                        let dst = dst.clone();
+                        async move { redirect_canonical_trailing_slash(&dst, false, uri) }
+                    }),
+                );
+            }
+        }
+
+        router
             .leptos_routes_with_context(&state, routes, provide_ssr_ctx.clone(), {
                 let o = leptos_options.clone();
                 move || shell(o.clone())
@@ -9888,6 +10667,13 @@ mod server {
             let robots_body = robots_resp.text().await.unwrap();
             assert!(robots_body.contains("User-agent: *"));
             assert!(robots_body.contains("Disallow: /welcome"));
+            for loc in PREFIXED_LOCALES {
+                assert!(
+                    robots_body.contains(&format!("Disallow: {}/welcome", loc.path_prefix())),
+                    "robots.txt missing Disallow for {}/welcome",
+                    loc.path_prefix()
+                );
+            }
             assert!(robots_body.contains("Disallow: /api/"));
             assert!(robots_body.contains("Disallow: /checkout"));
             assert!(robots_body.contains("Disallow: /stripe/"));
@@ -9971,94 +10757,160 @@ mod server {
                 "served stylesheet must match embedded style/main.css"
             );
 
-            // 3. Every public SSR route renders `200 OK` (`GET` & `HEAD`) with single `<title>`, single `<meta name="description">`,
-            //    exact `<link rel="canonical">`, OpenGraph metadata, and aligned CSP nonces (`2.4.1`, `2.4.3`, `2.9.3`)
-            let public_routes = [
-                ("/", "https://s3nomi.net/"),
-                ("/pricing", "https://s3nomi.net/pricing"),
-                ("/download", "https://s3nomi.net/download"),
-                ("/docs", "https://s3nomi.net/docs"),
-                ("/mission", "https://s3nomi.net/mission"),
-                ("/faq", "https://s3nomi.net/faq"),
-                ("/terms", "https://s3nomi.net/terms"),
-                ("/privacy", "https://s3nomi.net/privacy"),
-                ("/law-enforcement", "https://s3nomi.net/law-enforcement"),
+            // 3. Every public SSR route across all 6 locales (`54` routes total) renders `200 OK` (`GET` & `HEAD`)
+            //    with single `<title>`, single `<meta name="description">`, exact `<html lang dir>`, `<meta name="s3nomi-locale">`,
+            //    exact `<link rel="canonical">`, `7` `hreflang` alternates, OpenGraph metadata, and aligned CSP nonces (`2.4.1`, `2.4.3`, `2.9.3`, `6.16`)
+            let base_public_routes = [
+                "/",
+                "/pricing",
+                "/download",
+                "/docs",
+                "/mission",
+                "/faq",
+                "/terms",
+                "/privacy",
+                "/law-enforcement",
             ];
             let mut rendered_pages: HashMap<String, String> = HashMap::new();
 
-            for (path, expected_canonical) in public_routes {
-                let head_r = client
-                    .head(format!("http://{addr}{path}"))
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(head_r.status(), reqwest::StatusCode::OK, "HEAD {path}");
+            for (loc_idx, loc) in ALL_LOCALES.into_iter().enumerate() {
+                // Distinct per-locale IP so `54 * 2 = 108` HEAD+GET probes do not trip a single IP's 60-burst SSR bucket.
+                let client_ip = format!("198.51.100.{}", 10 + loc_idx);
+                for base_path in base_public_routes {
+                    let path = loc.localize_path(base_path);
+                    let expected_canonical = format!("https://s3nomi.net{path}");
+                    let head_r = client
+                        .head(format!("http://{addr}{path}"))
+                        .header("x-real-ip", &client_ip)
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(head_r.status(), reqwest::StatusCode::OK, "HEAD {path}");
 
-                let get_r = client
-                    .get(format!("http://{addr}{path}"))
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(get_r.status(), reqwest::StatusCode::OK, "GET {path}");
-                assert_eq!(
-                    get_r
+                    let get_r = client
+                        .get(format!("http://{addr}{path}"))
+                        .header("x-real-ip", &client_ip)
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(get_r.status(), reqwest::StatusCode::OK, "GET {path}");
+                    assert_eq!(
+                        get_r
+                            .headers()
+                            .get("referrer-policy")
+                            .and_then(|v| v.to_str().ok()),
+                        Some("strict-origin-when-cross-origin"),
+                        "path={path}"
+                    );
+                    let csp = get_r
                         .headers()
-                        .get("referrer-policy")
-                        .and_then(|v| v.to_str().ok()),
-                    Some("strict-origin-when-cross-origin"),
-                    "path={path}"
-                );
-                let csp = get_r
-                    .headers()
-                    .get("content-security-policy")
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .to_string();
-                let nonce = extract_csp_nonce_from_header(&csp).expect("HTML CSP nonce");
+                        .get("content-security-policy")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_string();
+                    let nonce = extract_csp_nonce_from_header(&csp).expect("HTML CSP nonce");
 
-                let html = get_r.text().await.unwrap();
-                assert_eq!(
-                    html.matches("<title>").count(),
-                    1,
-                    "expected single <title> on {path}"
-                );
-                assert_eq!(
-                    html.matches("name=\"description\"").count(),
-                    1,
-                    "expected single <meta name=\"description\"> on {path}"
-                );
-                assert!(
-                    html.contains(&format!("href=\"{expected_canonical}\""))
-                        && html.contains("rel=\"canonical\""),
-                    "missing canonical {expected_canonical} on {path}"
-                );
-                assert!(
-                    html.contains(&format!(
-                        "property=\"og:url\" content=\"{expected_canonical}\""
-                    )),
-                    "missing og:url {expected_canonical} on {path}"
-                );
-                assert!(
-                    html.contains("property=\"og:site_name\" content=\"S3nomi\"")
-                        && html.contains("property=\"og:type\" content=\"website\"")
-                        && html.contains("property=\"og:title\"")
-                        && html.contains("property=\"og:description\""),
-                    "missing OpenGraph tags on {path}"
-                );
-                assert!(
-                    html.contains("name=\"s3nomi-site-url\" content=\"https://s3nomi.net\""),
-                    "missing s3nomi-site-url hydration meta on {path}"
-                );
-                assert!(
-                    !html.contains("noindex"),
-                    "public route {path} must be indexable"
-                );
-                for sn in extract_script_nonces_from_html(&html) {
-                    assert_eq!(sn.as_deref(), Some(nonce.as_str()), "nonce on {path}");
+                    let html = get_r.text().await.unwrap();
+                    assert!(
+                        html.contains(&format!(
+                            "<html lang=\"{}\" dir=\"{}\">",
+                            loc.code(),
+                            loc.dir()
+                        )),
+                        "missing <html lang=\"{}\" dir=\"{}\"> on {path}",
+                        loc.code(),
+                        loc.dir()
+                    );
+                    assert!(
+                        html.contains(&format!(
+                            "name=\"s3nomi-locale\" content=\"{}\"",
+                            loc.code()
+                        )),
+                        "missing s3nomi-locale hydration meta on {path}"
+                    );
+                    assert_eq!(
+                        html.matches("<title>").count(),
+                        1,
+                        "expected single <title> on {path}"
+                    );
+                    assert_eq!(
+                        html.matches("name=\"description\"").count(),
+                        1,
+                        "expected single <meta name=\"description\"> on {path}"
+                    );
+                    assert!(
+                        html.contains(&format!("href=\"{expected_canonical}\""))
+                            && html.contains("rel=\"canonical\""),
+                        "missing canonical {expected_canonical} on {path}"
+                    );
+                    assert!(
+                        html.contains(&format!(
+                            "property=\"og:url\" content=\"{expected_canonical}\""
+                        )),
+                        "missing og:url {expected_canonical} on {path}"
+                    );
+                    assert!(
+                        html.contains(&format!(
+                            "property=\"og:locale\" content=\"{}\"",
+                            loc.og_locale()
+                        )),
+                        "missing og:locale {} on {path}",
+                        loc.og_locale()
+                    );
+                    assert!(
+                        html.contains("property=\"og:site_name\" content=\"S3nomi\"")
+                            && html.contains("property=\"og:type\" content=\"website\"")
+                            && html.contains("property=\"og:title\"")
+                            && html.contains("property=\"og:description\""),
+                        "missing OpenGraph tags on {path}"
+                    );
+                    for alt_loc in ALL_LOCALES {
+                        let alt_href =
+                            format!("https://s3nomi.net{}", alt_loc.localize_path(base_path));
+                        assert!(
+                            html.split("<link ")
+                                .skip(1)
+                                .filter_map(|s| s.split('>').next())
+                                .any(|attrs| attrs.contains("rel=\"alternate\"")
+                                    && attrs.contains(&format!("hreflang=\"{}\"", alt_loc.code()))
+                                    && attrs.contains(&format!("href=\"{alt_href}\""))),
+                            "missing hreflang={} on {path}",
+                            alt_loc.code()
+                        );
+                    }
+                    let x_default_href = format!(
+                        "https://s3nomi.net{}",
+                        SiteLocale::En.localize_path(base_path)
+                    );
+                    assert!(
+                        html.split("<link ")
+                            .skip(1)
+                            .filter_map(|s| s.split('>').next())
+                            .any(|attrs| attrs.contains("rel=\"alternate\"")
+                                && attrs.contains("hreflang=\"x-default\"")
+                                && attrs.contains(&format!("href=\"{x_default_href}\""))),
+                        "missing hreflang=x-default on {path}"
+                    );
+                    assert!(
+                        html.contains("name=\"s3nomi-site-url\" content=\"https://s3nomi.net\""),
+                        "missing s3nomi-site-url hydration meta on {path}"
+                    );
+                    assert!(
+                        !html.contains("noindex"),
+                        "public route {path} must be indexable"
+                    );
+                    for sn in extract_script_nonces_from_html(&html) {
+                        assert_eq!(sn.as_deref(), Some(nonce.as_str()), "nonce on {path}");
+                    }
+                    rendered_pages.insert(path, html);
                 }
-                rendered_pages.insert(path.to_string(), html);
             }
+            assert_eq!(
+                rendered_pages.len(),
+                54,
+                "expected 6 locales * 9 public routes = 54 rendered pages"
+            );
 
             // 4. Cross-page internal link & `#fragment` integrity check across all public SSR pages!
             let mut verified_links = 0usize;
@@ -10107,8 +10959,8 @@ mod server {
                 }
             }
             assert!(
-                verified_links >= 60,
-                "expected to verify >= 60 internal nav/body/TOC links across SSR pages, got {verified_links}"
+                verified_links >= 360,
+                "expected to verify >= 360 internal nav/switcher/body/TOC links across 54 SSR pages, got {verified_links}"
             );
 
             // 5. Regression test for `2.9.1`: Trailing-slash public routes (`/pricing/`, `/docs/`, `/mission/`,
@@ -10134,6 +10986,7 @@ mod server {
             for (req_uri, expected_loc) in trailing_cases {
                 let r = client
                     .get(format!("http://{addr}{req_uri}"))
+                    .header("x-real-ip", "198.51.100.99")
                     .send()
                     .await
                     .unwrap();
@@ -15853,6 +16706,678 @@ mod server {
             }
 
             admin_srv.abort();
+            site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn e2e_six_locale_router_security_headers_and_stripe_locale_6_16() {
+            use axum::extract::Path as AxumPath;
+            use axum::routing::{get, post};
+
+            let captured_checkout_forms = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let captured_portal_forms = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let ccf_srv = captured_checkout_forms.clone();
+            let cpf_srv = captured_portal_forms.clone();
+
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let app = Router::new()
+                    .route(
+                        "/v1/checkout/sessions",
+                        post(move |body: Bytes| {
+                            let ccf = ccf_srv.clone();
+                            async move {
+                                let body_str = String::from_utf8_lossy(&body).into_owned();
+                                let n = {
+                                    let mut g = ccf.lock().unwrap();
+                                    g.push(body_str);
+                                    g.len()
+                                };
+                                let sid = format!("cs_live_616_minted_{n:08}");
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "url": format!("https://checkout.stripe.com/c/pay/{sid}")
+                                }))
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/checkout/sessions/{sid}",
+                        get(|AxumPath(sid): AxumPath<String>| async move {
+                            if sid == "cs_live_616_pending_ar_0001" {
+                                return (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": sid,
+                                        "object": "checkout.session",
+                                        "livemode": true,
+                                        "mode": "subscription",
+                                        "status": "complete",
+                                        "payment_status": "paid",
+                                        "amount_total": 10000,
+                                        "customer": "cus_616_pending_ar",
+                                        "subscription": "sub_616_pending_ar",
+                                        "invoice": "in_616_pending_ar",
+                                        "customer_details": { "address": { "country": "AE" } },
+                                        "success_url": "https://s3nomi.net/ar/welcome?session_id={CHECKOUT_SESSION_ID}",
+                                        "metadata": { "order_type": "subscription" }
+                                    })),
+                                );
+                            }
+                            (
+                                StatusCode::NOT_FOUND,
+                                axum::Json(serde_json::json!({ "error": { "message": "not found" } })),
+                            )
+                        }),
+                    )
+                    .route(
+                        "/v1/billing_portal/sessions",
+                        post(move |body: Bytes| {
+                            let cpf = cpf_srv.clone();
+                            async move {
+                                cpf.lock()
+                                    .unwrap()
+                                    .push(String::from_utf8_lossy(&body).into_owned());
+                                axum::Json(serde_json::json!({
+                                    "id": "bps_live_616_ok",
+                                    "object": "billing_portal.session",
+                                    "livemode": true,
+                                    "url": "https://billing.stripe.com/p/session/bps_live_616_ok"
+                                }))
+                            }
+                        }),
+                    );
+                let _ = axum::serve(stripe_listener, app).await;
+            });
+
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(|body: Bytes| async move {
+                        let Ok(req_json) = serde_json::from_slice::<serde_json::Value>(&body)
+                        else {
+                            return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({})));
+                        };
+                        let ot = req_json["order_type"].as_str().unwrap_or("");
+                        let ak = req_json["access_key"].as_str().unwrap_or("");
+                        let sk = req_json["secret_key"].as_str();
+                        if ot == "validate_key" && ak == "AKIA616VALIDKEY00001" {
+                            if sk.is_none() {
+                                return (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "status": "ok",
+                                        "order_type": "validate_key",
+                                        "tenant_id": "cus_616_hi",
+                                        "is_active": true
+                                    })),
+                                );
+                            }
+                            if sk == Some("VALID_616_SECRET_0123456789ABCDEFGHIJK") {
+                                return (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "status": "ok",
+                                        "order_type": "validate_key",
+                                        "tenant_id": "cus_616_hi",
+                                        "bucket": "sn-616-es-status",
+                                        "access_key": "AKIA616VALIDKEY00001",
+                                        "is_active": true,
+                                        "monthly_quota_bytes": 9_019_431_321_i64,
+                                        "yearly_quota_bytes": 107_374_182_400_i64,
+                                        "monthly_used_bytes": 1_073_741_824_i64,
+                                        "yearly_used_bytes": 10_737_418_240_i64,
+                                        "total_uploaded_bytes": 10_737_418_240_i64,
+                                        "total_egress_bytes": 2_147_483_648_i64,
+                                        "manifest_rescue_bytes_used": 0_i64,
+                                        "manifest_rescue_reserve_bytes": 67_108_864_i64,
+                                        "notices": []
+                                    })),
+                                );
+                            }
+                        }
+                        (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(serde_json::json!({ "error": "Invalid credentials" })),
+                        )
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let tmp_dir =
+                std::env::temp_dir().join(format!("s3nomi_site_6_16_e2e_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+            let now_ts = orders::current_unix_secs();
+            let ar_unclaimed_rec = serde_json::json!({
+                "event_id": "evt_616_ar_claim",
+                "session_id": "cs_live_616_ar_claim_test_0001",
+                "order_type": "subscription",
+                "tenant_id": "cus_616_ar_tenant",
+                "bucket": "sn-616-ar-bucket",
+                "access_key": "AKIA616ARCLAIM000001",
+                "secret_key": "SECRET_616_AR_CLAIM_KEY_0123456789ABCDEF",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "monthly_quota_bytes": 9_019_431_321_i64,
+                "yearly_quota_bytes": 107_374_182_400_i64,
+                "provisioned_at": now_ts
+            });
+            std::fs::write(&results_path, format!("{ar_unclaimed_rec}\n")).unwrap();
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_616"),
+            )
+            .await;
+            st.leptos.env = Env::PROD;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_live_616_test_key"));
+            st.stripe.webhook_secret = Some(stripe::shared_secret("whsec_616_test_secret"));
+            st.stripe.portal_config_id = Some("bpc_live_616_cfg".into());
+
+            let router = build_app_router(st);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = serve_http_with_limits(
+                    listener,
+                    router,
+                    HttpServerLimits::default(),
+                    std::future::pending(),
+                )
+                .await;
+            });
+
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+
+            // (a) Localized routes render 200 OK with proper `<html lang dir>`, trailing slashes redirect 308,
+            //     and unknown slugs (`/random-slug`, `/es/random-slug`) still return 404 NotFound.
+            for (path, expected_lang, expected_dir) in [
+                ("/es/pricing", "es", "ltr"),
+                ("/ar/pricing", "ar", "rtl"),
+                ("/zh/docs", "zh", "ltr"),
+                ("/ru/mission", "ru", "ltr"),
+                ("/hi/faq", "hi", "ltr"),
+            ] {
+                let r = client
+                    .get(format!("http://{site_addr}{path}"))
+                    .header("x-real-ip", "198.51.100.80")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::OK, "path={path}");
+                let body = r.text().await.unwrap();
+                assert!(
+                    body.contains(&format!(
+                        "<html lang=\"{expected_lang}\" dir=\"{expected_dir}\">"
+                    )),
+                    "missing <html lang=\"{expected_lang}\" dir=\"{expected_dir}\"> on {path}"
+                );
+            }
+
+            let es_slash = client
+                .get(format!("http://{site_addr}/es/pricing/"))
+                .header("x-real-ip", "198.51.100.80")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(es_slash.status(), reqwest::StatusCode::PERMANENT_REDIRECT);
+            assert_eq!(es_slash.headers().get("location").unwrap(), "/es/pricing");
+
+            let ar_welcome_slash = client
+                .get(format!("http://{site_addr}/ar/welcome/?session_id=cs_test"))
+                .header("x-real-ip", "198.51.100.80")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                ar_welcome_slash.status(),
+                reqwest::StatusCode::PERMANENT_REDIRECT
+            );
+            assert_eq!(
+                ar_welcome_slash.headers().get("location").unwrap(),
+                "/ar/welcome?session_id=cs_test"
+            );
+            assert!(
+                ar_welcome_slash
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+
+            for (bad_path, expected_lang) in [("/random-slug", "en"), ("/es/random-slug", "es")] {
+                let r404 = client
+                    .get(format!("http://{site_addr}{bad_path}"))
+                    .header("x-real-ip", "198.51.100.81")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    r404.status(),
+                    reqwest::StatusCode::NOT_FOUND,
+                    "bad_path={bad_path}"
+                );
+                let b404 = r404.text().await.unwrap();
+                assert!(b404.contains(&format!("<html lang=\"{expected_lang}\"")));
+            }
+
+            // (b) Passive `GET /ar/welcome?session_id=...` never burns `secret_key`, enforces `no-store`,
+            //     `no-referrer`, `noindex`, CSP `form-action 'self'`, and emits `<noscript>` refresh `url=/ar/welcome?...`;
+            //     `/es/pricing?ak=AKIATEST234567234567` enforces `no-store` + `noindex`.
+            let ar_preclaim = client
+                .get(format!(
+                    "http://{site_addr}/ar/welcome?session_id=cs_live_616_ar_claim_test_0001"
+                ))
+                .header("x-real-ip", "198.51.100.82")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ar_preclaim.status(), reqwest::StatusCode::OK);
+            assert!(
+                ar_preclaim
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            assert_eq!(
+                ar_preclaim.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            assert!(
+                ar_preclaim
+                    .headers()
+                    .get("x-robots-tag")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("noindex")
+            );
+            let ar_preclaim_csp = ar_preclaim
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(ar_preclaim_csp.contains("form-action 'self'"));
+            let ar_preclaim_html = ar_preclaim.text().await.unwrap();
+            assert!(ar_preclaim_html.contains("<html lang=\"ar\" dir=\"rtl\">"));
+            assert!(!ar_preclaim_html.contains("SECRET_616_AR_CLAIM_KEY_0123456789ABCDEF"));
+            assert!(ar_preclaim_html.contains("name=\"lang\" value=\"ar\""));
+
+            // Confirm passive GET left `secret_claimable: true` and `secret_key: null`
+            let status_api = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id=cs_live_616_ar_claim_test_0001"
+                ))
+                .header("x-real-ip", "198.51.100.82")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(status_api.status(), reqwest::StatusCode::OK);
+            let status_json: serde_json::Value = status_api.json().await.unwrap();
+            assert_eq!(status_json["secret_claimable"], true);
+            assert!(status_json["secret_key"].is_null());
+
+            // Pending `/ar/welcome?session_id=...` emits `<noscript><meta http-equiv="refresh" content="3;url=/ar/welcome?...`
+            let ar_pending = client
+                .get(format!(
+                    "http://{site_addr}/ar/welcome?session_id=cs_live_616_pending_ar_0001"
+                ))
+                .header("x-real-ip", "198.51.100.82")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ar_pending.status(), reqwest::StatusCode::OK);
+            let ar_pending_html = ar_pending.text().await.unwrap();
+            assert!(
+                ar_pending_html.contains("url=/ar/welcome?session_id=cs_live_616_pending_ar_0001"),
+                "expected localized <noscript> refresh url=/ar/welcome?... in {ar_pending_html}"
+            );
+
+            // Query-bearing `/es/pricing?ak=AKIATEST234567234567` carries `no-store` + `noindex`
+            let es_ak_pricing = client
+                .get(format!(
+                    "http://{site_addr}/es/pricing?ak=AKIATEST234567234567"
+                ))
+                .header("x-real-ip", "198.51.100.83")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(es_ak_pricing.status(), reqwest::StatusCode::OK);
+            assert!(
+                es_ak_pricing
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            assert!(
+                es_ak_pricing
+                    .headers()
+                    .get("x-robots-tag")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("noindex")
+            );
+
+            // (c) Zero-JS `POST /checkout` (`lang=ar`, `lang=es`), `POST /checkout/topup` (`lang=hi`),
+            //     and `POST /billing-portal` (`lang=es`) pass Stripe-safe `locale` and localized URLs,
+            //     and Zero-JS `POST /welcome/claim-secret` (`lang=ar`) + `POST /account/status` (`lang=es`)
+            //     render localized `StandaloneZeroJsHtml` with `script-src 'none'` and tab protection!
+            let co_ar = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.84")
+                .body("lang=ar&confirm_immediate_provisioning=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(co_ar.status(), reqwest::StatusCode::OK);
+            let co_ar_html = co_ar.text().await.unwrap();
+            assert!(co_ar_html.contains("<html lang=\"ar\" dir=\"rtl\">"));
+            assert!(
+                co_ar_html.contains(
+                    "https://s3nomi.net/ar/welcome?session_id=cs_live_616_minted_00000001"
+                )
+            );
+            assert!(co_ar_html.contains("name=\"lang\" value=\"ar\""));
+
+            let co_es = client
+                .post(format!("http://{site_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.84")
+                .body("lang=es&confirm_immediate_provisioning=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(co_es.status(), reqwest::StatusCode::OK);
+            let co_es_html = co_es.text().await.unwrap();
+            assert!(co_es_html.contains("<html lang=\"es\" dir=\"ltr\">"));
+            assert!(
+                co_es_html.contains(
+                    "https://s3nomi.net/es/welcome?session_id=cs_live_616_minted_00000002"
+                )
+            );
+            assert!(co_es_html.contains("name=\"lang\" value=\"es\""));
+
+            let topup_hi = client
+                .post(format!("http://{site_addr}/checkout/topup"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.85")
+                .body("lang=hi&access_key_id=AKIA616VALIDKEY00001&quantity=2&confirm_immediate_provisioning=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(topup_hi.status(), reqwest::StatusCode::SEE_OTHER);
+
+            let portal_es = client
+                .post(format!("http://{site_addr}/billing-portal"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.86")
+                .body("lang=es&access_key_id=AKIA616VALIDKEY00001&secret_access_key=VALID_616_SECRET_0123456789ABCDEFGHIJK")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(portal_es.status(), reqwest::StatusCode::SEE_OTHER);
+            assert_eq!(
+                portal_es.headers().get("location").unwrap(),
+                "https://billing.stripe.com/p/session/bps_live_616_ok"
+            );
+
+            {
+                let co_forms = captured_checkout_forms.lock().unwrap();
+                assert_eq!(co_forms.len(), 3);
+                // 1. Arabic checkout -> `locale=auto` + `/ar/welcome` + `/ar/pricing`
+                assert!(co_forms[0].contains("locale=auto"));
+                assert!(co_forms[0].contains(
+                    "success_url=https%3A%2F%2Fs3nomi.net%2Far%2Fwelcome%3Fsession_id%3D%7BCHECKOUT_SESSION_ID%7D"
+                ));
+                assert!(co_forms[0].contains("cancel_url=https%3A%2F%2Fs3nomi.net%2Far%2Fpricing"));
+                // 2. Spanish checkout -> `locale=es-419` + `/es/welcome` + `/es/pricing`
+                assert!(co_forms[1].contains("locale=es-419"));
+                assert!(co_forms[1].contains(
+                    "success_url=https%3A%2F%2Fs3nomi.net%2Fes%2Fwelcome%3Fsession_id%3D%7BCHECKOUT_SESSION_ID%7D"
+                ));
+                assert!(co_forms[1].contains("cancel_url=https%3A%2F%2Fs3nomi.net%2Fes%2Fpricing"));
+                // 3. Hindi top-up -> `locale=auto` + `/hi/welcome` + `/hi/pricing#topup`
+                assert!(co_forms[2].contains("locale=auto"));
+                assert!(co_forms[2].contains(
+                    "success_url=https%3A%2F%2Fs3nomi.net%2Fhi%2Fwelcome%3Fsession_id%3D%7BCHECKOUT_SESSION_ID%7D"
+                ));
+                assert!(
+                    co_forms[2]
+                        .contains("cancel_url=https%3A%2F%2Fs3nomi.net%2Fhi%2Fpricing%23topup")
+                );
+            }
+            {
+                let bp_forms = captured_portal_forms.lock().unwrap();
+                assert_eq!(bp_forms.len(), 1);
+                assert!(bp_forms[0].contains("locale=es-419"));
+                assert!(bp_forms[0].contains(
+                    "return_url=https%3A%2F%2Fs3nomi.net%2Fes%2Fpricing%23manage-billing"
+                ));
+            }
+
+            // Zero-JS `POST /welcome/claim-secret` (`lang=ar`)
+            let ar_claim = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.87")
+                .body("session_id=cs_live_616_ar_claim_test_0001&format=html&lang=ar")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ar_claim.status(), reqwest::StatusCode::OK);
+            let ar_claim_csp = ar_claim
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(ar_claim_csp.contains("script-src 'none'"));
+            let ar_claim_html = ar_claim.text().await.unwrap();
+            assert!(ar_claim_html.contains("<html lang=\"ar\" dir=\"rtl\">"));
+            assert!(ar_claim_html.contains("SECRET_616_AR_CLAIM_KEY_0123456789ABCDEF"));
+            assert!(ar_claim_html.contains("target=\"_blank\" rel=\"noopener noreferrer\""));
+            assert!(ar_claim_html.contains("class=\"lang-menu-list\" role=\"list\" aria-label=\""));
+            assert!(ar_claim_html.contains("<details class=\"lang-menu\"><summary aria-label=\""));
+            assert!(!ar_claim_html.contains("lang-summary"));
+            assert!(ar_claim_html.contains("href=\"/es\" lang=\"es\" dir=\"ltr\" hreflang=\"es\" target=\"_blank\" rel=\"noopener noreferrer\""));
+            assert!(!ar_claim_html.contains("</a>. ."));
+            assert!(!ar_claim_html.contains("</a>. 。"));
+            assert!(!ar_claim_html.contains("</a>. ।"));
+
+            // Second Zero-JS `POST /welcome/claim-secret` (`410 AlreadyClaimed`) preserves `?session_id=cs_...` in switcher!
+            let ar_claim_again = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.89")
+                .body("session_id=cs_live_616_ar_claim_test_0001&format=html&lang=ar")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ar_claim_again.status(), reqwest::StatusCode::GONE);
+            let ar_claim_again_html = ar_claim_again.text().await.unwrap();
+            assert!(
+                ar_claim_again_html
+                    .contains("href=\"/es/welcome?session_id=cs_live_616_ar_claim_test_0001\"")
+            );
+            assert!(
+                ar_claim_again_html
+                    .contains("href=\"/welcome?session_id=cs_live_616_ar_claim_test_0001\"")
+            );
+
+            // Duplicate `lang=en&lang=ar` form submissions fail closed (`400 Bad Request`) with
+            // localized headings & messages across Zero-JS POST endpoints!
+            let ar_p = pricing_copy(SiteLocale::Ar);
+            let ar_w = welcome_copy(SiteLocale::Ar);
+            for (ip, path, referer, expected_h1, expected_msg, body) in [
+                (
+                    "198.51.100.90",
+                    "/checkout/topup",
+                    "https://s3nomi.net/ar/pricing",
+                    ar_p.guard_invalid_topup_h1,
+                    ar_p.guard_dup_form_msg,
+                    "lang=en&lang=ar&access_key_id=AKIA616VALIDKEY00001&quantity=2&confirm_immediate_provisioning=1",
+                ),
+                (
+                    "198.51.100.91",
+                    "/billing-portal",
+                    "https://s3nomi.net/ar/pricing",
+                    ar_p.guard_invalid_billing_h1,
+                    ar_p.guard_dup_form_msg,
+                    "lang=en&lang=ar&access_key_id=AKIA616VALIDKEY00001&secret_access_key=VALID_616_SECRET_0123456789ABCDEFGHIJK",
+                ),
+                (
+                    "198.51.100.92",
+                    "/account/rotate-key",
+                    "https://s3nomi.net/ar/pricing",
+                    ar_p.guard_invalid_rotate_h1,
+                    ar_p.guard_dup_form_msg,
+                    "lang=en&lang=ar&access_key_id=AKIA616VALIDKEY00001&secret_access_key=VALID_616_SECRET_0123456789ABCDEFGHIJK&confirm_rotate=1&format=html",
+                ),
+                (
+                    "198.51.100.93",
+                    "/welcome/claim-secret",
+                    "https://s3nomi.net/ar/welcome",
+                    ar_w.claim_err_invalid_req_h1,
+                    ar_w.claim_err_dup_form_msg,
+                    "lang=en&lang=ar&session_id=cs_live_616_ar_claim_test_0001&format=html",
+                ),
+                (
+                    "198.51.100.94",
+                    "/checkout/claim-ticket",
+                    "https://s3nomi.net/ar/pricing",
+                    ar_p.guard_invalid_ticket_h1,
+                    ar_p.guard_dup_form_msg,
+                    "lang=en&lang=ar&session_id=cs_live_616_minted_00000001",
+                ),
+                (
+                    "198.51.100.95",
+                    "/checkout",
+                    "https://s3nomi.net/ar/pricing",
+                    ar_p.guard_invalid_checkout_h1,
+                    ar_p.guard_dup_form_msg,
+                    "lang=en&lang=ar&confirm_immediate_provisioning=1",
+                ),
+                (
+                    "198.51.100.96",
+                    "/checkout",
+                    "https://s3nomi.net/ar/pricing",
+                    ar_p.guard_invalid_checkout_h1,
+                    ar_p.guard_invalid_anon_flag_msg,
+                    "lang=ar&anonymous=bogus&confirm_immediate_provisioning=1",
+                ),
+            ] {
+                let dup_resp = client
+                    .post(format!("http://{site_addr}{path}"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("referer", referer)
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", ip)
+                    .body(body)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    dup_resp.status(),
+                    reqwest::StatusCode::BAD_REQUEST,
+                    "invalid/duplicate form request must fail closed with 400 on {path}"
+                );
+                assert!(
+                    dup_resp
+                        .headers()
+                        .get("cache-control")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.contains("no-store")),
+                    "400 response must emit Cache-Control: no-store on {path}"
+                );
+                let dup_html = dup_resp.text().await.unwrap();
+                assert!(
+                    dup_html.contains("<html lang=\"ar\" dir=\"rtl\">"),
+                    "400 response on {path} must respect Arabic Referer"
+                );
+                assert!(
+                    dup_html.contains(&format!("<h1>{expected_h1}</h1>")),
+                    "400 response on {path} missing localized Arabic <h1>{expected_h1}</h1>"
+                );
+                assert!(
+                    dup_html.contains(expected_msg),
+                    "400 response on {path} missing localized Arabic message {expected_msg:?}"
+                );
+                for forbidden_en in [
+                    "duplicate form field",
+                    "unrecognized anonymous flag",
+                    "Invalid Account Status Request",
+                    "Invalid Checkout Session",
+                    "Invalid Session ID",
+                ] {
+                    assert!(
+                        !dup_html.contains(forbidden_en),
+                        "400 response on {path} leaked raw English string {forbidden_en:?}"
+                    );
+                }
+            }
+
+            // Zero-JS `POST /account/status` (`lang=es`)
+            let es_status = client
+                .post(format!("http://{site_addr}/account/status"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.88")
+                .body("access_key_id=AKIA616VALIDKEY00001&secret_access_key=VALID_616_SECRET_0123456789ABCDEFGHIJK&format=html&lang=es")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(es_status.status(), reqwest::StatusCode::OK);
+            let es_status_csp = es_status
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(es_status_csp.contains("script-src 'none'"));
+            let es_status_html = es_status.text().await.unwrap();
+            assert!(es_status_html.contains("<html lang=\"es\" dir=\"ltr\">"));
+            assert!(!es_status_html.contains("VALID_616_SECRET_0123456789ABCDEFGHIJK"));
+            assert!(es_status_html.contains("Activo"));
+
+            admin_srv.abort();
+            stripe_srv.abort();
             site_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }

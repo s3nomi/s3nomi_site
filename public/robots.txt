@@ -1,6 +1,11 @@
 User-agent: *
 Allow: /
 Disallow: /welcome
+Disallow: /es/welcome
+Disallow: /ar/welcome
+Disallow: /zh/welcome
+Disallow: /ru/welcome
+Disallow: /hi/welcome
 Disallow: /api/
 Disallow: /checkout
 Disallow: /billing-portal

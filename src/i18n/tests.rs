@@ -1,0 +1,1065 @@
+use super::*;
+
+fn check_catalog_str(module: &str, loc: SiteLocale, field: &str, val: &str) {
+    assert!(
+        !val.trim().is_empty(),
+        "{module} [{code}] field `{field}` must not be empty",
+        code = loc.code()
+    );
+    assert_eq!(
+        val.matches('`').count() % 2,
+        0,
+        "{module} [{code}] field `{field}` has unbalanced backticks: {val}",
+        code = loc.code()
+    );
+    if loc == SiteLocale::Es {
+        let lower = val.to_lowercase();
+        assert!(
+            !lower.contains("vosotros"),
+            "{module} [es] field `{field}` must use Americas Spanish (not vosotros): {val}"
+        );
+        assert!(
+            !lower.contains("ordenador"),
+            "{module} [es] field `{field}` must use Americas Spanish (not ordenador): {val}"
+        );
+    }
+}
+
+#[test]
+fn i18n_sources_zero_wildcard_matches_and_deny_unreachable() {
+    let needle = concat!("_", " =>");
+    let mod_src = include_str!("mod.rs");
+    assert!(
+        mod_src.contains("#![deny(unreachable_patterns)]"),
+        "src/i18n/mod.rs must enforce #![deny(unreachable_patterns)]"
+    );
+    for (name, src) in [
+        ("mod.rs", mod_src),
+        ("chrome.rs", include_str!("chrome.rs")),
+        ("home.rs", include_str!("home.rs")),
+        ("pricing.rs", include_str!("pricing.rs")),
+        ("welcome.rs", include_str!("welcome.rs")),
+        ("download.rs", include_str!("download.rs")),
+        ("docs.rs", include_str!("docs.rs")),
+        ("mission.rs", include_str!("mission.rs")),
+        ("faq.rs", include_str!("faq.rs")),
+        ("legal.rs", include_str!("legal.rs")),
+        ("tests.rs", include_str!("tests.rs")),
+    ] {
+        assert!(
+            !src.contains(needle),
+            "{name} contains forbidden catch-all wildcard"
+        );
+    }
+}
+
+#[test]
+fn site_locale_metadata_routing_and_switcher_sanitization() {
+    assert_eq!(ALL_LOCALES.len(), 6);
+    assert_eq!(PREFIXED_LOCALES.len(), 5);
+
+    for loc in ALL_LOCALES {
+        match loc {
+            SiteLocale::En => {
+                assert_eq!(loc.code(), "en");
+                assert_eq!(loc.endonym(), "English");
+                assert_eq!(loc.dir(), "ltr");
+                assert!(!loc.is_rtl());
+                assert_eq!(loc.path_prefix(), "");
+                assert_eq!(loc.route_segment(), None);
+                assert_eq!(loc.og_locale(), "en_US");
+                assert_eq!(loc.stripe_locale(), "en");
+            }
+            SiteLocale::Es => {
+                assert_eq!(loc.code(), "es");
+                assert_eq!(loc.endonym(), "Español");
+                assert_eq!(loc.dir(), "ltr");
+                assert!(!loc.is_rtl());
+                assert_eq!(loc.path_prefix(), "/es");
+                assert_eq!(loc.route_segment(), Some("es"));
+                assert_eq!(loc.og_locale(), "es_419");
+                assert_eq!(loc.stripe_locale(), "es-419");
+            }
+            SiteLocale::Ar => {
+                assert_eq!(loc.code(), "ar");
+                assert_eq!(loc.endonym(), "العربية");
+                assert_eq!(loc.dir(), "rtl");
+                assert!(loc.is_rtl());
+                assert_eq!(loc.path_prefix(), "/ar");
+                assert_eq!(loc.route_segment(), Some("ar"));
+                assert_eq!(loc.og_locale(), "ar");
+                assert_eq!(loc.stripe_locale(), "auto");
+            }
+            SiteLocale::Zh => {
+                assert_eq!(loc.code(), "zh");
+                assert_eq!(loc.endonym(), "中文");
+                assert_eq!(loc.dir(), "ltr");
+                assert!(!loc.is_rtl());
+                assert_eq!(loc.path_prefix(), "/zh");
+                assert_eq!(loc.route_segment(), Some("zh"));
+                assert_eq!(loc.og_locale(), "zh_CN");
+                assert_eq!(loc.stripe_locale(), "zh");
+            }
+            SiteLocale::Ru => {
+                assert_eq!(loc.code(), "ru");
+                assert_eq!(loc.endonym(), "Русский");
+                assert_eq!(loc.dir(), "ltr");
+                assert!(!loc.is_rtl());
+                assert_eq!(loc.path_prefix(), "/ru");
+                assert_eq!(loc.route_segment(), Some("ru"));
+                assert_eq!(loc.og_locale(), "ru_RU");
+                assert_eq!(loc.stripe_locale(), "ru");
+            }
+            SiteLocale::Hi => {
+                assert_eq!(loc.code(), "hi");
+                assert_eq!(loc.endonym(), "हिन्दी");
+                assert_eq!(loc.dir(), "ltr");
+                assert!(!loc.is_rtl());
+                assert_eq!(loc.path_prefix(), "/hi");
+                assert_eq!(loc.route_segment(), Some("hi"));
+                assert_eq!(loc.og_locale(), "hi_IN");
+                assert_eq!(loc.stripe_locale(), "auto");
+            }
+        }
+        assert_eq!(SiteLocale::from_code(loc.code()), Some(loc));
+    }
+
+    assert_eq!(SiteLocale::from_code("es-419"), Some(SiteLocale::Es));
+    assert_eq!(SiteLocale::from_code("zh-Hans"), Some(SiteLocale::Zh));
+    assert_eq!(SiteLocale::from_code("hi-IN"), Some(SiteLocale::Hi));
+    assert_eq!(SiteLocale::from_code("fr"), None);
+
+    // `localize_path` & `strip_locale_prefix`
+    assert_eq!(SiteLocale::En.localize_path("/"), "/");
+    assert_eq!(SiteLocale::En.localize_path("/es/pricing"), "/pricing");
+    assert_eq!(SiteLocale::Es.localize_path("/"), "/es");
+    assert_eq!(
+        SiteLocale::Ar.localize_path("/pricing#topup"),
+        "/ar/pricing#topup"
+    );
+    assert_eq!(
+        SiteLocale::Zh.localize_path("/es/docs#coords"),
+        "/zh/docs#coords"
+    );
+
+    assert_eq!(strip_locale_prefix("/es"), ("/", Some(SiteLocale::Es)));
+    assert_eq!(strip_locale_prefix("/ar/"), ("/", Some(SiteLocale::Ar)));
+    assert_eq!(
+        strip_locale_prefix("/hi/welcome"),
+        ("/welcome", Some(SiteLocale::Hi))
+    );
+    // Lookalike prefixes must NOT be stripped.
+    assert_eq!(strip_locale_prefix("/escape"), ("/escape", None));
+    assert_eq!(strip_locale_prefix("/arduino"), ("/arduino", None));
+    assert_eq!(strip_locale_prefix("/zhuang"), ("/zhuang", None));
+    assert_eq!(strip_locale_prefix("/rust"), ("/rust", None));
+    assert_eq!(strip_locale_prefix("/hindi"), ("/hindi", None));
+
+    // `resolve_locale_from_path_and_query`: prefix beats `?lang=`
+    assert_eq!(
+        resolve_locale_from_path_and_query("/ar/pricing", Some("lang=es")),
+        SiteLocale::Ar
+    );
+    assert_eq!(
+        resolve_locale_from_path_and_query("/pricing", Some("lang=es-419")),
+        SiteLocale::Es
+    );
+    assert_eq!(
+        resolve_locale_from_path_and_query("/pricing", Some("lang=unknown")),
+        SiteLocale::En
+    );
+
+    // `build_safe_switcher_href`: preserves valid `session_id` and sanitized `ak`/`qty`, drops XSS/arbitrary params
+    assert_eq!(
+        SiteLocale::Ar.build_safe_switcher_href(
+            "/welcome",
+            Some("session_id=cs_live_safe_12345&evil=<script>")
+        ),
+        "/ar/welcome?session_id=cs_live_safe_12345"
+    );
+    assert_eq!(
+        SiteLocale::Zh.build_safe_switcher_href(
+            "/ar/welcome",
+            Some("session_id=javascript:alert(1)&foo=bar")
+        ),
+        "/zh/welcome"
+    );
+    assert_eq!(
+        SiteLocale::Es.build_safe_switcher_href(
+            "/pricing",
+            Some("ak=AKIATEST234567234567&qty=4&checkout_error=waiver&xss=<svg>")
+        ),
+        "/es/pricing?ak=AKIATEST234567234567&qty=4"
+    );
+    assert_eq!(
+        SiteLocale::Ru.build_safe_switcher_href("/es/pricing", Some("qty=999&ak=!!!")),
+        "/ru/pricing"
+    );
+
+    let escaped = format_backtick_html_escaped("Use `S3N\\x03` & <tag>");
+    assert_eq!(
+        escaped,
+        "Use <code dir=\"ltr\">S3N\\x03</code> &amp; &lt;tag&gt;"
+    );
+}
+
+#[test]
+fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
+    for loc in ALL_LOCALES {
+        let ch = chrome::chrome_copy(loc);
+        for (f, v) in [
+            ("skip_to_main", ch.skip_to_main),
+            ("brand_home_aria", ch.brand_home_aria),
+            ("nav_main_aria", ch.nav_main_aria),
+            ("nav_footer_aria", ch.nav_footer_aria),
+            ("nav_on_this_page_aria", ch.nav_on_this_page_aria),
+            ("nav_pricing", ch.nav_pricing),
+            ("nav_download", ch.nav_download),
+            ("nav_developers", ch.nav_developers),
+            ("nav_mission", ch.nav_mission),
+            ("nav_faq", ch.nav_faq),
+            ("nav_terms", ch.nav_terms),
+            ("nav_privacy", ch.nav_privacy),
+            ("nav_law_enforcement", ch.nav_law_enforcement),
+            ("lang_switcher_aria", ch.lang_switcher_aria),
+            ("lang_menu_label", ch.lang_menu_label),
+            ("footer_storage_clause", ch.footer_storage_clause),
+            ("not_found_meta_title", ch.not_found_meta_title),
+            ("not_found_meta_desc", ch.not_found_meta_desc),
+            ("not_found_eyebrow", ch.not_found_eyebrow),
+            ("not_found_h1", ch.not_found_h1),
+            ("not_found_lead", ch.not_found_lead),
+            ("back_to_home", ch.back_to_home),
+            ("view_pricing", ch.view_pricing),
+            ("rate_limit_title", ch.rate_limit_title),
+            ("rate_limit_h1", ch.rate_limit_h1),
+        ] {
+            check_catalog_str("chrome", loc, f, v);
+        }
+        check_catalog_str(
+            "chrome",
+            loc,
+            "format_rate_limit_body",
+            &chrome::format_rate_limit_body(loc, 5),
+        );
+
+        let h = home::home_copy(loc);
+        for (f, v) in [
+            ("meta_title", h.meta_title),
+            ("meta_description", h.meta_description),
+            ("hero_eyebrow", h.hero_eyebrow),
+            ("hero_h1_before_em", h.hero_h1_before_em),
+            ("hero_h1_em", h.hero_h1_em),
+            ("hero_h1_after_em", h.hero_h1_after_em),
+            ("hero_lead", h.hero_lead),
+            ("cta_how_it_works", h.cta_how_it_works),
+            ("plan_summary_sr_h2", h.plan_summary_sr_h2),
+            ("price_per_year", h.price_per_year),
+            ("plan_fine_print", h.plan_fine_print),
+            ("features_h2", h.features_h2),
+            ("how_h2", h.how_h2),
+            ("how_s3_h3", h.how_s3_h3),
+            ("how_s3_body", h.how_s3_body),
+            ("how_s3_pre_aria", h.how_s3_pre_aria),
+            ("how_s3_fine_before_link", h.how_s3_fine_before_link),
+            ("how_s3_docs_link_label", h.how_s3_docs_link_label),
+            ("how_s3_fine_after_link", h.how_s3_fine_after_link),
+            ("how_app_h3", h.how_app_h3),
+            ("how_app_body", h.how_app_body),
+            ("how_app_fine", h.how_app_fine),
+            ("cta_download_app", h.cta_download_app),
+            ("cta_launch_web_vault", h.cta_launch_web_vault),
+            ("mission_h2", h.mission_h2),
+            ("mission_body", h.mission_body),
+            ("cta_read_mission", h.cta_read_mission),
+        ] {
+            check_catalog_str("home", loc, f, v);
+        }
+        for (i, t) in h.plan_ticks.iter().enumerate() {
+            check_catalog_str("home", loc, &format!("plan_ticks[{i}]"), t);
+        }
+        for (i, (title, body)) in h.feature_cards.iter().enumerate() {
+            check_catalog_str("home", loc, &format!("feature_cards[{i}].0"), title);
+            check_catalog_str("home", loc, &format!("feature_cards[{i}].1"), body);
+        }
+
+        let p = pricing::pricing_copy(loc);
+        for (f, v) in [
+            ("meta_title", p.meta_title),
+            ("meta_description", p.meta_description),
+            ("h1", p.h1),
+            ("eea_note_strong", p.eea_note_strong),
+            ("eea_note_body", p.eea_note_body),
+            ("checkout_failed_msg", p.checkout_failed_msg),
+            ("annual_h2", p.annual_h2),
+            ("per_year", p.per_year),
+            ("annual_app_link_label", p.annual_app_link_label),
+            ("annual_app_after_link", p.annual_app_after_link),
+            ("annual_fine_print", p.annual_fine_print),
+            ("waiver_required_alert", p.waiver_required_alert),
+            ("provisional_fine_print", p.provisional_fine_print),
+            ("anonymous_checkbox_label", p.anonymous_checkbox_label),
+            ("anonymous_checkbox_hint", p.anonymous_checkbox_hint),
+            ("waiver_checkbox_label", p.waiver_checkbox_label),
+            ("waiver_required_hint", p.waiver_required_hint),
+            ("idle_submit_label", p.idle_submit_label),
+            ("submitting_label", p.submitting_label),
+            ("ticket_h2", p.ticket_h2),
+            ("ticket_h1", p.ticket_h1),
+            ("topup_h2", p.topup_h2),
+            ("manage_h2", p.manage_h2),
+            ("billing_h3", p.billing_h3),
+            ("status_h3", p.status_h3),
+            ("rotate_h3", p.rotate_h3),
+            ("rotated_h1", p.rotated_h1),
+            ("guard_page_title", p.guard_page_title),
+            ("guard_waiver_h1", p.guard_waiver_h1),
+        ] {
+            check_catalog_str("pricing", loc, f, v);
+        }
+        for (i, t) in p.annual_ticks_before_app.iter().enumerate() {
+            check_catalog_str("pricing", loc, &format!("annual_ticks_before_app[{i}]"), t);
+        }
+        for (i, t) in p.annual_ticks_after_app.iter().enumerate() {
+            check_catalog_str("pricing", loc, &format!("annual_ticks_after_app[{i}]"), t);
+        }
+        for (i, t) in p.topup_ticks.iter().enumerate() {
+            check_catalog_str("pricing", loc, &format!("topup_ticks[{i}]"), t);
+        }
+        for helper_val in [
+            pricing::format_annual_submit_label(loc, 100, "8.4", 100),
+            pricing::format_checkout_fine_before_terms(loc, 10, 10),
+            pricing::format_checkout_error_unavailable(loc, "ref123"),
+            pricing::format_topup_h2(loc, 10, 10),
+            pricing::format_topup_per_pack(loc, 10, 10),
+            pricing::format_topup_qty_label(loc, 10),
+            pricing::format_topup_pack_option(loc, 2, 20, 20),
+            pricing::format_topup_submit_label(loc, 10, 10),
+            pricing::format_topup_fine(loc, 10),
+            pricing::format_topup_invalid_qty(loc, 10, 100, 10),
+            pricing::format_topup_secret_mismatch(loc, Some("AKIATEST234567234567")),
+            pricing::account_status_state_label(loc, true, None).to_string(),
+            pricing::account_status_state_label(loc, false, Some("LapsedNaturalExpiry"))
+                .to_string(),
+            pricing::format_meter_readout_localized(loc, "50.0 GiB", "100.0 GiB", "annual"),
+            pricing::format_meter_fallback_localized(loc, "64.0 MiB", "rescue"),
+            pricing::format_notices_heading(loc, 1, 2),
+            pricing::format_status_rate_limited_secs(loc, 12),
+            pricing::format_rotate_rate_limited_secs(loc, 12),
+            pricing::format_rotated_alert(loc, "AKIAOLD"),
+            pricing::format_rotated_app_note(loc, "cus_123", "AKIANEW"),
+            pricing::format_guard_rate_checkout_msg(loc, 5),
+            pricing::format_guard_rate_ticket_msg(loc, 5),
+            pricing::format_guard_rate_topup_pre_msg(loc, 5),
+            pricing::format_guard_rate_topup_target_msg(loc, 5),
+            pricing::format_guard_rate_topup_global_msg(loc, 5),
+            pricing::format_guard_rate_billing_pre_msg(loc, 5),
+            pricing::format_guard_rate_billing_target_msg(loc, 5),
+            pricing::format_guard_rate_rotate_pre_msg(loc, 5),
+            pricing::format_guard_rate_rotate_no_revoke_msg(loc, 5),
+            pricing::format_guard_rate_status_target_msg(loc, 5),
+            pricing::format_claim_ticket_txt(loc, "cs_test", "https://s3nomi.net/welcome"),
+        ] {
+            check_catalog_str("pricing_helpers", loc, "helper", &helper_val);
+        }
+
+        let w = welcome::welcome_copy(loc);
+        for (f, v) in [
+            ("meta_title", w.meta_title),
+            ("meta_description", w.meta_description),
+            ("suspense_h1", w.suspense_h1),
+            ("missing_h1", w.missing_h1),
+            ("missing_lead", w.missing_lead),
+            ("pending_h1", w.pending_h1),
+            ("verifying_h1", w.verifying_h1),
+            ("awaiting_h1", w.awaiting_h1),
+            ("eea_h1", w.eea_h1),
+            ("failed_h1", w.failed_h1),
+            ("not_found_h1", w.not_found_h1),
+            ("topup_confirmed_h1", w.topup_confirmed_h1),
+            ("renewal_h1", w.renewal_h1),
+            ("preclaim_h1", w.preclaim_h1),
+            ("active_h1", w.active_h1),
+            ("revealed_h1", w.revealed_h1),
+            ("revealed_alert", w.revealed_alert),
+            ("app_quickstart_h2", w.app_quickstart_h2),
+            ("claim_err_page_title", w.claim_err_page_title),
+            (
+                "claim_err_already_claimed_h1",
+                w.claim_err_already_claimed_h1,
+            ),
+            ("claim_err_expired_h1", w.claim_err_expired_h1),
+        ] {
+            check_catalog_str("welcome", loc, f, v);
+        }
+        for helper_val in [
+            welcome::format_gib_localized(loc, 107_374_182_400),
+            welcome::format_poll_elapsed(loc, 12),
+            welcome::format_poll_progress(loc, 12, 3, 12),
+            welcome::format_poll_progress(loc, 0, 1, 12),
+            welcome::format_rate_limited_lead(loc, 10),
+            welcome::format_topup_added_lead(loc, 20),
+            welcome::format_secretless_topup_h1(loc, 20),
+            welcome::format_secretless_topup_lead(loc, 20),
+            welcome::format_added_topup_value(loc, 20),
+            welcome::format_claim_err_rate_limited(loc, 15),
+            welcome::format_claim_err_zerojs_rate_limited(loc, 15),
+            welcome::format_app_quickstart_salt_warning(loc, "cus_Test123"),
+            welcome::format_app_quickstart_grover_note(loc, "https://app.s3nomi.net"),
+        ] {
+            check_catalog_str("welcome_helpers", loc, "helper", &helper_val);
+        }
+
+        let dl = download::download_copy(loc);
+        for (f, v) in [
+            ("copy_default", dl.copy_default),
+            ("h2", dl.h2),
+            ("meta_title", dl.meta_title),
+            ("meta_description", dl.meta_description),
+            ("h1_before_em", dl.h1_before_em),
+            ("h1_em", dl.h1_em),
+            ("h1_after_em", dl.h1_after_em),
+            ("lead", dl.lead),
+            ("linux_h3", dl.linux_h3),
+            ("macos_h3", dl.macos_h3),
+            ("windows_h3", dl.windows_h3),
+            ("web_h3", dl.web_h3),
+            ("android_h3", dl.android_h3),
+            ("ios_h3", dl.ios_h3),
+            ("verify_h2", dl.verify_h2),
+            ("setup_h2", dl.setup_h2),
+            ("backup_rule_alert", dl.backup_rule_alert),
+            ("connect_note", dl.connect_note),
+            ("onboarding_postures_note", dl.onboarding_postures_note),
+            ("p2p_guardian_note", dl.p2p_guardian_note),
+            ("third_party_tools_note", dl.third_party_tools_note),
+        ] {
+            check_catalog_str("download", loc, f, v);
+        }
+        for (i, s) in dl.setup_steps.iter().enumerate() {
+            check_catalog_str("download", loc, &format!("setup_steps[{i}]"), s);
+        }
+        for helper_val in [
+            download::format_eyebrow(loc, "1.0.0"),
+            download::format_platforms_h2(loc, "1.0.0"),
+            download::format_web_vault_trust_notice(loc, "https://app.s3nomi.net"),
+        ] {
+            check_catalog_str("download_helpers", loc, "helper", &helper_val);
+        }
+
+        let d = docs::docs_copy(loc);
+        for (f, v) in [
+            ("meta_title", d.meta_title),
+            ("meta_description", d.meta_description),
+            ("eyebrow", d.eyebrow),
+            ("h1", d.h1),
+            ("lead", d.lead),
+            ("why_h2", d.why_h2),
+            ("why_body", d.why_body),
+            ("coords_h2", d.coords_h2),
+            ("coord_datamap_desc", d.coord_datamap_desc),
+            ("coord_batch_offset_desc", d.coord_batch_offset_desc),
+            ("coord_file_length_desc", d.coord_file_length_desc),
+            ("coord_standalone_desc", d.coord_standalone_desc),
+            ("sources_h2", d.sources_h2),
+            ("s1_body", d.s1_body),
+            ("s2_body", d.s2_body),
+            ("s3_intro", d.s3_intro),
+            ("s3_pagination_body", d.s3_pagination_body),
+            (
+                "s3_egress_and_64mib_rescue_body",
+                d.s3_egress_and_64mib_rescue_body,
+            ),
+            ("read_h2", d.read_h2),
+            ("shares_h2", d.shares_h2),
+            (
+                "shares_standalone_and_s3s_body",
+                d.shares_standalone_and_s3s_body,
+            ),
+            ("notes_h2", d.notes_h2),
+            ("security_h2", d.security_h2),
+            ("security_pq_dr_body", d.security_pq_dr_body),
+            ("security_grover_body", d.security_grover_body),
+        ] {
+            check_catalog_str("docs", loc, f, v);
+        }
+        for (i, s) in d.read_steps.iter().enumerate() {
+            check_catalog_str("docs", loc, &format!("read_steps[{i}]"), s);
+        }
+        for (i, (k, v)) in d.gotchas.iter().enumerate() {
+            check_catalog_str("docs", loc, &format!("gotchas[{i}].0"), k);
+            check_catalog_str("docs", loc, &format!("gotchas[{i}].1"), v);
+        }
+        check_catalog_str(
+            "docs_helpers",
+            loc,
+            "format_docs_web_vault_boundary",
+            &docs::format_docs_web_vault_boundary(loc, "https://app.s3nomi.net"),
+        );
+
+        let m = mission::mission_copy(loc);
+        for (f, v) in [
+            ("meta_title", m.meta_title),
+            ("meta_description", m.meta_description),
+            ("eyebrow", m.eyebrow),
+            ("h1", m.h1),
+            ("lead", m.lead),
+            ("s1_h2", m.s1_h2),
+            ("s1_gateway_bullet", m.s1_gateway_bullet),
+            ("s1_pq_and_boundaries_bullet", m.s1_pq_and_boundaries_bullet),
+            ("s2_h2", m.s2_h2),
+            ("s2_audit_body", m.s2_audit_body),
+            ("s2_honesty_note", m.s2_honesty_note),
+            ("s3_h2", m.s3_h2),
+            ("s4_h2", m.s4_h2),
+            ("s5_h2", m.s5_h2),
+            ("s5_funding_h2", m.s5_funding_h2),
+        ] {
+            check_catalog_str("mission", loc, f, v);
+        }
+        for (i, l) in m.s2_layers.iter().enumerate() {
+            check_catalog_str("mission", loc, &format!("s2_layers[{i}]"), l);
+        }
+        for (i, s) in m.s3_completed_items.iter().enumerate() {
+            check_catalog_str("mission", loc, &format!("s3_completed_items[{i}]"), s);
+        }
+        for (i, s) in m.s4_open_items.iter().enumerate() {
+            check_catalog_str("mission", loc, &format!("s4_open_items[{i}]"), s);
+        }
+        check_catalog_str(
+            "mission_helpers",
+            loc,
+            "format_mission_web_vault_clause",
+            &mission::format_mission_web_vault_clause(loc, "https://app.s3nomi.net"),
+        );
+
+        let f = faq::faq_copy(loc);
+        for (fld, v) in [
+            ("meta_title", f.meta_title),
+            ("meta_description", f.meta_description),
+            ("h1", f.h1),
+            ("q1_autonomi_q", f.q1_autonomi_q),
+            ("q1_autonomi_a", f.q1_autonomi_a),
+            ("q3_plaintext_q", f.q3_plaintext_q),
+            ("q3_plaintext_a", f.q3_plaintext_a),
+            ("q4_recover_p2_guardian_s3g", f.q4_recover_p2_guardian_s3g),
+            (
+                "q7_quotas_p2_binary_gib_and_cycle_math",
+                f.q7_quotas_p2_binary_gib_and_cycle_math,
+            ),
+            ("q12_pq_q", f.q12_pq_q),
+            ("q12_pq_protected_p1", f.q12_pq_protected_p1),
+            ("q12_pq_grover_p2", f.q12_pq_grover_p2),
+            ("q12_pq_boundaries_p3", f.q12_pq_boundaries_p3),
+        ] {
+            check_catalog_str("faq", loc, fld, v);
+        }
+        check_catalog_str(
+            "faq_helpers",
+            loc,
+            "format_faq_web_vault_paragraph",
+            &faq::format_faq_web_vault_paragraph(loc, "https://app.s3nomi.net"),
+        );
+
+        let lp = legal::legal_precedence_notice(loc);
+        check_catalog_str("legal_precedence", loc, "strong_prefix", lp.strong_prefix);
+        check_catalog_str("legal_precedence", loc, "before_link", lp.before_link);
+        check_catalog_str(
+            "legal_precedence",
+            loc,
+            "english_link_label",
+            lp.english_link_label,
+        );
+        check_catalog_str("legal_precedence", loc, "after_link", lp.after_link);
+
+        let t = legal::terms_copy(loc);
+        check_catalog_str("terms", loc, "meta_title", t.meta_title);
+        check_catalog_str("terms", loc, "h1", t.h1);
+        check_catalog_str("terms", loc, "s1_p", t.s1_p);
+        check_catalog_str("terms", loc, "c2_1", t.c2_1);
+        check_catalog_str("terms", loc, "c5_3", t.c5_3);
+        check_catalog_str("terms", loc, "c9_3_warning", t.c9_3_warning);
+        for (i, (id, lbl)) in t.toc_items.iter().enumerate() {
+            check_catalog_str("terms", loc, &format!("toc[{i}].0"), id);
+            check_catalog_str("terms", loc, &format!("toc[{i}].1"), lbl);
+        }
+        check_catalog_str(
+            "terms_helpers",
+            loc,
+            "format_terms_web_vault_clause",
+            &legal::format_terms_web_vault_clause(loc, "https://app.s3nomi.net"),
+        );
+        check_catalog_str(
+            "terms_helpers",
+            loc,
+            "format_terms_topup_price",
+            &legal::format_terms_topup_price(loc, 10),
+        );
+
+        let pr = legal::privacy_copy(loc);
+        check_catalog_str("privacy", loc, "meta_title", pr.meta_title);
+        check_catalog_str("privacy", loc, "h1", pr.h1);
+        check_catalog_str("privacy", loc, "s3_p", pr.s3_p);
+        check_catalog_str("privacy", loc, "s4_alert_body", pr.s4_alert_body);
+        for (i, (k, v)) in pr.s1_bullets.iter().enumerate() {
+            check_catalog_str("privacy", loc, &format!("s1_bullets[{i}].0"), k);
+            check_catalog_str("privacy", loc, &format!("s1_bullets[{i}].1"), v);
+        }
+        for (i, (k, v)) in pr.s2_bullets.iter().enumerate() {
+            check_catalog_str("privacy", loc, &format!("s2_bullets[{i}].0"), k);
+            check_catalog_str("privacy", loc, &format!("s2_bullets[{i}].1"), v);
+        }
+        check_catalog_str(
+            "privacy_helpers",
+            loc,
+            "format_privacy_web_vault_bullet",
+            &legal::format_privacy_web_vault_bullet(loc, "https://app.s3nomi.net"),
+        );
+
+        let le = legal::law_enforcement_copy(loc);
+        check_catalog_str("law_enforcement", loc, "meta_title", le.meta_title);
+        check_catalog_str("law_enforcement", loc, "h1", le.h1);
+        check_catalog_str("law_enforcement", loc, "s2_p", le.s2_p);
+        check_catalog_str("law_enforcement", loc, "s7_p", le.s7_p);
+        check_catalog_str("law_enforcement", loc, "s8_p", le.s8_p);
+        for (i, (a, b, c)) in le.sca_rows.iter().enumerate() {
+            check_catalog_str("law_enforcement", loc, &format!("sca_rows[{i}].0"), a);
+            check_catalog_str("law_enforcement", loc, &format!("sca_rows[{i}].1"), b);
+            check_catalog_str("law_enforcement", loc, &format!("sca_rows[{i}].2"), c);
+        }
+    }
+}
+
+fn scan_rust_string_literals(src: &str) -> Vec<(usize, String)> {
+    let bytes = src.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut out = Vec::new();
+
+    while i < n {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        // Line comment
+        if b == b'/' && i + 1 < n && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Nested block comment
+        if b == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
+            let mut depth = 1usize;
+            i += 2;
+            while i < n && depth > 0 {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                    i += 1;
+                } else if bytes[i] == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && i + 1 < n && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Raw string literal: r"...", r#"..."#, br#"..."#
+        let raw_start = if b == b'r' {
+            Some(i + 1)
+        } else if (b == b'b' || b == b'c') && i + 1 < n && bytes[i + 1] == b'r' {
+            Some(i + 2)
+        } else {
+            None
+        };
+        if let Some(mut j) = raw_start {
+            let prev_ident =
+                i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if !prev_ident {
+                let mut hashes = 0usize;
+                while j < n && bytes[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < n && bytes[j] == b'"' {
+                    let start_line = line;
+                    j += 1;
+                    let content_start = j;
+                    while j < n {
+                        if bytes[j] == b'\n' {
+                            line += 1;
+                        }
+                        if bytes[j] == b'"' {
+                            let mut k = 0usize;
+                            while k < hashes && j + 1 + k < n && bytes[j + 1 + k] == b'#' {
+                                k += 1;
+                            }
+                            if k == hashes {
+                                out.push((start_line, src[content_start..j].to_string()));
+                                i = j + 1 + hashes;
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    if j < n {
+                        continue;
+                    }
+                }
+            }
+        }
+        // Char literal `'x'`, `'\''`, `'\"'`, etc. (avoid `'static` lifetimes)
+        if b == b'\'' {
+            if i + 2 < n && bytes[i + 1] == b'\\' {
+                i += 3;
+                while i < n && bytes[i] != b'\'' && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                if i < n && bytes[i] == b'\'' {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 2 < n && bytes[i + 2] == b'\'' {
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        // Normal string literal
+        if b == b'"' {
+            let start_line = line;
+            let content_start = i + 1;
+            let mut j = content_start;
+            while j < n {
+                if bytes[j] == b'\n' {
+                    line += 1;
+                }
+                if bytes[j] == b'\\' {
+                    if j + 1 < n && bytes[j + 1] == b'\n' {
+                        line += 1;
+                    }
+                    j = (j + 2).min(n);
+                    continue;
+                }
+                if bytes[j] == b'"' {
+                    out.push((start_line, src[content_start..j].to_string()));
+                    i = j + 1;
+                    break;
+                }
+                j += 1;
+            }
+            if j >= n {
+                i = n;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+#[test]
+fn exhaustive_all_i18n_catalog_string_literals_non_empty_and_balanced() {
+    for (module, src) in [
+        ("chrome.rs", include_str!("chrome.rs")),
+        ("home.rs", include_str!("home.rs")),
+        ("pricing.rs", include_str!("pricing.rs")),
+        ("download.rs", include_str!("download.rs")),
+        ("docs.rs", include_str!("docs.rs")),
+        ("mission.rs", include_str!("mission.rs")),
+        ("faq.rs", include_str!("faq.rs")),
+        ("welcome.rs", include_str!("welcome.rs")),
+        ("legal.rs", include_str!("legal.rs")),
+    ] {
+        let literals = scan_rust_string_literals(src);
+        assert!(
+            !literals.is_empty(),
+            "{module} should contain catalog string literals"
+        );
+        for (line, lit) in literals {
+            assert!(
+                !lit.is_empty() && !lit.trim().is_empty(),
+                "{module}:{line} string literal must not be empty or whitespace-only: {lit:?}"
+            );
+            assert_eq!(
+                lit.matches('`').count() % 2,
+                0,
+                "{module}:{line} string literal has unbalanced backticks: {lit:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn download_and_home_terminology_harmonized_with_s3nomi_app() {
+    assert_eq!(
+        download::download_copy(SiteLocale::Es).dt_tenant,
+        "ID de Inquilino (`Tenant ID`)"
+    );
+    assert_eq!(
+        download::download_copy(SiteLocale::Ar).dt_tenant,
+        "معرّف المستأجر (`Tenant ID`)"
+    );
+    assert_eq!(
+        download::download_copy(SiteLocale::Zh).dt_tenant,
+        "租户 ID（`Tenant ID`）"
+    );
+    assert_eq!(
+        download::download_copy(SiteLocale::Ru).dt_tenant,
+        "ID тенанта (`Tenant ID`)"
+    );
+    assert_eq!(
+        download::download_copy(SiteLocale::Hi).dt_tenant,
+        "टेनेंट आईडी (`Tenant ID`)"
+    );
+
+    let zh_home = home::home_copy(SiteLocale::Zh);
+    assert!(zh_home.plan_ticks.iter().any(|t| t.contains("家庭守护者")));
+    assert!(!zh_home.plan_ticks.iter().any(|t| t.contains("家庭守护人")));
+    assert!(
+        zh_home
+            .feature_cards
+            .iter()
+            .all(|(_, b)| !b.contains("家庭守护人"))
+    );
+    assert!(!zh_home.how_app_fine.contains("家庭守护人"));
+    assert!(zh_home.how_app_fine.contains("家庭守护者"));
+
+    for (module, src) in [
+        ("chrome.rs", include_str!("chrome.rs")),
+        ("home.rs", include_str!("home.rs")),
+        ("pricing.rs", include_str!("pricing.rs")),
+        ("download.rs", include_str!("download.rs")),
+        ("docs.rs", include_str!("docs.rs")),
+        ("mission.rs", include_str!("mission.rs")),
+        ("faq.rs", include_str!("faq.rs")),
+        ("welcome.rs", include_str!("welcome.rs")),
+        ("legal.rs", include_str!("legal.rs")),
+    ] {
+        assert!(
+            !src.contains("守护人"),
+            "{module} must use 守护者 / 家庭守护者 instead of 守护人"
+        );
+        assert!(
+            !src.contains("保管库"),
+            "{module} must use 保险库 instead of 保管库"
+        );
+        assert!(
+            !src.to_lowercase().contains("frase de paso"),
+            "{module} must use Frase de Contraseña instead of frase de paso"
+        );
+        assert!(
+            !src.contains("حراس العائلة"),
+            "{module} must use وصيّ العائلة instead of حراس العائلة"
+        );
+    }
+}
+
+#[test]
+fn main_css_uses_logical_properties_and_rtl_bidi_protection() {
+    let css = include_str!("../../style/main.css");
+    for forbidden in [
+        "padding-left",
+        "padding-right",
+        "margin-left",
+        "margin-right",
+        "text-align: left",
+        "text-align: right",
+        "left:",
+        "right:",
+    ] {
+        assert!(
+            !css.contains(forbidden),
+            "style/main.css must use CSS logical properties instead of `{forbidden}`"
+        );
+    }
+    for required in [
+        "inset-inline-start:",
+        "inset-inline-end:",
+        "padding-inline-start:",
+        "margin-inline-start:",
+        "text-align: start",
+        "direction: ltr;",
+        "unicode-bidi: isolate;",
+        ":lang(ar)",
+        "line-height: 1.32;",
+    ] {
+        assert!(
+            css.contains(required),
+            "style/main.css missing expected RTL/logical/script rule `{required}`"
+        );
+    }
+}
+
+#[cfg(feature = "ssr")]
+#[tokio::test]
+async fn ssr_six_locale_meta_switcher_aria_and_legal_precedence_callout() {
+    use crate::app::render_ssr_for_test;
+    use crate::legal::LegalConfig;
+
+    let legal = LegalConfig::default();
+    let origin = "https://s3nomi.net";
+
+    // 1. Home page across all 6 locales: `<html lang dir>`, `<meta name="s3nomi-locale">`,
+    //    `canonical`, `og:locale`, 7 `hreflang` links, `<LanguageSwitcher />` `lang`/`dir`/`hreflang`,
+    //    and zero `aria-current="page"` pollution on switcher links.
+    for loc in ALL_LOCALES {
+        let path = loc.localize_path("/");
+        let (status, html) = render_ssr_for_test(&path, legal.clone(), origin).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "path={path}");
+        assert!(
+            html.contains(&format!(
+                "<html lang=\"{}\" dir=\"{}\">",
+                loc.code(),
+                loc.dir()
+            )),
+            "missing <html lang=\"{}\" dir=\"{}\"> on {path}",
+            loc.code(),
+            loc.dir()
+        );
+        assert!(
+            html.contains(&format!(
+                "name=\"s3nomi-locale\" content=\"{}\"",
+                loc.code()
+            )),
+            "missing s3nomi-locale meta on {path}"
+        );
+        let expected_canonical = format!("{origin}{path}");
+        assert!(
+            html.split("<link ")
+                .skip(1)
+                .filter_map(|s| s.split('>').next())
+                .any(|attrs| attrs.contains("rel=\"canonical\"")
+                    && attrs.contains(&format!("href=\"{expected_canonical}\""))),
+            "missing canonical {expected_canonical} on {path}"
+        );
+        assert!(
+            html.contains(&format!(
+                "property=\"og:locale\" content=\"{}\"",
+                loc.og_locale()
+            )),
+            "missing og:locale on {path}"
+        );
+        for alt in ALL_LOCALES {
+            let alt_href = format!("{origin}{}", alt.localize_path("/"));
+            assert!(
+                html.split("<link ")
+                    .skip(1)
+                    .filter_map(|s| s.split('>').next())
+                    .any(|attrs| attrs.contains("rel=\"alternate\"")
+                        && attrs.contains(&format!("hreflang=\"{}\"", alt.code()))
+                        && attrs.contains(&format!("href=\"{alt_href}\""))),
+                "missing hreflang={} on {path}",
+                alt.code()
+            );
+            assert!(
+                html.contains(&format!(
+                    "lang=\"{}\" dir=\"{}\" hreflang=\"{}\" data-s3nomi-lang-switch=\"1\"",
+                    alt.code(),
+                    alt.dir(),
+                    alt.code()
+                )),
+                "missing LanguageSwitcher WCAG 3.1.2 attrs for {} on {path}",
+                alt.code()
+            );
+        }
+        assert!(
+            html.split("<link ")
+                .skip(1)
+                .filter_map(|s| s.split('>').next())
+                .any(|attrs| attrs.contains("rel=\"alternate\"")
+                    && attrs.contains("hreflang=\"x-default\"")
+                    && attrs.contains(&format!("href=\"{origin}/\""))),
+            "missing hreflang=x-default on {path}"
+        );
+        // Header + footer switchers each mark the active locale with `aria-current="true"` (`2` total),
+        // and never inject `aria-current="page"` (which stays `1` on the `.brand` home link).
+        assert_eq!(
+            html.matches("aria-current=\"true\"").count(),
+            2,
+            "expected exactly 2 aria-current=\"true\" switcher items on {path}"
+        );
+        assert_eq!(
+            html.matches("aria-current=\"page\"").count(),
+            1,
+            "home route {path} must have exactly 1 aria-current=\"page\" (.brand) and no switcher pollution"
+        );
+    }
+
+    // 2. `/pricing` across locales keeps `2` `aria-current="page"` (header + footer nav) alongside `2` `aria-current="true"`
+    let (ar_pr_status, ar_pr_html) =
+        render_ssr_for_test("/ar/pricing", legal.clone(), origin).await;
+    assert_eq!(ar_pr_status, axum::http::StatusCode::OK);
+    assert!(ar_pr_html.contains("<html lang=\"ar\" dir=\"rtl\">"));
+    assert_eq!(ar_pr_html.matches("aria-current=\"page\"").count(), 2);
+    assert_eq!(ar_pr_html.matches("aria-current=\"true\"").count(), 2);
+
+    // 3. Legal Precedence Callout is present on all 5 non-English locales for `/terms`, `/privacy`,
+    //    and `/law-enforcement`, and absent on English!
+    for base_legal in ["/terms", "/privacy", "/law-enforcement"] {
+        let (en_st, en_html) = render_ssr_for_test(base_legal, legal.clone(), origin).await;
+        assert_eq!(en_st, axum::http::StatusCode::OK);
+        assert!(
+            !en_html.contains("legal-precedence-note"),
+            "English {base_legal} must NOT render LegalPrecedenceCallout"
+        );
+        for loc in PREFIXED_LOCALES {
+            let loc_path = loc.localize_path(base_legal);
+            let (st, html) = render_ssr_for_test(&loc_path, legal.clone(), origin).await;
+            assert_eq!(st, axum::http::StatusCode::OK, "path={loc_path}");
+            assert!(
+                html.contains("class=\"legal-precedence-note eligibility-note\""),
+                "non-English {loc_path} missing LegalPrecedenceCallout"
+            );
+            assert!(
+                html.contains(&format!(
+                    "href=\"{base_legal}\" lang=\"en\" dir=\"ltr\" hreflang=\"en\""
+                )),
+                "non-English {loc_path} LegalPrecedenceCallout missing English link to {base_legal}"
+            );
+        }
+    }
+
+    // 4. Q10 on `/faq` and `/es/faq` renders Paragraph 1 before Paragraph 2 without duplicating
+    //    the unclaimed-Welcome-tab instruction.
+    for (faq_path, p1_marker, p2_marker) in [
+        (
+            "/faq",
+            "Rotate S3 Access Credentials",
+            "reopen your original",
+        ),
+        (
+            "/es/faq",
+            "Rotar credenciales de acceso S3",
+            "vuelva a abrir su URL original",
+        ),
+    ] {
+        let (faq_st, faq_html) = render_ssr_for_test(faq_path, legal.clone(), origin).await;
+        assert_eq!(faq_st, axum::http::StatusCode::OK, "path={faq_path}");
+        let p1_pos = faq_html
+            .find(p1_marker)
+            .unwrap_or_else(|| panic!("{faq_path} missing Q10 Paragraph 1 marker {p1_marker:?}"));
+        let p2_pos = faq_html
+            .find(p2_marker)
+            .unwrap_or_else(|| panic!("{faq_path} missing Q10 Paragraph 2 marker {p2_marker:?}"));
+        assert!(
+            p1_pos < p2_pos,
+            "{faq_path} Q10 Paragraph 1 ({p1_pos}) must render before Paragraph 2 ({p2_pos})"
+        );
+        assert_eq!(
+            faq_html.matches(p2_marker).count(),
+            1,
+            "{faq_path} Q10 must not duplicate unclaimed-Welcome-tab instruction {p2_marker:?}"
+        );
+    }
+}

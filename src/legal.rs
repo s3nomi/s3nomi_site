@@ -11,6 +11,11 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 
 use crate::app::{PageMeta, TOPUP_QUOTA_GB};
+use crate::i18n::legal::{
+    format_privacy_web_vault_bullet, format_terms_topup_price, format_terms_web_vault_clause,
+    law_enforcement_copy, legal_precedence_notice, privacy_copy, terms_copy,
+};
+use crate::i18n::{SiteLocale, active_locale, render_prose_with_ltr_code};
 
 pub const DEFAULT_COMPANY_NAME: &str = "s3nomi LLC";
 pub const DEFAULT_COMPANY_ADDRESS: &str = "Bremerton, WA";
@@ -600,407 +605,191 @@ fn LegalAddressBlock(
 }
 
 #[component]
-fn TermsToc() -> impl IntoView {
+fn LegalPrecedenceCallout(loc: SiteLocale, en_path: &'static str) -> impl IntoView {
+    if loc == SiteLocale::En {
+        None
+    } else {
+        let notice = legal_precedence_notice(loc);
+        Some(view! {
+            <p class="legal-precedence-note eligibility-note" role="note">
+                <strong>{notice.strong_prefix}</strong>
+                {notice.before_link}
+                <a href=en_path lang="en" dir="ltr" hreflang="en">{notice.english_link_label}</a>
+                {notice.after_link}
+            </p>
+        })
+    }
+}
+
+#[component]
+fn TermsToc(loc: SiteLocale) -> impl IntoView {
+    let t = terms_copy(loc);
+    let items = t
+        .toc_items
+        .into_iter()
+        .map(|(id, label)| {
+            let href = format!("#{id}");
+            view! { <li><a href=href>{label}</a></li> }
+        })
+        .collect_view();
     view! {
-        <nav aria-label="On this page" class="toc">
+        <nav aria-label=t.toc_aria_label class="toc">
             <ul>
-                <li><a href="#service">"1. The Service"</a></li>
-                <li><a href="#accounts">"2. Accounts, territorial scope & waiver"</a></li>
-                <li><a href="#encryption">"3. Client-side encryption & zero custody"</a></li>
-                <li><a href="#billing">"4. Subscription, fees, top-ups & quotas"</a></li>
-                <li><a href="#network">"5. Autonomi network, PQ DR & retention"</a></li>
-                <li><a href="#funding">"6. How subscription revenue is used"</a></li>
-                <li><a href="#liability">"7. Liability and warranties"</a></li>
-                <li><a href="#aup">"8. Acceptable use (no HIPAA / ePHI)"</a></li>
-                <li><a href="#dmca">"9. DMCA notice-and-takedown (17 U.S.C. § 512)"</a></li>
-                <li><a href="#termination">"10. Suspension, termination & lawful process"</a></li>
-                <li><a href="#disputes">"11. Governing law and disputes"</a></li>
-                <li><a href="#changes">"12. Changes and contact"</a></li>
+                {items}
             </ul>
         </nav>
     }
 }
 
 #[component]
-fn TermsServiceAndAccounts(contact_email: String) -> impl IntoView {
+fn TermsServiceAndAccounts(loc: SiteLocale, contact_email: String) -> impl IntoView {
+    let t = terms_copy(loc);
     let mailto_clause = format!("mailto:{contact_email}");
     view! {
         <section>
-            <h2 id="service">"1. The Service"</h2>
-            <p>
-                "S3nomi is an S3-compatible gateway that accepts your already-encrypted data, stages \
-                 it briefly in volatile RAM or local encrypted spool containers on our bare-metal \
-                 servers, and commits it to the decentralized Autonomi peer-to-peer network. You can \
-                 reach the gateway through standard S3 tools and SDKs, "<code>"s3nomi-cli"</code>", \
-                 or the S3nomi app ("<code>"s3nomi_app"</code>")."
-            </p>
+            <h2 id="service">{t.h2_1}</h2>
+            <p>{render_prose_with_ltr_code(t.s1_p)}</p>
 
-            <h2 id="accounts">"2. Accounts, territorial scope & waiver"</h2>
-            <Clause n="2.1">
-                "Access requires an access key ID ("<code>"AKIA..."</code>") and one-time secret \
-                 access key issued to you upon claim after purchase, or an anonymous zero-email \
-                 account ("<code>"email: null"</code>") provisioned via a pre-checkout Claim Ticket."
-            </Clause>
-            <Clause n="2.2">
-                "Keep your credentials confidential. Activity using your credentials is treated as \
-                 yours. Do not share or resell them."
-            </Clause>
+            <h2 id="accounts">{t.h2_2}</h2>
+            <Clause n="2.1">{render_prose_with_ltr_code(t.c2_1)}</Clause>
+            <Clause n="2.2">{render_prose_with_ltr_code(t.c2_2)}</Clause>
             <Clause n="2.3">
-                "If you suspect your S3 credentials were exposed, rotate them immediately via "
-                <A href="/pricing#rotate-keys">"Credential Rotation"</A>
-                " and notify us promptly at "
+                {render_prose_with_ltr_code(t.c2_3_before_link)}
+                <A href=loc.localize_path("/pricing#rotate-keys")>{t.c2_3_link_label}</A>
+                {render_prose_with_ltr_code(t.c2_3_between_link_and_email)}
                 <a href=mailto_clause>{contact_email}</a>
-                "."
+                {t.c2_3_after_email}
             </Clause>
             <Clause n="2.4">
-                <strong>"Non-EEA Commercial Territorial Scope: "</strong>
-                "The Service is offered exclusively to customers outside the European Economic Area \
-                 (the 30 EEA jurisdictions: EU-27 plus Iceland, Liechtenstein, and Norway). Customers \
-                 in the United States, United Kingdom, Switzerland, Ukraine, Canada, and other non-EEA \
-                 jurisdictions are supported. Orders carrying an EEA billing address or EEA-issued \
-                 payment instrument are excluded and automatically refunded and canceled prior to \
-                 account provisioning."
+                <strong>{t.c2_4_strong}</strong>
+                {render_prose_with_ltr_code(t.c2_4_body)}
             </Clause>
             <Clause n="2.5">
-                <strong>"14-Day Digital-Provisioning Waiver: "</strong>
-                "Prior to checkout for any subscription or top-up, you must confirm that you are \
-                 purchasing outside the EEA, request immediate digital service provisioning, and \
-                 acknowledge that claiming your credentials or uploading data immediately waives any \
-                 statutory 14-day cooling-off or withdrawal/cancellation right (and that S3nomi holds \
-                 zero copy of your encryption keys)."
+                <strong>{t.c2_5_strong}</strong>
+                {render_prose_with_ltr_code(t.c2_5_body)}
             </Clause>
         </section>
     }
 }
 
 #[component]
-fn TermsEncryptionSection() -> impl IntoView {
+fn TermsEncryptionSection(loc: SiteLocale) -> impl IntoView {
+    let t = terms_copy(loc);
     view! {
         <section>
-            <h2 id="encryption">"3. Client-side encryption & zero custody"</h2>
-            <Clause n="3.1">
-                <span>
-                    "Everything you upload must be encrypted on your device before it reaches us. The \
-                     S3nomi app and "<code>"s3nomi-cli"</code>" encrypt payloads automatically using \
-                     in-place ChaCha20-Poly1305 AEAD ("<code>"S3N\\x03"</code>") with keys derived from \
-                     your passphrase via Argon2id v0x13 or a locally generated 256-bit Vault Key, plus \
-                     client-side SIV filename encryption. "
-                </span>
-                <span>
-                    "If you use external S3 tools, you must encrypt first—preferring hybrid \
-                     post-quantum "<code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>
-                    " "<code>"X25519 + ML-KEM-768"</code>" recipients via "
-                    <code>"age -r age1pq1..."</code>"), "<code>"rclone crypt"</code>
-                    ", or 256-bit file-level AEAD encryption. "
-                </span>
-                <span>
-                    "Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys ("
-                    <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
-                    " / 24-word BIP-39 Recovery Kit, and "<code>"age1pq1..."</code>
-                    " recipients) retain 128-bit post-quantum security, "
-                </span>
-                <span>
-                    "whereas passphrases used in Master Passphrase Mode or "<code>"age -p"</code>
-                    " should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words) for \
-                     equivalent post-quantum HNDL resistance. Server-side encryption headers ("
-                    <code>"x-amz-server-side-encryption"</code>", SSE-S3, SSE-KMS, and SSE-C) are \
-                     rejected with "<code>"HTTP 400"</code>" so the gateway never receives plaintext \
-                     payloads or decryption keys."
-                </span>
-            </Clause>
-            <Clause n="3.2">
-                "We perform full-stream sliding-window inspection every "<code>"64 KiB"</code>" for \
-                 Shannon entropy ("<code>"H ≥ 7.9"</code>" bits/byte) and "<code>"151"</code>"-node ("
-                <code>"150+"</code>" file format) magic-byte/header signatures, rejecting payloads \
-                 that appear unencrypted (such as plaintext PDFs, Office files, databases, media, or \
-                 unencrypted archives) with "<code>"AccessDenied"</code>"."
-            </Clause>
+            <h2 id="encryption">{t.h2_3}</h2>
+            <Clause n="3.1">{render_prose_with_ltr_code(t.c3_1)}</Clause>
+            <Clause n="3.2">{render_prose_with_ltr_code(t.c3_2)}</Clause>
             <Clause n="3.3">
-                <strong>
-                    "Zero key & zero Family Guardian custody: We never receive, store, or index your \
-                     passphrases, Vault Keys, or "<code>"S3G\\x01"</code>" 2-of-3 Shamir Family \
-                     Guardian lists, guardian names, contacts, social graphs, or shares. Lost keys \
-                     (without an independent Recovery Kit or offline Family Guardian recovery) mean \
-                     permanent, unrecoverable data loss."
-                </strong>
+                <strong>{render_prose_with_ltr_code(t.c3_3)}</strong>
             </Clause>
-            <Clause n="3.4">
-                "Bucket names (defaulting to opaque CSPRNG "<code>"sn-<16-char-base32>"</code>" \
-                 identifiers), object keys, version IDs, object sizes, custom metadata headers, and \
-                 timestamps are visible to the gateway to operate the S3 index unless obfuscated on \
-                 your client. Use client-side SIV filename encryption and optional "
-                <code>"--require-opaque-keys"</code>" enforcement so sensitive filenames never appear \
-                 in gateway metadata."
-            </Clause>
+            <Clause n="3.4">{render_prose_with_ltr_code(t.c3_4)}</Clause>
         </section>
     }
 }
 
 #[component]
-fn TermsBillingSection() -> impl IntoView {
+fn TermsBillingSection(loc: SiteLocale) -> impl IntoView {
+    let t = terms_copy(loc);
+    let topup_price = format_terms_topup_price(loc, TOPUP_QUOTA_GB);
     view! {
         <section>
-            <h2 id="billing">"4. Subscription, fees, top-ups & quotas"</h2>
+            <h2 id="billing">{t.h2_4}</h2>
             <Clause n="4.1">
-                "The annual plan costs "<strong>"$100.00 USD/year"</strong>" (~$8.33/month, billed \
-                 annually with zero automatic overage fees) and includes "
-                <strong>"100 GiB/year"</strong>" of storage, paced at "
-                <strong>"8.4 GiB/month"</strong>" (resetting every 30-day cycle from your \
-                 subscription start date). Active subscribers may purchase optional one-time \
-                 storage top-ups at "<strong>"$10.00 USD per +10 GiB"</strong>" ("<code>"1"</code>
-                " to "<code>"10"</code>" packs per order, i.e., "<code>"+10 GiB"</code>" to "
-                <code>"+100 GiB"</code>"), applying directly to your current month's allowance and \
-                 annual cap and carrying over unused balance across subsequent months until \
-                 exhausted or the end of your current annual term. We give at least 30 days' advance \
-                 notice before any subscription price change takes effect at your next renewal via \
-                 this page ("<code>"/terms"</code>"), "
-                <A href="/pricing#manage-account">"/pricing#manage-account"</A>
-                ", in-band "<code>"x-s3nomi-pending-notices"</code>" gateway response headers (for \
-                 zero-email "<code>"email: null"</code>" accounts), and email if provided."
+                {render_prose_with_ltr_code(t.c4_1_before_link)}
+                <A href=loc.localize_path("/pricing#manage-account")>{t.c4_1_link_label}</A>
+                {render_prose_with_ltr_code(t.c4_1_after_link)}
             </Clause>
             <Clause n="4.2">
-                "Payments are processed by Stripe. We never see or store your full card details. The \
-                 annual subscription renews automatically each year (every 365 days) until you \
-                 cancel via the "
-                <A href="/pricing#manage-billing">"Subscription & Billing Portal"</A>
-                "; access continues until the end of the term you have paid for."
+                {render_prose_with_ltr_code(t.c4_2_before_link)}
+                <A href=loc.localize_path("/pricing#manage-billing")>{t.c4_2_link_label}</A>
+                {render_prose_with_ltr_code(t.c4_2_after_link)}
             </Clause>
-            <Clause n="4.3">
-                "Subscription and top-up fees are non-refundable except where required by law (or \
-                 upon automatic EEA exclusion refund under Section 2.4). You are responsible for \
-                 applicable taxes."
-            </Clause>
+            <Clause n="4.3">{render_prose_with_ltr_code(t.c4_3)}</Clause>
             <Clause n="4.4">
-                "Monthly and annual storage quotas are hard limits, paired with hard bandwidth caps: \
-                 annual ingress is capped at "<strong>"3x"</strong>" ("<code>"300 GiB/year"</code>
-                ", rejecting excess writes with "<code>"HTTP 400 MaxMessageLengthExceeded"</code>"), \
-                 and annual gateway HTTP egress is capped at "<strong>"10x"</strong>" ("
-                <code>"1,000 GiB/year"</code>", rejecting excess "<code>"GetObject"</code>" reads \
-                 with "<code>"HTTP 403"</code>" while preserving a protected "
-                <strong>"64 MiB/month Sovereign Manifest Rescue Reserve"</strong>" on "
-                <code>"GET /_s3nomi/manifest/{bucket}"</code>" so egress exhaustion never locks you \
-                 out of zero-egress peer-to-peer Autonomi recovery). To prevent zero-cost metadata \
-                 and chunk-padding exhaustion: batched uploads carry a "<code>"16 KiB"</code>" \
-                 minimum billable floor; standalone synchronous uploads ("
-                <code>"x-s3nomi-sync: true"</code>" / "<code>"?sync=true"</code>") and the 2nd+ \
-                 rolling-24h solo sub-"<code>"4 MiB"</code>" micro-batch carry a "<code>"12 MiB"</code>
-                " minimum billable floor; metadata disaster-recovery operations (server-side "
-                <code>"CopyObject"</code>" of committed objects, Delete Markers, and initial bucket \
-                 versioning activation) carry a "<code>"32 KiB"</code>" minimum billable floor; and \
-                 accounts are capped at "<code>"1,024"</code>" concurrent multipart upload sessions \
-                 with automatic "<code>"24h"</code>" orphan expiry. Committed network storage cannot \
-                 be refunded upon deletion or overwrite, though "<code>"EconomicCoalesced"</code>
-                " spool overwrites, aborted multipart uploads, and convergent "
-                <code>"AlreadyStored"</code>" 4 MiB chunks are credited back down to the applicable \
-                 floor. You may top up at "
-                {format!("$10.00 USD / +{TOPUP_QUOTA_GB} GiB")}
-                " at any time."
+                {render_prose_with_ltr_code(t.c4_4_before_topup)}
+                {topup_price}
+                {render_prose_with_ltr_code(t.c4_4_after_topup)}
             </Clause>
-            <Clause n="4.5">
-                "Account deactivation follows a three-way "<code>"DeactivationReason"</code>" model: \
-                 (a) "<code>"LapsedNaturalExpiry"</code>" (non-renewal at 365-day term end or \
-                 expired renewal billing) places the tenant into read-only Sovereign Rescue mode, \
-                 retaining bounded "<strong>"64 MiB"</strong>" access to "
-                <code>"GET /_s3nomi/manifest/{bucket}"</code>" so you can export manifests and \
-                 recover files directly from Autonomi; (b) "<code>"PaymentRevoked"</code>" \
-                 (chargeback, dispute, or initial-payment refund) immediately blocks all API and \
-                 manifest access; and (c) "<code>"SuspendedAbuse"</code>" (Acceptable Use or \
-                 repeat-infringer termination) immediately blocks all access."
-            </Clause>
+            <Clause n="4.5">{render_prose_with_ltr_code(t.c4_5)}</Clause>
         </section>
     }
 }
 
 #[component]
-fn TermsNetworkFundingLiability() -> impl IntoView {
+fn TermsNetworkFundingLiability(loc: SiteLocale) -> impl IntoView {
+    let t = terms_copy(loc);
+    let web_app_url = crate::download::active_app_release_config().web_app_url;
+    let web_vault_clause = format_terms_web_vault_clause(loc, &web_app_url);
     view! {
         <section>
-            <h2 id="network">"5. Autonomi network, PQ DR & retention"</h2>
-            <Clause n="5.1">
-                "Your encrypted data is stored across the decentralized Autonomi network. We do not \
-                 operate or control that network and are not responsible for network-wide protocol \
-                 changes, node outages, or events outside our infrastructure."
-            </Clause>
-            <Clause n="5.2">
-                "Uploads are staged briefly in volatile RAM "<code>"tmpfs"</code>" ("
-                <code>"/run/s3nomi-fastspool"</code>" for small containers) or local NVMe batch \
-                 containers (~18 MiB) before network commitment, or committed synchronously with "
-                <code>"x-s3nomi-sync: true"</code>" / "<code>"?sync=true"</code>" (and standalone "
-                <code>"x-s3nomi-standalone: true"</code>" / "<code>"S3S\\x01"</code>" "
-                <code>"#fragment"</code>" share capsules). Staging files are unlinked once network \
-                 commitment and disaster-recovery blocks are confirmed."
-            </Clause>
-            <Clause n="5.3">
-                "Deleting an object removes it from your gateway index, while encrypted chunks on \
-                 the decentralized network may persist independently. Destroying your keys makes \
-                 that ciphertext permanently unreadable."
-            </Clause>
+            <h2 id="network">{t.h2_5}</h2>
+            <Clause n="5.1">{render_prose_with_ltr_code(t.c5_1)}</Clause>
+            <Clause n="5.2">{render_prose_with_ltr_code(t.c5_2)}</Clause>
+            <Clause n="5.3">{render_prose_with_ltr_code(t.c5_3)}</Clause>
             <Clause n="5.4">
-                <span>
-                    "We maintain an encrypted, authenticated disaster-recovery chain (hybrid post-quantum "
-                    <code>"X25519 + ML-KEM-768"</code>", "<code>"FIPS 203"</code>
-                    " sealed boxes anchored by an "<code>"ML-DSA-65"</code>" ("
-                    <code>"FIPS 204"</code>")-signed Autonomi "<code>"Pointer"</code>
-                    " whose 32-byte recovery decryption seed is held 100% offline against \
-                     Harvest-Now, Decrypt-Later / HNDL adversaries) so the Fjall index can be rebuilt \
-                     after server loss. This is a recovery aid, not a guarantee; keep independent \
-                     backups and local "<code>".s3nomi-manifest.v3"</code>" exports. "
-                </span>
-                <span>
-                    "Three external boundaries remain classical: (1) public WebPKI ACME X.509 \
-                     certificate signatures ("<code>"ECDSA"</code>"/"<code>"RSA"</code>
-                    " leaf certificates signed by public browser CAs, even while TLS 1.3 key exchange \
-                     uses hybrid "<code>"X25519MLKEM768"</code>" forward secrecy); "
-                </span>
-                <span>
-                    "(2) Arbitrum One "<code>"secp256k1"</code>
-                    " EVM gas/payment wallet signatures (used solely by the gateway's hot wallet to \
-                     pay on-chain Autonomi storage fees—never holding or encrypting customer data); and \
-                     (3) Bring-Your-Own Client-Side Encryption (BYO-CSE) CLI cipher choice if you opt \
-                     for classical "<code>"X25519"</code>"-only "<code>"age1..."</code>
-                    ", classical PGP, or low-entropy passphrases instead of "
-                    <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>") or 256-bit AEAD keys. "
-                </span>
-                <span>
-                    "Furthermore, unlike native "<code>"s3nomi_app"</code>" and "
-                    <code>"s3nomi-cli"</code>" binaries (verified once offline against 2-of-2 "
-                    <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
-                </span>
-                <span>
-                    "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
-                    "), the browser Web Vault ("
-                    <code>{crate::download::active_app_release_config().web_app_url}</code>
-                    ") inherently trusts the live HTTPS web origin on each load—high-assurance users \
-                     should run "
-                    <code>
-                        {format!(
-                            "s3nomi-cli audit-web {}",
-                            crate::download::active_app_release_config().web_app_url
-                        )}
-                    </code>
-                    " first or use verified native binaries."
-                </span>
+                {render_prose_with_ltr_code(t.c5_4_before_web_vault)}
+                {render_prose_with_ltr_code(&web_vault_clause)}
             </Clause>
 
-            <h2 id="funding">"6. How subscription revenue is used"</h2>
-            <p>
-                "We intend to direct net proceeds from subscriptions and top-ups, after payment \
-                 processing, Autonomi network storage commitments, hosting, and operating costs, to \
-                 formal verification engineering in the "<code>"bigger_picture"</code>
-                " workspace and the clean-rewrite "<code>"ant-node-sel4"</code>
-                " project (while the "<code>"s3nomi"</code>" gateway server and "
-                <code>"s3nomi_app"</code>" client are licensed under "<code>"MIT OR Apache-2.0"</code>
-                "). Subscriptions and top-ups are commercial storage purchases; these statements \
-                 describe our intent and are not a donation, investment, security, or binding promise \
-                 of timelines, and payments are not tax-deductible."
-            </p>
+            <h2 id="funding">{t.h2_6}</h2>
+            <p>{render_prose_with_ltr_code(t.s6_p)}</p>
 
-            <h2 id="liability">"7. Liability and warranties"</h2>
-            <Clause n="7.1">
-                <strong>
-                    "The Service is provided \"as is\" and \"as available\" without warranties of any \
-                     kind, express or implied, including merchantability, fitness for a particular \
-                     purpose, title, and non-infringement. We do not warrant that the Service will be \
-                     uninterrupted, error-free, or secure."
-                </strong>
-            </Clause>
-            <Clause n="7.2">
-                <strong>
-                    "To the maximum extent permitted by law, our total liability for any claim relating \
-                     to the Service is limited to the greater of the amount you paid us in the twelve \
-                     (12) months before the claim arose or US $100."
-                </strong>
-            </Clause>
-            <Clause n="7.3">
-                <strong>
-                    "We are not liable for indirect, incidental, special, consequential, or punitive \
-                     damages, including lost profits, revenue, goodwill, data loss, or business \
-                     interruption, however caused."
-                </strong>
-            </Clause>
-            <Clause n="7.4">
-                "Decentralized and cloud storage are subject to hardware failure and network \
-                 disruption. Maintain independent backups. Some jurisdictions do not allow certain \
-                 limitations, so parts of this section may not apply to you."
-            </Clause>
+            <h2 id="liability">{t.h2_7}</h2>
+            <Clause n="7.1"><strong>{render_prose_with_ltr_code(t.c7_1)}</strong></Clause>
+            <Clause n="7.2"><strong>{render_prose_with_ltr_code(t.c7_2)}</strong></Clause>
+            <Clause n="7.3"><strong>{render_prose_with_ltr_code(t.c7_3)}</strong></Clause>
+            <Clause n="7.4">{render_prose_with_ltr_code(t.c7_4)}</Clause>
         </section>
     }
 }
 
 #[component]
 fn TermsAupAndDmcaSection(
+    loc: SiteLocale,
     company_name: String,
     company_address: String,
     contact_email: String,
 ) -> impl IntoView {
+    let t = terms_copy(loc);
     let mailto_dmca = format!("mailto:{contact_email}");
+    let s8_list = t
+        .s8_items
+        .into_iter()
+        .map(|item| view! { <li>{render_prose_with_ltr_code(item)}</li> })
+        .collect_view();
     view! {
         <section>
-            <h2 id="aup">"8. Acceptable use (no HIPAA / ePHI)"</h2>
-            <p>"You agree not to use the Service to:"</p>
+            <h2 id="aup">{t.h2_8}</h2>
+            <p>{t.s8_lead}</p>
             <ol>
-                <li>"store or transmit material that violates applicable law;"</li>
+                {s8_list}
                 <li>
-                    "store child sexual abuse material, malware, ransomware, botnet infrastructure, \
-                     or exploit payloads;"
-                </li>
-                <li>
-                    "attempt to bypass authentication or security controls, probe for vulnerabilities \
-                     without our written permission, or run denial-of-service attacks against the \
-                     Service or the Autonomi network;"
-                </li>
-                <li>"resell, sublicense, or share your access credentials with third parties; or"</li>
-                <li>
-                    <strong>"store or transmit HIPAA-regulated Electronic Protected Health Information (ePHI): "</strong>
-                    "S3nomi is not a HIPAA-compliant service and does not offer or enter into a \
-                     Business Associate Agreement (BAA). You must not use the Service to store \
-                     regulated ePHI."
+                    <strong>{t.s8_item5_strong}</strong>
+                    {render_prose_with_ltr_code(t.s8_item5_body)}
                 </li>
             </ol>
-            <p>"Violations may lead to immediate suspension ("<code>"SuspendedAbuse"</code>") without refund."</p>
-            <h3>"Your responsibility for content"</h3>
-            <p>
-                "You are responsible for what you store and share, and agree to indemnify us against \
-                 third-party claims arising from your breach of these Terms, your content, your loss \
-                 or compromise of keys, or your violation of others' rights or the law."
-            </p>
+            <p>{render_prose_with_ltr_code(t.s8_suspension)}</p>
+            <h3>{t.s8_h3}</h3>
+            <p>{render_prose_with_ltr_code(t.s8_responsibility)}</p>
 
-            <h2 id="dmca">"9. DMCA notice-and-takedown (17 U.S.C. § 512)"</h2>
-            <Clause n="9.1">
-                "Under the Digital Millennium Copyright Act ("<code>"17 U.S.C. § 512(c)"</code>"), \
-                 we respond expeditiously to valid copyright takedown notices targeting public share \
-                 links ("<code>"/s/<share_id>"</code>"). When a valid "<code>"§ 512(c)(3)"</code>" \
-                 notice is received, the targeted public share endpoint is disabled and returns "
-                <code>"HTTP 451 Unavailable For Legal Reasons"</code>". Because S3nomi holds zero \
-                 decryption keys, we never inspect or decrypt underlying ciphertext."
-            </Clause>
+            <h2 id="dmca">{t.h2_9}</h2>
+            <Clause n="9.1">{render_prose_with_ltr_code(t.c9_1)}</Clause>
             <Clause n="9.2">
-                <strong>"Designated Copyright Agent ("<code>"17 U.S.C. § 512(c)(2)"</code>"): "</strong>
-                "Send written DMCA takedown notices and counter-notices to our Copyright Office \
-                 Designated Agent: "<strong>{company_name}</strong>", "{company_address}", email: "
+                <strong>{render_prose_with_ltr_code(t.c9_2_strong)}</strong>
+                {render_prose_with_ltr_code(t.c9_2_before_agent)}
+                <strong>{company_name}</strong>", "{company_address}{t.c9_2_email_label}
                 <a href=mailto_dmca>{contact_email}</a>
-                ". A valid takedown notice must include all statutory elements under "
-                <code>"17 U.S.C. § 512(c)(3)"</code>" (signature, identification of the copyrighted \
-                 work, exact "<code>"/s/<share_id>"</code>" URL claimed to be infringing, contact \
-                 information, good-faith statement, and accuracy/authority statement under penalty \
-                 of perjury)."
+                {render_prose_with_ltr_code(t.c9_2_after_email)}
             </Clause>
             <Clause n="9.3">
-                <strong>"Counter-Notice & Statutory Identity Disclosure Warning ("<code>"17 U.S.C. § 512(g)(3)"</code>"): "</strong>
-                "If your share link was disabled due to mistake or misidentification, you may \
-                 submit a written counter-notification under "<code>"17 U.S.C. § 512(g)(3)"</code>
-                ". "<strong>
-                    "Warning: Under 17 U.S.C. § 512(g)(3), forwarding a valid counter-notice \
-                     requires disclosing your full legal name, physical address, telephone number, \
-                     and explicit consent to federal judicial district court jurisdiction to the \
-                     complaining party—even if your account was created without an email address."
-                </strong>
+                <strong>{render_prose_with_ltr_code(t.c9_3_strong)}</strong>
+                {render_prose_with_ltr_code(t.c9_3_body)}
+                <strong>{render_prose_with_ltr_code(t.c9_3_warning)}</strong>
             </Clause>
             <Clause n="9.4">
-                <strong>"3-Strike Repeat-Infringer Policy ("<code>"17 U.S.C. § 512(i)"</code>"): "</strong>
-                "Accounts that accumulate three (3) valid, uncontested or sustained DMCA \
-                 infringement strikes are permanently terminated under "
-                <code>"DeactivationReason::SuspendedAbuse"</code>" without refund."
+                <strong>{render_prose_with_ltr_code(t.c9_4_strong)}</strong>
+                {render_prose_with_ltr_code(t.c9_4_body)}
             </Clause>
         </section>
     }
@@ -1008,48 +797,38 @@ fn TermsAupAndDmcaSection(
 
 #[component]
 fn TermsTerminationDisputesChanges(
+    loc: SiteLocale,
     company_name: String,
     company_address: String,
     governing_state: String,
     contact_email: String,
 ) -> impl IntoView {
+    let t = terms_copy(loc);
     view! {
         <section>
-            <h2 id="termination">"10. Suspension, termination & lawful process"</h2>
+            <h2 id="termination">{t.h2_10}</h2>
             <p>
-                "You may stop using the Service at any time. We may suspend or end access for breach \
-                 of these Terms, non-payment, chargeback ("<code>"PaymentRevoked"</code>"), or legal \
-                 necessity. Law enforcement demands, statutory preservation holds, and territorial \
-                 jurisdiction rules are governed by our public "
-                <A href="/law-enforcement">"Law Enforcement Guidelines"</A>
-                ". Sections that by their nature should survive termination will survive."
+                {render_prose_with_ltr_code(t.s10_before_link)}
+                <A href=loc.localize_path("/law-enforcement")>{t.law_enforcement_link_label}</A>
+                {render_prose_with_ltr_code(t.s10_after_link)}
             </p>
 
-            <h2 id="disputes">"11. Governing law and disputes"</h2>
+            <h2 id="disputes">{t.h2_11}</h2>
             <Clause n="11.1">
-                "These Terms are governed by the laws of "{governing_state}", without regard to \
-                 conflict-of-law rules."
+                {t.governing_law_before_state}
+                {governing_state}
+                {t.governing_law_after_state}
             </Clause>
-            <Clause n="11.2">
-                "Disputes will be resolved by binding arbitration under the commercial arbitration \
-                 rules of the American Arbitration Association, except that either party may seek \
-                 relief in small-claims court."
-            </Clause>
+            <Clause n="11.2">{render_prose_with_ltr_code(t.c11_2)}</Clause>
             <Clause n="11.3">
-                <strong>
-                    "You and we each agree to bring claims only in an individual capacity and not as a \
-                     plaintiff or class member in any class or representative proceeding."
-                </strong>
+                <strong>{render_prose_with_ltr_code(t.c11_3)}</strong>
             </Clause>
 
-            <h2 id="changes">"12. Changes and contact"</h2>
+            <h2 id="changes">{t.h2_12}</h2>
             <p>
-                "We may update these Terms by posting the new version on this page ("
-                <code>"/terms"</code>"), surfacing notice banners on "
-                <A href="/pricing#manage-account">"/pricing#manage-account"</A>
-                ", emitting in-band "<code>"x-s3nomi-pending-notices"</code>" gateway headers (for \
-                 zero-email accounts), or emailing you if you provided an address. Continued use more \
-                 than thirty (30) days after notice means you accept the update."
+                {render_prose_with_ltr_code(t.s12_before_link)}
+                <A href=loc.localize_path("/pricing#manage-account")>{t.s12_link_label}</A>
+                {render_prose_with_ltr_code(t.s12_after_link)}
             </p>
             <LegalAddressBlock
                 company_name=company_name
@@ -1062,196 +841,136 @@ fn TermsTerminationDisputesChanges(
 
 #[component]
 pub fn Terms() -> impl IntoView {
-    let legal = active_legal_config();
-    let company_intro = legal.company_name.clone();
-
     view! {
         <PageMeta
-            title="Terms of Service — S3nomi"
-            description="Terms of Service for S3nomi zero-knowledge, client-side-encrypted S3 storage on the Autonomi network ($100.00 USD/year plan and $10.00 USD per +10 GiB top-ups)."
+            title=move || terms_copy(active_locale()).meta_title
+            description=move || terms_copy(active_locale()).meta_description
             canonical_path="/terms"
         />
-        <article class="wrap section narrow prose legal">
-            <h1>"Terms of Service"</h1>
-            <p class="fine">"Last updated: "{UPDATED}</p>
-            <p>
-                "These Terms of Service (the \"Terms\") govern your use of the S3nomi storage service \
-                 (the \"Service\") operated by "<strong>{company_intro}</strong>" (\"we\", \"us\"). By \
-                 subscribing, purchasing a top-up, generating API keys, or using the Service through \
-                 an S3 endpoint, "<code>"s3nomi-cli"</code>", or "<code>"s3nomi_app"</code>", you \
-                 agree to these Terms. If you do not agree, do not use the Service."
-            </p>
-            <TermsToc />
-            <TermsServiceAndAccounts contact_email=legal.contact_email.clone() />
-            <TermsEncryptionSection />
-            <TermsBillingSection />
-            <TermsNetworkFundingLiability />
-            <TermsAupAndDmcaSection
-                company_name=legal.company_name.clone()
-                company_address=legal.company_address.clone()
-                contact_email=legal.contact_email.clone()
-            />
-            <TermsTerminationDisputesChanges
-                company_name=legal.company_name
-                company_address=legal.company_address
-                governing_state=legal.governing_state
-                contact_email=legal.contact_email
-            />
-        </article>
+        {move || {
+            let loc = active_locale();
+            let t = terms_copy(loc);
+            let legal = active_legal_config();
+            let company_intro = legal.company_name.clone();
+            view! {
+                <article class="wrap section narrow prose legal">
+                    <LegalPrecedenceCallout loc=loc en_path="/terms" />
+                    <h1>{t.h1}</h1>
+                    <p class="fine">{t.last_updated_prefix}{t.updated_date}</p>
+                    <p>
+                        {t.intro_before_company}
+                        <strong>{company_intro}</strong>
+                        {render_prose_with_ltr_code(t.intro_after_company)}
+                    </p>
+                    <TermsToc loc=loc />
+                    <TermsServiceAndAccounts loc=loc contact_email=legal.contact_email.clone() />
+                    <TermsEncryptionSection loc=loc />
+                    <TermsBillingSection loc=loc />
+                    <TermsNetworkFundingLiability loc=loc />
+                    <TermsAupAndDmcaSection
+                        loc=loc
+                        company_name=legal.company_name.clone()
+                        company_address=legal.company_address.clone()
+                        contact_email=legal.contact_email.clone()
+                    />
+                    <TermsTerminationDisputesChanges
+                        loc=loc
+                        company_name=legal.company_name
+                        company_address=legal.company_address
+                        governing_state=legal.governing_state
+                        contact_email=legal.contact_email
+                    />
+                </article>
+            }
+        }}
     }
 }
 
 #[component]
-fn PrivacyToc() -> impl IntoView {
+fn PrivacyToc(loc: SiteLocale) -> impl IntoView {
+    let p = privacy_copy(loc);
+    let items = p
+        .toc_items
+        .into_iter()
+        .map(|(id, label)| {
+            let href = format!("#{id}");
+            view! { <li><a href=href>{label}</a></li> }
+        })
+        .collect_view();
     view! {
-        <nav aria-label="On this page" class="toc">
+        <nav aria-label=p.toc_aria_label class="toc">
             <ul>
-                <li><a href="#collect">"1. Minimal billing & blind-indexed records"</a></li>
-                <li><a href="#ram-and-logs">"2. Zero-IP RAM logs, tmpfs spools & pairing relay"</a></li>
-                <li><a href="#cannot-see">"3. Zero-knowledge & zero Family Guardian custody"</a></li>
-                <li><a href="#opsec">"4. Transport & P2P network OpSec disclosure"</a></li>
-                <li><a href="#site-and-app">"5. This website and s3nomi_app"</a></li>
-                <li><a href="#sharing-and-law">"6. How we use data, third parties & lawful process"</a></li>
-                <li><a href="#rights">"7. Deletion, cryptographic erasure & your rights"</a></li>
-                <li><a href="#contact">"8. Contact"</a></li>
+                {items}
             </ul>
         </nav>
     }
 }
 
 #[component]
-fn PrivacyCollectionAndRamSections() -> impl IntoView {
+fn PrivacyCollectionAndRamSections(loc: SiteLocale) -> impl IntoView {
+    let p = privacy_copy(loc);
+    let s1_list = p
+        .s1_bullets
+        .into_iter()
+        .map(|(strong, body)| {
+            view! {
+                <li>
+                    <strong>{render_prose_with_ltr_code(strong)}</strong>
+                    {render_prose_with_ltr_code(body)}
+                </li>
+            }
+        })
+        .collect_view();
+    let s2_list = p
+        .s2_bullets
+        .into_iter()
+        .map(|(strong, body)| {
+            view! {
+                <li>
+                    <strong>{render_prose_with_ltr_code(strong)}</strong>
+                    {render_prose_with_ltr_code(body)}
+                </li>
+            }
+        })
+        .collect_view();
     view! {
         <section>
-            <h2 id="collect">"1. Minimal billing & blind-indexed records"</h2>
-            <ul>
-                <li>
-                    <strong>"Zero-email anonymous accounts ("<code>"email: null"</code>"): "</strong>
-                    "At checkout you may select an Anonymous Zero-Email Account so no buyer email \
-                     is collected or stored by S3nomi. If you voluntarily provide an email address \
-                     at Stripe Checkout, it is blind-indexed using "<code>"em2:"</code>" ("
-                    <code>"Argon2id"</code>" + keyed "<code>"BLAKE3"</code>") rather than stored in \
-                     plaintext in hot order sidecars."
-                </li>
-                <li>
-                    <strong>"Blind-indexed payment & sidecar retention ("<code>"pr1:"</code>"): "</strong>
-                    "Stripe processes card details; we never see your full card number. Order sidecars \
-                     replace raw session/payment identifiers with keyed-"<code>"BLAKE3"</code>" "
-                    <code>"pr1:"</code>" blind indexes. Claimed and revoked sidecar rows are \
-                     compacted after "<strong>"24 hours"</strong>", while burned-unclaimed recovery \
-                     stubs are retained with zero PII for "<strong>"30 days"</strong>" so delayed \
-                     settlements can still claim credentials."
-                </li>
-                <li>
-                    <strong>"Account and service metadata: "</strong>
-                    "Your "<code>"tenant_id"</code>", "<code>"access_key"</code>" ID, bucket names \
-                     (defaulting to opaque "<code>"sn-<16-char-base32>"</code>"), object keys, \
-                     version IDs, sizes, timestamps, and monthly/annual quota counters needed to \
-                     operate your S3 index."
-                </li>
-            </ul>
+            <h2 id="collect">{p.h2_1}</h2>
+            <ul>{s1_list}</ul>
 
-            <h2 id="ram-and-logs">"2. Zero-IP RAM logs, tmpfs spools & pairing relay"</h2>
-            <ul>
-                <li>
-                    <strong>"32 MiB volatile RAM tmpfs zero-IP logs: "</strong>
-                    "Operational logs are bounded to a "<code>"32 MiB"</code>" volatile RAM "
-                    <code>"tmpfs"</code>" ring and never record plaintext client IP addresses, \
-                     emails, session IDs, or bucket names at rest."
-                </li>
-                <li>
-                    <strong>"Volatile RAM tmpfs spools ("<code>"dlcache"</code>" & "<code>"/run/s3nomi-fastspool"</code>"): "</strong>
-                    "Encrypted small-batch upload containers ("<code>"< 18 MiB"</code>" "
-                    <code>"fastspool"</code>" in "<code>"/run/s3nomi-fastspool"</code>") and \
-                     transient encrypted "<code>"dlcache"</code>" reads reside strictly in volatile \
-                     RAM "<code>"tmpfs"</code>" and are unlinked once committed or served."
-                </li>
-                <li>
-                    <strong>"Ephemeral keyed-BLAKE3 rate-limiter IP digests: "</strong>
-                    "Abuse-prevention and rate-limit buckets store only truncated "
-                    <code>"[u8; 16]"</code>" keyed-"<code>"BLAKE3"</code>" digests of "
-                    <code>"/32"</code>" IPv4 or "<code>"/64"</code>" IPv6 prefixes under an \
-                     in-memory CSPRNG key rotated every "<strong>"1 hour"</strong>" with a "
-                    <strong>"600-second"</strong>" idle sweep—never plaintext IP strings."
-                </li>
-                <li>
-                    <strong>"120-second RAM-only pairing relay ("<code>"/api/pair/*"</code>"): "</strong>
-                    "Cross-device onboarding and remote rescue slots ("
-                    <code>"SLOT4-SAS4-PIN4"</code>") hold only client-sealed post-quantum "
-                    <code>"X25519 + ML-KEM-768"</code>" ("<code>"X-Wing"</code>") ciphertext in \
-                     RAM for at most "<strong>"120 seconds"</strong>" and are zeroized immediately \
-                     upon first consumption or expiry."
-                </li>
-            </ul>
+            <h2 id="ram-and-logs">{p.h2_2}</h2>
+            <ul>{s2_list}</ul>
         </section>
     }
 }
 
 #[component]
-fn PrivacyZeroCustodyAndOpsecSections() -> impl IntoView {
+fn PrivacyZeroCustodyAndOpsecSections(loc: SiteLocale) -> impl IntoView {
+    let p = privacy_copy(loc);
+    let web_app_url = crate::download::active_app_release_config().web_app_url;
+    let s5_list = p
+        .s5_bullets
+        .into_iter()
+        .map(|item| view! { <li>{render_prose_with_ltr_code(item)}</li> })
+        .collect_view();
+    let web_vault_bullet = format_privacy_web_vault_bullet(loc, &web_app_url);
     view! {
         <section>
-            <h2 id="cannot-see">"3. Zero-knowledge & zero Family Guardian custody"</h2>
-            <p>
-                "We cannot see the contents of your files or your client-side encrypted filenames. \
-                 Payloads are encrypted on your device before upload with keys we never receive. \
-                 In addition, neither "<code>"s3nomi"</code>" nor "<code>"s3nomi_site"</code>" ever \
-                 receives, stores, or indexes "<code>"S3G\\x01"</code>" Family Guardian lists, \
-                 guardian names/emails/phones, social graphs, or 2-of-3 Shamir recovery shares."
-            </p>
+            <h2 id="cannot-see">{p.h2_3}</h2>
+            <p>{render_prose_with_ltr_code(p.s3_p)}</p>
 
-            <h2 id="opsec">"4. Transport & P2P network OpSec disclosure"</h2>
+            <h2 id="opsec">{p.h2_4}</h2>
             <p class="alert" role="note">
-                <strong>"Network-layer IP visibility: "</strong>
-                "While S3nomi stores zero IP logs in its gateway ring, our bare-metal servers run \
-                 inside Hetzner "<code>"HEL1"</code>" (Tuusula, Finland), where outer infrastructure \
-                 routers and switches may observe network-layer packet telemetry ("
-                <code>"netflow"</code>" / "<code>"sFlow"</code>") outside S3nomi's host boundary. \
-                 Furthermore, direct out-of-band Autonomi P2P downloads via "<code>"QUIC"</code>" \
-                 or "<code>"WebRTC Direct"</code>", as well as opening "<code>"/s/<share_id>"</code>
-                " links in a standard web browser, expose your IP address directly to participating \
-                 Autonomi P2P peers or the gateway edge. If your threat model requires network-layer \
-                 IP anonymity, route traffic over "<strong>"Tor"</strong>" or a "
-                <strong>"trusted no-log VPN"</strong>" and prefer native "
-                <code>"s3nomi_app"</code>" or "<code>"s3nomi-cli open-share"</code>"."
+                <strong>{p.s4_alert_strong}</strong>
+                {render_prose_with_ltr_code(p.s4_alert_body)}
             </p>
 
-            <h2 id="site-and-app">"5. This website and s3nomi_app"</h2>
+            <h2 id="site-and-app">{p.h2_5}</h2>
             <ul>
+                {s5_list}
                 <li>
-                    "This website sets no tracking cookies and uses no analytics, advertising, or \
-                     fingerprinting scripts. It loads no third-party fonts or CDNs."
-                </li>
-                <li>
-                    "The S3nomi app ("<code>"s3nomi_app"</code>") and "<code>"s3nomi-cli"</code>" \
-                     contain no analytics or telemetry. All key derivation, ChaCha20-Poly1305 AEAD \
-                     encryption, and pre-flight entropy checks run locally on your device."
-                </li>
-                <li>
-                    "When you proceed to checkout or billing management, you interact with Stripe, \
-                     which is governed by Stripe's own privacy policy."
-                </li>
-                <li>
-                    <span>
-                        <strong>"Browser Web-Vault origin trust vs. native binary verification: "</strong>
-                        "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
-                        " binaries (verified once offline against 2-of-2 "
-                        <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
-                    </span>
-                    <span>
-                        "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
-                        "), launching the browser Web Vault ("
-                        <code>{crate::download::active_app_release_config().web_app_url}</code>
-                        ") inherently trusts the live HTTPS web origin on each load. High-assurance \
-                         users should audit the live origin first with "
-                        <code>
-                            {format!(
-                                "s3nomi-cli audit-web {}",
-                                crate::download::active_app_release_config().web_app_url
-                            )}
-                        </code>
-                        " or use verified native binaries."
-                    </span>
+                    <strong>{p.s5_web_vault_strong}</strong>
+                    {render_prose_with_ltr_code(&web_vault_bullet)}
                 </li>
             </ul>
         </section>
@@ -1260,37 +979,31 @@ fn PrivacyZeroCustodyAndOpsecSections() -> impl IntoView {
 
 #[component]
 fn PrivacySharingRightsAndContact(
+    loc: SiteLocale,
     company_name: String,
     company_address: String,
     contact_email: String,
 ) -> impl IntoView {
+    let p = privacy_copy(loc);
     let mailto_rights = format!("mailto:{contact_email}");
     let email_rights = contact_email.clone();
     view! {
         <section>
-            <h2 id="sharing-and-law">"6. How we use data, third parties & lawful process"</h2>
+            <h2 id="sharing-and-law">{p.h2_6}</h2>
             <p>
-                "We use minimal account and billing records solely to provision, secure, and \
-                 operate the Service and comply with binding legal obligations. We do not sell your \
-                 personal data or use it for advertising. Subprocessors/networks are limited to \
-                 Stripe (payments), Hetzner "<code>"HEL1"</code>" Finland (bare-metal hosting), and \
-                 the decentralized Autonomi network (ciphertext chunks only). Statutory demand rules \
-                 and exact-selector requirements are detailed in our "
-                <A href="/law-enforcement">"Law Enforcement Guidelines"</A>"."
+                {render_prose_with_ltr_code(p.s6_before_link)}
+                <A href=loc.localize_path("/law-enforcement")>{p.s6_link_label}</A>
+                {render_prose_with_ltr_code(p.s6_after_link)}
             </p>
 
-            <h2 id="rights">"7. Deletion, cryptographic erasure & your rights"</h2>
+            <h2 id="rights">{p.h2_7}</h2>
             <p>
-                "You can request access to, correction of, or deletion of your account index data by \
-                 emailing "<a href=mailto_rights>{email_rights}</a>
-                " (referencing an exact account selector such as "<code>"tenant_id"</code>" or "
-                <code>"access_key"</code>" for anonymous accounts). Ciphertext chunks already \
-                 committed on the decentralized Autonomi network may persist, but destroying your \
-                 encryption keys renders them permanently unreadable (cryptographic erasure). We \
-                 honor applicable statutory privacy rights under laws such as the CCPA and UK GDPR."
+                {render_prose_with_ltr_code(p.s7_before_email)}
+                <a href=mailto_rights>{email_rights}</a>
+                {render_prose_with_ltr_code(p.s7_after_email)}
             </p>
 
-            <h2 id="contact">"8. Contact"</h2>
+            <h2 id="contact">{p.h2_8}</h2>
             <LegalAddressBlock
                 company_name=company_name
                 company_address=company_address
@@ -1302,235 +1015,183 @@ fn PrivacySharingRightsAndContact(
 
 #[component]
 pub fn Privacy() -> impl IntoView {
-    let legal = active_legal_config();
-    let company_lead = legal.company_name.clone();
-
     view! {
         <PageMeta
-            title="Privacy Policy — S3nomi"
-            description="Privacy Policy for S3nomi: anonymous zero-email accounts, em2:/pr1: blind indexes, 32 MiB zero-IP RAM logs, ephemeral keyed-BLAKE3 rate limits, zero S3G\\x01 guardian custody, and HEL1/P2P OpSec disclosure."
+            title=move || privacy_copy(active_locale()).meta_title
+            description=move || privacy_copy(active_locale()).meta_description
             canonical_path="/privacy"
         />
-        <article class="wrap section narrow prose legal">
-            <h1>"Privacy Policy"</h1>
-            <p class="fine">"Last updated: "{UPDATED}</p>
-            <p class="lead">
-                "Short version: S3nomi is operated by "<strong>{company_lead}</strong>
-                ". Your files are encrypted before they reach us, zero-email accounts store no \
-                 email at all, operational logs run in zero-IP RAM "<code>"tmpfs"</code>", and we \
-                 never hold your Vault Keys or Family Guardian shares."
-            </p>
-            <PrivacyToc />
-            <PrivacyCollectionAndRamSections />
-            <PrivacyZeroCustodyAndOpsecSections />
-            <PrivacySharingRightsAndContact
-                company_name=legal.company_name
-                company_address=legal.company_address
-                contact_email=legal.contact_email
-            />
-        </article>
+        {move || {
+            let loc = active_locale();
+            let p = privacy_copy(loc);
+            let legal = active_legal_config();
+            let company_lead = legal.company_name.clone();
+            view! {
+                <article class="wrap section narrow prose legal">
+                    <LegalPrecedenceCallout loc=loc en_path="/privacy" />
+                    <h1>{p.h1}</h1>
+                    <p class="fine">{p.last_updated_prefix}{p.updated_date}</p>
+                    <p class="lead">
+                        {p.intro_before_company}
+                        <strong>{company_lead}</strong>
+                        {render_prose_with_ltr_code(p.intro_after_company)}
+                    </p>
+                    <PrivacyToc loc=loc />
+                    <PrivacyCollectionAndRamSections loc=loc />
+                    <PrivacyZeroCustodyAndOpsecSections loc=loc />
+                    <PrivacySharingRightsAndContact
+                        loc=loc
+                        company_name=legal.company_name
+                        company_address=legal.company_address
+                        contact_email=legal.contact_email
+                    />
+                </article>
+            }
+        }}
     }
 }
 
 #[component]
-fn LawEnforcementToc() -> impl IntoView {
+fn LawEnforcementToc(loc: SiteLocale) -> impl IntoView {
+    let le = law_enforcement_copy(loc);
+    let items = le
+        .toc_items
+        .into_iter()
+        .map(|(id, label)| {
+            let href = format!("#{id}");
+            view! { <li><a href=href>{label}</a></li> }
+        })
+        .collect_view();
     view! {
-        <nav aria-label="On this page" class="toc">
+        <nav aria-label=le.toc_aria_label class="toc">
             <ul>
-                <li><a href="#architecture">"1. Zero-knowledge cryptographic architecture"</a></li>
-                <li><a href="#selectors">"2. Mandatory exact selectors & negative certificates"</a></li>
-                <li><a href="#sca">"3. US 18 U.S.C. § 2703 production matrix & § 2703(f) holds"</a></li>
-                <li><a href="#blocking-cloud">"4. US § 2702(a) blocking bar & US–UK CLOUD Act (§ 2523)"</a></li>
-                <li><a href="#backdoor-rejection">"5. Rejection of backdoor notices & CALEA § 1002(b) shield"</a></li>
-                <li><a href="#pen-register">"6. US 18 U.S.C. § 3123 pen-register scope"</a></li>
-                <li><a href="#finland-hel1">"7. Finnish HEL1 (Tuusula) territorial jurisdiction"</a></li>
-                <li><a href="#family-guardians">"8. Zero Family Guardian custody (S3G\\x01)"</a></li>
-                <li><a href="#process-contact">"9. Service of legal process & contact"</a></li>
+                {items}
             </ul>
         </nav>
     }
 }
 
 #[component]
-fn LeArchitectureAndSelectors() -> impl IntoView {
+fn LeArchitectureAndSelectors(loc: SiteLocale) -> impl IntoView {
+    let le = law_enforcement_copy(loc);
+    let s1_list = le
+        .s1_bullets
+        .into_iter()
+        .map(|(strong, body)| {
+            view! {
+                <li>
+                    <strong>{render_prose_with_ltr_code(strong)}</strong>
+                    {render_prose_with_ltr_code(body)}
+                </li>
+            }
+        })
+        .collect_view();
     view! {
         <section>
-            <h2 id="architecture">"1. Zero-knowledge cryptographic architecture"</h2>
-            <ul>
-                <li>
-                    <strong>"Mandatory client-side encryption: "</strong>
-                    "Every ingress payload undergoes full-stream sliding-window inspection every "
-                    <code>"64 KiB"</code>" requiring Shannon entropy "<code>"H ≥ 7.9"</code>
-                    " bits/byte and checking "<code>"151"</code>"-node ("<code>"150+"</code>
-                    " formats) magic-byte/header signatures. Server-side encryption headers are \
-                     rejected with "<code>"HTTP 400"</code>"."
-                </li>
-                <li>
-                    <strong>"Zero exportable keys: "</strong>
-                    "S3nomi holds "<strong>"0"</strong>" customer Vault Keys, passphrases, or \
-                     exportable S3 "<code>"secret_key"</code>" values (S3 "<code>"secret_key"</code>
-                    "s are shown once at claim and hashed/scrubbed thereafter)."
-                </li>
-                <li>
-                    <strong>"100% offline disaster-recovery seed: "</strong>
-                    "Gateway disaster-recovery commits use hybrid post-quantum "
-                    <code>"X25519 + ML-KEM-768"</code>" boxes whose "<code>"32B"</code>
-                    " (32-byte) recovery decryption seed is maintained "<strong>"100% offline"</strong>
-                    " outside the production gateway."
-                </li>
-            </ul>
+            <h2 id="architecture">{le.h2_1}</h2>
+            <ul>{s1_list}</ul>
 
-            <h2 id="selectors">"2. Mandatory exact selectors & negative certificates"</h2>
-            <p>
-                "Every legal demand or preservation request must specify an "
-                <strong>"exact account selector"</strong>": "
-                <code>"tenant_id"</code>" ("<code>"cus_..."</code>"), "
-                <code>"access_key"</code>" ("<code>"AKIA..."</code>"), "
-                <code>"bucket"</code>" ("<code>"sn-..."</code>" or exact bucket name), "
-                <code>"em2:"</code>" ("<code>"Argon2id"</code>" + keyed-"<code>"BLAKE3"</code>
-                " email blind digest), or "<code>"pr1:"</code>" (keyed-"<code>"BLAKE3"</code>
-                " payment-reference blind digest). Wildcard, IP-address, date-range, and bulk \
-                 searches are technically unsupported and cannot be executed. Where an exact \
-                 selector yields "<code>"0"</code>" matching records, S3nomi issues a deterministic, \
-                 SHA-256-manifested "<strong>"Negative Search Certificate"</strong>"."
-            </p>
+            <h2 id="selectors">{le.h2_2}</h2>
+            <p>{render_prose_with_ltr_code(le.s2_p)}</p>
         </section>
     }
 }
 
 #[component]
-fn LeScaSection() -> impl IntoView {
+fn LeScaSection(loc: SiteLocale) -> impl IntoView {
+    let le = law_enforcement_copy(loc);
+    let rows = le
+        .sca_rows
+        .into_iter()
+        .map(|(scope, instr, produced)| {
+            view! {
+                <tr>
+                    <th scope="row"><code dir="ltr">{scope}</code></th>
+                    <td>{render_prose_with_ltr_code(instr)}</td>
+                    <td>{render_prose_with_ltr_code(produced)}</td>
+                </tr>
+            }
+        })
+        .collect_view();
     view! {
         <section>
-            <h2 id="sca">"3. US 18 U.S.C. § 2703 production matrix & § 2703(f) holds"</h2>
-            <p>
-                "Production for United States governmental demands follows the three-tier Stored \
-                 Communications Act ("<code>"18 U.S.C. § 2703"</code>") matrix strictly scoped to \
-                 the verified exact selector:"
-            </p>
+            <h2 id="sca">{le.h2_3}</h2>
+            <p>{render_prose_with_ltr_code(le.s3_intro)}</p>
             <div class="table-scroll">
                 <table>
                     <thead>
                         <tr>
-                            <th scope="col">"CLI Scope"</th>
-                            <th scope="col">"Required US Legal Process"</th>
-                            <th scope="col">"Responsive Records Produced"</th>
+                            <th scope="col">{le.sca_th_scope}</th>
+                            <th scope="col">{le.sca_th_instrument}</th>
+                            <th scope="col">{le.sca_th_produced}</th>
                         </tr>
                     </thead>
                     <tbody>
-                        <tr>
-                            <th scope="row"><code>"--scope basic"</code></th>
-                            <td>"Subpoena or NSL ("<code>"18 U.S.C. § 2703(c)(2)"</code>", "<code>"§ 2709"</code>")"</td>
-                            <td>"Basic subscriber metadata ("<code>"tenant_id"</code>", "<code>"access_key"</code>", term timestamps, active state). Zero file contents, zero object listings, zero IP logs."</td>
-                        </tr>
-                        <tr>
-                            <th scope="row"><code>"--scope metadata"</code></th>
-                            <td>"Court Order ("<code>"18 U.S.C. § 2703(d)"</code>")"</td>
-                            <td>"Non-content storage and billing metadata (buckets, object keys, sizes, timestamps, version IDs, quota ledgers, blinded payment references)."</td>
-                        </tr>
-                        <tr>
-                            <th scope="row"><code>"--scope warrant"</code></th>
-                            <td>"Probable-Cause Search Warrant ("<code>"18 U.S.C. § 2703(a)"</code>")"</td>
-                            <td>"Stored encrypted ciphertext payloads and manifest entries. Multi-tenant "<code>"batch_<uuid>.spool"</code>" files undergo exact byte-slice isolation so zero unrelated tenant bytes are ever disclosed."</td>
-                        </tr>
+                        {rows}
                     </tbody>
                 </table>
             </div>
             <p>
-                <strong>"Preservation Holds ("<code>"18 U.S.C. § 2703(f)"</code>"): "</strong>
-                "Upon a valid "<code>"§ 2703(f)"</code>" preservation request naming an exact \
-                 selector, S3nomi creates a retrospective point-in-time AEAD-encrypted hold capsule \
-                 with an initial "<code>"--ttl-days"</code>" of "<strong>"90 days"</strong>" and at \
-                 most one "<strong>"+90-day"</strong>" renewal ("<strong>"180 days maximum"</strong>
-                "), after which uncompelled holds automatically expire and purge."
+                <strong>{render_prose_with_ltr_code(le.s3_holds_strong)}</strong>
+                {render_prose_with_ltr_code(le.s3_holds_body)}
             </p>
         </section>
     }
 }
 
 #[component]
-fn LeBlockingAndBackdoorsSection() -> impl IntoView {
+fn LeBlockingAndBackdoorsSection(loc: SiteLocale) -> impl IntoView {
+    let le = law_enforcement_copy(loc);
     view! {
         <section>
-            <h2 id="blocking-cloud">"4. US § 2702(a) blocking bar & US–UK CLOUD Act (§ 2523)"</h2>
-            <p>
-                "Under the US Stored Communications Act blocking bar ("
-                <code>"18 U.S.C. § 2702(a)"</code>"), S3nomi is federally prohibited from \
-                 disclosing stored contents or covered customer records directly to foreign \
-                 governments absent qualifying US statutory authority. Certified US–UK CLOUD Act \
-                 Overseas Production Orders issued pursuant to "<code>"18 U.S.C. § 2523"</code>
-                " are honored strictly for non-US targets identified by an exact selector (and \
-                 yield only ciphertext/metadata because S3nomi holds zero decryption keys)."
-            </p>
+            <h2 id="blocking-cloud">{le.h2_4}</h2>
+            <p>{render_prose_with_ltr_code(le.s4_p)}</p>
 
-            <h2 id="backdoor-rejection">"5. Rejection of backdoor notices & CALEA § 1002(b) shield"</h2>
-            <p>
-                "S3nomi categorically rejects any foreign or domestic demand seeking backdoors, \
-                 weakened encryption, or silent code mutation—including United Kingdom Investigatory \
-                 Powers Act 2016 Technical Capability Notices ("<code>"TCN"</code>") and Australian "
-                <code>"TOLA 2018"</code>" Technical Assistance Notices ("<code>"TAN"</code>") or \
-                 Technical Capability Notices ("<code>"TCN"</code>"). Under US CALEA ("
-                <code>"47 U.S.C. § 1002(b)"</code>"), S3nomi is an information service ("
-                <code>"§ 1002(b)(2)"</code>") and does not possess the decryption keys for \
-                 customer-controlled encryption ("<code>"§ 1002(b)(3)"</code>")."
-            </p>
+            <h2 id="backdoor-rejection">{le.h2_5}</h2>
+            <p>{render_prose_with_ltr_code(le.s5_p)}</p>
         </section>
     }
 }
 
 #[component]
-fn LePenRegisterFinlandAndGuardians() -> impl IntoView {
+fn LePenRegisterFinlandAndGuardians(loc: SiteLocale) -> impl IntoView {
+    let le = law_enforcement_copy(loc);
     view! {
         <section>
-            <h2 id="pen-register">"6. US 18 U.S.C. § 3123 pen-register scope"</h2>
-            <p>
-                "Valid domestic US "<code>"18 U.S.C. § 3123"</code>" pen-register and \
-                 trap-and-trace orders operate strictly prospectively and only against an exact "
-                <code>"AKIA"</code>" ("<code>"access_key"</code>") selector. Because gateway logs \
-                 run in a "<code>"32 MiB"</code>" volatile RAM "<code>"tmpfs"</code>" ring without \
-                 client IP addresses and rate-limiters retain only hourly rotated keyed-"
-                <code>"BLAKE3"</code>" digests, "<strong>"zero historical IP logs exist"</strong>"."
-            </p>
+            <h2 id="pen-register">{le.h2_6}</h2>
+            <p>{render_prose_with_ltr_code(le.s6_p)}</p>
 
-            <h2 id="finland-hel1">"7. Finnish HEL1 (Tuusula) territorial jurisdiction"</h2>
-            <p>
-                "S3nomi's bare-metal gateway and spool servers operate inside Hetzner "
-                <code>"HEL1"</code>" (Tuusula, Finland). Physical hardware, rack access, and \
-                 upstream switch-port telemetry are physically subject to Finnish territorial law \
-                 under Finland's Coercive Measures Act ("<em>"Pakkokeinolaki"</em>" "
-                <code>"806/2011"</code>" and Act "<code>"1061/2026"</code>"). Even in physical \
-                 seizure scenarios, stored payloads remain client-side encrypted ciphertext and \
-                 gateway disk secrets are post-quantum wrapped."
-            </p>
+            <h2 id="finland-hel1">{le.h2_7}</h2>
+            <p>{render_prose_with_ltr_code(le.s7_p)}</p>
 
-            <h2 id="family-guardians">"8. Zero Family Guardian custody (S3G\\x01)"</h2>
-            <p>
-                "Neither "<code>"s3nomi"</code>" nor "<code>"s3nomi_site"</code>" ever receives, \
-                 stores, or indexes "<code>"S3G\\x01"</code>" Family Guardian lists, guardian names, \
-                 emails, phone numbers, social graphs, or 2-of-3 Shamir shares. All guardian setup \
-                 and recovery occur client-side; the optional "<code>"/api/pair/*"</code>" relay \
-                 buffers only 120-second RAM-only "<code>"X-Wing"</code>" ciphertext envelopes."
-            </p>
+            <h2 id="family-guardians">{le.h2_8}</h2>
+            <p>{render_prose_with_ltr_code(le.s8_p)}</p>
         </section>
     }
 }
 
 #[component]
 fn LeProcessContact(
+    loc: SiteLocale,
     company_name: String,
     company_address: String,
     governing_state: String,
     contact_email: String,
 ) -> impl IntoView {
+    let le = law_enforcement_copy(loc);
     view! {
         <section>
-            <h2 id="process-contact">"9. Service of legal process & contact"</h2>
+            <h2 id="process-contact">{le.h2_9}</h2>
             <p>
-                "Valid legal process, "<code>"§ 2703(f)"</code>" preservation requests, and \
-                 verification inquiries for "<strong>{company_name.clone()}</strong>" (organized \
-                 under the laws of "{governing_state}") may be served via the contact details \
-                 below. See also our "<A href="/terms">"Terms of Service"</A>" and "
-                <A href="/privacy">"Privacy Policy"</A>"."
+                {render_prose_with_ltr_code(le.s9_before_company)}
+                <strong>{company_name.clone()}</strong>
+                {le.s9_between_company_and_state}
+                {governing_state}
+                {le.s9_between_state_and_links}
+                <A href=loc.localize_path("/terms")>{le.terms_link_label}</A>
+                {le.s9_between_links}
+                <A href=loc.localize_path("/privacy")>{le.privacy_link_label}</A>
+                {le.s9_after_links}
             </p>
             <LegalAddressBlock
                 company_name=company_name
@@ -1543,39 +1204,48 @@ fn LeProcessContact(
 
 #[component]
 pub fn LawEnforcement() -> impl IntoView {
-    let legal = active_legal_config();
-    let company_intro = legal.company_name.clone();
-    let company_addr = legal.company_address.clone();
-
     view! {
         <PageMeta
-            title="Law Enforcement Guidelines — S3nomi"
-            description="S3nomi Law Enforcement & Statutory Process Guidelines: zero-knowledge architecture, exact account selectors, 18 U.S.C. § 2703 / § 2702 / § 2523 / § 3123, CALEA § 1002(b), Finnish HEL1 jurisdiction, and zero S3G\\x01 guardian custody."
+            title=move || law_enforcement_copy(active_locale()).meta_title
+            description=move || law_enforcement_copy(active_locale()).meta_description
             canonical_path="/law-enforcement"
         />
-        <article class="wrap section narrow prose legal">
-            <h1>"Law Enforcement & Statutory Process Guidelines"</h1>
-            <p class="fine">"Last updated: "{UPDATED}</p>
-            <p>
-                "These guidelines explain how "<strong>{company_intro}</strong>" ("{company_addr}
-                ") responds to subpoenas, court orders, search warrants, preservation requests, and \
-                 international statutory demands for the S3nomi zero-knowledge storage gateway. For \
-                 subscriber terms and data-handling details, see our "
-                <A href="/terms">"Terms of Service"</A>" and "
-                <A href="/privacy">"Privacy Policy"</A>"."
-            </p>
-            <LawEnforcementToc />
-            <LeArchitectureAndSelectors />
-            <LeScaSection />
-            <LeBlockingAndBackdoorsSection />
-            <LePenRegisterFinlandAndGuardians />
-            <LeProcessContact
-                company_name=legal.company_name
-                company_address=legal.company_address
-                governing_state=legal.governing_state
-                contact_email=legal.contact_email
-            />
-        </article>
+        {move || {
+            let loc = active_locale();
+            let le = law_enforcement_copy(loc);
+            let legal = active_legal_config();
+            let company_intro = legal.company_name.clone();
+            let company_addr = legal.company_address.clone();
+            view! {
+                <article class="wrap section narrow prose legal">
+                    <LegalPrecedenceCallout loc=loc en_path="/law-enforcement" />
+                    <h1>{le.h1}</h1>
+                    <p class="fine">{le.last_updated_prefix}{le.updated_date}</p>
+                    <p>
+                        {le.intro_before_company}
+                        <strong>{company_intro}</strong>
+                        " ("{company_addr}
+                        {le.intro_between_addr_and_links}
+                        <A href=loc.localize_path("/terms")>{le.terms_link_label}</A>
+                        {le.intro_between_links}
+                        <A href=loc.localize_path("/privacy")>{le.privacy_link_label}</A>
+                        {le.intro_after_links}
+                    </p>
+                    <LawEnforcementToc loc=loc />
+                    <LeArchitectureAndSelectors loc=loc />
+                    <LeScaSection loc=loc />
+                    <LeBlockingAndBackdoorsSection loc=loc />
+                    <LePenRegisterFinlandAndGuardians loc=loc />
+                    <LeProcessContact
+                        loc=loc
+                        company_name=legal.company_name
+                        company_address=legal.company_address
+                        governing_state=legal.governing_state
+                        contact_email=legal.contact_email
+                    />
+                </article>
+            }
+        }}
     }
 }
 

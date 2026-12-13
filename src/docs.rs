@@ -3,6 +3,8 @@
 //! (`gateway.rs`, `manifest.rs`).
 
 use crate::app::PageMeta;
+use crate::i18n::docs::{docs_copy, format_docs_web_vault_boundary};
+use crate::i18n::{SiteLocale, active_locale, render_prose_with_ltr_code};
 use leptos::prelude::*;
 use leptos_router::components::A;
 
@@ -160,87 +162,40 @@ pub fn slice_container_object(
 #[component]
 fn Code(label: &'static str, code: &'static str) -> impl IntoView {
     view! {
-        <pre tabindex="0" aria-label=label><code>{code}</code></pre>
+        <pre tabindex="0" aria-label=label dir="ltr"><code>{code}</code></pre>
     }
 }
 
 #[component]
-fn DocsIntroAndCoords() -> impl IntoView {
+fn DocsIntroAndCoords(loc: SiteLocale) -> impl IntoView {
+    let d = docs_copy(loc);
     view! {
-        <h2 id="why">"Why read out of band?"</h2>
-        <p>
-            <span>
-                "A normal "<code>"GetObject"</code>" goes through the gateway, which streams \
-                 full objects directly from Autonomi or coalesces concurrent "<code>"Range"</code>", "
-            </span>
-            <span>
-                <code>"?partNumber="</code>", and batch-constituent reads through a singleflight \
-                 cache. That is simple, but it makes the gateway the bottleneck for download \
-                 bandwidth. "
-            </span>
-            <span>
-                "If you record an object's coordinates when you write it, your own workers, edge \
-                 nodes or user devices can fetch it from the network directly and use the gateway \
-                 for what it is best at: writes, versioning, listings and the Fjall index."
-            </span>
-        </p>
+        <h2 id="why">{d.why_h2}</h2>
+        <p>{render_prose_with_ltr_code(d.why_body)}</p>
 
-        <h2 id="coords">"The four coordinates"</h2>
+        <h2 id="coords">{d.coords_h2}</h2>
         <div class="table-scroll">
             <table>
-                <caption class="visually-hidden">"Object coordinate fields"</caption>
+                <caption class="visually-hidden">{d.table_caption}</caption>
                 <thead>
-                    <tr><th scope="col">"Field"</th><th scope="col">"Meaning"</th></tr>
+                    <tr><th scope="col">{d.th_field}</th><th scope="col">{d.th_meaning}</th></tr>
                 </thead>
                 <tbody>
                     <tr>
-                        <th scope="row"><code>"datamap"</code></th>
-                        <td>
-                            <span>
-                                "The Autonomi DataMap ("<code>"self_encryption::DataMap"</code>
-                                ", re-exported as "<code>"ant_core::data::DataMap"</code>
-                                ") for the stored container: the pointer that lets a client locate \
-                                 and fetch the chunks. "
-                            </span>
-                            <span>
-                                "In HTTP headers it is prefixed with "<code>"autonomi://"</code>
-                                " followed by JSON. In the manifest it is plain JSON (alongside parsed "
-                                <code>"datamap_json"</code>")."
-                            </span>
-                        </td>
+                        <th scope="row"><code dir="ltr">"datamap"</code></th>
+                        <td>{render_prose_with_ltr_code(d.coord_datamap_desc)}</td>
                     </tr>
                     <tr>
-                        <th scope="row"><code>"batch-offset"</code></th>
-                        <td>
-                            "Byte offset of your object inside that container. Small files (≤ 18 MB) \
-                             are batched together into ~18 MiB containers in async mode, so this is \
-                             often non-zero. It is "<code>"0"</code>" for a standalone object."
-                        </td>
+                        <th scope="row"><code dir="ltr">"batch-offset"</code></th>
+                        <td>{render_prose_with_ltr_code(d.coord_batch_offset_desc)}</td>
                     </tr>
                     <tr>
-                        <th scope="row"><code>"file-length"</code></th>
-                        <td>
-                            "Length in bytes of your object. Your object is the slice "
-                            <code>"[batch-offset, batch-offset + file-length)"</code>
-                            " of the downloaded container."
-                        </td>
+                        <th scope="row"><code dir="ltr">"file-length"</code></th>
+                        <td>{render_prose_with_ltr_code(d.coord_file_length_desc)}</td>
                     </tr>
                     <tr>
-                        <th scope="row"><code>"standalone"</code></th>
-                        <td>
-                            <span>
-                                "Boolean isolation marker ("<code>"true"</code>" or "
-                                <code>"false"</code>"). Set to "<code>"true"</code>
-                                " when an object was uploaded into its own isolated 1-object Autonomi \
-                                 container via "<code>"x-s3nomi-standalone: true"</code>" (or "
-                            </span>
-                            <span>
-                                <code>"x-amz-meta-s3nomi-standalone: true"</code>
-                                ", carrying the 12 MiB standalone minimum billable quota floor) so \
-                                 sharing its DataMap never exposes sibling objects in a shared ~18 MiB \
-                                 batch container ("<code>"false"</code>" for multi-object batched containers)."
-                            </span>
-                        </td>
+                        <th scope="row"><code dir="ltr">"standalone"</code></th>
+                        <td>{render_prose_with_ltr_code(d.coord_standalone_desc)}</td>
                     </tr>
                 </tbody>
             </table>
@@ -249,519 +204,152 @@ fn DocsIntroAndCoords() -> impl IntoView {
 }
 
 #[component]
-fn DocsManifestSubsection() -> impl IntoView {
+fn DocsManifestSubsection(loc: SiteLocale) -> impl IntoView {
+    let d = docs_copy(loc);
     view! {
-        <h3>"3. In bulk: the manifest API"</h3>
-        <p>
-            <span>
-                <code>"GET /_s3nomi/manifest/{bucket}"</code>" (or "
-                <code>"GET /s3nomi/manifest/{bucket}"</code>", with "<code>"HEAD"</code>
-                " also supported) returns committed objects in the bucket, optionally filtered with "
-                <code>"?prefix="</code>" and expanded across all committed versions with "
-                <code>"?versions=true"</code>". "
-            </span>
-            <span>
-                "Pagination is bounded via "<code>"?limit=1..=10000"</code>
-                " (default 1,000 objects per page) and opaque continuation cursor "
-                <code>"?cursor=sn1:..."</code>", returning "
-                <code>"x-s3nomi-has-more: true|false"</code>" and "
-                <code>"x-s3nomi-next-cursor: sn1:..."</code>" headers. "
-            </span>
-            <span>
-                "For large buckets, pass "<code>"?format=ndjson"</code>" to stream one JSON object \
-                 per line ("<code>"x-s3nomi-stream: ndjson"</code>", "
-                <code>"Content-Type: application/x-ndjson"</code>
-                "). Because HTTP "<code>"200 OK"</code>" headers are committed before streaming \
-                 begins, always inspect every line and any trailing sentinel for "
-                <code>"s3nomi:stream-error"</code>" ("
-                <code>"{\"s3nomi:stream-error\": \"...\"}"</code>
-                ") before treating a stream as complete. Only committed objects belonging to your \
-                 own account are ever returned."
-            </span>
-        </p>
-        <p>"Authenticate with "<strong>"exactly one"</strong>" of:"</p>
+        <h3>{d.s3_h3}</h3>
+        <p>{render_prose_with_ltr_code(d.s3_intro)}</p>
+        <p>{render_prose_with_ltr_code(d.s3_pagination_body)}</p>
+        <p>{render_prose_with_ltr_code(d.s3_auth_lead)}</p>
         <ul>
+            <li>{render_prose_with_ltr_code(d.s3_sigv4_bullet)}</li>
+            <li><code dir="ltr">"x-api-key: ACCESS_KEY:SECRET_KEY"</code></li>
+            <li><code dir="ltr">"Authorization: Bearer ACCESS_KEY:SECRET_KEY"</code></li>
             <li>
-                <span>
-                    "AWS SigV4, in the "<code>"Authorization: AWS4-HMAC-SHA256 ..."</code>
-                    " header (signing "<code>"host"</code>" and "<code>"x-amz-date"</code>" or "
-                    <code>"date"</code>" within 15 minutes, plus any "<code>"x-amz-*"</code>
-                </span>
-                <span>
-                    " headers, with the empty-body SHA-256 or "<code>"UNSIGNED-PAYLOAD"</code>
-                    ") or as a presigned query string ("
-                    <code>"X-Amz-Algorithm=AWS4-HMAC-SHA256"</code>", "
-                    <code>"X-Amz-Credential"</code>", "<code>"X-Amz-Date"</code>", "
-                </span>
-                <span>
-                    <code>"X-Amz-Expires"</code>" in "<code>"1..=604800"</code>", "
-                    <code>"X-Amz-SignedHeaders"</code>", and "<code>"X-Amz-Signature"</code>
-                    "). Sign the "<strong>"exact path you request"</strong>" ("
-                </span>
-                <span>
-                    <code>"/_s3nomi/manifest/{bucket}"</code>" or "
-                    <code>"/s3nomi/manifest/{bucket}"</code>
-                    "—cross-route signature replay between the two paths is rejected with "
-                    <code>"403 Forbidden"</code>")."
-                </span>
-            </li>
-            <li><code>"x-api-key: ACCESS_KEY:SECRET_KEY"</code></li>
-            <li><code>"Authorization: Bearer ACCESS_KEY:SECRET_KEY"</code></li>
-            <li><code>"x-access-key"</code>" and "<code>"x-secret-key"</code>" headers"</li>
-        </ul>
-        <p class="fine">
-            <span>
-                "Do "<strong>"not"</strong>" combine multiple authentication mechanisms on the same \
-                 request: the gateway rejects requests that mix SigV4 headers/presigned parameters \
-                 with "<code>"x-api-key"</code>", "<code>"x-access-key"</code>", "
-            </span>
-            <span>
-                <code>"Bearer"</code>", or query credentials (or send duplicate "
-                <code>"Authorization"</code>" headers) with "
-                <code>"401 Unauthorized (Multiple authentication mechanisms are not allowed)"</code>
-                "—a common gotcha when using an S3 SDK or CLI helper that attaches SigV4 \
-                 automatically. "
-            </span>
-            <span>
-                "Non-loopback or proxy-forwarded ("<code>"X-Forwarded-For"</code>" / "
-                <code>"X-Real-IP"</code>") "<code>"?access_key=&secret_key="</code>
-                " query-parameter credentials are rejected with "<strong>"403 Forbidden"</strong>
-                " so secret keys never leak into external URLs, reverse-proxy logs, or browser \
-                 history (permitted strictly on direct un-forwarded loopback "
-                <code>"127.0.0.1"</code>" / "<code>"[::1]"</code>" developer calls)."
-            </span>
-        </p>
-        <Code label="curl example: manifest listing" code=MANIFEST />
-        <p>
-            <span>
-                "Each item carries "<code>"key"</code>", "<code>"size"</code>", "<code>"etag"</code>
-                " (64-character lowercase hex BLAKE3 digest, or "<code>"<blake3>-<parts>"</code>
-                " for multipart objects), "<code>"datamap"</code>", "
-            </span>
-            <span>
-                <code>"datamap_json"</code>", "<code>"batch_offset"</code>", "
-                <code>"file_length"</code>", "<code>"standalone"</code>", and RFC 3339 UTC "
-                <code>"created_at"</code>" (plus "<code>"version_id"</code>" and "
-            </span>
-            <span>
-                <code>"is_latest"</code>" when "<code>"?versions=true"</code>" is set; "
-                <code>"is_latest"</code>" is "<code>"false"</code>" when a newer uncommitted write \
-                 for the same key is still buffered in the local spool). When "
-                <code>"file_length"</code>" was not recorded, the manifest falls back to "
-                <code>"size"</code>"."
-            </span>
-        </p>
-        <p>
-            <span>
-                "Normal manifest responses count against your "<strong>"10x"</strong>
-                " annual gateway HTTP egress allowance ("<code>"1,000 GiB/year"</code>"). However, \
-                 active accounts retain a protected "
-                <strong>"64 MiB/month Sovereign Manifest Rescue Reserve"</strong>
-                " on "<code>"GET /_s3nomi/manifest/{bucket}"</code>
-                " even if "<code>"10x"</code>" "<code>"GetObject"</code>" egress is exhausted. "
-            </span>
-            <span>
-                "Naturally expired accounts ("<code>"LapsedNaturalExpiry"</code>
-                "—unlike "<code>"PaymentRevoked"</code>" chargebacks/refunds or "
-                <code>"SuspendedAbuse"</code>" terminations, which block all endpoints) also \
-                 retain bounded "<strong>"64 MiB"</strong>
-                " read-only manifest export access so you can recover files directly from Autonomi \
-                 at zero gateway egress."
-            </span>
-        </p>
-    }
-}
-
-#[component]
-fn DocsSourcesSection() -> impl IntoView {
-    view! {
-        <h2 id="sources">"Where to get them"</h2>
-
-        <h3>"1. At write time: synchronous PutObject, CopyObject, or CompleteMultipartUpload"</h3>
-        <p>
-            <span>
-                "Send the "<code>"x-s3nomi-sync: true"</code>" header (or "
-                <code>"x-amz-meta-s3nomi-sync: true"</code>" via S3 "<code>"Metadata"</code>
-                ", or query parameter "<code>"?sync=true"</code>") with "<code>"PutObject"</code>
-                ", "<code>"CopyObject"</code>", or "<code>"CompleteMultipartUpload"</code>". "
-            </span>
-            <span>
-                "The gateway then waits until the object is committed to the network and returns the \
-                 coordinates on the response as "<code>"x-amz-meta-datamap"</code>", "
-                <code>"x-amz-meta-batch-offset"</code>", "<code>"x-amz-meta-file-length"</code>
-                ", and "<code>"x-amz-meta-standalone"</code>". "
-            </span>
-            <span>
-                "The server-side wait is capped at "<strong>"240 seconds"</strong>" by default ("
-                <code>"--sync-timeout-secs 240"</code>"; clampable per request via "
-                <code>"x-s3nomi-sync-timeout-secs"</code>" / "
-                <code>"x-s3nomi-sync-timeout-ms"</code>" or "<code>"?sync_timeout_secs="</code>
-                ", so set your HTTP client socket read timeout to ≥ 300s). "
-            </span>
-            <span>
-                "If the wait runs out you get a "<code>"408 RequestTimeout"</code>
-                " error: by default the object stays queued in the spool to finish committing in \
-                 the background (pass "<code>"x-s3nomi-idempotency-key"</code>
-                " so retries re-attach without double-charging quota, or "
-                <code>"x-s3nomi-sync-cancel-on-timeout: true"</code>
-                " to roll back unstarted uploads on timeout). "
-            </span>
-            <span>
-                "Standalone synchronous uploads and explicit "
-                <code>"x-s3nomi-standalone: true"</code>" uploads bypass the ~18 MiB container \
-                 batcher and carry a 12 MiB minimum billable quota floor; synchronous "
-                <code>"CopyObject"</code>" of an already-committed object still uses zero-copy \
-                 DataMap cloning at only the 32 KiB metadata floor."
-            </span>
-        </p>
-        <Code label="Python example: synchronous PutObject" code=SYNC_PUT />
-
-        <h3>"2. Per object: HeadObject and GetObject"</h3>
-        <p>
-            <span>
-                "Both "<code>"HeadObject"</code>" and "<code>"GetObject"</code>" (including \
-                 versioned queries with "<code>"?versionId="</code>") return the same four values as "
-                <code>"x-amz-meta-*"</code>" headers once the object version is committed "
-            </span>
-            <span>
-                "("<code>"datamap"</code>", "<code>"batch-offset"</code>", "
-                <code>"file-length"</code>", and "<code>"standalone"</code>"). "
-            </span>
-            <span>
-                "Before that, while it is still queued locally in the spool, you get "
-                <code>"batch-offset"</code>" and "<code>"file-length"</code>" but no "
-                <code>"datamap"</code>". Treat a missing "<code>"datamap"</code>
-                " as \"not committed yet\" and retry."
-            </span>
-        </p>
-        <Code label="AWS CLI example: head-object" code=HEAD />
-
-        <DocsManifestSubsection />
-    }
-}
-
-#[component]
-fn DocsReadSection() -> impl IntoView {
-    view! {
-        <h2 id="read">"Reading the object"</h2>
-        <ol>
-            <li>
-                "Parse the DataMap into "<code>"ant_core::data::DataMap"</code>
-                " (strip the "<code>"autonomi://"</code>" prefix if it came from an HTTP header)."
-            </li>
-            <li>
-                "Connect a read-only Autonomi client ("<code>"ant-core = \"0.14.0\""</code>
-                " on crates.io) with "<code>"bundled_bootstrap_seeds()"</code>
-                " and download the container."
-            </li>
-            <li>
-                <span>
-                    "Convert "<code>"batch-offset"</code>" and "<code>"file-length"</code>
-                    " with "<code>"usize::try_from"</code>" + "<code>"checked_add"</code>" "
-                </span>
-                <span>
-                    "(never raw "<code>"as usize"</code>" casts or unchecked "<code>"+"</code>
-                    ", which can truncate or overflow on 32-bit/WASM targets) and slice "
-                    <code>"container.get(start..end)"</code>"."
-                </span>
-            </li>
-            <li>"Decrypt the result with your own key."</li>
-        </ol>
-        <p>
-            <span>
-                "For a byte range inside a large standalone object or container, validate the range \
-                 offset with "<code>"checked_add"</code>" onto "<code>"batch-offset"</code>
-                " and either slice a cached container or call "
-            </span>
-            <span>
-                <code>"client.data_download_range(&map, range_start, range_len).await?"</code>
-                " to fetch only the overlapping 4 MiB chunk records (always check "
-                <code>"bytes.len() == range_len"</code>", since "<code>"data_download_range"</code>
-                " clamps at container EOF)."
-            </span>
-        </p>
-        <Code label="Rust example: reading an object from the network" code=READ />
-    }
-}
-
-#[component]
-fn DocsSharesAndNoticesSection() -> impl IntoView {
-    view! {
-        <h2 id="shares">"Zero-egress share capsules & account notices"</h2>
-        <p>
-            <span>
-                <strong>"Standalone 1-object isolation ("<code>"x-s3nomi-standalone: true"</code>"): "</strong>
-                "Because an Autonomi DataMap grants access to every byte in its container, never \
-                 share a DataMap from a multi-object batched container ("
-                <code>"standalone: false"</code>"). "
-            </span>
-            <span>
-                "Upload shareable objects with "<code>"x-s3nomi-standalone: true"</code>" (or "
-                <code>"x-amz-meta-s3nomi-standalone: true"</code>
-                ", carrying the 12 MiB standalone minimum billable quota floor) so the gateway \
-                 isolates the object in a dedicated 1-object container ("
-                <code>"batch-offset: 0"</code>", "<code>"standalone: true"</code>")."
-            </span>
-        </p>
-        <p>
-            <span>
-                <strong>"Client-token-bound "<code>"S3S\\x01"</code>" share capsules ("<code>"/_s3nomi/shares"</code>"): "</strong>
-                "Wrap the standalone DataMap and decryption material inside a client-encrypted "
-                <code>"S3S\\x01"</code>" capsule and publish or manage it via authenticated "
-                <code>"POST /_s3nomi/shares"</code>", "<code>"GET /_s3nomi/shares"</code>", and "
-                <code>"DELETE /_s3nomi/shares/{share_id}"</code>". "
-            </span>
-            <span>
-                "Recipients fetch the opaque capsule unauthenticated via "
-                <code>"GET /_s3nomi/shares/{share_id}"</code>
-                " while the capsule decryption key stays strictly in the URL fragment ("
-                <code>"/s/<share_id>#<capsule_key>"</code>") and never reaches the gateway. "
-            </span>
-            <span>
-                "Share links disabled following a statutory DMCA "<code>"17 U.S.C. § 512(c)"</code>
-                " takedown return "<strong>"HTTP 451 Unavailable For Legal Reasons"</strong>"."
-            </span>
-        </p>
-        <p>
-            <span>
-                <strong>"Zero-email notice discovery ("<code>"x-s3nomi-pending-notices"</code>" & "<code>"/_s3nomi/notices"</code>"): "</strong>
-                "Zero-email accounts have no email address on file, so the gateway signals pending \
-                 billing, expiration, and statutory notices via the in-band "
-                <code>"x-s3nomi-pending-notices"</code>" response header "
-            </span>
-            <span>
-                "and serves full notice payloads on authenticated "
-                <code>"GET /_s3nomi/notices"</code>" (also inspectable interactively at "
-                <A href="/pricing#manage-account">"/pricing#manage-account"</A>")."
-            </span>
-        </p>
-        <p>
-            <span>
-                <strong>"CLI consumption & Tor / VPN P2P OpSec: "</strong>
-                "Consume share links out-of-band at zero gateway egress via "
-                <code>"s3nomi-cli open-share 'https://app.s3nomi.net/s/<share_id>#<capsule_key>' -o <output>"</code>
-                " or "<code>"s3nomi_app"</code>". "
-            </span>
-            <span>
-                "Whenever network-layer IP anonymity is required, route both "
-                <code>"/s/<share_id>"</code>" HTTPS capsule fetches and direct Autonomi P2P reads ("
-                <code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>
-                ") over "<strong>"Tor"</strong>" or a "<strong>"trusted no-log VPN"</strong>
-                " so peer nodes and gateways cannot observe your IP address."
-            </span>
-        </p>
-        <Code label="curl & CLI example: standalone share capsules and account notices" code=SHARES_AND_NOTICES />
-    }
-}
-
-#[component]
-fn DocsNotesAndSecuritySection() -> impl IntoView {
-    view! {
-        <h2 id="notes">"Gotchas"</h2>
-        <ul>
-            <li>
-                <strong>"Path-style & virtual-hosted S3 addressing and opaque CSPRNG bucket names."</strong>
-                <span>
-                    " S3nomi's gateway ("<code>"https://s3.s3nomi.net"</code>", region "
-                    <code>"us-east-1"</code>") supports both path-style ("
-                    <code>"https://s3.s3nomi.net/{bucket}/{key}"</code>
-                    ") and virtual-hosted-style ("<code>"https://{bucket}.s3.s3nomi.net/{key}"</code>
-                    ") S3 URLs. Modern AWS v2/v3 SDKs default to virtual-hosted-style and work out of \
-                     the box, or you can enable path-style explicitly ("
-                </span>
-                <span>
-                    <code>"s3={\"addressing_style\": \"path\"}"</code>" in Python "
-                    <code>"boto3"</code>", "<code>".force_path_style(true)"</code>" in Rust "
-                    <code>"aws-sdk-s3"</code>", "
-                </span>
-                <span>
-                    <code>"forcePathStyle: true"</code>" in JS "
-                    <code>"@aws-sdk/client-s3"</code>", or "<code>"UsePathStyle = true"</code>
-                    " in Go "<code>"aws-sdk-go-v2"</code>"). "
-                </span>
-                <span>
-                    "Bucket names are globally unique across tenants and default to opaque CSPRNG \
-                     identifiers: use your provisioned bucket ("<code>"$S3NOMI_BUCKET"</code>", "
-                    <code>"sn-<16-char-base32>"</code>", e.g. "<code>"sn-a7k9m2p4q8r3t5v2"</code>
-                    ") rather than generic names like "<code>"my-bucket"</code>
-                </span>
-                <span>
-                    " (writing to another tenant's bucket fails with "<code>"403 AccessDenied"</code>
-                    ", and calling "<code>"PutBucketVersioning"</code>
-                    " on an uncreated bucket returns "<code>"404 NoSuchBucket"</code>")."
-                </span>
-            </li>
-            <li>
-                <strong>"You download the whole container (unless using ranged chunk reads)."</strong>
-                <span>
-                    " In asynchronous mode, objects ≤ 18 MB stage in volatile RAM "<code>"tmpfs"</code>" ("
-                    <code>"/run/s3nomi-fastspool"</code>") and batch into ~18 MiB containers under a size- and \
-                     pressure-scaled dwell policy ("<code>"0s"</code>" immediate flush at ≥ 18 MiB or ≥ 500 items, "
-                    <code>"60s"</code>" at 4–18 MiB, and "<code>"15m–6h"</code>
-                    " below 4 MiB). The DataMap refers to the container, not to your slice, so cache downloaded \
-                     containers in memory or on disk if you read multiple objects sharing the same "
-                    <code>"datamap"</code>"."
-                </span>
-            </li>
-            <li>
-                <strong>"Ciphertext in, ciphertext out — plus client-side SIV filename privacy."</strong>
-                <span>
-                    " What you fetch is exactly what you uploaded: already client-side encrypted \
-                     (and verified across every "<code>"64 KiB"</code>
-                    " block by full-stream sliding-window Q32.32 Shannon entropy and "
-                    <code>"150+"</code>" / "<code>"151"</code>"-node format inspection). Both "
-                    <code>"s3nomi_app"</code>" and shared-core "<code>"s3nomi-cli"</code>
-                    " ("<code>"open-share"</code>", "<code>"audit-web"</code>
-                    ") encrypt filenames using prefix-preserving SIV path encryption with zero \
-                     GUI/CLI path collisions. "
-                </span>
-                <span>
-                    "For third-party S3 tools, pair "<code>"rclone crypt"</code>" ("
-                    <code>"filename_encryption = standard"</code>" EME) and opt-in "
-                    <code>"--require-opaque-keys"</code>
-                    " so sensitive filenames stay opaque. Keep your keys, because nobody else can decrypt it."
-                </span>
-            </li>
-            <li>
-                <strong>"Overwrites, versioning, and quota."</strong>
-                <span>
-                    " Refresh coordinates after an overwrite or delete rather than caching them \
-                     forever. Because Autonomi storage is permanent and paid for at commit time, \
-                     deleting or overwriting an object version that has already been committed to \
-                     the network does not refund storage quota. "
-                </span>
-                <span>
-                    "However: (1) deleting or overwriting an uncommitted object still in the local \
-                     spool—including rapid overwrites coalesced in place under default "
-                    <code>"EconomicCoalesced"</code>" bucket versioning (opt into "
-                    <code>"StrictS3"</code>" via "<code>"x-s3nomi-versioning-mode: strict"</code>
-                    " on "<code>"PutBucketVersioning"</code>
-                    " if you want every intermediate uncommitted write preserved)—refunds the \
-                     uncommitted quota in full; "
-                </span>
-                <span>
-                    "(2) uploading a modified object whose convergent 4 MiB chunks already exist on \
-                     the network ("<code>"AlreadyStored"</code>") automatically credits the \
-                     deduplicated byte fraction back to your monthly and annual quotas on commit; \
-                     and (3) copying a committed object via server-side "<code>"CopyObject"</code>
-                    " clones its encrypted DataMap without re-uploading payload bytes, charging only \
-                     the 32 KiB metadata disaster-recovery floor (vs. the 16 KiB batched object floor \
-                     or 12 MiB standalone sync floor)."
-                </span>
-            </li>
-            <li>
-                <strong>"Verify what you fetch."</strong>
-                <span>
-                    " Compare the length you sliced against "<code>"file-length"</code>
-                    " and, if you stored a checksum or AEAD tag with your data, verify it during decryption."
-                </span>
-            </li>
-            <li>
-                <strong>"Keep using the gateway for writes."</strong>
-                <span>
-                    " Out-of-band access is for reads. Uploads, deletes, versioning, quota and \
-                     the index all still go through your S3 endpoint."
-                </span>
+                <code dir="ltr">"x-access-key"</code>
+                {d.s3_and_headers_join}
+                <code dir="ltr">"x-secret-key"</code>
+                {d.s3_headers_suffix}
             </li>
         </ul>
+        <p class="fine">{render_prose_with_ltr_code(d.s3_mutual_excl_and_loopback_403_fine)}</p>
+        <Code label=d.code_manifest_aria code=MANIFEST />
+        <p>{render_prose_with_ltr_code(d.s3_item_fields_body)}</p>
+        <p>{render_prose_with_ltr_code(d.s3_egress_and_64mib_rescue_body)}</p>
+    }
+}
 
-        <h2 id="security">"Security"</h2>
+#[component]
+fn DocsSourcesSection(loc: SiteLocale) -> impl IntoView {
+    let d = docs_copy(loc);
+    view! {
+        <h2 id="sources">{d.sources_h2}</h2>
+
+        <h3>{d.s1_h3}</h3>
+        <p>{render_prose_with_ltr_code(d.s1_body)}</p>
+        <Code label=d.code_sync_put_aria code=SYNC_PUT />
+
+        <h3>{d.s2_h3}</h3>
+        <p>{render_prose_with_ltr_code(d.s2_body)}</p>
+        <Code label=d.code_head_aria code=HEAD />
+
+        <DocsManifestSubsection loc=loc />
+    }
+}
+
+#[component]
+fn DocsReadSection(loc: SiteLocale) -> impl IntoView {
+    let d = docs_copy(loc);
+    let steps = d
+        .read_steps
+        .into_iter()
+        .map(|step| view! { <li>{render_prose_with_ltr_code(step)}</li> })
+        .collect_view();
+    view! {
+        <h2 id="read">{d.read_h2}</h2>
+        <ol>{steps}</ol>
+        <p>{render_prose_with_ltr_code(d.read_range_body)}</p>
+        <Code label=d.code_read_aria code=READ />
+    }
+}
+
+#[component]
+fn DocsSharesAndNoticesSection(loc: SiteLocale) -> impl IntoView {
+    let d = docs_copy(loc);
+    view! {
+        <h2 id="shares">{d.shares_h2}</h2>
+        <p>{render_prose_with_ltr_code(d.shares_standalone_and_s3s_body)}</p>
         <p>
-            "Treat a DataMap as a secret capability. Anyone holding it can locate and fetch \
-             the stored chunks, so don't log it, put it in URLs or send it to untrusted \
-             parties. Your payloads are encrypted with your own keys before upload, so a \
-             leaked DataMap on its own does not expose plaintext, but you should still keep it \
-             private."
+            {render_prose_with_ltr_code(d.shares_notices_before_link)}
+            <A href=loc.localize_path("/pricing#manage-account")>{d.shares_manage_account_label}</A>
+            {render_prose_with_ltr_code(d.shares_notices_after_link)}
         </p>
-        <p>
-            <span>
-                <strong>"Hybrid post-quantum disaster recovery: "</strong>
-                "Gateway disaster-recovery metadata commits use hybrid post-quantum "
-                <code>"X25519 + ML-KEM-768"</code>" ("<code>"FIPS 203"</code>
-                ") sealed boxes anchored by an "<code>"ML-DSA-65"</code>" ("
-                <code>"FIPS 204"</code>")-signed Autonomi "<code>"Pointer"</code>
-                " whose 32-byte recovery decryption seed is held 100% offline against \
-                 Harvest-Now, Decrypt-Later (HNDL) adversaries."
-            </span>
-        </p>
-        <p>
-            <span>
-                <strong>"Post-quantum CLI encryption & Grover passphrase bound: "</strong>
-                "For external S3 CLI/SDK uploads, prefer hybrid post-quantum "
-                <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>", e.g. "
-                <code>"age -r age1pq1... -o backup.tar.enc backup.tar"</code>") or 256-bit AEAD keys. "
-            </span>
-            <span>
-                "Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys ("
-                <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
-                " / 24-word BIP-39 Recovery Kit, and "<code>"age1pq1..."</code>
-                " recipients) retain 128-bit post-quantum security, whereas passphrases used in \
-                 Master Passphrase Mode or "<code>"age -p"</code>
-                " should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words) for \
-                 equivalent post-quantum HNDL resistance."
-            </span>
-        </p>
-        <ul>
-            <li>
-                <span>
-                    <strong>"External boundary 1 — Public WebPKI ACME X.509 certificate signatures: "</strong>
-                    "Public browser CAs sign TLS leaf certificates with classical "
-                    <code>"ECDSA"</code>"/"<code>"RSA"</code>", even while TLS 1.3 key exchange \
-                     uses hybrid "<code>"X25519MLKEM768"</code>" forward secrecy against passive \
-                     HNDL capture."
-                </span>
-            </li>
-            <li>
-                <span>
-                    <strong>"External boundary 2 — Arbitrum One secp256k1 EVM gas/payment wallet signatures: "</strong>
-                    "Used solely by the gateway's hot wallet to pay on-chain Autonomi storage \
-                     fees—never holding or encrypting customer data."
-                </span>
-            </li>
-            <li>
-                <span>
-                    <strong>"External boundary 3 — Bring-Your-Own Client-Side Encryption (BYO-CSE) CLI cipher choice: "</strong>
-                    "External S3 CLI/SDK callers who opt for classical "<code>"X25519"</code>
-                    "-only "<code>"age1..."</code>", classical PGP, or low-entropy passphrases \
-                     instead of "<code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>
-                    ") or 256-bit AEAD keys retain classical security for those objects."
-                </span>
-            </li>
+        <p>{render_prose_with_ltr_code(d.shares_opsec_body)}</p>
+        <Code label=d.code_shares_aria code=SHARES_AND_NOTICES />
+    }
+}
+
+#[component]
+fn DocsNotesAndSecuritySection(loc: SiteLocale) -> impl IntoView {
+    let d = docs_copy(loc);
+    let legal = crate::legal::active_legal_config();
+    let mailto_href = format!("mailto:{}", legal.contact_email);
+    let web_app_url = crate::download::active_app_release_config().web_app_url;
+    let gotchas_list = d
+        .gotchas
+        .into_iter()
+        .map(|(heading, body)| {
+            view! {
+                <li>
+                    <strong>{render_prose_with_ltr_code(heading)}</strong>
+                    " "
+                    {render_prose_with_ltr_code(body)}
+                </li>
+            }
+        })
+        .collect_view();
+    let ext_boundaries_list = d
+        .security_ext_boundaries
+        .into_iter()
+        .map(|b| view! { <li>{render_prose_with_ltr_code(b)}</li> })
+        .collect_view();
+
+    let web_vault_li = if loc == SiteLocale::En {
+        let audit_cmd = format!("s3nomi-cli audit-web {web_app_url}");
+        view! {
             <li>
                 <span>
                     <strong>"Browser Web-Vault origin trust vs. native binary verification: "</strong>
-                    "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
+                    "Unlike native "<code dir="ltr">"s3nomi_app"</code>" and "<code dir="ltr">"s3nomi-cli"</code>
                     " binaries (verified once offline against 2-of-2 "
-                    <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
+                    <code dir="ltr">"Ed25519 + ML-DSA-65"</code>" "<code dir="ltr">"release-manifest.v1.json"</code>" "
                 </span>
                 <span>
-                    "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
+                    "+ the Autonomi "<code dir="ltr">"ML-DSA-65"</code>" "<code dir="ltr">"Pointer"</code>
                     "), the browser Web Vault ("
-                    <code>{crate::download::active_app_release_config().web_app_url}</code>
+                    <code>{web_app_url}</code>
                     ") inherently trusts the live HTTPS web origin on each load—audit it first with "
-                    <code>
-                        {format!(
-                            "s3nomi-cli audit-web {}",
-                            crate::download::active_app_release_config().web_app_url
-                        )}
-                    </code>
+                    <code dir="ltr">{audit_cmd}</code>
                     " or use verified native binaries."
                 </span>
             </li>
+        }
+        .into_any()
+    } else {
+        let formatted = format_docs_web_vault_boundary(loc, &web_app_url);
+        view! { <li>{render_prose_with_ltr_code(&formatted)}</li> }.into_any()
+    };
+
+    view! {
+        <h2 id="notes">{d.notes_h2}</h2>
+        <ul>{gotchas_list}</ul>
+
+        <h2 id="security">{d.security_h2}</h2>
+        <p>{render_prose_with_ltr_code(d.security_datamap_body)}</p>
+        <p>{render_prose_with_ltr_code(d.security_pq_dr_body)}</p>
+        <p>{render_prose_with_ltr_code(d.security_grover_body)}</p>
+        <ul>
+            {ext_boundaries_list}
+            {web_vault_li}
         </ul>
         <p>
-            {
-                let legal = crate::legal::active_legal_config();
-                let mailto_href = format!("mailto:{}", legal.contact_email);
-                view! {
-                    "Questions or something unclear? Email "
-                    <a href=mailto_href>{legal.contact_email}</a>
-                    " or see contact details on the "
-                    <A href="/terms#changes">"Terms page"</A>"."
-                }
-            }
+            {d.questions_before_email}
+            <a href=mailto_href>{legal.contact_email}</a>
+            {d.questions_mid_terms}
+            <A href=loc.localize_path("/terms#changes")>{d.terms_link_label}</A>
+            {d.questions_after_terms}
         </p>
-        <p><A href="/pricing" {..} class="btn btn-primary">"Get an endpoint"</A></p>
+        <p><A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{d.cta_get_endpoint}</A></p>
     }
 }
 
@@ -769,42 +357,44 @@ fn DocsNotesAndSecuritySection() -> impl IntoView {
 pub fn Docs() -> impl IntoView {
     view! {
         <PageMeta
-            title="Developer docs: out-of-band reads — S3nomi"
-            description="Developer guide to S3nomi out-of-band Autonomi 4-coordinate DataMap reads, synchronous PutObject headers, S3S\\x01 share capsules, zero-email account notices, and paginated/NDJSON bucket manifests."
+            title=move || docs_copy(active_locale()).meta_title
+            description=move || docs_copy(active_locale()).meta_description
             canonical_path="/docs"
         />
-        <article class="wrap section narrow prose docs">
-            <p class="eyebrow">"For S3 endpoint developers"</p>
-            <h1>"Out-of-band reads"</h1>
-            <p class="lead">
-                "The S3nomi gateway can tell you exactly where an object lives on the Autonomi \
-                 network. Use that to fetch data directly from the network instead of streaming \
-                 every byte back through the gateway."
-            </p>
-            <p class="fine">
-                "These interfaces are part of the early-access service and may change. Pin your \
-                 integration to what you test. Looking for our ready-to-use desktop, mobile, or \
-                 browser client instead? "<A href="/download">"Download the S3nomi app or launch the Web Vault"</A>"."
-            </p>
+        {move || {
+            let loc = active_locale();
+            let d = docs_copy(loc);
+            view! {
+                <article class="wrap section narrow prose docs">
+                    <p class="eyebrow">{d.eyebrow}</p>
+                    <h1>{d.h1}</h1>
+                    <p class="lead">{render_prose_with_ltr_code(d.lead)}</p>
+                    <p class="fine">
+                        {d.early_access_before_link}
+                        <A href=loc.localize_path("/download")>{d.download_link_label}</A>
+                        {d.early_access_after_link}
+                    </p>
 
-            <nav aria-label="On this page" class="toc">
-                <ul>
-                    <li><a href="#why">"Why read out of band?"</a></li>
-                    <li><a href="#coords">"The four coordinates"</a></li>
-                    <li><a href="#sources">"Where to get them"</a></li>
-                    <li><a href="#read">"Reading the object"</a></li>
-                    <li><a href="#shares">"Zero-egress share capsules & account notices"</a></li>
-                    <li><a href="#notes">"Gotchas"</a></li>
-                    <li><a href="#security">"Security"</a></li>
-                </ul>
-            </nav>
+                    <nav aria-label=d.toc_nav_aria class="toc">
+                        <ul>
+                            <li><a href="#why">{d.toc_why}</a></li>
+                            <li><a href="#coords">{d.toc_coords}</a></li>
+                            <li><a href="#sources">{d.toc_sources}</a></li>
+                            <li><a href="#read">{d.toc_read}</a></li>
+                            <li><a href="#shares">{d.toc_shares}</a></li>
+                            <li><a href="#notes">{d.toc_notes}</a></li>
+                            <li><a href="#security">{d.toc_security}</a></li>
+                        </ul>
+                    </nav>
 
-            <DocsIntroAndCoords />
-            <DocsSourcesSection />
-            <DocsReadSection />
-            <DocsSharesAndNoticesSection />
-            <DocsNotesAndSecuritySection />
-        </article>
+                    <DocsIntroAndCoords loc=loc />
+                    <DocsSourcesSection loc=loc />
+                    <DocsReadSection loc=loc />
+                    <DocsSharesAndNoticesSection loc=loc />
+                    <DocsNotesAndSecuritySection loc=loc />
+                </article>
+            }
+        }}
     }
 }
 

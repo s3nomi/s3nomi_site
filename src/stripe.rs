@@ -2371,26 +2371,42 @@ pub async fn create_checkout_session_with_options_tracked(
     anonymous: bool,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<(String, String), String> {
+    create_checkout_session_with_options_and_locale_tracked(
+        cfg,
+        anonymous,
+        crate::i18n::SiteLocale::En,
+        guard,
+    )
+    .await
+}
+
+/// Locale-aware subscription Checkout Session creator (`6.16`): localizes `success_url`,
+/// `cancel_url`, and Stripe `locale` (mapping `Ar`/`Hi` -> `"auto"`, `Es` -> `"es-419"`).
+pub async fn create_checkout_session_with_options_and_locale_tracked(
+    cfg: &StripeConfig,
+    anonymous: bool,
+    locale: crate::i18n::SiteLocale,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<(String, String), String> {
     let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
+    let base_site = cfg.site_url.trim_end_matches('/');
+    let pfx = locale.path_prefix();
 
     let mut form: Vec<(String, String)> = vec![
         ("mode".into(), "subscription".into()),
+        ("locale".into(), locale.stripe_locale().into()),
         (
             "success_url".into(),
-            format!(
-                "{}/welcome?session_id={{CHECKOUT_SESSION_ID}}",
-                cfg.site_url
-            ),
+            format!("{base_site}{pfx}/welcome?session_id={{CHECKOUT_SESSION_ID}}"),
         ),
-        ("cancel_url".into(), format!("{}/pricing", cfg.site_url)),
+        ("cancel_url".into(), format!("{base_site}{pfx}/pricing")),
         ("allow_promotion_codes".into(), "true".into()),
         ("billing_address_collection".into(), "required".into()),
         (
             "custom_text[submit][message]".into(),
             format!(
-                "By subscribing you agree to the Terms ({0}/terms) and Privacy Policy ({0}/privacy). \
-                 Data is encrypted client-side; we cannot recover lost keys.",
-                cfg.site_url
+                "By subscribing you agree to the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy). \
+                 Data is encrypted client-side; we cannot recover lost keys."
             ),
         ),
         ("line_items[0][quantity]".into(), "1".into()),
@@ -2580,6 +2596,29 @@ pub async fn create_topup_checkout_session_with_auth_and_quantity_tracked(
     secret_authenticated: bool,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<(String, String), String> {
+    create_topup_checkout_session_with_auth_quantity_and_locale_tracked(
+        cfg,
+        access_key_id,
+        quantity,
+        customer_id,
+        secret_authenticated,
+        crate::i18n::SiteLocale::En,
+        guard,
+    )
+    .await
+}
+
+/// Locale-aware top-up Checkout Session creator (`6.16`): localizes `success_url`, `cancel_url`,
+/// and Stripe `locale` (`Ar`/`Hi` -> `"auto"`, `Es` -> `"es-419"`).
+pub async fn create_topup_checkout_session_with_auth_quantity_and_locale_tracked(
+    cfg: &StripeConfig,
+    access_key_id: &str,
+    quantity: u32,
+    customer_id: Option<&str>,
+    secret_authenticated: bool,
+    locale: crate::i18n::SiteLocale,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<(String, String), String> {
     if !(1..=MAX_TOPUP_QUANTITY).contains(&quantity) {
         return Err(format!(
             "invalid top-up quantity {quantity}: must be between 1 and {MAX_TOPUP_QUANTITY}"
@@ -2592,20 +2631,20 @@ pub async fn create_topup_checkout_session_with_auth_and_quantity_tracked(
     let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
     let total_quota_gb = u64::from(TOPUP_QUOTA_GB) * u64::from(quantity);
     let auth_flag = if secret_authenticated { "1" } else { "0" };
+    let base_site = cfg.site_url.trim_end_matches('/');
+    let pfx = locale.path_prefix();
 
     let mut base_form: Vec<(String, String)> = vec![
         ("mode".into(), "payment".into()),
+        ("locale".into(), locale.stripe_locale().into()),
         ("client_reference_id".into(), ak.clone()),
         (
             "success_url".into(),
-            format!(
-                "{}/welcome?session_id={{CHECKOUT_SESSION_ID}}",
-                cfg.site_url
-            ),
+            format!("{base_site}{pfx}/welcome?session_id={{CHECKOUT_SESSION_ID}}"),
         ),
         (
             "cancel_url".into(),
-            format!("{}/pricing#topup", cfg.site_url),
+            format!("{base_site}{pfx}/pricing#topup"),
         ),
         ("allow_promotion_codes".into(), "true".into()),
         ("billing_address_collection".into(), "required".into()),
@@ -2613,8 +2652,7 @@ pub async fn create_topup_checkout_session_with_auth_and_quantity_tracked(
             "custom_text[submit][message]".into(),
             format!(
                 "Applies {total_quota_gb} GiB directly to S3 Access Key {ak} (current month's allowance + annual cap, \
-                 carrying over until exhausted or the end of your annual term). Subject to the Terms ({0}/terms) and Privacy Policy ({0}/privacy).",
-                cfg.site_url
+                 carrying over until exhausted or the end of your annual term). Subject to the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy)."
             ),
         ),
         ("line_items[0][quantity]".into(), quantity.to_string()),
@@ -2780,6 +2818,23 @@ pub async fn create_billing_portal_session(
     customer_id: &str,
     return_page: &str,
 ) -> Result<String, BillingPortalError> {
+    create_billing_portal_session_for_locale(
+        cfg,
+        customer_id,
+        return_page,
+        crate::i18n::SiteLocale::En,
+    )
+    .await
+}
+
+/// Locale-aware Stripe Billing Portal session creator (`6.16`): localizes `return_url` and passes
+/// `("locale", locale.stripe_locale())`.
+pub async fn create_billing_portal_session_for_locale(
+    cfg: &StripeConfig,
+    customer_id: &str,
+    return_page: &str,
+    locale: crate::i18n::SiteLocale,
+) -> Result<String, BillingPortalError> {
     let cid = customer_id.trim();
     if !is_valid_stripe_customer_id(cid) {
         return Err(BillingPortalError::InvalidCustomerId);
@@ -2796,14 +2851,19 @@ pub async fn create_billing_portal_session(
     }
 
     let base_site = cfg.site_url.trim_end_matches('/');
-    let return_url = match return_page.trim() {
-        "faq" | "/faq" => format!("{base_site}/faq#manage-billing"),
-        _ => format!("{base_site}/pricing#manage-billing"),
+    let return_base = match return_page.trim() {
+        "faq" | "/faq" => "/faq",
+        _ => "/pricing",
     };
+    let return_url = format!(
+        "{base_site}{}#manage-billing",
+        locale.localize_path(return_base)
+    );
 
     let mut form: Vec<(String, String)> = vec![
         ("customer".into(), cid.to_owned()),
         ("return_url".into(), return_url),
+        ("locale".into(), locale.stripe_locale().into()),
     ];
     if let Some(ref bpc) = cfg.portal_config_id {
         let bpc_trimmed = bpc.trim();
@@ -3157,8 +3217,13 @@ pub fn classify_s3nomi_session_ownership(
             .map(str::trim)
             .filter(|u| !u.is_empty()),
     ) {
-        let expected_prefix = format!("{}/welcome", c.site_url.trim_end_matches('/'));
-        if !su.starts_with(&expected_prefix) {
+        let base_site = c.site_url.trim_end_matches('/');
+        let is_owned_welcome = su.strip_prefix(base_site).is_some_and(|tail| {
+            let tail_path = tail.split(['?', '#']).next().unwrap_or("");
+            let canonical_tail = crate::i18n::strip_locale_prefix(tail_path).0;
+            canonical_tail == "/welcome" || canonical_tail == "/welcome/"
+        });
+        if !is_owned_welcome {
             return SessionOwnership::Foreign;
         }
     }

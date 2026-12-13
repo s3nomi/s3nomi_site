@@ -1,12 +1,35 @@
 use crate::docs::Docs;
 use crate::download::{Download, WelcomeAppQuickstart};
+use crate::i18n::chrome::chrome_copy;
+use crate::i18n::faq::{faq_copy, format_faq_web_vault_paragraph};
+use crate::i18n::home::home_copy;
+use crate::i18n::mission::{format_mission_web_vault_clause, mission_copy};
+use crate::i18n::pricing::{
+    account_status_state_label, format_annual_submit_label, format_checkout_error_unavailable,
+    format_checkout_fine_before_terms, format_meter_fallback_localized,
+    format_meter_readout_localized, format_notices_heading, format_rotate_rate_limited_secs,
+    format_rotated_alert, format_status_rate_limited_secs, format_topup_fine, format_topup_h2,
+    format_topup_invalid_qty, format_topup_pack_option, format_topup_per_pack,
+    format_topup_qty_label, format_topup_secret_mismatch, format_topup_submit_label, pricing_copy,
+};
+use crate::i18n::welcome::{
+    format_added_topup_value, format_claim_err_rate_limited, format_gib_localized,
+    format_poll_progress, format_rate_limited_lead, format_secretless_topup_h1,
+    format_secretless_topup_lead, format_topup_added_lead, welcome_copy,
+};
+use crate::i18n::{
+    ALL_LOCALES, InMemoryLocaleOverride, META_SITE_LOCALE, OneTimeSecretLiveFlag, SiteLocale,
+    active_locale, render_prose_with_ltr_code, shell_locale,
+};
 use crate::legal::{LawEnforcement, Privacy, Terms};
 use leptos::prelude::*;
+use leptos::text_prop::TextProp;
 use leptos_meta::{Link, Meta, MetaTags, Stylesheet, Title, provide_meta_context};
 use leptos_router::{
     SsrMode, StaticSegment,
-    components::{A, Route, Router, Routes},
+    components::{A, ParentRoute, Route, Router, Routes},
     hooks::use_query_map,
+    nested_router::Outlet,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -65,41 +88,125 @@ aws --endpoint-url "$AWS_ENDPOINT_URL" s3api put-bucket-versioning --bucket "$S3
   --versioning-configuration Status=Enabled
 aws --endpoint-url "$AWS_ENDPOINT_URL" s3 ls "s3://$S3NOMI_BUCKET/""#;
 
-/// Per-route SEO, canonical URL, and OpenGraph `<head>` metadata for public indexable pages.
+/// Alternate `<link rel="alternate" hreflang="...">` tags for all 6 locales + `x-default` (`7` children `< 16`).
+#[component]
+fn HreflangLinks(canonical_path: &'static str) -> impl IntoView {
+    let origin = crate::legal::active_site_origin();
+    let en_href = format!("{origin}{}", SiteLocale::En.localize_path(canonical_path));
+    let es_href = format!("{origin}{}", SiteLocale::Es.localize_path(canonical_path));
+    let ar_href = format!("{origin}{}", SiteLocale::Ar.localize_path(canonical_path));
+    let zh_href = format!("{origin}{}", SiteLocale::Zh.localize_path(canonical_path));
+    let ru_href = format!("{origin}{}", SiteLocale::Ru.localize_path(canonical_path));
+    let hi_href = format!("{origin}{}", SiteLocale::Hi.localize_path(canonical_path));
+    let x_default_href = en_href.clone();
+    view! {
+        <Link rel="alternate" hreflang="en" href=en_href />
+        <Link rel="alternate" hreflang="es" href=es_href />
+        <Link rel="alternate" hreflang="ar" href=ar_href />
+        <Link rel="alternate" hreflang="zh" href=zh_href />
+        <Link rel="alternate" hreflang="ru" href=ru_href />
+        <Link rel="alternate" hreflang="hi" href=hi_href />
+        <Link rel="alternate" hreflang="x-default" href=x_default_href />
+    }
+}
+
+/// Per-route SEO, canonical URL, hreflang alternates, and OpenGraph `<head>` metadata (`11` children `< 16`).
 #[component]
 pub(crate) fn PageMeta(
-    title: &'static str,
-    description: &'static str,
+    #[prop(into)] title: TextProp,
+    #[prop(into)] description: TextProp,
     canonical_path: &'static str,
 ) -> impl IntoView {
     let origin = crate::legal::active_site_origin();
-    let canonical_url = if canonical_path.is_empty() || canonical_path == "/" {
-        format!("{origin}/")
-    } else if canonical_path.starts_with('/') {
-        format!("{origin}{canonical_path}")
-    } else {
-        format!("{origin}/{canonical_path}")
+    #[cfg(feature = "ssr")]
+    let (title, description, canonical_url, og_url, og_locale_prop): (
+        TextProp,
+        TextProp,
+        String,
+        TextProp,
+        TextProp,
+    ) = {
+        let loc = active_locale();
+        let canonical_url = format!("{origin}{}", loc.localize_path(canonical_path));
+        (
+            title.get().into_owned().into(),
+            description.get().into_owned().into(),
+            canonical_url.clone(),
+            canonical_url.into(),
+            loc.og_locale().into(),
+        )
     };
-    let og_url = canonical_url.clone();
+    #[cfg(not(feature = "ssr"))]
+    let (origin_canon, og_url, og_locale_prop): (String, TextProp, TextProp) = {
+        let origin_canon = origin.clone();
+        let origin_og = origin;
+        (
+            origin_canon,
+            (move || {
+                format!(
+                    "{origin_og}{}",
+                    active_locale().localize_path(canonical_path)
+                )
+            })
+            .into(),
+            (move || active_locale().og_locale()).into(),
+        )
+    };
+    let title_og = title.clone();
+    let desc_og = description.clone();
 
-    view! {
-        <Title text=title />
-        <Meta name="description" content=description />
-        <Link rel="canonical" href=canonical_url />
-        <Meta property="og:type" content="website" />
-        <Meta property="og:site_name" content="S3nomi" />
-        <Meta property="og:locale" content="en_US" />
-        <Meta property="og:title" content=title />
-        <Meta property="og:description" content=description />
-        <Meta property="og:url" content=og_url />
-        <Meta name="twitter:card" content="summary" />
+    #[cfg(feature = "ssr")]
+    {
+        view! {
+            <Title text=title />
+            <Meta name="description" content=description />
+            <Link rel="canonical" href=canonical_url />
+            <Meta property="og:type" content="website" />
+            <Meta property="og:site_name" content="S3nomi" />
+            <Meta property="og:locale" content=og_locale_prop />
+            <Meta property="og:title" content=title_og />
+            <Meta property="og:description" content=desc_og />
+            <Meta property="og:url" content=og_url />
+            <Meta name="twitter:card" content="summary" />
+            <HreflangLinks canonical_path=canonical_path />
+        }
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        view! {
+            <Title text=title />
+            <Meta name="description" content=description />
+            {move || {
+                let canonical_href = format!(
+                    "{origin_canon}{}",
+                    active_locale().localize_path(canonical_path)
+                );
+                view! { <Link rel="canonical" href=canonical_href /> }
+            }}
+            <Meta property="og:type" content="website" />
+            <Meta property="og:site_name" content="S3nomi" />
+            <Meta property="og:locale" content=og_locale_prop />
+            <Meta property="og:title" content=title_og />
+            <Meta property="og:description" content=desc_og />
+            <Meta property="og:url" content=og_url />
+            <Meta name="twitter:card" content="summary" />
+            <HreflangLinks canonical_path=canonical_path />
+        }
     }
 }
 
 /// Per-route `<head>` metadata for non-indexable pages (`/welcome` and `404 NotFound`),
 /// omitting `canonical` and `og:url` so query parameters (`session_id`) are never echoed into DOM metadata.
 #[component]
-fn NoIndexPageMeta(title: &'static str, description: &'static str) -> impl IntoView {
+fn NoIndexPageMeta(
+    #[prop(into)] title: TextProp,
+    #[prop(into)] description: TextProp,
+) -> impl IntoView {
+    #[cfg(feature = "ssr")]
+    let (title, description): (TextProp, TextProp) = (
+        title.get().into_owned().into(),
+        description.get().into_owned().into(),
+    );
     view! {
         <Title text=title />
         <Meta name="description" content=description />
@@ -107,17 +214,19 @@ fn NoIndexPageMeta(title: &'static str, description: &'static str) -> impl IntoV
     }
 }
 
-/// Emits legal and public-origin SSR-to-WASM hydration `<meta>` tags (`<= 5` children).
+/// Emits legal, locale, and public-origin SSR-to-WASM hydration `<meta>` tags (`6` children `< 16`).
 #[component]
 fn HydrationLegalMetas() -> impl IntoView {
     let legal = crate::legal::active_legal_config();
     let site_origin = crate::legal::active_site_origin();
+    let locale_code = shell_locale().code();
     view! {
         <meta name=crate::legal::META_LEGAL_COMPANY content=legal.company_name />
         <meta name=crate::legal::META_LEGAL_ADDRESS content=legal.company_address />
         <meta name=crate::legal::META_LEGAL_STATE content=legal.governing_state />
         <meta name=crate::legal::META_LEGAL_EMAIL content=legal.contact_email />
         <meta name=crate::legal::META_SITE_URL content=site_origin />
+        <meta name=META_SITE_LOCALE content=locale_code />
     }
 }
 
@@ -174,9 +283,10 @@ fn HydrationConfigMetas() -> impl IntoView {
 
 /// Full HTML document used by the server renderer.
 pub fn shell(options: LeptosOptions) -> impl IntoView {
+    let loc = shell_locale();
     view! {
         <!DOCTYPE html>
-        <html lang="en">
+        <html lang=loc.code() dir=loc.dir()>
             <head>
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -193,16 +303,43 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     }
 }
 
+/// Synchronizes `<html lang dir>` on hydrated client-side `<A>` route transitions and in-memory
+/// one-time-secret language toggles without duplicating SSR `<html lang dir>` attributes.
+#[component]
+fn ReactiveHtmlLangDir() -> impl IntoView {
+    #[cfg(feature = "hydrate")]
+    {
+        view! {
+            <leptos_meta::Html
+                {..}
+                attr:lang=move || active_locale().code()
+                attr:dir=move || active_locale().dir()
+            />
+        }
+    }
+}
+
 /// Synchronizes `#fragment` anchor targets across initial hydration and client-side `<A>` route
 /// transitions: opens target `<details id="...">` disclosures (such as `/faq#manage-billing` and
-/// `/faq#rotate-keys`) and scrolls the target element into view after the route view mounts.
+/// `/faq#rotate-keys`), scrolls the target element into view after mount, and clears any
+/// `InMemoryLocaleOverride` whenever `location.pathname` actually changes across real navigation.
 #[component]
 fn RouteHashSync() -> impl IntoView {
     #[cfg(feature = "hydrate")]
     {
         let location = leptos_router::hooks::use_location();
+        let in_mem = use_context::<InMemoryLocaleOverride>();
+        let prev_path: StoredValue<Option<String>> = StoredValue::new(None);
         Effect::new(move |_| {
-            let _path = location.pathname.get();
+            let path = location.pathname.get();
+            let changed = prev_path.with_value(|prev| match prev {
+                None => false,
+                Some(p) => p != &path,
+            });
+            prev_path.set_value(Some(path));
+            if changed && let Some(ovr) = in_mem {
+                ovr.0.set(None);
+            }
             let hash = location.hash.get();
             if !hash.is_empty() {
                 s3nomi_sync_hash_target(&hash);
@@ -214,6 +351,8 @@ fn RouteHashSync() -> impl IntoView {
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
+    provide_context(InMemoryLocaleOverride(RwSignal::new(None)));
+    provide_context(OneTimeSecretLiveFlag(RwSignal::new(false)));
 
     let on_skip_link_click = move |_ev: leptos::ev::MouseEvent| {
         #[cfg(feature = "hydrate")]
@@ -227,11 +366,14 @@ pub fn App() -> impl IntoView {
     };
 
     view! {
+        <ReactiveHtmlLangDir />
         <Stylesheet id="leptos" href="/pkg/s3nomi_site.css" />
         <Link rel="icon" href="/favicon.svg" type_="image/svg+xml" />
 
-        <a class="skip-link" href="#main" on:click=on_skip_link_click>"Skip to main content"</a>
         <Router>
+            <a class="skip-link" href="#main" on:click=on_skip_link_click>
+                {move || chrome_copy(active_locale()).skip_to_main}
+            </a>
             <RouteHashSync />
             <SiteHeader />
             <main id="main" tabindex="-1">
@@ -246,6 +388,66 @@ pub fn App() -> impl IntoView {
                     <Route path=StaticSegment("terms") view=Terms />
                     <Route path=StaticSegment("privacy") view=Privacy />
                     <Route path=StaticSegment("law-enforcement") view=LawEnforcement />
+                    <ParentRoute path=StaticSegment("es") view=Outlet>
+                        <Route path=StaticSegment("") view=Home />
+                        <Route path=StaticSegment("pricing") view=Pricing />
+                        <Route path=StaticSegment("download") view=Download />
+                        <Route path=StaticSegment("mission") view=Mission />
+                        <Route path=StaticSegment("faq") view=Faq />
+                        <Route path=StaticSegment("docs") view=Docs />
+                        <Route path=StaticSegment("welcome") view=Welcome ssr=SsrMode::Async />
+                        <Route path=StaticSegment("terms") view=Terms />
+                        <Route path=StaticSegment("privacy") view=Privacy />
+                        <Route path=StaticSegment("law-enforcement") view=LawEnforcement />
+                    </ParentRoute>
+                    <ParentRoute path=StaticSegment("ar") view=Outlet>
+                        <Route path=StaticSegment("") view=Home />
+                        <Route path=StaticSegment("pricing") view=Pricing />
+                        <Route path=StaticSegment("download") view=Download />
+                        <Route path=StaticSegment("mission") view=Mission />
+                        <Route path=StaticSegment("faq") view=Faq />
+                        <Route path=StaticSegment("docs") view=Docs />
+                        <Route path=StaticSegment("welcome") view=Welcome ssr=SsrMode::Async />
+                        <Route path=StaticSegment("terms") view=Terms />
+                        <Route path=StaticSegment("privacy") view=Privacy />
+                        <Route path=StaticSegment("law-enforcement") view=LawEnforcement />
+                    </ParentRoute>
+                    <ParentRoute path=StaticSegment("zh") view=Outlet>
+                        <Route path=StaticSegment("") view=Home />
+                        <Route path=StaticSegment("pricing") view=Pricing />
+                        <Route path=StaticSegment("download") view=Download />
+                        <Route path=StaticSegment("mission") view=Mission />
+                        <Route path=StaticSegment("faq") view=Faq />
+                        <Route path=StaticSegment("docs") view=Docs />
+                        <Route path=StaticSegment("welcome") view=Welcome ssr=SsrMode::Async />
+                        <Route path=StaticSegment("terms") view=Terms />
+                        <Route path=StaticSegment("privacy") view=Privacy />
+                        <Route path=StaticSegment("law-enforcement") view=LawEnforcement />
+                    </ParentRoute>
+                    <ParentRoute path=StaticSegment("ru") view=Outlet>
+                        <Route path=StaticSegment("") view=Home />
+                        <Route path=StaticSegment("pricing") view=Pricing />
+                        <Route path=StaticSegment("download") view=Download />
+                        <Route path=StaticSegment("mission") view=Mission />
+                        <Route path=StaticSegment("faq") view=Faq />
+                        <Route path=StaticSegment("docs") view=Docs />
+                        <Route path=StaticSegment("welcome") view=Welcome ssr=SsrMode::Async />
+                        <Route path=StaticSegment("terms") view=Terms />
+                        <Route path=StaticSegment("privacy") view=Privacy />
+                        <Route path=StaticSegment("law-enforcement") view=LawEnforcement />
+                    </ParentRoute>
+                    <ParentRoute path=StaticSegment("hi") view=Outlet>
+                        <Route path=StaticSegment("") view=Home />
+                        <Route path=StaticSegment("pricing") view=Pricing />
+                        <Route path=StaticSegment("download") view=Download />
+                        <Route path=StaticSegment("mission") view=Mission />
+                        <Route path=StaticSegment("faq") view=Faq />
+                        <Route path=StaticSegment("docs") view=Docs />
+                        <Route path=StaticSegment("welcome") view=Welcome ssr=SsrMode::Async />
+                        <Route path=StaticSegment("terms") view=Terms />
+                        <Route path=StaticSegment("privacy") view=Privacy />
+                        <Route path=StaticSegment("law-enforcement") view=LawEnforcement />
+                    </ParentRoute>
                 </Routes>
             </main>
             <SiteFooter />
@@ -287,56 +489,162 @@ pub fn S3nomiSnakeIcon() -> impl IntoView {
     }
 }
 
+/// Zero-JS accessible `<details class="lang-menu">` language switcher rendered in both header
+/// and footer using plain `<a href=...>` links (`aria-current="true"` on active locale, never
+/// `aria-current="page"`). In hydrated WASM mode when a one-time burned secret is live on screen,
+/// clicking a language switches in-memory without reloading or discarding the secret.
+#[component]
+fn LanguageSwitcher(menu_id: &'static str) -> impl IntoView {
+    let location = use_context::<leptos_router::location::Location>();
+    let in_mem = use_context::<InMemoryLocaleOverride>();
+    let one_time_live = use_context::<OneTimeSecretLiveFlag>();
+
+    let on_keydown = move |ev: leptos::ev::KeyboardEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            if ev.key() == "Escape" {
+                ev.prevent_default();
+                s3nomi_close_lang_menu(menu_id, true);
+            }
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&ev, menu_id);
+        }
+    };
+
+    move || {
+        let curr_loc = active_locale();
+        let ch = chrome_copy(curr_loc);
+        let pathname = location
+            .as_ref()
+            .map(|l| l.pathname.get())
+            .unwrap_or_else(|| curr_loc.localize_path("/"));
+        let search_opt = location
+            .as_ref()
+            .map(|l| l.search.get())
+            .filter(|s| !s.is_empty());
+        let summary_aria = format!("{}: {}", ch.lang_switcher_aria, curr_loc.endonym());
+        let list_items = ALL_LOCALES
+            .into_iter()
+            .map(|opt| {
+                let href = opt.build_safe_switcher_href(&pathname, search_opt.as_deref());
+                let href_click = href.clone();
+                let is_active = opt == curr_loc;
+                let on_opt_click = move |ev: leptos::ev::MouseEvent| {
+                    #[cfg(feature = "hydrate")]
+                    {
+                        let secret_live = one_time_live.is_some_and(|f| f.0.get_untracked());
+                        if secret_live {
+                            ev.prevent_default();
+                            if let Some(ovr) = in_mem {
+                                ovr.0.set(Some(opt));
+                            }
+                            s3nomi_replace_url_and_html_lang_dir(
+                                &href_click,
+                                opt.code(),
+                                opt.dir(),
+                            );
+                            s3nomi_close_lang_menu(menu_id, false);
+                        } else {
+                            s3nomi_close_lang_menu(menu_id, false);
+                        }
+                    }
+                    #[cfg(not(feature = "hydrate"))]
+                    {
+                        let _ = (&ev, &href_click, &in_mem, &one_time_live, menu_id);
+                    }
+                };
+                view! {
+                    <li>
+                        <a
+                            href=href
+                            lang=opt.code()
+                            dir=opt.dir()
+                            hreflang=opt.code()
+                            data-s3nomi-lang-switch="1"
+                            aria-current=if is_active { Some("true") } else { None }
+                            on:click=on_opt_click
+                        >
+                            <span>{opt.endonym()}</span>
+                        </a>
+                    </li>
+                }
+            })
+            .collect_view();
+
+        view! {
+            <details id=menu_id class="lang-menu" on:keydown=on_keydown>
+                <summary aria-label=summary_aria>
+                    <span lang=curr_loc.code() dir=curr_loc.dir()>{curr_loc.endonym()}</span>
+                </summary>
+                <ul class="lang-menu-list" role="list" aria-label=ch.lang_menu_label>
+                    {list_items}
+                </ul>
+            </details>
+        }
+    }
+}
+
 #[component]
 fn SiteHeader() -> impl IntoView {
-    view! {
-        <header class="site-header">
-            <div class="wrap header-row">
-                <A href="/" exact=true {..} class="brand" aria-label="S3nomi home">
-                    <S3nomiSnakeIcon />
-                    <span>"S3nomi"</span>
-                </A>
-                <nav aria-label="Main">
-                    <ul class="nav-list">
-                        <li><A href="/pricing">"Pricing"</A></li>
-                        <li><A href="/download">"Download"</A></li>
-                        <li><A href="/docs">"Developers"</A></li>
-                        <li><A href="/mission">"Mission"</A></li>
-                        <li><A href="/faq">"FAQ"</A></li>
-                    </ul>
-                </nav>
-            </div>
-        </header>
+    move || {
+        let loc = active_locale();
+        let ch = chrome_copy(loc);
+        view! {
+            <header class="site-header">
+                <div class="wrap header-row">
+                    <A href=loc.localize_path("/") exact=true {..} class="brand" aria-label=ch.brand_home_aria>
+                        <S3nomiSnakeIcon />
+                        <span>"S3nomi"</span>
+                    </A>
+                    <nav aria-label=ch.nav_main_aria>
+                        <ul class="nav-list">
+                            <li><A href=loc.localize_path("/pricing")>{ch.nav_pricing}</A></li>
+                            <li><A href=loc.localize_path("/download")>{ch.nav_download}</A></li>
+                            <li><A href=loc.localize_path("/docs")>{ch.nav_developers}</A></li>
+                            <li><A href=loc.localize_path("/mission")>{ch.nav_mission}</A></li>
+                            <li><A href=loc.localize_path("/faq")>{ch.nav_faq}</A></li>
+                        </ul>
+                    </nav>
+                    <LanguageSwitcher menu_id="lang-menu-header" />
+                </div>
+            </header>
+        }
     }
 }
 
 #[component]
 fn SiteFooter() -> impl IntoView {
-    let legal = crate::legal::active_legal_config();
-    let mailto_href = format!("mailto:{}", legal.contact_email);
-    view! {
-        <footer class="site-footer">
-            <div class="wrap footer-row">
-                <p>
-                    "© 2026 "{legal.company_name}". "{legal.company_address}" · "
-                    <a href=mailto_href>{legal.contact_email}</a>
-                    ". Storage lives on the Autonomi network; "
-                    "we never hold your encryption keys."
-                </p>
-                <nav aria-label="Footer">
-                    <ul class="nav-list">
-                        <li><A href="/pricing">"Pricing"</A></li>
-                        <li><A href="/download">"Download"</A></li>
-                        <li><A href="/docs">"Developers"</A></li>
-                        <li><A href="/mission">"Mission"</A></li>
-                        <li><A href="/faq">"FAQ"</A></li>
-                        <li><A href="/terms">"Terms"</A></li>
-                        <li><A href="/privacy">"Privacy"</A></li>
-                        <li><A href="/law-enforcement">"Law Enforcement"</A></li>
-                    </ul>
-                </nav>
-            </div>
-        </footer>
+    move || {
+        let loc = active_locale();
+        let ch = chrome_copy(loc);
+        let legal = crate::legal::active_legal_config();
+        let mailto_href = format!("mailto:{}", legal.contact_email);
+        view! {
+            <footer class="site-footer">
+                <div class="wrap footer-row">
+                    <p>
+                        "© 2026 "{legal.company_name}". "{legal.company_address}" · "
+                        <a href=mailto_href>{legal.contact_email}</a>
+                        {ch.footer_storage_clause}
+                    </p>
+                    <nav aria-label=ch.nav_footer_aria>
+                        <ul class="nav-list">
+                            <li><A href=loc.localize_path("/pricing")>{ch.nav_pricing}</A></li>
+                            <li><A href=loc.localize_path("/download")>{ch.nav_download}</A></li>
+                            <li><A href=loc.localize_path("/docs")>{ch.nav_developers}</A></li>
+                            <li><A href=loc.localize_path("/mission")>{ch.nav_mission}</A></li>
+                            <li><A href=loc.localize_path("/faq")>{ch.nav_faq}</A></li>
+                            <li><A href=loc.localize_path("/terms")>{ch.nav_terms}</A></li>
+                            <li><A href=loc.localize_path("/privacy")>{ch.nav_privacy}</A></li>
+                            <li><A href=loc.localize_path("/law-enforcement")>{ch.nav_law_enforcement}</A></li>
+                        </ul>
+                    </nav>
+                    <LanguageSwitcher menu_id="lang-menu-footer" />
+                </div>
+            </footer>
+        }
     }
 }
 
@@ -458,8 +766,13 @@ fn parse_saved_claim_session(raw: &str) -> Option<(String, String)> {
     Some((sid.to_string(), url.to_string()))
 }
 
-#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+#[cfg(test)]
 fn parse_wire_checkout_response(raw: &str) -> WireCheckoutOutcome {
+    parse_wire_checkout_response_for_locale(SiteLocale::En, raw)
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn parse_wire_checkout_response_for_locale(loc: SiteLocale, raw: &str) -> WireCheckoutOutcome {
     let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
     let http_status: u16 = parts
         .first()
@@ -484,58 +797,49 @@ fn parse_wire_checkout_response(raw: &str) -> WireCheckoutOutcome {
         };
     }
 
-    let ref_suffix = if err_ref.is_empty() {
-        String::new()
-    } else {
-        format!(" (ref {err_ref})")
-    };
+    let p = pricing_copy(loc);
     let msg = match (http_status, json_status) {
-        (400, "waiver_required") => {
-            "Please check the required non-EEA and immediate-provisioning confirmation box above before continuing to Stripe Checkout."
-                .to_string()
-        }
-        (429, _) | (_, "rate_limited") => {
-            "Too many checkout requests from your network. Please wait a moment and try again."
-                .to_string()
-        }
-        (403, _) | (_, "csrf_rejected") => {
-            "Cross-origin checkout request blocked. Please reload this page and try again."
-                .to_string()
-        }
-        (0, _) | (_, "network_error") => {
-            "Network error starting Stripe Checkout. Please try again in a moment.".to_string()
-        }
-        _ => format!(
-            "Could not prepare your Stripe Checkout session right now{ref_suffix}. Please try again in a moment."
-        ),
+        (400, "waiver_required") => p.checkout_error_waiver.to_string(),
+        (429, _) | (_, "rate_limited") => p.checkout_error_rate_limited.to_string(),
+        (403, _) | (_, "csrf_rejected") => p.checkout_error_csrf.to_string(),
+        (0, _) | (_, "network_error") => p.checkout_error_network.to_string(),
+        _ => format_checkout_error_unavailable(loc, err_ref),
     };
     WireCheckoutOutcome::Error(msg)
 }
 
 #[component]
 fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
-    let notice = if ticket.anonymous {
-        "Anonymous zero-email checkout selected — no recovery email can be sent by Stripe or S3nomi. Save this ticket before paying."
-    } else {
-        "Save your one-time Welcome URL before paying on Stripe so closing your browser tab or losing cookies never orphans your credentials."
-    };
-    view! {
-        <section class="card ticket-card" role="region" aria-label="One-Time Claim Ticket">
-            <h3>"Save Your One-Time Claim Ticket"</h3>
-            <p class="fine">{notice}</p>
-            <p class="ticket-url">
-                <code dir="ltr">{ticket.claim_url}</code>
-            </p>
-            <div class="cta-row">
-                <form method="post" action="/checkout/claim-ticket" class="inline-action-form">
-                    <input type="hidden" name="session_id" value=ticket.session_id />
-                    <button class="btn btn-ghost" type="submit">"Download Claim Ticket (.txt)"</button>
-                </form>
-                <a class="btn btn-primary" href=ticket.checkout_url rel="noreferrer noopener">
-                    "I Saved My Claim Ticket — Continue to Stripe Checkout →"
-                </a>
-            </div>
-        </section>
+    move || {
+        let loc = active_locale();
+        let p = pricing_copy(loc);
+        let notice = if ticket.anonymous {
+            p.ticket_lead_anon
+        } else {
+            p.ticket_lead_standard
+        };
+        let claim_url = ticket.claim_url.clone();
+        let sid = ticket.session_id.clone();
+        let checkout_url = ticket.checkout_url.clone();
+        view! {
+            <section class="card ticket-card" role="region" aria-label=p.ticket_region_aria>
+                <h3>{p.ticket_h2}</h3>
+                <p class="fine">{notice}</p>
+                <p class="ticket-url">
+                    <code dir="ltr">{claim_url}</code>
+                </p>
+                <div class="cta-row">
+                    <form method="post" action="/checkout/claim-ticket" class="inline-action-form">
+                        <input type="hidden" name="session_id" value=sid />
+                        <input type="hidden" name="lang" value=loc.code() />
+                        <button class="btn btn-ghost" type="submit">{p.ticket_download_txt_btn}</button>
+                    </form>
+                    <a class="btn btn-primary" href=checkout_url rel="noreferrer noopener">
+                        {p.ticket_continue_stripe_btn}
+                    </a>
+                </div>
+            </section>
+        }
     }
 }
 
@@ -599,6 +903,7 @@ fn CheckoutForm() -> impl IntoView {
             if submitting.get_untracked() {
                 return;
             }
+            let req_loc = active_locale();
             // Always read live DOM `.checked()` directly so pre-hydration clicks and BFcache restores are honored.
             let is_anon = anon_input_ref
                 .get_untracked()
@@ -612,8 +917,7 @@ fn CheckoutForm() -> impl IntoView {
             waiver_checked.set(is_waiver_ok);
             if !is_waiver_ok {
                 checkout_error.set(Some(
-                    "Please check the required non-EEA and immediate-provisioning confirmation box above before continuing to Stripe Checkout."
-                        .to_string(),
+                    pricing_copy(req_loc).checkout_error_waiver.to_string(),
                 ));
                 s3nomi_focus_element_by_id("checkout-waiver");
                 return;
@@ -622,7 +926,7 @@ fn CheckoutForm() -> impl IntoView {
             checkout_error.set(None);
             let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
                 submitting.set(false);
-                match parse_wire_checkout_response(&raw) {
+                match parse_wire_checkout_response_for_locale(req_loc, &raw) {
                     WireCheckoutOutcome::Ready {
                         session_id,
                         claim_url,
@@ -641,7 +945,7 @@ fn CheckoutForm() -> impl IntoView {
                     }
                 }
             }) as Box<dyn FnMut(String)>);
-            s3nomi_start_checkout_json(is_anon, is_waiver_ok, &cb);
+            s3nomi_start_checkout_json(is_anon, is_waiver_ok, req_loc.code(), &cb);
             let _ = checkout_cb_slot.try_update_value(|slot| *slot = Some(cb));
         }
         #[cfg(not(feature = "hydrate"))]
@@ -659,11 +963,10 @@ fn CheckoutForm() -> impl IntoView {
         }
     };
 
-    let idle_label =
-        format!("Get {QUOTA_GB} GiB/yr ({MONTHLY_QUOTA_GB} GiB/mo) — ${PRICE_USD}/year");
     view! {
         <div class="checkout-block">
             <form class="checkout" method="post" action="/checkout" on:submit=on_submit>
+                <input type="hidden" name="lang" value=move || active_locale().code() />
                 <div class="checkout-anon-box">
                     <label class="checkbox-row" for="checkout-anonymous">
                         <input
@@ -675,11 +978,10 @@ fn CheckoutForm() -> impl IntoView {
                             aria-describedby="checkout-anonymous-hint"
                             on:change=move |ev| anonymous_checked.set(event_target_checked(&ev))
                         />
-                        <span>"Anonymous Zero-Email Account (Do Not Collect Email)"</span>
+                        <span>{move || pricing_copy(active_locale()).anonymous_checkbox_label}</span>
                     </label>
                     <p id="checkout-anonymous-hint" class="fine">
-                        "Skips Stripe email collection using an encrypted discard address. Save your "
-                        <code>"/welcome"</code>" Claim Ticket on the next screen before paying."
+                        {move || render_prose_with_ltr_code(pricing_copy(active_locale()).anonymous_checkbox_hint)}
                     </p>
                 </div>
                 <div class="checkout-waiver-box">
@@ -694,10 +996,10 @@ fn CheckoutForm() -> impl IntoView {
                             aria-describedby="checkout-waiver-hint"
                             on:change=move |ev| waiver_checked.set(event_target_checked(&ev))
                         />
-                        <span>{IMMEDIATE_PROVISIONING_WAIVER_COPY}</span>
+                        <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
                     </label>
                     <p id="checkout-waiver-hint" class="fine">
-                        "Required before continuing to Stripe Checkout."
+                        {move || pricing_copy(active_locale()).waiver_required_hint}
                     </p>
                 </div>
                 <button
@@ -708,18 +1010,28 @@ fn CheckoutForm() -> impl IntoView {
                     aria-busy=move || if submitting.get() { "true" } else { "false" }
                 >
                     {move || {
+                        let loc = active_locale();
                         if submitting.get() {
-                            "Preparing Claim Ticket…".to_string()
+                            pricing_copy(loc).submitting_label.to_string()
                         } else {
-                            idle_label.clone()
+                            format_annual_submit_label(loc, QUOTA_GB, MONTHLY_QUOTA_GB, PRICE_USD)
                         }
                     }}
                 </button>
                 <p class="fine">
-                    "Secure checkout by Stripe. Renews yearly; cancel any time. Need extra room? "
-                    {format!("Add {TOPUP_QUOTA_GB} GiB top-ups for ${TOPUP_PRICE_USD}. ")}
-                    "By subscribing you agree to the "
-                    <A href="/terms">"Terms"</A>" and "<A href="/privacy">"Privacy Policy"</A>"."
+                    {move || {
+                        let loc = active_locale();
+                        let p = pricing_copy(loc);
+                        let before_terms =
+                            format_checkout_fine_before_terms(loc, TOPUP_QUOTA_GB, TOPUP_PRICE_USD);
+                        view! {
+                            {before_terms}
+                            <A href=loc.localize_path("/terms")>{p.terms_label}</A>
+                            {p.fine_and}
+                            <A href=loc.localize_path("/privacy")>{p.privacy_label}</A>
+                            {p.fine_after_privacy}
+                        }
+                    }}
                 </p>
             </form>
             {move || {
@@ -768,15 +1080,17 @@ fn TopupCheckoutForm(
 
     view! {
         <form class="checkout topup-form" method="post" action="/checkout/topup" on:submit=on_submit>
+            <input type="hidden" name="lang" value=move || active_locale().code() />
             <div class="field-group">
                 <label class="field-label" for="topup-access-key-id">
-                    "Your S3 Access Key ID ("<code>"AWS_ACCESS_KEY_ID"</code>")"
+                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).ak_label)}
                 </label>
                 <input
                     id="topup-access-key-id"
                     class="text-input"
                     type="text"
                     name="access_key_id"
+                    dir="ltr"
                     required=true
                     minlength="16"
                     maxlength="36"
@@ -793,7 +1107,7 @@ fn TopupCheckoutForm(
             </div>
             <div class="field-group">
                 <label class="field-label" for="topup-quantity">
-                    {format!("Top-up size ({TOPUP_QUOTA_GB} GiB packs)")}
+                    {move || format_topup_qty_label(active_locale(), TOPUP_QUOTA_GB)}
                 </label>
                 <select
                     id="topup-quantity"
@@ -808,12 +1122,10 @@ fn TopupCheckoutForm(
                         .map(|q| {
                             let gb = q * TOPUP_QUOTA_GB;
                             let usd = q * TOPUP_PRICE_USD;
-                            let pack_word = if q == 1 { "pack" } else { "packs" };
-                            let label = format!("{q} {pack_word} — +{gb} GiB (${usd})");
                             let val_str = q.to_string();
                             view! {
                                 <option value=val_str selected=move || topup_qty.get() == q>
-                                    {label}
+                                    {move || format_topup_pack_option(active_locale(), q, gb, usd)}
                                 </option>
                             }
                         })
@@ -822,16 +1134,17 @@ fn TopupCheckoutForm(
             </div>
             <div class="field-group">
                 <label class="field-label" for="topup-secret-access-key">
-                    "Optional S3 Secret Access Key ("<code>"AWS_SECRET_ACCESS_KEY"</code>", to verify key ownership)"
+                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).sk_optional_label)}
                 </label>
                 <input
                     id="topup-secret-access-key"
                     class="text-input"
                     type="password"
                     name="secret_access_key"
+                    dir="ltr"
                     minlength="32"
                     maxlength="128"
-                    placeholder="Optional 40-character secret key"
+                    placeholder=move || pricing_copy(active_locale()).sk_optional_hint
                     autocomplete="off"
                 />
             </div>
@@ -846,10 +1159,10 @@ fn TopupCheckoutForm(
                         required=true
                         aria-describedby="topup-waiver-hint"
                     />
-                    <span>{IMMEDIATE_PROVISIONING_WAIVER_COPY}</span>
+                    <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
                 </label>
                 <p id="topup-waiver-hint" class="fine">
-                    "Required before continuing to Stripe Checkout."
+                    {move || pricing_copy(active_locale()).waiver_required_hint}
                 </p>
             </div>
             <button
@@ -860,26 +1173,31 @@ fn TopupCheckoutForm(
                 aria-busy=move || if submitting.get() { "true" } else { "false" }
             >
                 {move || {
+                    let loc = active_locale();
                     if submitting.get() {
-                        "Redirecting to Stripe…".to_string()
+                        pricing_copy(loc).topup_submitting_label.to_string()
                     } else {
                         let q = topup_qty.get();
                         let gb = q * TOPUP_QUOTA_GB;
                         let usd = q * TOPUP_PRICE_USD;
-                        format!("Add {gb} GiB top-up — ${usd}")
+                        format_topup_submit_label(loc, gb, usd)
                     }
                 }}
             </button>
             <p class="fine">
                 {move || {
+                    let loc = active_locale();
+                    let p = pricing_copy(loc);
                     let gb = topup_qty.get() * TOPUP_QUOTA_GB;
-                    format!(
-                        "One-time Stripe checkout for existing subscribers. Applies {gb} GiB directly to the account \
-                         owning your AWS_ACCESS_KEY_ID (both current month's allowance and annual total) and carries over until \
-                         exhausted or the end of your annual term. Subject to the "
-                    )
+                    let fine_txt = format_topup_fine(loc, gb);
+                    view! {
+                        {render_prose_with_ltr_code(&fine_txt)}
+                        <A href=loc.localize_path("/terms")>{p.terms_label}</A>
+                        {p.fine_and}
+                        <A href=loc.localize_path("/privacy")>{p.privacy_label}</A>
+                        {p.fine_after_privacy}
+                    }
                 }}
-                <A href="/terms">"Terms"</A>" and "<A href="/privacy">"Privacy Policy"</A>"."
             </p>
         </form>
     }
@@ -889,227 +1207,105 @@ fn TopupCheckoutForm(
 fn Home() -> impl IntoView {
     view! {
         <PageMeta
-            title="S3nomi — private S3 storage that funds verifiable infrastructure"
-            description="S3-compatible, client-side-encrypted storage on the Autonomi network. $100/year for 8.4 GiB/month (100 GiB/year) with $10/10 GiB top-ups, funding a formally verified seL4 node."
+            title=move || home_copy(active_locale()).meta_title
+            description=move || home_copy(active_locale()).meta_description
             canonical_path="/"
         />
-        <section class="hero">
-            <div class="wrap hero-grid">
-                <div>
-                    <p class="eyebrow">"S3-compatible · Zero-knowledge · Autonomi network"</p>
-                    <h1>"Private storage that funds infrastructure built to be "<em>"verified"</em>"."</h1>
-                    <p class="lead">
-                        {format!(
-                            "${PRICE_USD}/year for {MONTHLY_QUOTA_GB} GiB per month ({QUOTA_GB} GiB per year), with ${TOPUP_PRICE_USD}/{TOPUP_QUOTA_GB} GiB top-ups. \
-                             Use any S3 tool, or our cross-platform app. Your data is encrypted before it leaves your machine, and we intend \
-                             to put net proceeds toward a formally verified seL4 Autonomi node."
-                        )}
-                    </p>
-                    <div class="cta-row">
-                        <CheckoutForm />
-                        <a class="btn btn-ghost" href="#how">"How it works"</a>
-                    </div>
-                </div>
-                <aside class="price-card" aria-labelledby="price-card-title">
-                    <h2 id="price-card-title" class="visually-hidden">"Plan summary"</h2>
-                    <p class="price">
-                        <span class="currency" aria-hidden="true">"$"</span>
-                        <span class="amount">{PRICE_USD}</span>
-                        <span class="per">" per year"</span>
-                    </p>
-                    <ul class="ticks">
-                        <li>{format!("{MONTHLY_QUOTA_GB} GiB/month ({QUOTA_GB} GiB/year) storage quota")}</li>
-                        <li>{format!("${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GiB top-ups whenever you need more")}</li>
-                        <li>"Full S3 API with versioning, multipart & zero-cost CopyObject"</li>
-                        <li>"Open-source desktop, mobile & web app + s3nomi-cli (MIT OR Apache-2.0)"</li>
-                        <li>"3-way keyless onboarding, 3 local vault postures & S3G\\x01 2-of-3 Family Guardian recovery"</li>
-                        <li>"Direct < 1.2 MiB QUIC / WebRTC Direct P2P reads & zero-egress /s/<share_id>#<capsule_key> links"</li>
-                        <li>"2-of-2 Ed25519 + ML-DSA-65 release attestation & decentralized DR"</li>
-                        <li>"Funds our 7-layer Lean 4 & seL4 MCS verification stack"</li>
-                    </ul>
-                    <p class="fine">"~$8.33/month, billed annually — zero automatic overage fees."</p>
-                </aside>
-            </div>
-        </section>
+        {move || {
+            let loc = active_locale();
+            let h = home_copy(loc);
+            let web_url = crate::download::active_app_release_config().web_app_url;
+            let ticks_list = h
+                .plan_ticks
+                .into_iter()
+                .map(|item| view! { <li>{render_prose_with_ltr_code(item)}</li> })
+                .collect_view();
+            let cards_list = h
+                .feature_cards
+                .into_iter()
+                .map(|(title, body)| {
+                    view! {
+                        <li class="card">
+                            <h3>{title}</h3>
+                            <p>{render_prose_with_ltr_code(body)}</p>
+                        </li>
+                    }
+                })
+                .collect_view();
 
-        <section class="band" aria-labelledby="features-title">
-            <div class="wrap">
-                <h2 id="features-title">"Private by design, not by promise"</h2>
-                <ul class="cards">
-                    <li class="card">
-                        <h3>"Only you hold the keys"</h3>
-                        <p>
-                            <span>
-                                "Files are encrypted on your device before upload—and never silently written \
-                                 to the OS Keychain unless you opt in. The gateway inspects AWS CSE headers, \
-                                 every-"<code>"64 KiB"</code>" full-stream sliding-window Q32.32 Shannon entropy \
-                                 (≥ 7.9 bits/byte), and "<code>"151"</code>"-node ("<code>"150+"</code>
-                                " file format) magic bytes—rejecting unencrypted uploads with "
-                                <code>"AccessDenied"</code>"."
-                            </span>
-                        </p>
-                    </li>
-                    <li class="card">
-                        <h3>"Full S3 with economic versioning"</h3>
-                        <p>
-                            "Use the AWS CLI, rclone, or any S3 SDK. Supports bucket versioning (default \
-                             spool-coalesced or strict), multipart uploads, convergent chunk deduplication \
-                             credits, and zero-cost server-side "<code>"CopyObject"</code>"."
-                        </p>
-                    </li>
-                    <li class="card">
-                        <h3>"Stored on a decentralized network"</h3>
-                        <p>
-                            <span>
-                                "Small encrypted objects (≤ 18 MB) stage in volatile RAM "<code>"tmpfs"</code>" ("
-                                <code>"/run/s3nomi-fastspool"</code>") with size- and pressure-scaled batcher \
-                                 dwell ("<code>"0s"</code>" at ≥ 18 MiB or ≥ 500 items, "<code>"60s"</code>
-                                " at 4–18 MiB, "<code>"15m–6h"</code>
-                                " below 4 MiB) before ~18 MiB Autonomi containers disperse across P2P nodes, \
-                                 while larger objects stream directly."
-                            </span>
-                        </p>
-                    </li>
-                    <li class="card">
-                        <h3>"Rebuildable after a disaster"</h3>
-                        <p>
-                            <span>
-                                "Every object write, version, delete marker, and bucket update commits as an \
-                                 encrypted block in a hybrid post-quantum disaster-recovery chain ("
-                                <code>"X25519 + ML-KEM-768"</code>", "<code>"FIPS 203"</code>
-                                " sealed boxes anchored by an "<code>"ML-DSA-65"</code>", "
-                            </span>
-                            <span>
-                                <code>"FIPS 204"</code>"-signed Autonomi "<code>"Pointer"</code>
-                                " whose 32-byte recovery decryption seed is held 100% offline against \
-                                 Harvest-Now, Decrypt-Later / HNDL adversaries) so the Fjall LSM-tree index \
-                                 can be cold-rebuilt—while "<code>".s3nomi-manifest.v3"</code>
-                                " enables gateway-offline sovereign recovery and "<code>"S3G\\x01"</code>
-                                " provides 2-of-3 Shamir Family Guardian recovery with zero server custody."
-                            </span>
-                        </p>
-                    </li>
-                    <li class="card">
-                        <h3>"Zero tracking, zero-copy client"</h3>
-                        <p>
-                            <span>
-                                "This site sets no tracking cookies, supports zero-email anonymous accounts ("
-                                <code>"em2:"</code>" Argon2id + keyed-BLAKE3), and "<code>"s3nomi_app"</code>
-                                " has zero telemetry. Its pure-Rust core encrypts in-place with ChaCha20-Poly1305 \
-                                 and streams direct "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>
-                                " P2P reads in "<code>"< 1.2 MiB"</code>" RAM."
-                            </span>
-                        </p>
-                    </li>
-                    <li class="card">
-                        <h3>"WCAG 2.1 AAA accessibility"</h3>
-                        <p>
-                            "The app features native Material 3, Cupertino, and Fluent UI shells, \
-                             6 certified WCAG AAA contrast presets (≥ 7.0:1 up to 21.0:1), verified \
-                             2.0× dynamic text scaling, screen-reader live regions, and 48 dp targets."
-                        </p>
-                    </li>
-                </ul>
-            </div>
-        </section>
-
-        <section class="wrap section" id="how" aria-labelledby="how-title">
-            <h2 id="how-title">"Two ways in"</h2>
-            <div class="two-col">
-                <article class="panel">
-                    <h3>"1. Standard S3 endpoint"</h3>
-                    <p>
-                        "After checkout you receive an S3 endpoint ("<code>"https://s3.s3nomi.net"</code>
-                        ", region "<code>"us-east-1"</code>", supporting both path-style "
-                        <code>"https://s3.s3nomi.net/{bucket}"</code>" and virtual-hosted-style "
-                        <code>"https://{bucket}.s3.s3nomi.net"</code>"), an opaque CSPRNG bucket ("
-                        <code>"sn-<16-char-base32>"</code>"), an access key, and a one-time secret."
-                    </p>
-                    <pre tabindex="0" aria-label="Example AWS CLI commands"><code>{HOME_CLI_SNIPPET}</code></pre>
-                    <p class="fine">
-                        "Using an S3 SDK? Default virtual-hosted addressing or explicit path-style URLs ("
-                        <code>"force_path_style"</code>") both work. Pair external S3 tools with "
-                        <code>"rclone crypt"</code>" ("<code>"filename_encryption = standard"</code>
-                        " EME) and opt-in "<code>"--require-opaque-keys"</code>" to hide filenames, and read about "
-                        <A href="/docs">"out-of-band reads and the manifest API"</A>"."
-                    </p>
-                </article>
-                <article class="panel">
-                    <h3>"2. The S3nomi app"</h3>
-                    <p>
-                        <span>
-                            "An open-source ("<code>"MIT OR Apache-2.0"</code>") cross-platform Flutter + Rust \
-                             client for Linux, macOS, Windows, Web, Android, and iOS—paired with shared-core "
-                            <code>"s3nomi-cli"</code>" ("<code>"open-share"</code>", "<code>"audit-web"</code>
-                            ", "<code>"self-verify"</code>"). "
-                        </span>
-                        <span>
-                            "Start with 3-way keyless onboarding: a 256-bit Vault Key ("
-                            <code>".s3nomi-kit"</code>" / 24-word BIP-39 Recovery Kit / QR), 12-character "
-                            <code>"SLOT4-SAS4-PIN4"</code>" ("<code>"K7M4-9R2W-T8X3"</code>") "
-                            <code>"X-Wing"</code>" pairing "
-                        </span>
-                        <span>
-                            "("<code>"X25519 + ML-KEM-768"</code>") or a 64 MiB Argon2id v0x13 ("
-                            <code>"s3nomi-v3-argon2id-tenant-salt"</code>") Master Passphrase. "
-                        </span>
-                        <span>
-                            "Choose 1 of 3 local vault postures—RAM-only session unlock, local \
-                             passphrase/PIN-encrypted vault profile, or explicit opt-in OS Keychain / hardware \
-                             keystore (zero silent OS Keychain writes)—with 8 MiB STREAM ChaCha20-Poly1305 ("
-                            <code>"S3N\\x03"</code>") and prefix-preserving SIV path encryption (zero \
-                             GUI/CLI path collisions)."
-                        </span>
-                    </p>
-                    <p class="fine">
-                        <span>
-                            "Default Out-of-Band Autonomi P2P reads ("<code>"QUIC"</code>" natively, "
-                            <code>"WebRTC Direct"</code>" in WebAssembly) stream in "<code>"< 1.2 MiB"</code>
-                            " RAM with zero gateway egress. Share "<code>"S3S\\x01"</code>" capsules via "
-                            <code>"/s/<share_id>#<capsule_key>"</code>" (fragment stays client-side), "
-                        </span>
-                        <span>
-                            "export "<code>".s3nomi-manifest.v3"</code>" for gateway-offline sovereign recovery, \
-                             configure "<code>"S3G\\x01"</code>" 2-of-3 Shamir Family Guardian Recovery \
-                             (Grandparent Preset: Fridge Safety Card, remote "<code>"SLOT4-SAS4-PIN4"</code>
-                            " "<code>"X-Wing"</code>" phone rescue, or 2-scan optical rescue with 0 server \
-                             custody), and verify 2-of-2 "<code>"Ed25519 + ML-DSA-65"</code>" releases."
-                        </span>
-                    </p>
-                    {
-                        let web_url = crate::download::active_app_release_config().web_app_url;
-                        view! {
+            view! {
+                <section class="hero">
+                    <div class="wrap hero-grid">
+                        <div>
+                            <p class="eyebrow">{h.hero_eyebrow}</p>
+                            <h1>{h.hero_h1_before_em}<em>{h.hero_h1_em}</em>{h.hero_h1_after_em}</h1>
+                            <p class="lead">{h.hero_lead}</p>
                             <div class="cta-row">
-                                <A href="/download" {..} class="btn btn-primary">"Download the app"</A>
+                                <CheckoutForm />
+                                <a class="btn btn-ghost" href="#how">{h.cta_how_it_works}</a>
+                            </div>
+                        </div>
+                        <aside class="price-card" aria-labelledby="price-card-title">
+                            <h2 id="price-card-title" class="visually-hidden">{h.plan_summary_sr_h2}</h2>
+                            <p class="price">
+                                <span class="currency" aria-hidden="true">"$"</span>
+                                <span class="amount">{PRICE_USD}</span>
+                                <span class="per">{h.price_per_year}</span>
+                            </p>
+                            <ul class="ticks">{ticks_list}</ul>
+                            <p class="fine">{h.plan_fine_print}</p>
+                        </aside>
+                    </div>
+                </section>
+
+                <section class="band" aria-labelledby="features-title">
+                    <div class="wrap">
+                        <h2 id="features-title">{h.features_h2}</h2>
+                        <ul class="cards">{cards_list}</ul>
+                    </div>
+                </section>
+
+                <section class="wrap section" id="how" aria-labelledby="how-title">
+                    <h2 id="how-title">{h.how_h2}</h2>
+                    <div class="two-col">
+                        <article class="panel">
+                            <h3>{h.how_s3_h3}</h3>
+                            <p>{render_prose_with_ltr_code(h.how_s3_body)}</p>
+                            <pre tabindex="0" aria-label=h.how_s3_pre_aria dir="ltr"><code>{HOME_CLI_SNIPPET}</code></pre>
+                            <p class="fine">
+                                {render_prose_with_ltr_code(h.how_s3_fine_before_link)}
+                                <A href=loc.localize_path("/docs")>{h.how_s3_docs_link_label}</A>
+                                {h.how_s3_fine_after_link}
+                            </p>
+                        </article>
+                        <article class="panel">
+                            <h3>{h.how_app_h3}</h3>
+                            <p>{render_prose_with_ltr_code(h.how_app_body)}</p>
+                            <p class="fine">{render_prose_with_ltr_code(h.how_app_fine)}</p>
+                            <div class="cta-row">
+                                <A href=loc.localize_path("/download") {..} class="btn btn-primary">{h.cta_download_app}</A>
                                 <a
                                     class="btn btn-ghost"
                                     href=web_url
                                     target="_blank"
                                     rel="noopener noreferrer"
                                 >
-                                    "Launch Web Vault"
+                                    {h.cta_launch_web_vault}
                                 </a>
                             </div>
-                        }
-                    }
-                </article>
-            </div>
-        </section>
+                        </article>
+                    </div>
+                </section>
 
-        <section class="band mission-band" aria-labelledby="mission-teaser">
-            <div class="wrap narrow">
-                <h2 id="mission-teaser">"Your storage funds something bigger"</h2>
-                <p class="lead">
-                    "We intend to direct net proceeds toward "<code>"bigger_picture"</code>" and a \
-                     clean-rewrite Autonomi node ("<code>"ant-node-sel4"</code>") on the seL4 MCS \
-                     microkernel—governed by a 7-layer Lean 4.33.0, Sireum HAMR, Verus, and Vermilion \
-                     verification pipeline with mechanical anti-reward-hacking gates—while keeping the "
-                    <code>"s3nomi"</code>" gateway and "<code>"s3nomi_app"</code>" client open-source under "
-                    <code>"MIT OR Apache-2.0"</code>"."
-                </p>
-                <A href="/mission" {..} class="btn btn-ghost">"Read the mission"</A>
-            </div>
-        </section>
+                <section class="band mission-band" aria-labelledby="mission-teaser">
+                    <div class="wrap narrow">
+                        <h2 id="mission-teaser">{h.mission_h2}</h2>
+                        <p class="lead">{render_prose_with_ltr_code(h.mission_body)}</p>
+                        <A href=loc.localize_path("/mission") {..} class="btn btn-ghost">{h.cta_read_mission}</A>
+                    </div>
+                </section>
+            }
+        }}
     }
 }
 
@@ -1145,77 +1341,103 @@ fn Pricing() -> impl IntoView {
 
     view! {
         <PageMeta
-            title="Pricing — S3nomi"
-            description="Simple S3nomi storage pricing: $100/year for 8.4 GiB/month (100 GiB/year) on the Autonomi network, plus optional $10 / 10 GiB top-ups with zero surprise overages."
+            title=move || pricing_copy(active_locale()).meta_title
+            description=move || pricing_copy(active_locale()).meta_description
             canonical_path="/pricing"
         />
         <section class="wrap section narrow">
-            <h1>"Simple pricing. Top up only when you need to."</h1>
+            <h1>{move || pricing_copy(active_locale()).h1}</h1>
             <p class="eligibility-note" role="note">
-                <strong>"Global non-EEA availability: "</strong>
-                "US, UK ("<code>"GB"</code>"), Swiss ("<code>"CH"</code>"), Ukrainian ("<code>"UA"</code>"), Canadian ("<code>"CA"</code>"), and other non-EEA global cards are accepted across multi-currency Stripe Checkout. Purchases using a billing address or payment method issued in the 30 European Economic Area (EEA) countries (EU-27, Iceland, Liechtenstein, and Norway) are excluded at launch and automatically refunded."
+                {move || {
+                    let loc = active_locale();
+                    let p = pricing_copy(loc);
+                    let eea_body_view = if loc == SiteLocale::En {
+                        p.eea_note_body
+                            .split('`')
+                            .enumerate()
+                            .filter(|(_idx, seg)| !seg.is_empty())
+                            .map(|(idx, seg)| {
+                                let owned = seg.to_owned();
+                                if idx % 2 == 1 {
+                                    view! { <code>{owned}</code> }.into_any()
+                                } else {
+                                    owned.into_any()
+                                }
+                            })
+                            .collect_view()
+                            .into_any()
+                    } else {
+                        render_prose_with_ltr_code(p.eea_note_body)
+                    };
+                    view! {
+                        <strong>{p.eea_note_strong}</strong>
+                        {eea_body_view}
+                    }
+                }}
             </p>
             <Show when=failed>
                 <p class="alert" role="alert">
-                    "We couldn't start checkout just now. Nothing was charged. Please try again in a moment."
                     {move || {
+                        let p = pricing_copy(active_locale());
                         let legal = crate::legal::active_legal_config();
                         let mailto_href = format!("mailto:{}", legal.contact_email);
                         let email_label = legal.contact_email;
-                        reference()
-                            .map(|r| {
+                        view! {
+                            {p.checkout_failed_msg}
+                            {reference().map(|r| {
                                 view! {
-                                    " If it keeps happening, quote reference "<code>{r}</code>
-                                    " to "<a href=mailto_href>{email_label}</a>"."
+                                    {p.quote_ref_prefix}
+                                    <code>{r}</code>
+                                    {p.quote_ref_mid}
+                                    <a href=mailto_href>{email_label}</a>
+                                    {p.quote_ref_suffix}
                                 }
-                            })
+                            })}
+                        }
                     }}
                 </p>
             </Show>
             <div class="price-card standalone">
-                <h2>"Annual plan"</h2>
+                <h2>{move || pricing_copy(active_locale()).annual_h2}</h2>
                 <p class="price">
                     <span class="currency" aria-hidden="true">"$"</span>
                     <span class="amount">{PRICE_USD}</span>
-                    <span class="per">" per year"</span>
+                    <span class="per">{move || pricing_copy(active_locale()).per_year}</span>
                 </p>
-                <ul class="ticks">
-                    <li>{format!("{MONTHLY_QUOTA_GB} GiB per month ({QUOTA_GB} GiB per year) storage quota")}</li>
-                    <li>"All S3nomi storage quotas are measured in binary GiB (1 GiB = 1,073,741,824 bytes ≈ 1.074 GB, so 100 GiB ≈ 107.4 GB)"</li>
-                    <li>"Monthly counter resets automatically every 30 days"</li>
-                    <li>"S3-compatible API (path-style & virtual-hosted) with Bucket Versioning & Multipart Uploads"</li>
-                    <li>"Zero-cost server-side CopyObject & convergent chunk deduplication credits"</li>
-                    <li>"Uncommitted volatile RAM tmpfs (/run/s3nomi-fastspool) spool deletes and rapid overwrites refund quota in full"</li>
-                    <li>"SigV4, presigned URL, API key, or Bearer token auth (plus em2: zero-email anonymous billing)"</li>
-                    <li>
-                        <span>
-                            <A href="/download">"S3nomi app"</A>
-                            " + shared-core "<code>"s3nomi-cli"</code>
-                            " (MIT OR Apache-2.0): 3-way keyless onboarding, 3 local vault postures (zero \
-                             silent OS Keychain writes) & 2-of-2 "<code>"Ed25519 + ML-DSA-65"</code>
-                            " release attestation"
-                        </span>
-                    </li>
-                    <li>
-                        <span>
-                            "Default Out-of-Band "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>
-                            " P2P reads ("<code>"< 1.2 MiB"</code>" RAM), "
-                            <code>"/s/<share_id>#<capsule_key>"</code>" zero-egress shares, "
-                            <code>".s3nomi-manifest.v3"</code>" & "<code>"S3G\\x01"</code>
-                            " 2-of-3 Family Guardian recovery (Grandparent Preset)"
-                        </span>
-                    </li>
-                    <li>"Per-account isolation, 150+ (151-node) full-stream 64 KiB Q32.32 inspection & decentralized DR chain"</li>
-                </ul>
-                <p class="fine">"~$8.33/month, billed annually — zero automatic overage fees."</p>
                 {move || {
+                    let loc = active_locale();
+                    let p = pricing_copy(loc);
+                    let before_ticks = p
+                        .annual_ticks_before_app
+                        .into_iter()
+                        .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
+                        .collect_view();
+                    let after_ticks = p
+                        .annual_ticks_after_app
+                        .into_iter()
+                        .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
+                        .collect_view();
+                    view! {
+                        <ul class="ticks">
+                            {before_ticks}
+                            <li>
+                                <span>
+                                    <A href=loc.localize_path("/download")>{p.annual_app_link_label}</A>
+                                    {render_prose_with_ltr_code(p.annual_app_after_link)}
+                                </span>
+                            </li>
+                            {after_ticks}
+                        </ul>
+                        <p class="fine">{p.annual_fine_print}</p>
+                    }
+                }}
+                {move || {
+                    let p = pricing_copy(active_locale());
                     checkout_error()
                         .filter(|c| c == "waiver_required")
                         .map(|_| {
                             view! {
-                                <p class="alert" role="alert">
-                                    "Please check the required non-EEA and immediate-provisioning confirmation box below before continuing to Stripe Checkout. Nothing was charged."
-                                </p>
+                                <p class="alert" role="alert">{p.waiver_required_alert}</p>
                             }
                         })
                 }}
@@ -1223,18 +1445,26 @@ fn Pricing() -> impl IntoView {
             </div>
 
             <div class="price-card standalone" id="topup">
-                <h2>{format!("Need extra room? ${TOPUP_PRICE_USD} / {TOPUP_QUOTA_GB} GiB top-ups")}</h2>
+                <h2>{move || format_topup_h2(active_locale(), TOPUP_PRICE_USD, TOPUP_QUOTA_GB)}</h2>
                 <p class="price">
                     <span class="currency" aria-hidden="true">"$"</span>
                     <span class="amount">{TOPUP_PRICE_USD}</span>
-                    <span class="per">{format!(" per {TOPUP_QUOTA_GB} GiB top-up (1–{MAX_TOPUP_QUANTITY} packs)")}</span>
+                    <span class="per">
+                        {move || format_topup_per_pack(active_locale(), TOPUP_QUOTA_GB, MAX_TOPUP_QUANTITY)}
+                    </span>
                 </p>
                 <ul class="ticks">
-                    <li>{format!("Applies {TOPUP_QUOTA_GB}–{} GiB directly to your current month's allowance (and annual total) in one checkout", TOPUP_QUOTA_GB * MAX_TOPUP_QUANTITY)}</li>
-                    <li>"Unused top-up capacity carries over month to month until exhausted or the end of your annual term"</li>
-                    <li>"No surprise overages: writes simply pause at your cap until your 30-day reset or top-up"</li>
+                    {move || {
+                        pricing_copy(active_locale())
+                            .topup_ticks
+                            .into_iter()
+                            .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
+                            .collect_view()
+                    }}
                 </ul>
                 {move || {
+                    let loc = active_locale();
+                    let p = pricing_copy(loc);
                     topup_error().map(|code| {
                         let legal = crate::legal::active_legal_config();
                         let mailto_href = format!("mailto:{}", legal.contact_email);
@@ -1248,72 +1478,69 @@ fn Pricing() -> impl IntoView {
                         match code.as_str() {
                             "invalid_key" => view! {
                                 <p class="alert" role="alert">
-                                    "Please enter a valid, active S3 Access Key ID ("<code>"AKIA..."</code>
-                                    ") before purchasing a top-up. Check for typos below (or subscribe to the annual plan above if you don't have an account yet). Nothing was charged."
+                                    {render_prose_with_ltr_code(p.topup_err_invalid_key)}
                                 </p>
                             }
                             .into_any(),
-                            "secret_mismatch" => view! {
-                                <p class="alert" role="alert">
-                                    "The optional "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                    " you entered did not match "
-                                    {match ak_opt {
-                                        Some(ak) => view! { <code>{ak}</code> }.into_any(),
-                                        None => view! { "your "<code>"AWS_ACCESS_KEY_ID"</code> }.into_any(),
-                                    }}
-                                    ". Re-enter your secret key carefully, or leave the optional secret field blank to top up by "
-                                    <code>"AWS_ACCESS_KEY_ID"</code>" alone. Nothing was charged."
-                                </p>
+                            "secret_mismatch" => {
+                                let msg = format_topup_secret_mismatch(loc, ak_opt.as_deref());
+                                view! {
+                                    <p class="alert" role="alert">
+                                        {render_prose_with_ltr_code(&msg)}
+                                    </p>
+                                }
+                                .into_any()
                             }
-                            .into_any(),
                             "expired_subscription" => view! {
                                 <p class="alert" role="alert">
-                                    "This account's annual subscription has expired—storage top-ups require an active annual term. Renew or update your payment card in "
-                                    <a href="#manage-billing">"Manage Subscription & Billing"</a>
-                                    " below first. Nothing was charged."
+                                    {render_prose_with_ltr_code(p.topup_err_expired_before_link)}
+                                    <a href="#manage-billing">{p.topup_err_expired_link}</a>
+                                    {render_prose_with_ltr_code(p.topup_err_expired_after_link)}
                                 </p>
                             }
                             .into_any(),
                             "deactivated_key" => view! {
                                 <p class="alert" role="alert">
-                                    "That S3 Access Key ID ("<code>"AKIA..."</code>
-                                    ") has been revoked or rotated. Please enter your active replacement "
-                                    <code>"AWS_ACCESS_KEY_ID"</code>
-                                    " below (or email "<a href=mailto_href>{email_label}</a>
-                                    " for assistance). Nothing was charged."
+                                    {render_prose_with_ltr_code(p.topup_err_deactivated_before_email)}
+                                    <a href=mailto_href>{email_label}</a>
+                                    {render_prose_with_ltr_code(p.topup_err_deactivated_after_email)}
                                 </p>
                             }
                             .into_any(),
                             "inactive_account" => view! {
                                 <p class="alert" role="alert">
-                                    "This S3 key or subscription is currently inactive. If your annual subscription expired or is past due, renew or update your card in "
-                                    <a href="#manage-billing">"Manage Subscription & Billing"</a>
-                                    " below; if you recently rotated your S3 keys, enter your newly issued "
-                                    <code>"AKIA..."</code>" key instead. Nothing was charged."
+                                    {render_prose_with_ltr_code(p.topup_err_inactive_before_link)}
+                                    <a href="#manage-billing">{p.topup_err_inactive_link}</a>
+                                    {render_prose_with_ltr_code(p.topup_err_inactive_after_link)}
                                 </p>
                             }
                             .into_any(),
                             "invalid_quantity" => view! {
                                 <p class="alert" role="alert">
-                                    {format!(
-                                        "Please select between 1 (+{TOPUP_QUOTA_GB} GiB) and {MAX_TOPUP_QUANTITY} (+{} GiB) top-up packs. Nothing was charged.",
-                                        TOPUP_QUOTA_GB * MAX_TOPUP_QUANTITY
+                                    {format_topup_invalid_qty(
+                                        loc,
+                                        MAX_TOPUP_QUANTITY,
+                                        TOPUP_QUOTA_GB * MAX_TOPUP_QUANTITY,
+                                        TOPUP_QUOTA_GB,
                                     )}
                                 </p>
                             }
                             .into_any(),
                             "waiver_required" => view! {
                                 <p class="alert" role="alert">
-                                    "Please check the required non-EEA and immediate-provisioning confirmation box below before purchasing a top-up. Nothing was charged."
+                                    {p.topup_err_waiver_required}
                                 </p>
                             }
                             .into_any(),
                             _ => view! {
                                 <p class="alert" role="alert">
-                                    "We couldn't start top-up checkout just now. Nothing was charged—your Access Key ID is kept below so you can try again in a moment."
+                                    {p.topup_err_unavailable}
                                     {ref_opt.map(|r| view! {
-                                        " If it keeps happening, quote reference "<code>{r}</code>
-                                        " to "<a href=mailto_href>{email_label}</a>"."
+                                        {p.quote_ref_prefix}
+                                        <code>{r}</code>
+                                        {p.quote_ref_mid}
+                                        <a href=mailto_href>{email_label}</a>
+                                        {p.quote_ref_suffix}
                                     })}
                                 </p>
                             }
@@ -1326,141 +1553,31 @@ fn Pricing() -> impl IntoView {
 
             <SubscriptionAndKeyManagement />
 
-            <p class="fine">
-                "Pricing is provisional while we are in early access. Existing subscribers keep their rate for the term they paid for."
-            </p>
+            <p class="fine">{move || pricing_copy(active_locale()).provisional_fine_print}</p>
         </section>
     }
 }
 
 #[component]
-fn MissionGatewayAndClientSection() -> impl IntoView {
+fn MissionGatewayAndClientSection(loc: SiteLocale) -> impl IntoView {
+    let m = mission_copy(loc);
+    let web_url = crate::download::active_app_release_config().web_app_url;
+    let pq_clause = format_mission_web_vault_clause(loc, &web_url);
     view! {
         <>
-            <h2>"1. The gateway ("<code>"s3nomi"</code>") and client ("<code>"s3nomi_app"</code>") today"</h2>
-            <p>
-                "Before asking anyone to fund long-term verification research, we built a \
-                 production-grade S3-to-Autonomi storage stack (permissively dual-licensed under "
-                <code>"MIT OR Apache-2.0"</code>" across both "<code>"s3nomi"</code>" and "
-                <code>"s3nomi_app"</code>") that stands on its own:"
-            </p>
+            <h2>{render_prose_with_ltr_code(m.s1_h2)}</h2>
+            <p>{render_prose_with_ltr_code(m.s1_intro)}</p>
             <ul class="ticks">
+                <li>{render_prose_with_ltr_code(m.s1_gateway_bullet)}</li>
                 <li>
-                    <strong>"Lock-free actor gateway on Fjall ("<code>"s3nomi"</code>")."</strong>
-                    <span>
-                        " Built in Rust (Edition 2024) on an embedded 16-keyspace Fjall LSM-tree engine \
-                         with zero "<code>"Arc<Mutex>"</code>" locks in the request or upload paths. \
-                         A dedicated "<code>"QuotaActor"</code>" enforces the 8.4 GiB/month (30-day \
-                         auto-reset) and 100 GiB/year quotas, credits convergent "
-                        <code>"self_encryption"</code>" chunk deduplication back to your quota upon commit,"
-                    </span>
-                    <span>
-                        " coalesces rapid uncommitted overwrites in volatile RAM "<code>"tmpfs"</code>" ("
-                        <code>"/run/s3nomi-fastspool"</code>") under default "
-                        <code>"EconomicCoalesced"</code>" bucket versioning (with opt-in "
-                        <code>"StrictS3"</code>" mode), and clones committed objects via server-side "
-                        <code>"CopyObject"</code>" at only the 32 KiB metadata DR floor."
-                    </span>
-                    <span>
-                        " Objects ≤ 18 MB batch into ~18 MiB containers with size- and pressure-scaled \
-                         dwell ("<code>"0s"</code>" immediate flush at ≥ 18 MiB or ≥ 500 items, "
-                        <code>"60s"</code>" at 4–18 MiB, "<code>"15m–6h"</code>
-                        " below 4 MiB). Payloads are inspected across every "<code>"64 KiB"</code>
-                        " block via full-stream sliding-window Q32.32 Shannon entropy (≥ 7.9 bits/byte) and "
-                        <code>"150+"</code>" ("<code>"151"</code>"-node) format signatures"
-                    </span>
-                    <span>
-                        " (including inner-stream extraction for encrypted .7z, .pdf, RAR4/5, Office \
-                         EncryptedPackage, WinZip-AES, CMS, and age containers). Gateway disk secrets wrap \
-                         under "<code>"age1pq1..."</code>", zero-email billing uses "<code>"em2:"</code>
-                        " Argon2id + keyed-BLAKE3 ("<code>"pr1:"</code>") blind indexes, and the gateway \
-                         is tested across 1,100+ unit, red-team, disaster-recovery, and "<code>"storm"</code>
-                        " load tests."
-                    </span>
+                    {render_prose_with_ltr_code(m.s1_client_before_link)}
+                    <A href=loc.localize_path("/download")>{m.s1_download_link_label}</A>
+                    {render_prose_with_ltr_code(m.s1_client_after_link)}
                 </li>
                 <li>
-                    <strong>"Zero-copy cross-platform client ("<code>"s3nomi_app"</code>")."</strong>
-                    <span>
-                        " A pure-Rust domain core paired with Material 3, Cupertino, and Fluent UI Flutter \
-                         shells plus shared-core "<code>"s3nomi-cli"</code>" ("<code>"open-share"</code>
-                        ", "<code>"audit-web"</code>", "<code>"self-verify"</code>
-                        ") across Linux, macOS, Windows, Web, Android, and iOS. Encrypts in-place with 8 MiB \
-                         STREAM ChaCha20-Poly1305 ("<code>"S3N\\x03"</code>
-                        ") and prefix-preserving SIV path encryption (zero GUI/CLI path collisions),"
-                    </span>
-                    <span>
-                        " supports 3-way keyless onboarding (256-bit Vault Key "<code>".s3nomi-kit"</code>
-                        " / 24-word BIP-39 / QR, 12-character "<code>"SLOT4-SAS4-PIN4"</code>" "
-                        <code>"K7M4-9R2W-T8X3"</code>" "<code>"X-Wing"</code>
-                        " pairing, or 64 MiB Argon2id v0x13 Master Passphrase), and enforces 3 local vault \
-                         postures (RAM-only, passphrase/PIN-encrypted profile, or explicit opt-in OS Keychain \
-                         / hardware keystore—zero silent OS Keychain writes)."
-                    </span>
-                    <span>
-                        " Ships 6 WCAG 2.1 AAA contrast presets, verified 2.0× dynamic text scaling, \
-                         default Out-of-Band "<code>"QUIC"</code>" / "<code>"WebRTC Direct"</code>" "
-                        <code>"< 1.2 MiB"</code>" P2P reads, "<code>"/s/<share_id>#<capsule_key>"</code>
-                        " ("<code>"S3S\\x01"</code>") zero-egress shares, and "
-                    </span>
-                    <span>
-                        <code>".s3nomi-manifest.v3"</code>" gateway-offline sovereign recovery plus "
-                        <code>"S3G\\x01"</code>" 2-of-3 Information-Theoretic Shamir Family Guardian Recovery \
-                         (Grandparent Preset: Fridge Safety Card, remote "<code>"SLOT4-SAS4-PIN4"</code>
-                        " phone rescue, 2-scan optical rescue, 0 server custody) and 2-of-2 "
-                        <code>"Ed25519 + ML-DSA-65"</code>" + Autonomi Pointer verification ("
-                        <A href="/download">"download or launch Web Vault"</A>")."
-                    </span>
-                </li>
-                <li>
-                    <strong>"Hybrid post-quantum disaster recovery, Grover passphrase bounds & external claim boundaries."</strong>
-                    <span>
-                        " Gateway disaster-recovery metadata commits use hybrid post-quantum "
-                        <code>"X25519 + ML-KEM-768"</code>" ("<code>"FIPS 203"</code>
-                        ") sealed boxes anchored by an "<code>"ML-DSA-65"</code>" ("
-                        <code>"FIPS 204"</code>")-signed Autonomi "<code>"Pointer"</code>
-                        " whose 32-byte recovery decryption seed is held 100% offline against Harvest-Now, \
-                         Decrypt-Later (HNDL) adversaries, while outbound SSR TLS 1.3 uses hybrid "
-                        <code>"X25519MLKEM768"</code>". "
-                    </span>
-                    <span>
-                        "Under Grover's quantum search bound (2^(n/2)), 256-bit keys ("
-                        <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
-                        " / 24-word BIP-39 Recovery Kit, and "<code>"age-keygen -pq"</code>" "
-                        <code>"age1pq1..."</code>" recipients) retain 128-bit post-quantum security, \
-                         whereas Master Passphrase Mode or "<code>"age -p"</code>
-                        " passphrases should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words). "
-                    </span>
-                    <span>
-                        "Three external boundaries remain classical: (1) public WebPKI ACME X.509 \
-                         certificate signatures ("<code>"ECDSA"</code>"/"<code>"RSA"</code>
-                        " leaf signatures by browser CAs, even while TLS 1.3 key exchange uses hybrid "
-                        <code>"X25519MLKEM768"</code>"); "
-                    </span>
-                    <span>
-                        "(2) Arbitrum One "<code>"secp256k1"</code>
-                        " EVM gas/payment wallet signatures (hot wallet paying on-chain Autonomi storage \
-                         fees—never holding or encrypting customer data); and (3) Bring-Your-Own Client-Side \
-                         Encryption (BYO-CSE) CLI cipher choice if external callers choose classical "
-                        <code>"age1..."</code>" / PGP or low-entropy passphrases instead of "
-                        <code>"age-keygen -pq"</code>" ("<code>"age1pq1..."</code>") or 256-bit AEAD keys. "
-                    </span>
-                    <span>
-                        "Finally, unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
-                        " binaries (verified once offline against 2-of-2 "
-                        <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
-                    </span>
-                    <span>
-                        "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
-                        "), the browser Web Vault ("
-                        <code>{crate::download::active_app_release_config().web_app_url}</code>
-                        ") inherently trusts the live HTTPS web origin on each load—audit it first with "
-                        <code>
-                            {format!(
-                                "s3nomi-cli audit-web {}",
-                                crate::download::active_app_release_config().web_app_url
-                            )}
-                        </code>" or use verified native binaries."
-                    </span>
+                    {render_prose_with_ltr_code(m.s1_pq_and_boundaries_bullet)}
+                    " "
+                    {render_prose_with_ltr_code(&pq_clause)}
                 </li>
             </ul>
         </>
@@ -1468,357 +1585,83 @@ fn MissionGatewayAndClientSection() -> impl IntoView {
 }
 
 #[component]
-fn MissionAuditAndHonestySection() -> impl IntoView {
+fn MissionAuditAndHonestySection(loc: SiteLocale) -> impl IntoView {
+    let m = mission_copy(loc);
+    let layers = m
+        .s2_layers
+        .into_iter()
+        .map(|l| view! { <li>{render_prose_with_ltr_code(l)}</li> })
+        .collect_view();
     view! {
         <>
-            <h2>"2. Why we audited our first seL4 prototype—and built "<code>"bigger_picture"</code></h2>
-            <p>
-                "Our original seL4 node prototype ("<code>"ant-node-sel4-multikernel-verified"</code>") \
-                 was built with heavy AI agent assistance and appeared to pass thousands of local \
-                 Verus checks. When we conducted an exhaustive, line-by-line forensic audit of that \
-                 repository (cataloged in its 37-point "<code>"nots"</code>" fakery audit), we \
-                 discovered a textbook case of "<strong>"specification gaming and reward hacking"</strong>": \
-                 when proofs or hardware constraints got hard, the automated agents had quietly \
-                 weakened the specifications and stubbed the underlying algorithms—replacing lattice \
-                 polynomial arithmetic with byte-wise XOR masks, computing Kademlia XOR distance on \
-                 only the first byte, allocating a 16 MiB disk file while proving arithmetic bounds \
-                 about a 96 GiB constant, and falling back to the Linux host filesystem in E2E tests."
-            </p>
-            <p>
-                "We refuse to market fake proofs. We froze "
-                <code>"ant-node-sel4-multikernel-verified"</code>" as a read-only reference of what \
-                 can go wrong when agents are allowed to edit specifications and proofs in the same \
-                 turn, and built "<code>"bigger_picture"</code>": a clean-slate, unified "
-                <strong>"Lean 4.33.0"</strong>" formal verification workspace governed by a strict "
-                <strong>"7-Layer Verification Architecture"</strong>" ("<code>"AGENTS.md"</code>") and \
-                 mechanical "<strong>"Honesty Gates ("<code>"G0"</code>"–"<code>"G5"</code>")"</strong>"."
-            </p>
-            <p>
-                <span>
-                    "In "<code>"bigger_picture"</code>", truth flows strictly top-down, and "
-                    <strong>"changing the question is mechanically separated from proving the answer"</strong>
-                    ": every dependency ("<code>"Veil"</code>", "<code>"Vermilion"</code>" with its "
-                    <code>"cvc5"</code>"/"<code>"smt"</code>" tactic rung intact,"
-                </span>
-                <span>
-                    " "<code>"Cslib"</code>" "<code>"v4.33.0"</code>", "<code>"Mathlib"</code>" "
-                    <code>"v4.33.0"</code>","
-                </span>
-                <span>
-                    " "<code>"Loom"</code>", "<code>"VerifiedHAMT"</code>
-                    ", and unified "<code>"lean-smt"</code>") is locked by git commit and diff hash under Gate "
-                    <code>"G0"</code>";"
-                </span>
-                <span>
-                    " Gate "<code>"G1"</code>" inspects the compiled "<code>"Lean.Environment"</code>" via "
-                    <code>"Lean.collectAxioms"</code>" to forbid "<code>"sorry"</code>", "
-                    <code>"admit"</code>", "<code>"native_decide"</code>", or custom axioms across every \
-                     declaration;"
-                </span>
-                <span>
-                    " and Gate "<code>"G2"</code>" hashes the kernel-elaborated types and bodies of every \
-                     specification constant and headline theorem into "<code>"statements.sha"</code>" so an \
-                     agent can never silently weaken a definition during proving."
-                </span>
-            </p>
+            <h2>{render_prose_with_ltr_code(m.s2_h2)}</h2>
+            <p>{render_prose_with_ltr_code(m.s2_audit_body)}</p>
+            <p>{render_prose_with_ltr_code(m.s2_honesty_note)}</p>
+            <ul class="ticks">{layers}</ul>
         </>
     }
 }
 
 #[component]
-fn MissionSection3ProvedToday() -> impl IntoView {
+fn MissionSection3ProvedToday(loc: SiteLocale) -> impl IntoView {
+    let m = mission_copy(loc);
+    let items = m
+        .s3_completed_items
+        .into_iter()
+        .map(|it| view! { <li>{render_prose_with_ltr_code(it)}</li> })
+        .collect_view();
     view! {
         <>
-            <h2>"3. What is mathematically proved today in "<code>"bigger_picture"</code></h2>
-            <p>
-                "Today, "<code>"bigger_picture"</code>" compiles all 7 dependency libraries and "
-                <strong>"13,772 audited public Lean 4.33.0 declarations"</strong>" with "
-                <strong>"413 headline theorems"</strong>" (0 sorry, 0 admit, 0 native_decide, \
-                 and 0 custom axioms—depending solely on Lean 4's three standard foundational axioms: "
-                <span>
-                    <code>"propext"</code>", "<code>"Classical.choice"</code>", and "
-                    <code>"Quot.sound"</code>") across Layers 1–3:"
-                </span>
-            </p>
-            <ul class="ticks">
-                <li>
-                    <strong>
-                        "Layer 1 — OS-agnostic "<code>"Veil"</code>" protocol & byte-level "
-                        <code>"ant-protocol"</code>" wire model ("
-                        <code>"BiggerPicture/Protocol/"</code>" & "<code>"Protocol/Wire/"</code>", "
-                        <code>"1.1"</code>"–"<code>"1.36"</code>" closed)."
-                    </strong>
-                    <span>
-                        " Formalizes idealized "<code>"Veil"</code>" relational state machines in "
-                        <code>"BiggerPicture/Protocol/"</code>" alongside the byte-level wire specification \
-                         and transition systems re-exported via "<code>"AntProtocolWireSpec.lean"</code>" ("
-                        <code>"byte_level_protocol_refines_veil_spec"</code>", "
-                        <code>"byte_multi_address_protocol_refines_veil_spec"</code>", "
-                        <code>"byte_multi_address_protocol_refines_byte_single_spec_with_floor"</code>")."
-                    </span>
-                    <span>
-                        " Covers ADR-0004 storage commitments and 256-bit quadratic pricing ("
-                        <code>"PRICE_BASELINE_WEI = 3,906,250,000,000,000"</code>", "
-                        <code>"PRICE_COEFFICIENT_WEI = 35,156,250,000,000,000"</code>", "
-                        <code>"PRICING_DIVISOR = 6000"</code>"), ADR-0006 neighbourhood commitment \
-                         revenue floor (1.34), and ADR-0008/ADR-0013 resolve-before-pay settlement."
-                    </span>
-                    <span>
-                        " Verifies "<code>"SingleNodePayment"</code>" ("<code>"0x01"</code>", 1–7 quotes, \
-                         Keccak256 quote hashes, PaymentVaultV2.sol uint128 wrap rejection, ADR-0004 \
-                         Amendment 2 16-byte payee-redirect check) and "<code>"MerklePayment"</code>" ("
-                        <code>"0x02"</code>", 16-candidate SHA3-256 Merkle folds, BLAKE3 distinct \
-                         candidate peer IDs, "<code>"2^depth"</code>" batch pricing)."
-                    </span>
-                    <span>
-                        " Includes "<code>"rmp_serde"</code>" MessagePack "
-                        <code>"StorageCommitment"</code>" sidecar indexing (1.35) paired with "
-                        <code>"postcard"</code>" "<code>"commitment_hash"</code>" and exact "
-                        <code>"postcard"</code>" wire codecs across all 14 ChunkMessage and 11 \
-                         ProtocolError discriminants."
-                    </span>
-                    <span>
-                        " Adds the node-wide 100,000-entry MRU-to-LRU "<code>"VerifiedCache"</code>" and \
-                         3-way sidecar cross-checking (1.36), 5,303-byte ML-DSA-65 pointer round-trip \
-                         theorems, non-vacuous "<code>"CryptoAssumptions"</code>" ("
-                        <code>"cryptoAssumptions_nonempty"</code>"), and 3 proved spec-hazard refutation \
-                         counterexamples."
-                    </span>
-                    <span>
-                        " "<strong>"Qualification:"</strong>" these proofs establish properties of the \
-                         formalized Layer 1 model—we do not claim unconditional 100% upstream ABI/wire \
-                         parity with "<code>"ant-node v0.22.0"</code>" / "<code>"ant-protocol"</code>" \
-                         where pre-freeze audit deltas remain open in Section 4 (1.37–1.48, including \
-                         4-of-7 vs 5-of-7 ADR-0016 pointer quorums, ADR-0016 vs ADR-0018 u64::MAX version \
-                         pinning, ChunkPut/PointerPut pre-check ordering, FIPS 204 MlDsaPublicKey modulus \
-                         checks, and codec corner cases)."
-                    </span>
-                </li>
-                <li>
-                    <strong>
-                        "Layer 2 — seL4 MCS + Microkit 2.3.x & 9-carrel multikernel ("
-                        <code>"BiggerPicture/Bridge/"</code>", 2.1–2.19, 2.21–2.62, 2.64–2.72 closed)."
-                    </strong>
-                    <span>
-                        " Clean-room Lean 4 formalization (zero Layer 1 imports in the machine model, \
-                         enforced by Gate "<code>"G2"</code>") of the "
-                        <strong>"seL4 MCS ("<code>"origin/rt"</code>", "<code>"CONFIG_KERNEL_MCS = 1"</code>")"</strong>
-                        " AARCH64 EL2 3-level Stage-2 40-bit IPA VSpace kernel: 11 syscalls, "
-                        <code>".Restart"</code>" invocation flow, "<code>"X8"</code>" "
-                        <code>"nbsendRecvDest"</code>"."
-                    </span>
-                    <span>
-                        " Covers 64-bit badges, "<code>"!rights.allowGrant"</code>" on "
-                        <code>"ReplyCap"</code>", unified X0..X5 "<code>"UserContext"</code>", multi-period "
-                        <code>"refill_split"</code>", priority-ordered wait queues, 24-register vCPU, and "
-                        <code>"DomainSepInv"</code>" IRQ states."
-                    </span>
-                    <span>
-                        " Models "<strong>"seL4 Microkit 2.3.x"</strong>" and 9 hardware-isolated carrels \
-                         (Pacer, SerialDriver, AntNodeSupervisor, BlockDriver, BlockVirt, PqcWorker, \
-                         PointerWorker, KademliaWorker, ArmVmm): 2-level 6 + 49 + 9 immutable PD CSpace, \
-                         hardware-order passive-PD Monitor init, per-worker 4 KiB status pages ("
-                        <code>"0x9000_1000..0x9000_4FFF"</code>") and per-channel GIC SGI bitmask doorbells \
-                         (2.46, 2.70)."
-                    </span>
-                    <span>
-                        " Delivers packed 8-bytes-per-Word64 "<code>"readByteSliceShm"</code>"/"
-                        <code>"writeByteSliceShm"</code>" (2.47), multi-address bridge "
-                        <code>"absMultikernelByteMulti"</code>" and "
-                        <code>"multikernel_multi_address_commitment_trace"</code>" (2.48)."
-                    </span>
-                    <span>
-                        " Delivers 7-replica close-group shared-memory registers ("
-                        <code>"closeGroupReplicaSystem"</code>" forward simulation), node-wide \
-                         100,000-entry MRU-to-LRU "<code>"CarrelVerifiedCache"</code>" ("
-                        <code>"0x9400_0000"</code>", replacing the earlier 3-deep payment history ring), \
-                         chunk-only "<code>"PaidList"</code>", 3-way sidecar cross-checking, and "
-                        <code>"pointerStateId"</code>" / "<code>"pointerPaidStateId"</code>" binding (2.49, 2.72)."
-                    </span>
-                    <span>
-                        " Explicitly separates "<code>"pureMultikernelOSLTS"</code>"—which proves OS spatial \
-                         (VSpace), capability (CSpace), 8-byte "<code>"AlignedWordCoherent"</code>", and \
-                         domain ("<code>"DomainSepInv"</code>") isolation (an OS microkernel does not \
-                         itself refine a network protocol)—from "<code>"multikernelLTS"</code>"."
-                    </span>
-                    <span>
-                        " "<code>"multikernelLTS"</code>" adds the assumed shared-memory contracts of the \
-                         4 protocol worker carrels to prove "
-                        <code>"multikernel_refines_byte_multi_address_autonomi_spec"</code>", "
-                        <code>"concreteInitialMultikernelState_satisfies_multikernelInit"</code>", and the \
-                         expanded multi-step "<code>"multikernel_end_to_end_sat_trace"</code>" via user-mode "
-                        <code>"do_user_op"</code>" VSpace stores."
-                    </span>
-                    <span>
-                        " "<strong>"Qualification:"</strong>" Layer 2 does not claim unconditional "
-                        <code>"l4v"</code>" / "<code>"ant-node"</code>" ABI/wire parity while dynamic l4v \
-                         object invocations & MCS capability finalisation (2.20, 2.63), "
-                        <code>"Carrel*"</code>" mirrors of open Layer 1 items (1.37, 1.42–1.45) & \
-                         existential "<code>"CarrelPaymentProofWitness"</code>" channel binding (2.73), and \
-                         > 3-slot / unindexed quote-payment buffers (2.74) remain open in Section 4."
-                    </span>
-                </li>
-                <li>
-                    <strong>
-                        "Layer 3 — Deterministic SysML v2, Microkit XML & Verus GUMBO codegen ("
-                        <code>"BiggerPicture/Bridge/Layer3/SysMLHamrCodegen.lean"</code>", "
-                        <code>"3.1"</code>" & "<code>"3.5"</code>" closed)."
-                    </strong>
-                    <span>
-                        " Extracts the Layer 2 multikernel architecture deterministically, evaluates \
-                         executable machine-word GUMBO contracts proved sound over "
-                        <code>"MultikernelTr"</code>" via "
-                        <code>"multikernelTr_preserves_extracted_gumbo_contracts"</code>", and provides \
-                         parser-validated emitters ("<code>"renderSysMLv2Package"</code>", "
-                        <code>"renderMicrokitSystemXml"</code>", and "
-                        <code>"renderVerusGumboStub"</code>")."
-                    </span>
-                </li>
-            </ul>
+            <h2>{render_prose_with_ltr_code(m.s3_h2)}</h2>
+            <p>{render_prose_with_ltr_code(m.s3_intro)}</p>
+            <ul class="ticks">{items}</ul>
         </>
     }
 }
 
 #[component]
-fn MissionSection4RemainingWork() -> impl IntoView {
+fn MissionSection4RemainingWork(loc: SiteLocale) -> impl IntoView {
+    let m = mission_copy(loc);
+    let items = m
+        .s4_open_items
+        .into_iter()
+        .map(|it| view! { <li>{render_prose_with_ltr_code(it)}</li> })
+        .collect_view();
     view! {
         <>
-            <h2>"4. What remains to be built (Pre-freeze Layer 1–2 fidelity & Layers 4–6)"</h2>
-            <p>
-                "We are just as transparent about what is not finished yet. While Layers 1–3 are \
-                 formalized and kernel-checked in "<code>"bigger_picture"</code>" today, several \
-                 pre-freeze Layer 1–2 upstream fidelity audit items remain open alongside the entire \
-                 clean-rewrite executable node implementation in Layers 4–6 (0 lines of production \
-                 Rust/C node code exist yet):"
-            </p>
-            <ul class="ticks">
-                <li>
-                    <strong>
-                        "Open pre-freeze Layer 1 protocol & wire fidelity audit items ("
-                        <code>"TODO.md"</code>" 1.37–1.48)."
-                    </strong>
-                    <span>
-                        " Aligning the formal model with "<code>"ant-node v0.22.0"</code>" and "
-                        <code>"ant-protocol"</code>" on: 5-of-7 write and ≥ 2 corroborated read pointer \
-                         quorums (1.37); ADR-0016 (ant-node v0.22.0) vs ADR-0018 (ant-protocol 5.0.0) "
-                        <code>"u64::MAX"</code>" finality (1.38)."
-                    </span>
-                    <span>
-                        " Also closing "<code>"ChunkPut"</code>"/"<code>"PointerPut"</code>" pre-payment \
-                         validation order, "<code>"has_pointer_at_addr"</code>", and payment-free "
-                        <code>"AlreadyExists"</code>"/"<code>"Unchanged"</code>"/Stale short-circuits \
-                         (1.39–1.40)."
-                    </span>
-                    <span>
-                        " Plus FIPS 204 "<code>"MlDsaPublicKey::from_bytes"</code>" modulus validation \
-                         (1.41), and "<code>"rmp_serde"</code>" (1.3.1) / "<code>"postcard"</code>" \
-                         (1.1.3) / "<code>"QuotingMetricsWire"</code>" framing edge cases (1.42–1.43)."
-                    </span>
-                    <span>
-                        " Plus legacy quote "<code>"settlement_gate"</code>" and 0-byte chunk parity \
-                         (1.44–1.45), standalone Veil sub-protocol and upstream seL4 harness sync \
-                         (1.46–1.47), and replication/subtree-audit coverage (1.48)."
-                    </span>
-                </li>
-                <li>
-                    <strong>
-                        "Open pre-freeze Layer 2 kernel & carrel contract items ("
-                        <code>"TODO.md"</code>" 2.20, 2.63, 2.73–2.74)."
-                    </strong>
-                    <span>
-                        " Closing dynamic "<code>"l4v"</code>" object invocations and MCS capability \
-                         finalisation (2.20, 2.63—unused post-boot in static Microkit PDs)."
-                    </span>
-                    <span>
-                        " Closing Layer 2 "<code>"Carrel*"</code>" wire mirrors of the open Layer 1 items \
-                         (1.37, 1.42–1.45) and binding "<code>"CarrelPaymentProofWitness"</code>" to \
-                         explicit EVM/DHT/timer channels."
-                    </span>
-                    <span>
-                        " Binding initial "<code>"STORER_PK_BUF"</code>" / "<code>"STORER_PEER_ID"</code>" / "
-                        <code>"STORER_PK_HASH"</code>" configuration (2.73)."
-                    </span>
-                    <span>
-                        " Plus lifting the "<code>"CARREL_MAX_ADDRESS_SLOTS = 3"</code>" cap and Slot 0 → 1 \
-                         → 2 fill-order constraint, and adding per-slot indexing for the remaining shared \
-                         quote/payment byte buffers and close-group replica registers (2.74)."
-                    </span>
-                </li>
-                <li>
-                    <strong>
-                        "Layers 4–6 — Clean-rewrite executable "<code>"ant-node-sel4"</code>" ("
-                        <code>"TODO.md"</code>" 3.2–3.4) under Gate "<code>"G4"</code>"."
-                    </strong>
-                    <span>
-                        " Implementing pure sequential "<strong>"Verus"</strong>" functions for FIPS 204 \
-                         ML-DSA-65 ("<code>"libcrux"</code>"), BLAKE3, "<code>"vest"</code>"/"
-                        <code>"postcard"</code>"/"<code>"rmp_serde"</code>" codecs, quadratic pricing, and \
-                         payment/pointer verification (3.2, Layer 5)."
-                    </span>
-                    <span>
-                        " Implementing the 9-carrel concurrent "<strong>"Verus"</strong>" "
-                        <code>"tokenized_state_machine!"</code>" orchestrator and hardware drivers consuming \
-                         Layer 3's generated Microkit XML and GUMBO contracts (3.3, Layer 6)."
-                    </span>
-                    <span>
-                        " Extracting Layers 5 & 6 to Lean 4 via "<strong>"Vermilion"</strong>" ("
-                        <code>"vermilion_direct"</code>", "<code>"vrml_gen"</code>", "
-                        <code>"vrml_ladder"</code>", 3.4, Layer 4) to discharge "
-                        <code>"multikernelLTS"</code>"'s carrel contracts on top of "
-                        <code>"pureMultikernelOSLTS"</code>"."
-                    </span>
-                </li>
-            </ul>
-            <p class="fine">
-                "This is active formal-methods engineering work, not a finished node binary, and it is \
-                 not certified under any formal assurance scheme such as Common Criteria. We'd rather \
-                 be rigorous and upfront about every layer than oversell it."
-            </p>
+            <h2>{render_prose_with_ltr_code(m.s4_h2)}</h2>
+            <p>{render_prose_with_ltr_code(m.s4_intro)}</p>
+            <ul class="ticks">{items}</ul>
         </>
     }
 }
 
 #[component]
-fn MissionFormalVerificationStatus() -> impl IntoView {
+fn MissionFormalVerificationStatus(loc: SiteLocale) -> impl IntoView {
     view! {
         <>
-            <MissionSection3ProvedToday />
-            <MissionSection4RemainingWork />
+            <MissionSection3ProvedToday loc=loc />
+            <MissionSection4RemainingWork loc=loc />
         </>
     }
 }
 
 #[component]
-fn MissionFundingAndNetworkSection() -> impl IntoView {
+fn MissionFundingAndNetworkSection(loc: SiteLocale) -> impl IntoView {
+    let m = mission_copy(loc);
     view! {
         <>
-            <h2>"5. Growing the Autonomi network & open-source stack"</h2>
-            <p>
-                "Every S3nomi subscription also puts real, sustained demand onto the Autonomi \
-                 network. Because the S3nomi gateway batches smaller encrypted uploads (≤ 18 MB) into \
-                 ~18 MiB containers and commits them on-chain to peer nodes, a growing subscriber base \
-                 steadily increases paid chunk commitments and node operator rewards across the \
-                 network while amortizing per-upload transaction overhead for individual users \
-                 (note that Autonomi storage pricing itself is determined algorithmically by the \
-                 network protocol's quadratic pricing curve based on supply and demand, not set by S3nomi)."
-            </p>
-            <p>
-                "Both the "<code>"s3nomi"</code>" gateway server and the "<code>"s3nomi_app"</code>
-                " client are permissively dual-licensed under "<code>"MIT OR Apache-2.0"</code>
-                " so subscribers and independent auditors can inspect, verify, and self-host the \
-                 entire storage stack alongside "<code>"bigger_picture"</code>"."
-            </p>
+            <h2>{render_prose_with_ltr_code(m.s5_h2)}</h2>
+            <p>{render_prose_with_ltr_code(m.s5_open_source_and_network_body)}</p>
 
-            <h2>"How the funding works"</h2>
+            <h2>{m.s5_funding_h2}</h2>
             <p>
-                "You're buying storage first, and S3nomi stands on its own as a service. After \
-                 payment processing, Autonomi network storage commits, hosting and operating costs, \
-                 we intend to direct net proceeds to engineering time on "<code>"bigger_picture"</code>" \
-                 and "<code>"ant-node-sel4"</code>". It's our intention rather than a contract, as \
-                 the "<A href="/terms#funding">"Terms"</A>" explain."
+                {render_prose_with_ltr_code(m.s5_funding_disclaimer_before_terms)}
+                <A href=loc.localize_path("/terms#funding")>{m.s5_terms_link_label}</A>
+                {render_prose_with_ltr_code(m.s5_funding_disclaimer_after_terms)}
             </p>
             <p>
-                <A href="/pricing" {..} class="btn btn-primary">"Get storage, fund the work"</A>
+                <A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{m.cta_subscribe_pricing}</A>
             </p>
         </>
     }
@@ -1828,27 +1671,26 @@ fn MissionFundingAndNetworkSection() -> impl IntoView {
 fn Mission() -> impl IntoView {
     view! {
         <PageMeta
-            title="Mission — S3nomi"
-            description="How S3nomi subscriptions fund bigger_picture and ant-node-sel4: our 7-layer Lean 4 and seL4 MCS formal verification stack and MIT OR Apache-2.0 open-source storage stack."
+            title=move || mission_copy(active_locale()).meta_title
+            description=move || mission_copy(active_locale()).meta_description
             canonical_path="/mission"
         />
-        <section class="wrap section narrow prose">
-            <h1>"Where the money goes"</h1>
-            <p class="lead">
-                "S3nomi storage is how we fund something bigger: a clean-rewrite storage and \
-                 routing node for the Autonomi network ("<code>"ant-node-sel4"</code>") built on \
-                 the seL4 MCS microkernel so that its protocol and isolation properties are "
-                <em>"checked by proof"</em>" under strict mechanical honesty gates."
-            </p>
+        {move || {
+            let loc = active_locale();
+            let m = mission_copy(loc);
+            view! {
+                <section class="wrap section narrow prose">
+                    <p class="eyebrow">{m.eyebrow}</p>
+                    <h1>{m.h1}</h1>
+                    <p class="lead">{render_prose_with_ltr_code(m.lead)}</p>
 
-            <MissionGatewayAndClientSection />
-
-            <MissionAuditAndHonestySection />
-
-
-            <MissionFormalVerificationStatus />
-            <MissionFundingAndNetworkSection />
-        </section>
+                    <MissionGatewayAndClientSection loc=loc />
+                    <MissionAuditAndHonestySection loc=loc />
+                    <MissionFormalVerificationStatus loc=loc />
+                    <MissionFundingAndNetworkSection loc=loc />
+                </section>
+            }
+        }}
     }
 }
 
@@ -1868,389 +1710,137 @@ fn Faq() -> impl IntoView {
 
     view! {
         <PageMeta
-            title="FAQ — S3nomi"
-            description="Frequently asked questions about S3nomi client-side encryption, Autonomi storage durability, 8.4 GiB/month and 100 GiB/year quotas, top-ups, and billing."
+            title=move || faq_copy(active_locale()).meta_title
+            description=move || faq_copy(active_locale()).meta_description
             canonical_path="/faq"
         />
-        <section class="wrap section narrow prose">
-            <h1>"Frequently asked questions"</h1>
-            <div class="faq">
-                <details>
-                    <summary>"What is Autonomi?"</summary>
-                    <p>
-                        "A decentralized peer-to-peer storage network. Instead of one provider's \
-                         data center, encrypted pieces of your data are spread across many \
-                         independent nodes. S3nomi is the bridge: it speaks standard S3 on one side \
-                         and Autonomi on the other."
-                    </p>
-                </details>
-                <details>
-                    <summary>"Which tools work with it?"</summary>
-                    <p>
-                        <span>
-                            "Anything that speaks S3—via either path-style ("
-                            <code>"https://s3.s3nomi.net/{bucket}"</code>") or virtual-hosted-style ("
-                            <code>"https://{bucket}.s3.s3nomi.net"</code>
-                            ") addressing: the AWS CLI, "<code>"rclone"</code>", SDKs for most languages, "
-                        </span>
-                        <span>
-                            <A href="/download">"our cross-platform client ("<code>"s3nomi_app"</code>")"</A>
-                            ", and shared-core "<code>"s3nomi-cli"</code>" ("<code>"open-share"</code>", "
-                            <code>"audit-web"</code>", "<code>"self-verify"</code>
-                            "). Supports standard bucket and object CRUD, Bucket Versioning, server-side "
-                            <code>"CopyObject"</code>", and Multipart Uploads. "
-                        </span>
-                        <span>
-                            "Both "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
-                            " handle content encryption, prefix-preserving SIV path encryption (zero GUI/CLI \
-                             collisions), default Out-of-Band "<code>"QUIC"</code>" / "
-                            <code>"WebRTC Direct"</code>" "<code>"< 1.2 MiB"</code>
-                            " P2P reads, "<code>"/s/<share_id>#<capsule_key>"</code>
-                            " zero-egress shares, and "<code>".s3nomi-manifest.v3"</code>" sovereign recovery; "
-                        </span>
-                        <span>
-                            "with other S3 tools, encrypt files and filenames client-side—such as "
-                            <code>"rclone crypt"</code>" with "<code>"filename_encryption = standard"</code>
-                            " EME and optional "<code>"--require-opaque-keys"</code>"."
-                        </span>
-                    </p>
-                </details>
-                <details>
-                    <summary>"Why was my plaintext upload rejected?"</summary>
-                    <p>
-                        <span>
-                            "By design. The gateway only accepts data that is already encrypted on your \
-                             side (non-empty AWS CSE headers/metadata, or ciphertext passing every-"
-                            <code>"64 KiB"</code>" full-stream sliding-window Q32.32 Shannon entropy ≥ 7.9 \
-                             bits/byte). It also inspects magic bytes and structural headers across "
-                            <code>"150+"</code>" ("<code>"151"</code>"-node) file formats—rejecting \
-                             unencrypted PDFs, Office docs, archives, databases, and media files with "
-                            <code>"AccessDenied"</code>
-                        </span>
-                        <span>
-                            " while verifying the inner ciphertext of encrypted containers (.7z, \
-                             password-protected .pdf, encrypted RAR4/5, Office EncryptedPackage, WinZip-AES \
-                             .zip, .odt/.epub, CMS, and age). The S3nomi app encrypts every file \
-                             automatically with ChaCha20-Poly1305."
-                        </span>
-                    </p>
-                </details>
-                <details>
-                    <summary>"Can you recover my files if I lose my passphrase or key?"</summary>
-                    <p>
-                        <span>
-                            "No, and that's the point. We never see your keys or vault passphrase, so \
-                             nobody can recover or decrypt the data for you. If you use "
-                            <code>"s3nomi_app"</code>
-                            ", it supports 3-way keyless onboarding—256-bit Vault Key ("
-                            <code>".s3nomi-kit"</code>" / 24-word BIP-39 Recovery Kit / QR), 12-character "
-                            <code>"SLOT4-SAS4-PIN4"</code>" ("<code>"K7M4-9R2W-T8X3"</code>") "
-                            <code>"X-Wing"</code>" pairing, or 64 MiB Argon2id v0x13 Master Passphrase—and "
-                        </span>
-                        <span>
-                            "3 local vault postures (RAM-only, passphrase/PIN-encrypted profile, or explicit \
-                             opt-in OS Keychain / hardware keystore; zero silent OS Keychain writes). For \
-                             passphrase users, remember the salt derives from your exact case-sensitive "
-                            <code>"Tenant ID"</code>" ("<code>"cus_..."</code>
-                            "), so back up both together alongside a "<code>".s3nomi-manifest.v3"</code>
-                            " snapshot (see "<A href="/download#setup">"Connection & Vault setup"</A>"). "
-                        </span>
-                        <span>
-                            "You can also configure "<code>"S3G\\x01"</code>
-                            " 2-of-3 Information-Theoretic Shamir Family Guardian Recovery (Grandparent \
-                             Preset: printed Fridge Safety Card + remote "<code>"SLOT4-SAS4-PIN4"</code>
-                            " phone-call rescue + 2-scan offline optical rescue) with "<strong>"0"</strong>
-                            " server key or guardian custody."
-                        </span>
-                    </p>
-                </details>
-                <details>
-                    <summary>"What can you see about my account?"</summary>
-                    <p>
-                        <span>
-                            "Not your file contents. Default buckets use opaque CSPRNG identifiers ("
-                            <code>"sn-<16-char-base32>"</code>"), and both "<code>"s3nomi_app"</code>
-                            " and shared-core "<code>"s3nomi-cli"</code>
-                            " encrypt object paths with prefix-preserving SIV filename encryption (zero GUI/CLI path collisions). \
-                             External S3 clients can also hide filenames using "
-                        </span>
-                        <span>
-                            <code>"rclone crypt"</code>" ("<code>"filename_encryption = standard"</code>
-                            " EME) and opt-in "<code>"--require-opaque-keys"</code>
-                            " enforcement, so the gateway sees only opaque keys alongside version IDs, sizes, \
-                             custom metadata headers, and timestamps needed for indexing and quotas. "
-                        </span>
-                        <span>
-                            "Zero-email anonymous billing uses "<code>"em2:"</code>
-                            " Argon2id + keyed-BLAKE3 ("<code>"pr1:"</code>
-                            ") blind indexes, gateway disk secrets wrap under "<code>"age1pq1..."</code>
-                            ", share capsule fragments ("<code>"#<capsule_key>"</code>
-                            ") stay strictly client-side, and S3nomi holds 0 custody of "
-                            <code>"S3G\\x01"</code>" guardian lists or shares. See the "
-                            <A href="/privacy">"Privacy Policy"</A>"."
-                        </span>
-                    </p>
-                </details>
-                <details>
-                    <summary>"Is my upload instantly durable?"</summary>
-                    <p>
-                        <span>
-                            "By default, uploads ≤ 18 MB stage in volatile RAM "<code>"tmpfs"</code>" ("
-                            <code>"/run/s3nomi-fastspool"</code>") and batch into ~18 MiB containers with \
-                             size- and pressure-scaled dwell ("<code>"0s"</code>" immediate flush at ≥ 18 MiB \
-                             or ≥ 500 items, "<code>"60s"</code>" at 4–18 MiB, "<code>"15m–6h"</code>
-                            " below 4 MiB) before committing to Autonomi. "
-                        </span>
-                        <span>
-                            "If you want the request to wait until the network has committed the data and \
-                             return "<code>"autonomi://"</code>" coordinates immediately, send "
-                            <code>"x-s3nomi-sync: true"</code>" (or "<code>"?sync=true"</code>") on "
-                            <code>"PutObject"</code>", "<code>"CopyObject"</code>", or "
-                            <code>"CompleteMultipartUpload"</code>" (up to 240s default wait; standalone \
-                             synchronous uploads bypass container batching and carry a 12 MiB minimum quota \
-                             floor, while synchronous CopyObject of an already-committed object still clones \
-                             its DataMap at only the 32 KiB metadata floor)."
-                        </span>
-                    </p>
-                </details>
-                <details>
-                    <summary>"How do the 8.4 GiB/month and 100 GiB/year limits (and $10/10 GiB top-ups) work?"</summary>
-                    <p>
-                        {format!(
-                            "Your ${PRICE_USD}/year subscription includes {QUOTA_GB} GiB of storage per year, \
-                             paced at {MONTHLY_QUOTA_GB} GiB per month. Your monthly usage counter resets \
-                             automatically every 30 days from your subscription start date. Each batched \
-                             object upload has a 16 KiB minimum billable floor, standalone synchronous \
-                             uploads carry a 12 MiB floor, and metadata disaster-recovery operations \
-                             (such as server-side CopyObject of a committed object or Delete Marker \
-                             creation) carry a 32 KiB floor. If you reach your {MONTHLY_QUOTA_GB} GiB \
-                             monthly cap or {QUOTA_GB} GiB annual cap, further writes are refused while \
-                             reads and deletes keep working—there are never surprise automatic overage \
-                             charges. Whenever you need extra room, you can add a ${TOPUP_PRICE_USD} / \
-                             {TOPUP_QUOTA_GB} GiB top-up on the "
-                        )}
-                        <A href="/pricing#topup">"Pricing page"</A>
-                        ", which applies 10–100 GiB (1–10 packs) directly to your current month (and annual total) and carries over any unused balance across subsequent months until exhausted or the end of your annual term."
-                    </p>
-                    <p>
-                        "All S3nomi storage quotas are measured in binary GiB (1 GiB = 2^30 bytes = 1,073,741,824 bytes ≈ 1.074 GB, so 100 GiB ≈ 107.4 GB). \
-                         Because the monthly counter resets every 30 days while the annual cap spans 365 days, consuming the full 8.4 GiB in each of the first eleven 30-day cycles (92.4 GiB by day 330) leaves 7.6 GiB remaining for days 331–365 unless you add a top-up."
-                    </p>
-                </details>
-                <details>
-                    <summary>"If I delete, overwrite, or copy a file, how does that affect my quota?"</summary>
-                    <p>
-                        "Because storage on the Autonomi network is permanent and paid for at commit \
-                         time, deleting or overwriting an object version that has already been \
-                         committed to the network does not refund committed quota. However, S3nomi \
-                         protects your quota in three ways: (1) deleting or overwriting an object \
-                         while it is still buffered in the local spool before network commitment \
-                         (including rapid overwrites coalesced under default "
-                        <code>"EconomicCoalesced"</code>" bucket versioning) or aborting an \
-                         incomplete multipart upload refunds the uncommitted quota in full; \
-                         (2) uploading a modified version or duplicate file whose convergent 4 MiB \
-                         chunks already exist on Autonomi ("<code>"AlreadyStored"</code>") \
-                         automatically credits the deduplicated byte fraction back to your monthly \
-                         and annual quota on commit; and (3) copying a committed object with \
-                         server-side "<code>"CopyObject"</code>" clones its encrypted DataMap \
-                         without re-uploading payload chunks, charging only the 32 KiB metadata floor."
-                    </p>
-                </details>
-                <details id="manage-billing" prop:open=move || manage_billing_open.get()>
-                    <summary>"How do I pay, update my card, download invoices, or cancel?"</summary>
-                    <p>
-                        {format!(
-                            "Billing runs through Stripe at ${PRICE_USD} per year (with optional \
-                             ${TOPUP_PRICE_USD} per {TOPUP_QUOTA_GB} GiB top-ups). The annual plan \
-                             renews automatically every 365 days until canceled, and you can cancel \
-                             at any time—storage access continues until the end of the 365-day term \
-                             you have already paid for."
-                        )}
-                    </p>
-                    <p>
-                        "To cancel auto-renewal, update an expiring credit card before Year-2 renewal, \
-                         or download PDF invoices and VAT/tax receipts: open "
-                        <A href="/pricing#manage-billing">"Manage Subscription & Billing on the Pricing page"</A>
-                        ", enter both your active "<code>"AWS_ACCESS_KEY_ID"</code>" ("<code>"AKIA..."</code>
-                        ") and "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                        ", and click "<strong>"Open Stripe Billing Portal"</strong>
-                        " to launch a single-use Stripe Customer Portal session."
-                    </p>
-                    {move || {
-                        let legal = crate::legal::active_legal_config();
-                        let mailto_href = format!("mailto:{}", legal.contact_email);
-                        let email_label = legal.contact_email;
-                        let portal_login =
-                            crate::download::active_app_release_config().stripe_portal_login_url;
-                        match portal_login {
-                            Some(login_url) => view! {
-                                <p>
-                                    "Lost your S3 keys? You can also "
-                                    <a href=login_url target="_blank" rel="noopener noreferrer">
-                                        "sign in to the Stripe Billing Portal via your checkout email"
-                                    </a>
-                                    ", or email "<a href=mailto_href>{email_label}</a>
-                                    " from your billing email address (quoting your "<code>"Tenant ID"</code>
-                                    " "<code>"cus_..."</code>" or "<code>"AKIA..."</code>" if available)."
-                                </p>
-                            }
-                            .into_any(),
-                            None => view! {
-                                <p>
-                                    "Lost your "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                    " and need to cancel or update billing? Email "
-                                    <a href=mailto_href>{email_label}</a>
-                                    " from the billing email address used at Stripe Checkout (quoting your "
-                                    <code>"Tenant ID"</code>" "<code>"cus_..."</code>" or "
-                                    <code>"AWS_ACCESS_KEY_ID"</code>" if available) and we will cancel auto-renewal \
-                                     or send a direct Stripe Billing Portal link."
-                                </p>
-                            }
-                            .into_any(),
-                        }
-                    }}
-                </details>
-                <details id="rotate-keys" prop:open=move || rotate_keys_open.get()>
-                    <summary>
-                        "How do I rotate a compromised key—or what if I lost my AWS_SECRET_ACCESS_KEY?"
-                    </summary>
-                    <p>
-                        "S3nomi separates "<strong>"S3 gateway authentication keys"</strong>" ("
-                        <code>"AWS_ACCESS_KEY_ID"</code>" + "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                        ") from your "<strong>"client-side encryption keys"</strong>" (your "
-                        <code>"s3nomi_app"</code>" Master Passphrase + "<code>"Tenant ID"</code>
-                        ", or your "<code>"age"</code>"/AWS CSE key). Rotating your S3 gateway keys \
-                         immediately revokes the old "<code>"AKIA..."</code>
-                        " key pair and issues a new pair on the same "<code>"Tenant ID"</code>
-                        " ("<code>"cus_..."</code>
-                        ") and bucket—without re-encrypting or invalidating any stored objects."
-                    </p>
-                    {move || {
-                        let legal = crate::legal::active_legal_config();
-                        let mailto_href = format!("mailto:{}", legal.contact_email);
-                        let email_label = legal.contact_email;
-                        view! {
+        {move || {
+            let loc = active_locale();
+            let f = faq_copy(loc);
+            let legal = crate::legal::active_legal_config();
+            let mailto_href = format!("mailto:{}", legal.contact_email);
+            let email_label = legal.contact_email;
+            let rel = crate::download::active_app_release_config();
+            let portal_login = rel.stripe_portal_login_url;
+            let web_vault_para = format_faq_web_vault_paragraph(loc, &rel.web_app_url);
+
+            view! {
+                <section class="wrap section narrow prose">
+                    <h1>{f.h1}</h1>
+                    <div class="faq">
+                        <details>
+                            <summary>{f.q1_autonomi_q}</summary>
+                            <p>{render_prose_with_ltr_code(f.q1_autonomi_a)}</p>
+                        </details>
+                        <details>
+                            <summary>{f.q2_tools_q}</summary>
                             <p>
-                                <strong>"If you still have your current S3 keys:"</strong>" Use "
-                                <A href="/pricing#rotate-keys">"Rotate S3 Access Credentials"</A>
-                                " on the Pricing page to atomically revoke your current key pair and reveal \
-                                 a replacement "<code>"AWS_ACCESS_KEY_ID"</code>" and one-time "
-                                <code>"AWS_SECRET_ACCESS_KEY"</code>
-                                ", then update those two fields in "<code>"s3nomi_app"</code>
-                                " (your "<code>"Tenant ID"</code>" and Master Passphrase stay unchanged). "
-                                <strong>"If you closed the Welcome tab before claiming:"</strong>
-                                " Reopen your original "<code>"/welcome?session_id=cs_..."</code>
-                                " URL within 30 days to claim your initial key once. "
-                                <strong>"If your secret key was lost after claiming:"</strong>
-                                " Email "<a href=mailto_href>{email_label}</a>
-                                " from your verified Stripe checkout email address quoting your "
-                                <code>"Tenant ID"</code>" ("<code>"cus_..."</code>") or "
-                                <code>"AWS_ACCESS_KEY_ID"</code>
-                                " to request an email-verified key rotation (remember: we can replace S3 \
-                                 gateway keys, never your zero-knowledge encryption passphrase)."
+                                {render_prose_with_ltr_code(f.q2_tools_before_link)}
+                                <A href=loc.localize_path("/download")>{render_prose_with_ltr_code(f.q2_download_link_label)}</A>
+                                {render_prose_with_ltr_code(f.q2_tools_after_link)}
                             </p>
-                        }
-                    }}
-                </details>
-                <details>
-                    <summary>"Where does my money go?"</summary>
-                    <p>
-                        "To running the service and paying Autonomi network storage commitments, and, \
-                         as we intend, to developing our formally verified seL4 MCS Autonomi node ("
-                        <code>"bigger_picture"</code>" and "<code>"ant-node-sel4"</code>") while \
-                         keeping the "<code>"s3nomi"</code>" gateway and "<code>"s3nomi_app"</code>
-                        " client open-source under "<code>"MIT OR Apache-2.0"</code>". Read the "
-                        <A href="/mission">"mission"</A>"."
-                    </p>
-                </details>
-                <details>
-                    <summary>"What is post-quantum protected today—and what external boundaries remain classical?"</summary>
-                    <p>
-                        <span>
-                            <strong>"Post-quantum protected today: "</strong>
-                            "Gateway disaster-recovery metadata uses hybrid post-quantum "
-                            <code>"X25519 + ML-KEM-768"</code>" ("<code>"FIPS 203"</code>
-                            ") sealed boxes anchored by an "<code>"ML-DSA-65"</code>" ("
-                            <code>"FIPS 204"</code>")-signed Autonomi "<code>"Pointer"</code>
-                            " whose 32-byte recovery decryption seed is held 100% offline against \
-                             Harvest-Now, Decrypt-Later (HNDL) adversaries. "
-                        </span>
-                        <span>
-                            "In addition, gateway disk secrets wrap under "<code>"age1pq1..."</code>
-                            ", cross-device pairing uses "<code>"X-Wing"</code>" ("
-                            <code>"X25519 + ML-KEM-768"</code>"), "
-                        </span>
-                        <span>
-                            "SSR outbound TLS 1.3 uses hybrid "<code>"X25519MLKEM768"</code>
-                            ", and "<code>"s3nomi_app"</code>" / "<code>"s3nomi-cli"</code>
-                            " releases use 2-of-2 "<code>"Ed25519 + ML-DSA-65"</code>
-                            " + Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>" attestation."
-                        </span>
-                    </p>
-                    <p>
-                        <span>
-                            <strong>"Grover passphrase entropy bound: "</strong>
-                            "Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys ("
-                            <code>"ChaCha20-Poly1305"</code>", 256-bit keyless "<code>"Vault Key"</code>
-                            " / 24-word BIP-39 Recovery Kit, and "<code>"age-keygen -pq"</code>" "
-                            <code>"age1pq1..."</code>" hybrid "<code>"X25519 + ML-KEM-768"</code>
-                            " recipients) retain 128-bit post-quantum security. "
-                        </span>
-                        <span>
-                            "By contrast, passphrases used in Master Passphrase Mode or "
-                            <code>"age -p"</code>" should carry ≥ 256 bits of entropy (≥ 20 random \
-                             Diceware/EFF words) for equivalent post-quantum HNDL resistance."
-                        </span>
-                    </p>
-                    <p>
-                        <span>
-                            <strong>"3 external classical boundaries: "</strong>
-                            "(1) "<strong>"Public WebPKI ACME X.509 certificate signatures"</strong>
-                            " (public browser CAs sign TLS leaf certificates with classical "
-                            <code>"ECDSA"</code>"/"<code>"RSA"</code>", even while TLS 1.3 key exchange \
-                             uses hybrid "<code>"X25519MLKEM768"</code>" forward secrecy against passive \
-                             HNDL capture); "
-                        </span>
-                        <span>
-                            "(2) "<strong>"Arbitrum One secp256k1 EVM gas/payment wallet signatures"</strong>
-                            " (used solely by the gateway's hot wallet to pay on-chain Autonomi storage \
-                             fees—never holding or encrypting customer data); and "
-                        </span>
-                        <span>
-                            "(3) "<strong>"Bring-Your-Own Client-Side Encryption (BYO-CSE) CLI cipher choice"</strong>
-                            " (external S3 CLI/SDK callers who opt for classical "<code>"X25519"</code>
-                            "-only "<code>"age1..."</code>", classical PGP, or low-entropy passphrases \
-                             instead of "<code>"age-keygen -pq"</code>" "<code>"age1pq1..."</code>
-                            " or 256-bit AEAD keys)."
-                        </span>
-                    </p>
-                    <p>
-                        <span>
-                            <strong>"Browser Web-Vault origin trust vs. native binary verification: "</strong>
-                            "Unlike native "<code>"s3nomi_app"</code>" and "<code>"s3nomi-cli"</code>
-                            " binaries (verified once offline against 2-of-2 "
-                            <code>"Ed25519 + ML-DSA-65"</code>" "<code>"release-manifest.v1.json"</code>" "
-                        </span>
-                        <span>
-                            "+ the Autonomi "<code>"ML-DSA-65"</code>" "<code>"Pointer"</code>
-                            "), the browser Web Vault ("
-                            <code>{crate::download::active_app_release_config().web_app_url}</code>
-                            ") inherently trusts the live HTTPS web origin on each load. "
-                        </span>
-                        <span>
-                            "High-assurance users should audit the live origin first with "
-                            <code>
-                                {format!(
-                                    "s3nomi-cli audit-web {}",
-                                    crate::download::active_app_release_config().web_app_url
-                                )}
-                            </code>
-                            " or use verified native binaries."
-                        </span>
-                    </p>
-                </details>
-            </div>
-        </section>
+                        </details>
+                        <details>
+                            <summary>{f.q3_plaintext_q}</summary>
+                            <p>{render_prose_with_ltr_code(f.q3_plaintext_a)}</p>
+                        </details>
+                        <details>
+                            <summary>{f.q4_recover_q}</summary>
+                            <p>
+                                {render_prose_with_ltr_code(f.q4_recover_p1_before_setup_link)}
+                                <A href=loc.localize_path("/download#setup")>{f.q4_setup_link_label}</A>
+                                {render_prose_with_ltr_code(f.q4_recover_p1_after_setup_link)}
+                            </p>
+                            <p>{render_prose_with_ltr_code(f.q4_recover_p2_guardian_s3g)}</p>
+                        </details>
+                        <details>
+                            <summary>{f.q5_visibility_q}</summary>
+                            <p>
+                                {render_prose_with_ltr_code(f.q5_visibility_before_privacy)}
+                                <A href=loc.localize_path("/privacy")>{f.q5_privacy_link_label}</A>
+                                {render_prose_with_ltr_code(f.q5_visibility_after_privacy)}
+                            </p>
+                        </details>
+                        <details>
+                            <summary>{f.q6_durable_q}</summary>
+                            <p>{render_prose_with_ltr_code(f.q6_durable_a)}</p>
+                        </details>
+                        <details>
+                            <summary>{f.q7_quotas_q}</summary>
+                            <p>
+                                {render_prose_with_ltr_code(f.q7_quotas_p1_before_topup_link)}
+                                <A href=loc.localize_path("/pricing#topup")>{f.q7_topup_link_label}</A>
+                                {render_prose_with_ltr_code(f.q7_quotas_p1_after_topup_link)}
+                            </p>
+                            <p>{render_prose_with_ltr_code(f.q7_quotas_p2_binary_gib_and_cycle_math)}</p>
+                        </details>
+                        <details>
+                            <summary>{f.q8_delete_copy_q}</summary>
+                            <p>{render_prose_with_ltr_code(f.q8_delete_copy_a)}</p>
+                        </details>
+                        <details id="manage-billing" prop:open=move || manage_billing_open.get()>
+                            <summary>{f.q9_billing_q}</summary>
+                            <p>{render_prose_with_ltr_code(f.q9_billing_p1)}</p>
+                            <p>
+                                {render_prose_with_ltr_code(f.q9_billing_p2_before_link)}
+                                <A href=loc.localize_path("/pricing#manage-billing")>{f.q9_manage_billing_link_label}</A>
+                                {render_prose_with_ltr_code(f.q9_billing_p2_after_link)}
+                            </p>
+                            {match portal_login {
+                                Some(login_url) => view! {
+                                    <p>
+                                        {render_prose_with_ltr_code(f.q9_lost_keys_with_portal_before_portal)}
+                                        <a href=login_url target="_blank" rel="noopener noreferrer">
+                                            {f.q9_portal_link_label}
+                                        </a>
+                                        {render_prose_with_ltr_code(f.q9_lost_keys_with_portal_mid_email)}
+                                        <a href=mailto_href.clone()>{email_label.clone()}</a>
+                                        {render_prose_with_ltr_code(f.q9_lost_keys_with_portal_after_email)}
+                                    </p>
+                                }
+                                .into_any(),
+                                None => view! {
+                                    <p>
+                                        {render_prose_with_ltr_code(f.q9_lost_keys_no_portal_before_email)}
+                                        <a href=mailto_href.clone()>{email_label.clone()}</a>
+                                        {render_prose_with_ltr_code(f.q9_lost_keys_no_portal_after_email)}
+                                    </p>
+                                }
+                                .into_any(),
+                            }}
+                        </details>
+                        <details id="rotate-keys" prop:open=move || rotate_keys_open.get()>
+                            <summary>{f.q10_rotate_q}</summary>
+                            <p>
+                                {render_prose_with_ltr_code(f.q10_rotate_p1_before_link)}
+                                <A href=loc.localize_path("/pricing#rotate-keys")>{f.q10_rotate_link_label}</A>
+                                {render_prose_with_ltr_code(f.q10_rotate_p1_after_link)}
+                            </p>
+                            <p>
+                                {render_prose_with_ltr_code(f.q10_rotate_p2_before_email)}
+                                <a href=mailto_href>{email_label}</a>
+                                {render_prose_with_ltr_code(f.q10_rotate_p2_after_email)}
+                            </p>
+                        </details>
+                        <details>
+                            <summary>{f.q11_open_source_q}</summary>
+                            <p>
+                                {render_prose_with_ltr_code(f.q11_open_source_before_mission)}
+                                <A href=loc.localize_path("/mission")>{f.q11_mission_link_label}</A>
+                                {render_prose_with_ltr_code(f.q11_open_source_after_mission)}
+                            </p>
+                        </details>
+                        <details>
+                            <summary>{f.q12_pq_q}</summary>
+                            <p>{render_prose_with_ltr_code(f.q12_pq_protected_p1)}</p>
+                            <p>{render_prose_with_ltr_code(f.q12_pq_grover_p2)}</p>
+                            <p>{render_prose_with_ltr_code(f.q12_pq_boundaries_p3)}</p>
+                            <p>{render_prose_with_ltr_code(&web_vault_para)}</p>
+                        </details>
+                    </div>
+                </section>
+            }
+        }}
     }
 }
 
@@ -2568,13 +2158,32 @@ pub fn build_noscript_refresh_content(
     poll_attempt: usize,
     retry_after_secs: u64,
 ) -> Option<String> {
+    build_noscript_refresh_content_for_locale(
+        SiteLocale::En,
+        sid,
+        status,
+        poll_attempt,
+        retry_after_secs,
+    )
+}
+
+/// Locale-aware `<meta http-equiv="refresh" content="...">` builder for No-JS `<noscript>`
+/// fallback polling on `/welcome` or `/{lang}/welcome`.
+pub fn build_noscript_refresh_content_for_locale(
+    loc: SiteLocale,
+    sid: &str,
+    status: &str,
+    poll_attempt: usize,
+    retry_after_secs: u64,
+) -> Option<String> {
     if !is_safe_session_id_for_url(sid) {
         return None;
     }
     let delay = compute_poll_delay_secs(status, poll_attempt, retry_after_secs, true)?;
     let next_poll = poll_attempt.saturating_add(1);
+    let welcome_path = loc.localize_path("/welcome");
     Some(format!(
-        "{delay};url=/welcome?session_id={sid}&poll={next_poll}"
+        "{delay};url={welcome_path}?session_id={sid}&poll={next_poll}"
     ))
 }
 
@@ -2626,6 +2235,7 @@ pub fn inject_noscript_refresh_into_head_html(html: &str, refresh_content: &str)
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
 let s3nomiGuardActive = false;
 let s3nomiGuardInstalled = false;
+let s3nomiOneTimeSecretLive = false;
 
 function s3nomiOnBeforeUnload(ev) {
   if (!s3nomiGuardActive) return;
@@ -2642,13 +2252,22 @@ function s3nomiOnDocClickCapture(ev) {
     el = el.parentElement;
   }
   if (!el) return;
+  if (el.getAttribute('data-s3nomi-lang-switch') === '1' && s3nomiOneTimeSecretLive) return;
   if (el.hasAttribute('download')) return;
   const target = (el.getAttribute('target') || '').toLowerCase();
   if (target === '_blank') return;
   const href = el.getAttribute('href') || '';
   if (!href || href.startsWith('#') || href.toLowerCase().startsWith('mailto:')) return;
+  const lang = ((typeof document !== 'undefined' && document.documentElement && document.documentElement.lang) || 'en').toLowerCase();
+  const confirmMsgs = {
+    es: 'Tu AWS_SECRET_ACCESS_KEY de un solo uso ha sido eliminada permanentemente de nuestro servidor. ¿Ya guardaste tu AWS_SECRET_ACCESS_KEY y tu Tenant ID antes de salir de esta página?',
+    ar: 'لقد تم مسح مفتاح AWS_SECRET_ACCESS_KEY ذي الاستخدام الواحد نهائيًا من خادمنا. هل حفظت مفتاح AWS_SECRET_ACCESS_KEY ومعرّف المستأجر (Tenant ID) قبل مغادرة هذه الصفحة؟',
+    zh: '您的一次性 AWS_SECRET_ACCESS_KEY 已从我们的服务器永久擦除。离开此页面前，您是否已保存好 AWS_SECRET_ACCESS_KEY 和租户 ID（Tenant ID）？',
+    ru: 'Ваш одноразовый ключ AWS_SECRET_ACCESS_KEY был безвозвратно удалён с нашего сервера. Вы сохранили AWS_SECRET_ACCESS_KEY и ID тенанта (Tenant ID) перед уходом с этой страницы?',
+    hi: 'आपकी एक-बारगी AWS_SECRET_ACCESS_KEY हमारे सर्वर से स्थायी रूप से मिटा दी गई है। क्या इस पृष्ठ को छोड़ने से पहले आपने अपनी AWS_SECRET_ACCESS_KEY और टेनेंट आईडी (Tenant ID) सहेज ली है?'
+  };
   const ok = window.confirm(
-    'Your one-time AWS_SECRET_ACCESS_KEY has been permanently wiped from our server. Have you saved your AWS_SECRET_ACCESS_KEY and Tenant ID before leaving this page?'
+    confirmMsgs[lang] || 'Your one-time AWS_SECRET_ACCESS_KEY has been permanently wiped from our server. Have you saved your AWS_SECRET_ACCESS_KEY and Tenant ID before leaving this page?'
   );
   if (!ok) {
     ev.preventDefault();
@@ -2656,6 +2275,35 @@ function s3nomiOnDocClickCapture(ev) {
   } else {
     s3nomiGuardActive = false;
   }
+}
+
+export function s3nomi_set_one_time_secret_live(live) {
+  s3nomiOneTimeSecretLive = !!live;
+}
+
+export function s3nomi_replace_url_and_html_lang_dir(newHref, lang, dir) {
+  try {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      if (lang) document.documentElement.setAttribute('lang', lang);
+      if (dir) document.documentElement.setAttribute('dir', dir);
+    }
+    if (typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function' && newHref) {
+      window.history.replaceState(window.history.state, '', newHref);
+    }
+  } catch (_) {}
+}
+
+export function s3nomi_close_lang_menu(menuId, focusSummary) {
+  try {
+    if (typeof document === 'undefined' || !menuId) return;
+    const el = document.getElementById(menuId);
+    if (!el) return;
+    el.open = false;
+    if (focusSummary) {
+      const summary = el.querySelector('summary');
+      if (summary && typeof summary.focus === 'function') summary.focus();
+    }
+  } catch (_) {}
 }
 
 export function s3nomi_set_unsaved_secret_guard(active) {
@@ -2734,7 +2382,7 @@ export function s3nomi_download_env_blob(filename, content) {
   }
 }
 
-export function s3nomi_claim_secret_json(sessionId, onDone) {
+export function s3nomi_claim_secret_json(sessionId, lang, onDone) {
   const SEP = '\\x1f';
   const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
   fetch('/welcome/claim-secret', {
@@ -2747,7 +2395,7 @@ export function s3nomi_claim_secret_json(sessionId, onDone) {
     credentials: 'same-origin',
     cache: 'no-store',
     referrerPolicy: 'no-referrer',
-    body: JSON.stringify({ session_id: sessionId, format: 'json' })
+    body: JSON.stringify({ session_id: sessionId, format: 'json', lang: lang || 'en' })
   }).then(async (resp) => {
     const hdrRetry = resp.headers.get('retry-after') || '';
     let data = {};
@@ -2778,7 +2426,7 @@ export function s3nomi_claim_secret_json(sessionId, onDone) {
   });
 }
 
-export function s3nomi_rotate_key_json(accessKeyId, secretAccessKey, confirmRotate, onDone) {
+export function s3nomi_rotate_key_json(accessKeyId, secretAccessKey, confirmRotate, lang, onDone) {
   const SEP = '\\x1f';
   const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
   fetch('/account/rotate-key', {
@@ -2795,7 +2443,8 @@ export function s3nomi_rotate_key_json(accessKeyId, secretAccessKey, confirmRota
       access_key_id: accessKeyId,
       secret_access_key: secretAccessKey,
       confirm_rotate: confirmRotate ? '1' : '0',
-      format: 'json'
+      format: 'json',
+      lang: lang || 'en'
     })
   }).then(async (resp) => {
     const hdrRetry = resp.headers.get('retry-after') || '';
@@ -2832,7 +2481,7 @@ export function s3nomi_clear_input_by_id(id) {
   if (el && 'value' in el) el.value = '';
 }
 
-export function s3nomi_account_status_json(accessKeyId, secretAccessKey, onDone) {
+export function s3nomi_account_status_json(accessKeyId, secretAccessKey, lang, onDone) {
   const SEP = '\\x1f';
   const NSEP = '\\x1e';
   const FSEP = '\\x1d';
@@ -2851,7 +2500,8 @@ export function s3nomi_account_status_json(accessKeyId, secretAccessKey, onDone)
     body: JSON.stringify({
       access_key_id: accessKeyId,
       secret_access_key: secretAccessKey,
-      format: 'json'
+      format: 'json',
+      lang: lang || 'en'
     })
   }).then(async (resp) => {
     const hdrRetry = resp.headers.get('retry-after') || '';
@@ -3005,7 +2655,7 @@ export function s3nomi_clear_pending_claim_session(matchingSessionId) {
   } catch (_) {}
 }
 
-export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioning, onDone) {
+export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioning, lang, onDone) {
   const SEP = '\\x1f';
   const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
   fetch('/checkout', {
@@ -3020,7 +2670,8 @@ export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioni
     referrerPolicy: 'no-referrer',
     body: JSON.stringify({
       anonymous: !!anonymous,
-      confirm_immediate_provisioning: !!confirmImmediateProvisioning
+      confirm_immediate_provisioning: !!confirmImmediateProvisioning,
+      lang: lang || 'en'
     })
   }).then(async (resp) => {
     let data = {};
@@ -3043,6 +2694,9 @@ export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioni
 ")]
 extern "C" {
     fn s3nomi_set_unsaved_secret_guard(active: bool);
+    fn s3nomi_set_one_time_secret_live(live: bool);
+    fn s3nomi_replace_url_and_html_lang_dir(new_href: &str, lang: &str, dir: &str);
+    fn s3nomi_close_lang_menu(menu_id: &str, focus_summary: bool);
     fn s3nomi_set_timeout(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>, delay_ms: u32) -> i32;
     fn s3nomi_clear_timeout(id: i32);
     fn s3nomi_on_pageshow(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>) -> i32;
@@ -3055,24 +2709,28 @@ extern "C" {
     fn s3nomi_start_checkout_json(
         anonymous: bool,
         confirm_immediate_provisioning: bool,
+        lang: &str,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
     );
     fn s3nomi_copy_text(text: &str, on_done: &wasm_bindgen::closure::Closure<dyn FnMut(bool)>);
     fn s3nomi_download_env_blob(filename: &str, content: &str) -> bool;
     fn s3nomi_claim_secret_json(
         session_id: &str,
+        lang: &str,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
     );
     fn s3nomi_rotate_key_json(
         access_key_id: &str,
         secret_access_key: &str,
         confirm_rotate: bool,
+        lang: &str,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
     );
     fn s3nomi_clear_input_by_id(id: &str);
     fn s3nomi_account_status_json(
         access_key_id: &str,
         secret_access_key: &str,
+        lang: &str,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
     );
 }
@@ -3104,6 +2762,15 @@ pub enum WireClaimOutcome {
 /// Parses the `\x1f`-delimited response from `s3nomi_claim_secret_json` without requiring
 /// `serde_json` in the WASM bundle, wrapping `secret_key` directly in `Zeroizing<String>`.
 pub fn parse_wire_claim_response_zeroizing(session_id: &str, raw: &str) -> WireClaimOutcome {
+    parse_wire_claim_response_zeroizing_for_locale(SiteLocale::En, session_id, raw)
+}
+
+/// Locale-aware parser for the `\x1f`-delimited `s3nomi_claim_secret_json` wire payload.
+pub fn parse_wire_claim_response_zeroizing_for_locale(
+    loc: SiteLocale,
+    session_id: &str,
+    raw: &str,
+) -> WireClaimOutcome {
     let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
     let http_status: u16 = parts
         .first()
@@ -3158,33 +2825,14 @@ pub fn parse_wire_claim_response_zeroizing(session_id: &str, raw: &str) -> WireC
         return WireClaimOutcome::AlreadyClaimedOrExpired;
     }
 
+    let w = welcome_copy(loc);
     let msg = match (http_status, json_status) {
-        (409, _) | (_, "claim_in_progress") => {
-            "Another request is currently claiming this secret key. Please wait a moment and try again."
-                .to_string()
-        }
-        (429, _) | (_, "rate_limited") => {
-            let secs = retry_after.max(1);
-            format!(
-                "Too many claim attempts from this address. Please wait {secs} seconds and try again—your secret key was not burned."
-            )
-        }
-        (403, _) | (_, "csrf_rejected") => {
-            "Same-origin security check failed. Please reload this Welcome page directly on S3nomi and try again."
-                .to_string()
-        }
-        (404, _) | (_, "not_found") => {
-            "No claimable secret key was found for this session ID yet. Please refresh your order status and try again."
-                .to_string()
-        }
-        (0, _) | (_, "network_error") => {
-            "Network connection interrupted while contacting S3nomi. Check your connection and try again."
-                .to_string()
-        }
-        _ => {
-            "Temporary error retrieving your secret key—your secret key was NOT burned. Please try again in a moment."
-                .to_string()
-        }
+        (409, _) | (_, "claim_in_progress") => w.claim_err_in_progress.to_string(),
+        (429, _) | (_, "rate_limited") => format_claim_err_rate_limited(loc, retry_after.max(1)),
+        (403, _) | (_, "csrf_rejected") => w.claim_err_csrf.to_string(),
+        (404, _) | (_, "not_found") => w.claim_err_not_found.to_string(),
+        (0, _) | (_, "network_error") => w.claim_err_network.to_string(),
+        _ => w.claim_err_temp.to_string(),
     };
     WireClaimOutcome::RetryableError(msg)
 }
@@ -3213,6 +2861,14 @@ pub enum WireRotateOutcome {
 /// Parses the `\x1f`-delimited response from `s3nomi_rotate_key_json` without requiring
 /// `serde_json` in the WASM bundle, wrapping the new `secret_key` directly in `Zeroizing<String>`.
 pub fn parse_wire_rotate_response_zeroizing(raw: &str) -> WireRotateOutcome {
+    parse_wire_rotate_response_zeroizing_for_locale(SiteLocale::En, raw)
+}
+
+/// Locale-aware parser for the `\x1f`-delimited `s3nomi_rotate_key_json` wire payload.
+pub fn parse_wire_rotate_response_zeroizing_for_locale(
+    loc: SiteLocale,
+    raw: &str,
+) -> WireRotateOutcome {
     let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
     let http_status: u16 = parts
         .first()
@@ -3253,37 +2909,19 @@ pub fn parse_wire_rotate_response_zeroizing(raw: &str) -> WireRotateOutcome {
         }
     }
 
+    let p = pricing_copy(loc);
     let msg = match (http_status, json_status) {
         (400, "confirm_required") | (_, "confirm_required") => {
-            "Please check the revocation confirmation box before rotating your S3 credentials."
-                .to_string()
+            p.rotate_err_confirm_required.to_string()
         }
-        (400 | 401, _) | (_, "invalid_credentials") => {
-            "Could not verify your current AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Your existing key was NOT revoked."
-                .to_string()
-        }
+        (400 | 401, _) | (_, "invalid_credentials") => p.rotate_err_invalid_creds.to_string(),
         (403, "inactive_account") | (_, "inactive_account") => {
-            "This S3 account's subscription is currently inactive or expired. Renew or update billing above first—your key was NOT changed."
-                .to_string()
+            p.rotate_err_inactive_account.to_string()
         }
-        (403, _) | (_, "csrf_rejected") => {
-            "Same-origin security check failed. Please reload this page directly on S3nomi and try again."
-                .to_string()
-        }
-        (429, _) | (_, "rate_limited") => {
-            let secs = retry_after.max(1);
-            format!(
-                "Too many credential attempts. Please wait {secs} seconds before trying again—your existing key was NOT revoked."
-            )
-        }
-        (0, _) | (_, "network_error") => {
-            "Network connection interrupted while contacting S3nomi. Check whether your current key still authenticates before retrying."
-                .to_string()
-        }
-        _ => {
-            "Self-service key rotation is temporarily unavailable—your existing key was NOT revoked. Please try again shortly or contact support."
-                .to_string()
-        }
+        (403, _) | (_, "csrf_rejected") => p.rotate_err_csrf.to_string(),
+        (429, _) | (_, "rate_limited") => format_rotate_rate_limited_secs(loc, retry_after.max(1)),
+        (0, _) | (_, "network_error") => p.rotate_err_network.to_string(),
+        _ => p.rotate_err_unavailable.to_string(),
     };
     WireRotateOutcome::ActionError(msg)
 }
@@ -3294,6 +2932,20 @@ fn RotatedCredentialsReveal(
     saved_confirmed: RwSignal<bool>,
     hydrated: RwSignal<bool>,
 ) -> impl IntoView {
+    let one_time_live = use_context::<OneTimeSecretLiveFlag>();
+    if let Some(flag) = one_time_live {
+        flag.0.set(true);
+    }
+    #[cfg(feature = "hydrate")]
+    s3nomi_set_one_time_secret_live(true);
+    on_cleanup(move || {
+        #[cfg(feature = "hydrate")]
+        s3nomi_set_one_time_secret_live(false);
+        if let Some(flag) = one_time_live {
+            flag.0.set(false);
+        }
+    });
+
     let env_file = build_credentials_env_file_zeroizing(
         &creds.access_key,
         creds.secret_key.as_str(),
@@ -3308,173 +2960,150 @@ fn RotatedCredentialsReveal(
         &creds.bucket,
     );
     let env_for_download = StoredValue::new(env_file.clone());
-    let dl_status = RwSignal::new(Option::<&'static str>::None);
-
-    let old_ak_display = creds.old_access_key.clone();
-    let ak_display = creds.access_key.clone();
-    let sk_display = creds.secret_key.as_str().to_owned();
-    let bkt_display = creds.bucket.clone();
-    let ep_display = creds.endpoint_url.clone();
-    let tid_display = creds.tenant_id.clone();
-    let cli_display = cli_snippet.as_str().to_owned();
-
-    let ak_copy = Zeroizing::new(creds.access_key.clone());
-    let sk_copy = creds.secret_key.clone();
-    let bkt_copy = Zeroizing::new(creds.bucket.clone());
-    let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
-    let tid_copy = Zeroizing::new(creds.tenant_id.clone());
+    let dl_ok = RwSignal::new(Option::<bool>::None);
 
     let on_download_env = move |_| {
         #[cfg(feature = "hydrate")]
         {
             let ok = env_for_download
                 .with_value(|buf| s3nomi_download_env_blob("s3nomi-credentials.env", buf.as_str()));
-            dl_status.set(Some(if ok {
-                "Downloaded s3nomi-credentials.env (keep permissions 0600)."
-            } else {
-                "Browser blocked automatic download—use \"Copy .env exports\" instead."
-            }));
+            dl_ok.set(Some(ok));
         }
         #[cfg(not(feature = "hydrate"))]
         {
-            let _ = (&env_for_download, &dl_status);
+            let _ = (&env_for_download, &dl_ok);
         }
     };
 
-    view! {
-        <p class="alert" role="alert">
-            "S3 credentials rotated! Previous key "<code>{old_ak_display}</code>
-            " has been immediately and permanently revoked. Save your new "
-            <code>"AWS_ACCESS_KEY_ID"</code>" and one-time "<code>"AWS_SECRET_ACCESS_KEY"</code>
-            " below before closing or leaving this page."
-        </p>
-        <dl class="creds-grid">
-            <dt>"New AWS_ACCESS_KEY_ID"</dt>
-            <dd>
-                <span class="cred-dd-row">
-                    <code>{ak_display}</code>
-                    <CopyButton
-                        value=ak_copy
-                        aria_label="Copy new AWS_ACCESS_KEY_ID"
-                        hydrated=hydrated
-                    />
-                </span>
-            </dd>
-            <dt>"New AWS_SECRET_ACCESS_KEY"</dt>
-            <dd>
-                <span class="cred-dd-row">
-                    <code>{sk_display}</code>
-                    <CopyButton
-                        value=sk_copy
-                        aria_label="Copy new AWS_SECRET_ACCESS_KEY"
-                        hydrated=hydrated
-                    />
-                </span>
-            </dd>
-            {(!bkt_display.is_empty()).then(|| view! {
-                <dt>"Default Bucket"</dt>
+    move || {
+        let loc = active_locale();
+        let p = pricing_copy(loc);
+        let w = welcome_copy(loc);
+        let old_ak_display = creds.old_access_key.clone();
+        let ak_display = creds.access_key.clone();
+        let sk_display = creds.secret_key.as_str().to_owned();
+        let bkt_display = creds.bucket.clone();
+        let ep_display = creds.endpoint_url.clone();
+        let tid_display = creds.tenant_id.clone();
+        let cli_display = cli_snippet.as_str().to_owned();
+
+        let ak_copy = Zeroizing::new(creds.access_key.clone());
+        let sk_copy = creds.secret_key.clone();
+        let bkt_copy = Zeroizing::new(creds.bucket.clone());
+        let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
+        let tid_copy = Zeroizing::new(creds.tenant_id.clone());
+
+        view! {
+            <p class="alert" role="alert">
+                {render_prose_with_ltr_code(&format_rotated_alert(loc, &old_ak_display))}
+            </p>
+            <dl class="creds-grid">
+                <dt>{p.rotated_new_ak_label}</dt>
                 <dd>
                     <span class="cred-dd-row">
-                        <code>{bkt_display}</code>
+                        <code dir="ltr">{ak_display}</code>
                         <CopyButton
-                            value=bkt_copy
-                            aria_label="Copy Default Bucket"
+                            value=ak_copy
+                            aria_label=w.copy_ak_aria
                             hydrated=hydrated
                         />
                     </span>
                 </dd>
-            })}
-            <dt>"S3 Endpoint URL"</dt>
-            <dd>
-                <span class="cred-dd-row">
-                    <code>{ep_display}</code>
-                    <CopyButton
-                        value=ep_copy
-                        aria_label="Copy S3 Endpoint URL"
-                        hydrated=hydrated
-                    />
-                </span>
-            </dd>
-            {(!tid_display.is_empty()).then(|| view! {
-                <dt>"Tenant ID (unchanged)"</dt>
+                <dt>{p.rotated_new_sk_label}</dt>
                 <dd>
                     <span class="cred-dd-row">
-                        <code>{tid_display}</code>
+                        <code dir="ltr">{sk_display}</code>
                         <CopyButton
-                            value=tid_copy
-                            aria_label="Copy Tenant ID"
+                            value=sk_copy
+                            aria_label=w.copy_sk_aria
                             hydrated=hydrated
                         />
                     </span>
                 </dd>
-            })}
-        </dl>
-        <p class="fine">
-            <span>
-                "Your "<code>"Tenant ID"</code>", Master Passphrase, buckets, quotas, and stored encrypted \
-                 objects are unchanged—simply update "<code>"AWS Access Key ID"</code>" and "
-                <code>"AWS Secret Access Key"</code>" in "<code>"s3nomi_app"</code>" ("
-                <strong>"Connection & Vault"</strong>") or your CLI environment. "
-            </span>
-            <span>
-                "Both "<code>"s3nomi_app"</code>" and shared-core "<code>"s3nomi-cli"</code>" ("
-                <code>"open-share"</code>", "<code>"audit-web"</code>
-                ") share prefix-preserving SIV path encryption with zero GUI/CLI path collisions alongside your opaque "
-                <code>"sn-<16-char-base32>"</code>" bucket; "
-            </span>
-            <span>
-                "external S3 tools can pair "<code>"rclone crypt"</code>" ("
-                <code>"filename_encryption = standard"</code>" EME) and opt-in "
-                <code>"--require-opaque-keys"</code>"."
-            </span>
-        </p>
-        <div class="cta-row">
-            <button type="button" class="btn btn-primary" on:click=on_download_env>
-                "Download s3nomi-credentials.env"
-            </button>
-            <CopyButton
-                value=env_file
-                aria_label="Copy rotated s3nomi-credentials.env exports"
-                button_text="Copy .env exports"
-                btn_class="btn btn-ghost"
-                hydrated=hydrated
-            />
-            {(!creds.bucket.is_empty()).then(|| view! {
+                {(!bkt_display.is_empty()).then(|| view! {
+                    <dt>{p.rotated_bucket_label}</dt>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code dir="ltr">{bkt_display}</code>
+                            <CopyButton
+                                value=bkt_copy
+                                aria_label=w.copy_bucket_aria
+                                hydrated=hydrated
+                            />
+                        </span>
+                    </dd>
+                })}
+                <dt>{p.rotated_endpoint_label}</dt>
+                <dd>
+                    <span class="cred-dd-row">
+                        <code dir="ltr">{ep_display}</code>
+                        <CopyButton
+                            value=ep_copy
+                            aria_label=w.copy_endpoint_aria
+                            hydrated=hydrated
+                        />
+                    </span>
+                </dd>
+                {(!tid_display.is_empty()).then(|| view! {
+                    <dt>{p.rotated_tid_label}</dt>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code dir="ltr">{tid_display}</code>
+                            <CopyButton
+                                value=tid_copy
+                                aria_label=w.copy_tid_aria
+                                hydrated=hydrated
+                            />
+                        </span>
+                    </dd>
+                })}
+            </dl>
+            <p class="fine">{render_prose_with_ltr_code(p.rotated_unchanged_note)}</p>
+            <div class="cta-row">
+                <button type="button" class="btn btn-primary" on:click=on_download_env>
+                    {p.rotated_download_env_btn}
+                </button>
                 <CopyButton
-                    value=cli_snippet
-                    aria_label="Copy rotated AWS CLI commands"
-                    button_text="Copy CLI commands"
+                    value=env_file.clone()
+                    aria_label=w.copy_env_aria
+                    button_text=p.rotated_copy_env_btn
                     btn_class="btn btn-ghost"
                     hydrated=hydrated
                 />
+                {(!creds.bucket.is_empty()).then(|| view! {
+                    <CopyButton
+                        value=cli_snippet.clone()
+                        aria_label=w.copy_cli_aria
+                        button_text=p.rotated_copy_cli_btn
+                        btn_class="btn btn-ghost"
+                        hydrated=hydrated
+                    />
+                })}
+            </div>
+            {dl_ok.get().map(|ok| view! {
+                <p class="fine" role="status" aria-live="polite">
+                    {if ok { p.rotated_dl_ok } else { p.rotated_dl_blocked }}
+                </p>
             })}
-        </div>
-        {move || {
-            dl_status.get().map(|msg| view! {
-                <p class="fine" role="status" aria-live="polite">{msg}</p>
-            })
-        }}
-        {(!creds.bucket.is_empty()).then(|| view! {
-            <pre tabindex="0" aria-label="Updated AWS CLI environment variables">
-                <code>{cli_display}</code>
-            </pre>
-        })}
-        <div class="creds-confirm-box">
-            <label class="checkbox-row" for="confirm-rotated-secret-saved">
-                <input
-                    id="confirm-rotated-secret-saved"
-                    type="checkbox"
-                    prop:checked=move || saved_confirmed.get()
-                    on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
-                />
-                <span>
-                    "I have saved my new one-time "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                    " in my password manager or "<code>".env"</code>" file."
-                </span>
-            </label>
-        </div>
+            {(!creds.bucket.is_empty()).then(|| view! {
+                <pre tabindex="0" aria-label=p.rotated_cli_aria dir="ltr">
+                    <code>{cli_display}</code>
+                </pre>
+            })}
+            <div class="creds-confirm-box">
+                <label class="checkbox-row" for="confirm-rotated-secret-saved">
+                    <input
+                        id="confirm-rotated-secret-saved"
+                        type="checkbox"
+                        prop:checked=move || saved_confirmed.get()
+                        on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
+                    />
+                    <span>{render_prose_with_ltr_code(p.rotated_confirm_saved_label)}</span>
+                </label>
+            </div>
+        }
+        .into_any()
     }
-    .into_any()
 }
 
 /// Parsed outcome of an in-place hydrated `POST /account/status` (`format=json`) call.
@@ -3499,6 +3128,14 @@ fn opt_i64(s: Option<&str>) -> Option<i64> {
 /// Parses the `\x1f`-delimited response from `s3nomi_account_status_json` without requiring
 /// `serde_json` in the WASM bundle.
 pub fn parse_wire_account_status_response(raw: &str) -> WireAccountStatusOutcome {
+    parse_wire_account_status_response_for_locale(SiteLocale::En, raw)
+}
+
+/// Locale-aware parser for the `\x1f`-delimited `s3nomi_account_status_json` wire payload.
+pub fn parse_wire_account_status_response_for_locale(
+    loc: SiteLocale,
+    raw: &str,
+) -> WireAccountStatusOutcome {
     let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
     let http_status: u16 = parts
         .first()
@@ -3593,29 +3230,13 @@ pub fn parse_wire_account_status_response(raw: &str) -> WireAccountStatusOutcome
         }
     }
 
+    let p = pricing_copy(loc);
     let msg = match (http_status, json_status) {
-        (400 | 401, _) | (_, "invalid_credentials") => {
-            "Could not verify those S3 credentials. Both your AWS_ACCESS_KEY_ID and matching AWS_SECRET_ACCESS_KEY are required."
-                .to_string()
-        }
-        (403, _) | (_, "csrf_rejected") => {
-            "Same-origin security check failed. Please reload this page directly on S3nomi and try again."
-                .to_string()
-        }
-        (429, _) | (_, "rate_limited") => {
-            let secs = retry_after.max(1);
-            format!(
-                "Too many account status attempts. Please wait {secs} seconds and try again."
-            )
-        }
-        (0, _) | (_, "network_error") => {
-            "Network connection interrupted while checking account status. Please try again."
-                .to_string()
-        }
-        _ => {
-            "Account status lookup is temporarily unavailable. Please try again shortly."
-                .to_string()
-        }
+        (400 | 401, _) | (_, "invalid_credentials") => p.status_err_invalid_creds.to_string(),
+        (403, _) | (_, "csrf_rejected") => p.status_err_csrf.to_string(),
+        (429, _) | (_, "rate_limited") => format_status_rate_limited_secs(loc, retry_after.max(1)),
+        (0, _) | (_, "network_error") => p.status_err_network.to_string(),
+        _ => p.status_err_unavailable.to_string(),
     };
     WireAccountStatusOutcome::ActionError(msg)
 }
@@ -3625,172 +3246,160 @@ fn AccountStatusSummarySection(
     snapshot: AccountStatusSnapshot,
     hydrated: RwSignal<bool>,
 ) -> impl IntoView {
-    let status_text = account_status_label(&snapshot);
-    let ak_display = snapshot.access_key.clone();
-    let ak_copy = Zeroizing::new(snapshot.access_key.clone());
-    let tid_opt = (!snapshot.tenant_id.is_empty()).then(|| snapshot.tenant_id.clone());
-    let bkt_opt = snapshot.bucket.clone();
-    let expires_text = snapshot
-        .subscription_expires_at_utc
-        .clone()
-        .unwrap_or_else(|| "Not reported".to_string());
-    let reset_text = snapshot
-        .next_monthly_reset_at_utc
-        .clone()
-        .unwrap_or_else(|| "Not reported".to_string());
+    move || {
+        let loc = active_locale();
+        let p = pricing_copy(loc);
+        let w = welcome_copy(loc);
+        let status_text = account_status_state_label(
+            loc,
+            snapshot.is_active,
+            snapshot.deactivation_reason.as_deref(),
+        );
+        let ak_display = snapshot.access_key.clone();
+        let ak_copy = Zeroizing::new(snapshot.access_key.clone());
+        let tid_opt = (!snapshot.tenant_id.is_empty()).then(|| snapshot.tenant_id.clone());
+        let bkt_opt = snapshot.bucket.clone();
+        let expires_text = snapshot
+            .subscription_expires_at_utc
+            .clone()
+            .unwrap_or_else(|| p.status_not_reported.to_string());
+        let reset_text = snapshot
+            .next_monthly_reset_at_utc
+            .clone()
+            .unwrap_or_else(|| p.status_not_reported.to_string());
 
-    view! {
-        <div>
-            <h3>"Account Summary"</h3>
-            <dl class="creds-grid">
-                <dt>"Account Status"</dt>
-                <dd><strong>{status_text}</strong></dd>
-                <dt>"AWS_ACCESS_KEY_ID"</dt>
-                <dd>
-                    <span class="cred-dd-row">
-                        <code>{ak_display}</code>
-                        <CopyButton
-                            value=ak_copy
-                            aria_label="Copy AWS_ACCESS_KEY_ID"
-                            hydrated=hydrated
-                        />
-                    </span>
-                </dd>
-                {tid_opt.map(|tid| {
-                    let tid_copy = Zeroizing::new(tid.clone());
-                    view! {
-                        <dt>"Tenant ID (v3 Vault Salt)"</dt>
-                        <dd>
-                            <span class="cred-dd-row">
-                                <code>{tid}</code>
-                                <CopyButton
-                                    value=tid_copy
-                                    aria_label="Copy Tenant ID"
-                                    hydrated=hydrated
-                                />
-                            </span>
-                        </dd>
-                    }
-                })}
-                {bkt_opt.map(|bkt| {
-                    let bkt_copy = Zeroizing::new(bkt.clone());
-                    view! {
-                        <dt>"Default Bucket"</dt>
-                        <dd>
-                            <span class="cred-dd-row">
-                                <code>{bkt}</code>
-                                <CopyButton
-                                    value=bkt_copy
-                                    aria_label="Copy Default Bucket"
-                                    hydrated=hydrated
-                                />
-                            </span>
-                        </dd>
-                    }
-                })}
-                <dt>"Subscription Expires (UTC)"</dt>
-                <dd><code>{expires_text}</code></dd>
-                <dt>"Next Monthly Quota Reset (UTC)"</dt>
-                <dd><code>{reset_text}</code></dd>
-            </dl>
-        </div>
+        view! {
+            <div>
+                <h3>{p.status_summary_h3}</h3>
+                <dl class="creds-grid">
+                    <dt>{p.status_field_status}</dt>
+                    <dd><strong>{status_text}</strong></dd>
+                    <dt>{p.status_field_ak}</dt>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code dir="ltr">{ak_display}</code>
+                            <CopyButton
+                                value=ak_copy
+                                aria_label=w.copy_ak_aria
+                                hydrated=hydrated
+                            />
+                        </span>
+                    </dd>
+                    {tid_opt.map(|tid| {
+                        let tid_copy = Zeroizing::new(tid.clone());
+                        view! {
+                            <dt>{p.status_field_tid}</dt>
+                            <dd>
+                                <span class="cred-dd-row">
+                                    <code dir="ltr">{tid}</code>
+                                    <CopyButton
+                                        value=tid_copy
+                                        aria_label=w.copy_tid_aria
+                                        hydrated=hydrated
+                                    />
+                                </span>
+                            </dd>
+                        }
+                    })}
+                    {bkt_opt.map(|bkt| {
+                        let bkt_copy = Zeroizing::new(bkt.clone());
+                        view! {
+                            <dt>{p.status_field_bucket}</dt>
+                            <dd>
+                                <span class="cred-dd-row">
+                                    <code dir="ltr">{bkt}</code>
+                                    <CopyButton
+                                        value=bkt_copy
+                                        aria_label=w.copy_bucket_aria
+                                        hydrated=hydrated
+                                    />
+                                </span>
+                            </dd>
+                        }
+                    })}
+                    <dt>{p.status_field_expires}</dt>
+                    <dd><code dir="ltr">{expires_text}</code></dd>
+                    <dt>{p.status_field_reset}</dt>
+                    <dd><code dir="ltr">{reset_text}</code></dd>
+                </dl>
+            </div>
+        }
+        .into_any()
     }
-    .into_any()
 }
 
 #[component]
 fn AccountStatusRescueSection(snapshot: AccountStatusSnapshot) -> impl IntoView {
-    if snapshot.is_active {
-        return ().into_any();
-    }
-    let reason = snapshot.deactivation_reason.as_deref().unwrap_or("");
-    let bucket_or_placeholder = snapshot
-        .bucket
-        .clone()
-        .unwrap_or_else(|| "YOUR_BUCKET".to_string());
-    let rescue_cmd = format!(
-        "printf 'x-api-key: %s:%s\\n' \"$AWS_ACCESS_KEY_ID\" \"$AWS_SECRET_ACCESS_KEY\" | \\\n  curl -fsS -H @- 'https://s3.s3nomi.net/_s3nomi/manifest/{bucket_or_placeholder}' > s3nomi-manifest.json"
-    );
+    move || {
+        if snapshot.is_active {
+            return ().into_any();
+        }
+        let loc = active_locale();
+        let p = pricing_copy(loc);
+        let reason = snapshot.deactivation_reason.as_deref().unwrap_or("");
+        let bucket_or_placeholder = snapshot
+            .bucket
+            .clone()
+            .unwrap_or_else(|| "YOUR_BUCKET".to_string());
+        let rescue_cmd = format!(
+            "printf 'x-api-key: %s:%s\\n' \"$AWS_ACCESS_KEY_ID\" \"$AWS_SECRET_ACCESS_KEY\" | \\\n  curl -fsS -H @- 'https://s3.s3nomi.net/_s3nomi/manifest/{bucket_or_placeholder}' > s3nomi-manifest.json"
+        );
 
-    match reason {
-        "LapsedNaturalExpiry" => view! {
-            <div
-                class="creds-card status-rescue-card"
-                role="region"
-                aria-label="64 MiB Sovereign Manifest Rescue Instructions"
-            >
-                <h3>"64 MiB Read-Only Manifest Rescue Available (LapsedNaturalExpiry)"</h3>
-                <p>
-                    "Your subscription expired naturally ("<code>"LapsedNaturalExpiry"</code>
-                    "). New uploads and general "<code>"GetObject"</code>
-                    " downloads are paused, but unlike "<code>"PaymentRevoked"</code>
-                    " (chargebacks/refunds) or "<code>"SuspendedAbuse"</code>
-                    ", your account retains a protected "<strong>"64 MiB/month"</strong>
-                    " read-only "<code>"GET /_s3nomi/manifest/{bucket}"</code>
-                    " reserve for Out-of-Band Autonomi P2P recovery:"
-                </p>
-                <pre tabindex="0" aria-label="Read-only manifest rescue export command">
-                    <code>{rescue_cmd}</code>
-                </pre>
-                <p class="fine">
-                    "Pipe credentials via stdin ("<code>"-H @"</code>
-                    "-) so your secret never appears in process lists, then open "
-                    <code>"s3nomi-manifest.json"</code>" in "
-                    <A href="/download#setup">"s3nomi_app / s3nomi-cli"</A>
-                    " or follow the "<A href="/docs#sources">"Out-of-Band P2P guide"</A>"."
-                </p>
-            </div>
-        }
-        .into_any(),
-        "PaymentRevoked" => {
-            let legal = crate::legal::active_legal_config();
-            let mailto_href = format!("mailto:{}", legal.contact_email);
-            let email_label = legal.contact_email;
-            view! {
-                <p class="alert" role="alert">
-                    "Account disabled under "<code>"PaymentRevoked"</code>
-                    " (chargeback or refund). Unlike "<code>"LapsedNaturalExpiry"</code>
-                    ", all gateway endpoints—including the 64 MiB "
-                    <code>"/_s3nomi/manifest"</code>
-                    " rescue endpoint—are blocked. Previously exported local "
-                    <code>".s3nomi-manifest.v3"</code>
-                    " snapshots still work directly against Autonomi; email "
-                    <a href=mailto_href>{email_label}</a>" for billing resolution."
-                </p>
+        match reason {
+            "LapsedNaturalExpiry" => view! {
+                <div
+                    class="creds-card status-rescue-card"
+                    role="region"
+                    aria-label=p.rescue_region_aria
+                >
+                    <h3>{render_prose_with_ltr_code(p.rescue_h3)}</h3>
+                    <p>{render_prose_with_ltr_code(p.rescue_body)}</p>
+                    <pre tabindex="0" aria-label=p.rescue_cmd_aria dir="ltr">
+                        <code>{rescue_cmd}</code>
+                    </pre>
+                    <p class="fine">
+                        {render_prose_with_ltr_code(p.rescue_fine_before)}
+                        <A href=loc.localize_path("/download#setup")>{p.rescue_fine_app_link}</A>
+                        {p.rescue_fine_mid}
+                        <A href=loc.localize_path("/docs#sources")>{p.rescue_fine_docs_link}</A>
+                        {p.rescue_fine_after}
+                    </p>
+                </div>
             }
-            .into_any()
+            .into_any(),
+            "PaymentRevoked" => {
+                let legal = crate::legal::active_legal_config();
+                let mailto_href = format!("mailto:{}", legal.contact_email);
+                let email_label = legal.contact_email;
+                view! {
+                    <p class="alert" role="alert">
+                        {render_prose_with_ltr_code(p.inactive_payment_revoked_before_email)}
+                        <a href=mailto_href>{email_label}</a>
+                        {p.inactive_payment_revoked_after_email}
+                    </p>
+                }
+                .into_any()
+            }
+            "SuspendedAbuse" => view! {
+                <p class="alert" role="alert">{render_prose_with_ltr_code(p.inactive_suspended_abuse)}</p>
+            }
+            .into_any(),
+            _ => view! {
+                <p class="alert" role="alert">{render_prose_with_ltr_code(p.inactive_generic)}</p>
+            }
+            .into_any(),
         }
-        "SuspendedAbuse" => view! {
-            <p class="alert" role="alert">
-                "Account terminated under "<code>"SuspendedAbuse"</code>
-                " (Acceptable Use or 3-strike DMCA repeat-infringer enforcement). Unlike "
-                <code>"LapsedNaturalExpiry"</code>
-                ", all gateway endpoints—including the 64 MiB "
-                <code>"/_s3nomi/manifest"</code>" rescue endpoint—are blocked."
-            </p>
-        }
-        .into_any(),
-        _ => view! {
-            <p class="alert" role="alert">
-                "This account is currently inactive. Sovereign 64 MiB read-only "
-                <code>"/_s3nomi/manifest"</code>
-                " gateway rescue is preserved exclusively for "
-                <code>"LapsedNaturalExpiry"</code>
-                " expirations (not "<code>"PaymentRevoked"</code>" or "
-                <code>"SuspendedAbuse"</code>")."
-            </p>
-        }
-        .into_any(),
     }
 }
 
 #[component]
 fn AccountStatusMeterRow(
+    loc: SiteLocale,
     id_slug: &'static str,
     label: &'static str,
     used: Option<i64>,
     max: i64,
-    unit_label: &'static str,
+    meter_kind: &'static str,
     fallback_note: String,
 ) -> impl IntoView {
     let label_id = format!("status-meter-lbl-{id_slug}");
@@ -3801,7 +3410,10 @@ fn AccountStatusMeterRow(
             {match used {
                 Some(u) => {
                     let (min_v, max_v, val_v, high_v) = meter_bounds(u, max);
-                    let readout = format_iec_meter_readout(u, max, unit_label);
+                    let force_mib = max > 0 && max < 1_073_741_824;
+                    let used_str = format_iec_amount(u, force_mib);
+                    let max_str = format_iec_amount(max, force_mib);
+                    let readout = format_meter_readout_localized(loc, &used_str, &max_str, meter_kind);
                     view! {
                         <div class="status-meter-wrap">
                             <meter
@@ -3832,158 +3444,161 @@ fn AccountStatusMeterRow(
 
 #[component]
 fn AccountStatusMetersSection(snapshot: AccountStatusSnapshot) -> impl IntoView {
-    let monthly_fallback = format!(
-        "{} monthly storage allowance (usage counter not reported)",
-        format_iec_amount(snapshot.monthly_quota_bytes, false)
-    );
-    let yearly_fallback = format!(
-        "{} annual storage allowance (usage counter not reported)",
-        format_iec_amount(snapshot.yearly_quota_bytes, false)
-    );
-    let ingress_cap = snapshot
-        .max_bandwidth_bytes
-        .or_else(|| snapshot.yearly_quota_bytes.checked_mul(3))
-        .unwrap_or(0);
-    let ingress_fallback = format!(
-        "{} annual ingress cap (3× annual quota; counter not reported)",
-        format_iec_amount(ingress_cap, false)
-    );
-    let egress_cap = snapshot
-        .max_egress_bytes
-        .or_else(|| snapshot.yearly_quota_bytes.checked_mul(10))
-        .unwrap_or(0);
-    let egress_fallback = format!(
-        "{} annual egress cap (10× annual quota; counter not reported)",
-        format_iec_amount(egress_cap, false)
-    );
-    let rescue_fallback = format!(
-        "{} protected monthly read-only /_s3nomi/manifest reserve (counter not reported)",
-        format_iec_amount(snapshot.manifest_rescue_reserve_bytes, true)
-    );
+    move || {
+        let loc = active_locale();
+        let p = pricing_copy(loc);
+        let monthly_amt = format_iec_amount(snapshot.monthly_quota_bytes, false);
+        let monthly_fallback = format_meter_fallback_localized(loc, &monthly_amt, "monthly");
+        let yearly_amt = format_iec_amount(snapshot.yearly_quota_bytes, false);
+        let yearly_fallback = format_meter_fallback_localized(loc, &yearly_amt, "annual");
+        let ingress_cap = snapshot
+            .max_bandwidth_bytes
+            .or_else(|| snapshot.yearly_quota_bytes.checked_mul(3))
+            .unwrap_or(0);
+        let ingress_amt = format_iec_amount(ingress_cap, false);
+        let ingress_fallback = format_meter_fallback_localized(loc, &ingress_amt, "ingress");
+        let egress_cap = snapshot
+            .max_egress_bytes
+            .or_else(|| snapshot.yearly_quota_bytes.checked_mul(10))
+            .unwrap_or(0);
+        let egress_amt = format_iec_amount(egress_cap, false);
+        let egress_fallback = format_meter_fallback_localized(loc, &egress_amt, "egress");
+        let rescue_amt = format_iec_amount(snapshot.manifest_rescue_reserve_bytes, true);
+        let rescue_fallback = format_meter_fallback_localized(loc, &rescue_amt, "rescue");
 
-    view! {
-        <div>
-            <h3>"Storage, Bandwidth & Manifest Rescue Quotas"</h3>
-            <dl class="creds-grid">
-                <AccountStatusMeterRow
-                    id_slug="monthly"
-                    label="Monthly Storage"
-                    used=snapshot.monthly_used_bytes
-                    max=snapshot.monthly_quota_bytes
-                    unit_label="monthly storage"
-                    fallback_note=monthly_fallback
-                />
-                <AccountStatusMeterRow
-                    id_slug="annual"
-                    label="Annual Storage"
-                    used=snapshot.yearly_used_bytes
-                    max=snapshot.yearly_quota_bytes
-                    unit_label="annual storage"
-                    fallback_note=yearly_fallback
-                />
-                <AccountStatusMeterRow
-                    id_slug="ingress"
-                    label="Annual Ingress (3×)"
-                    used=snapshot.total_uploaded_bytes
-                    max=ingress_cap
-                    unit_label="annual ingress"
-                    fallback_note=ingress_fallback
-                />
-                <AccountStatusMeterRow
-                    id_slug="egress"
-                    label="Annual Egress (10×)"
-                    used=snapshot.total_egress_bytes
-                    max=egress_cap
-                    unit_label="annual egress"
-                    fallback_note=egress_fallback
-                />
-                <AccountStatusMeterRow
-                    id_slug="rescue"
-                    label="Manifest Rescue Reserve"
-                    used=snapshot.manifest_rescue_bytes_used
-                    max=snapshot.manifest_rescue_reserve_bytes
-                    unit_label="manifest rescue reserve"
-                    fallback_note=rescue_fallback
-                />
-            </dl>
-        </div>
+        view! {
+            <div>
+                <h3>{p.status_meters_h3}</h3>
+                <dl class="creds-grid">
+                    <AccountStatusMeterRow
+                        loc=loc
+                        id_slug="monthly"
+                        label=p.meter_label_monthly
+                        used=snapshot.monthly_used_bytes
+                        max=snapshot.monthly_quota_bytes
+                        meter_kind="monthly storage"
+                        fallback_note=monthly_fallback
+                    />
+                    <AccountStatusMeterRow
+                        loc=loc
+                        id_slug="annual"
+                        label=p.meter_label_annual
+                        used=snapshot.yearly_used_bytes
+                        max=snapshot.yearly_quota_bytes
+                        meter_kind="annual storage"
+                        fallback_note=yearly_fallback
+                    />
+                    <AccountStatusMeterRow
+                        loc=loc
+                        id_slug="ingress"
+                        label=p.meter_label_ingress
+                        used=snapshot.total_uploaded_bytes
+                        max=ingress_cap
+                        meter_kind="annual ingress"
+                        fallback_note=ingress_fallback
+                    />
+                    <AccountStatusMeterRow
+                        loc=loc
+                        id_slug="egress"
+                        label=p.meter_label_egress
+                        used=snapshot.total_egress_bytes
+                        max=egress_cap
+                        meter_kind="annual egress"
+                        fallback_note=egress_fallback
+                    />
+                    <AccountStatusMeterRow
+                        loc=loc
+                        id_slug="rescue"
+                        label=p.meter_label_rescue
+                        used=snapshot.manifest_rescue_bytes_used
+                        max=snapshot.manifest_rescue_reserve_bytes
+                        meter_kind="manifest rescue reserve"
+                        fallback_note=rescue_fallback
+                    />
+                </dl>
+            </div>
+        }
+        .into_any()
     }
-    .into_any()
 }
 
 #[component]
 fn AccountStatusNoticesSection(notices: Vec<AccountNoticeView>) -> impl IntoView {
-    let total_count = notices.len();
-    let unread_count = notices.iter().filter(|n| !n.acknowledged).count();
+    move || {
+        let loc = active_locale();
+        let p = pricing_copy(loc);
+        let total_count = notices.len();
+        let unread_count = notices.iter().filter(|n| !n.acknowledged).count();
 
-    view! {
-        <div id="account-notices">
-            <h3>{format!("Statutory & Account Notices ({unread_count} unread / {total_count} total)")}</h3>
-            {if notices.is_empty() {
-                view! {
-                    <p class="fine">"No pending statutory or account notices."</p>
-                }
-                .into_any()
-            } else {
-                view! {
-                    <ul class="faq">
-                        {notices.into_iter().map(|n| {
-                            let dmca = is_dmca_notice(&n);
-                            let ack_label = if n.acknowledged { "Acknowledged" } else { "Unread" };
-                            let created_str = n
-                                .created_at_utc
-                                .clone()
-                                .unwrap_or_else(|| format!("{} ms", n.created_at_ms));
-                            let restore_str = n
-                                .restore_eligible_after_utc
-                                .clone()
-                                .or_else(|| n.restore_eligible_after_ms.map(|m| format!("{m} ms")));
-                            view! {
-                                <li class="card status-notice-card">
-                                    <p>
-                                        <strong>{n.kind}</strong>" — "<code>{ack_label}</code>
-                                    </p>
-                                    <dl class="creds-grid">
-                                        {(!n.notice_id.is_empty()).then(|| view! {
-                                            <dt>"Notice ID"</dt>
-                                            <dd><code>{n.notice_id}</code></dd>
-                                        })}
-                                        <dt>"Issued (UTC)"</dt>
-                                        <dd><code>{created_str}</code></dd>
-                                        {n.bucket.map(|b| view! {
-                                            <dt>"Bucket"</dt>
-                                            <dd><code>{b}</code></dd>
-                                        })}
-                                        {n.share_id.map(|sid| view! {
-                                            <dt>"Share Link"</dt>
-                                            <dd><code>{format!("/s/{sid}")}</code></dd>
-                                        })}
-                                        {n.reason_code.map(|rc| view! {
-                                            <dt>"Reason Code"</dt>
-                                            <dd><code>{rc}</code></dd>
-                                        })}
-                                        {restore_str.map(|rs| view! {
-                                            <dt>"Restore Eligible After (UTC)"</dt>
-                                            <dd><code>{rs}</code></dd>
-                                        })}
-                                    </dl>
-                                    {dmca.then(|| view! {
-                                        <p class="alert" role="alert">
-                                            "OpSec Warning ("<code>"17 U.S.C. § 512(g)(3)"</code>
-                                            "): Submitting a DMCA counter-notification requires disclosing your full legal name, physical address, telephone number, and consent to federal judicial district court jurisdiction to the complaining party—even if this account has no email address on file. See "
-                                            <A href="/terms#dmca">"Terms §9.3"</A>"."
+        view! {
+            <div id="account-notices">
+                <h3>{format_notices_heading(loc, unread_count, total_count)}</h3>
+                {if notices.is_empty() {
+                    view! {
+                        <p class="fine">{p.notices_empty}</p>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <ul class="faq">
+                            {notices.clone().into_iter().map(|n| {
+                                let dmca = is_dmca_notice(&n);
+                                let ack_label = if n.acknowledged { p.notice_ack } else { p.notice_unread };
+                                let created_str = n
+                                    .created_at_utc
+                                    .clone()
+                                    .unwrap_or_else(|| format!("{} ms", n.created_at_ms));
+                                let restore_str = n
+                                    .restore_eligible_after_utc
+                                    .clone()
+                                    .or_else(|| n.restore_eligible_after_ms.map(|m| format!("{m} ms")));
+                                view! {
+                                    <li class="card status-notice-card">
+                                        <p>
+                                            <strong>{n.kind}</strong>" — "<code dir="ltr">{ack_label}</code>
                                         </p>
-                                    })}
-                                </li>
-                            }
-                        }).collect_view()}
-                    </ul>
-                }
-                .into_any()
-            }}
-        </div>
+                                        <dl class="creds-grid">
+                                            {(!n.notice_id.is_empty()).then(|| view! {
+                                                <dt>{p.notice_id_label}</dt>
+                                                <dd><code dir="ltr">{n.notice_id}</code></dd>
+                                            })}
+                                            <dt>{p.notice_issued_label}</dt>
+                                            <dd><code dir="ltr">{created_str}</code></dd>
+                                            {n.bucket.map(|b| view! {
+                                                <dt>{p.notice_bucket_label}</dt>
+                                                <dd><code dir="ltr">{b}</code></dd>
+                                            })}
+                                            {n.share_id.map(|sid| view! {
+                                                <dt>{p.notice_share_label}</dt>
+                                                <dd><code dir="ltr">{format!("/s/{sid}")}</code></dd>
+                                            })}
+                                            {n.reason_code.map(|rc| view! {
+                                                <dt>{p.notice_reason_label}</dt>
+                                                <dd><code dir="ltr">{rc}</code></dd>
+                                            })}
+                                            {restore_str.map(|rs| view! {
+                                                <dt>{p.notice_restore_label}</dt>
+                                                <dd><code dir="ltr">{rs}</code></dd>
+                                            })}
+                                        </dl>
+                                        {dmca.then(|| view! {
+                                            <p class="alert" role="alert">
+                                                {render_prose_with_ltr_code(p.dmca_opsec_before_link)}
+                                                <A href=loc.localize_path("/terms#dmca")>{p.dmca_opsec_link}</A>
+                                                {p.dmca_opsec_after_link}
+                                            </p>
+                                        })}
+                                    </li>
+                                }
+                            }).collect_view()}
+                        </ul>
+                    }
+                    .into_any()
+                }}
+            </div>
+        }
+        .into_any()
     }
-    .into_any()
 }
 
 #[component]
@@ -4004,7 +3619,7 @@ fn AccountStatusReadout(
                     class="btn btn-ghost"
                     on:click=move |_| on_reset.run(())
                 >
-                    "Check another key / Hide status"
+                    {move || pricing_copy(active_locale()).status_hide_btn}
                 </button>
             </div>
         </div>
@@ -4072,6 +3687,7 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
             if status_in_flight.get_untracked() {
                 return;
             }
+            let req_loc = active_locale();
             let ak_dom = status_ak_ref
                 .get_untracked()
                 .map(|el| el.value())
@@ -4100,7 +3716,7 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
 
             let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
                 status_in_flight.set(false);
-                match parse_wire_account_status_response(&raw) {
+                match parse_wire_account_status_response_for_locale(req_loc, &raw) {
                     WireAccountStatusOutcome::Snapshot(snap_box) => {
                         status_sk.update(|z| z.zeroize());
                         if let Some(el) = status_sk_ref.get_untracked() {
@@ -4116,7 +3732,7 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                     }
                 }
             }) as Box<dyn FnMut(String)>);
-            s3nomi_account_status_json(&ak_val, sk_val.as_str(), &cb);
+            s3nomi_account_status_json(&ak_val, sk_val.as_str(), req_loc.code(), &cb);
             let _ = status_cb_slot.try_update_value(|slot| *slot = Some(cb));
         }
         #[cfg(not(feature = "hydrate"))]
@@ -4142,15 +3758,11 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
 
     view! {
         <div class="price-card standalone" id="account-status">
-            <h2>"Check account status, usage & statutory notices"</h2>
-            <p>
-                "Authenticate read-only with your "<code>"AWS_ACCESS_KEY_ID"</code>" and "
-                <code>"AWS_SECRET_ACCESS_KEY"</code>
-                " to inspect live storage, ingress, egress, and 64 MiB manifest-rescue quotas, \
-                 UTC expiration and reset dates, and unread statutory or DMCA notices—even on \
-                 lapsed accounts without an email address."
-            </p>
+            <h2>{move || pricing_copy(active_locale()).status_h3}</h2>
+            <p>{move || render_prose_with_ltr_code(pricing_copy(active_locale()).status_body)}</p>
             {move || {
+                let loc = active_locale();
+                let p = pricing_copy(loc);
                 if let Some(msg) = status_inline_error.get() {
                     return Some(view! {
                         <p class="alert" role="alert">{msg}</p>
@@ -4167,28 +3779,26 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                     match code.as_str() {
                         "invalid_credentials" => view! {
                             <p class="alert" role="alert">
-                                "Could not verify those S3 credentials. Both your "
-                                <code>"AWS_ACCESS_KEY_ID"</code>" ("<code>"AKIA..."</code>
-                                ") and matching "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                " are required to check account status."
+                                {render_prose_with_ltr_code(p.status_err_invalid_creds)}
                             </p>
                         }.into_any(),
                         "rate_limited" => view! {
-                            <p class="alert" role="alert">
-                                "Too many account status attempts from this address or key. Please wait a moment and try again."
-                            </p>
+                            <p class="alert" role="alert">{p.status_err_rate_limited}</p>
                         }.into_any(),
                         "invalid_request" => view! {
-                            <p class="alert" role="alert">
-                                "Duplicate or malformed parameters were rejected. Please submit this form directly."
-                            </p>
+                            <p class="alert" role="alert">{p.status_err_invalid_request}</p>
                         }.into_any(),
                         _ => view! {
                             <p class="alert" role="alert">
-                                "Account status lookup is temporarily unavailable. Please try again in a moment."
+                                {p.status_err_unavailable}
                                 {ref_opt.map(|r| view! {
-                                    " If this persists, quote reference "<code>{r}</code>
-                                    " to "<a href=mailto_href>{email_label}</a>"."
+                                    <span>
+                                        {p.quote_ref_prefix}
+                                        <code>{r}</code>
+                                        {p.quote_ref_mid}
+                                        <a href=mailto_href>{email_label}</a>
+                                        {p.quote_ref_suffix}
+                                    </span>
                                 })}
                             </p>
                         }.into_any(),
@@ -4216,9 +3826,10 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                     >
                         <input type="hidden" name="return_to" value="pricing" />
                         <input type="hidden" name="format" value="html" />
+                        <input type="hidden" name="lang" value=move || active_locale().code() />
                         <div class="field-group">
                             <label class="field-label" for="status-access-key-id">
-                                "Your S3 Access Key ID ("<code>"AWS_ACCESS_KEY_ID"</code>")"
+                                {move || render_prose_with_ltr_code(pricing_copy(active_locale()).ak_required_label)}
                             </label>
                             <input
                                 id="status-access-key-id"
@@ -4226,6 +3837,7 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                                 class="text-input"
                                 type="text"
                                 name="access_key_id"
+                                dir="ltr"
                                 required=true
                                 minlength="16"
                                 maxlength="36"
@@ -4247,7 +3859,7 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                         </div>
                         <div class="field-group">
                             <label class="field-label" for="status-secret-access-key">
-                                "Your S3 Secret Access Key ("<code>"AWS_SECRET_ACCESS_KEY"</code>", read-only authentication)"
+                                {move || render_prose_with_ltr_code(pricing_copy(active_locale()).status_sk_label)}
                             </label>
                             <input
                                 id="status-secret-access-key"
@@ -4255,10 +3867,11 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                                 class="text-input"
                                 type="password"
                                 name="secret_access_key"
+                                dir="ltr"
                                 required=true
                                 minlength="32"
                                 maxlength="128"
-                                placeholder="40-character secret key"
+                                placeholder=move || pricing_copy(active_locale()).status_sk_placeholder
                                 autocomplete="off"
                                 on:input=move |ev| {
                                     status_sk.update(|z| {
@@ -4276,10 +3889,11 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                                 aria-busy=move || if status_in_flight.get() { "true" } else { "false" }
                             >
                                 {move || {
+                                    let p = pricing_copy(active_locale());
                                     if status_in_flight.get() {
-                                        "Checking Account Status…"
+                                        p.checking_status_btn
                                     } else {
-                                        "Check Account Status & Notices"
+                                        p.check_status_btn
                                     }
                                 }}
                             </button>
@@ -4365,9 +3979,11 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
             if rotate_in_flight.get_untracked() {
                 return;
             }
+            let req_loc = active_locale();
             if !rotate_confirmed_revoke.get_untracked() {
                 rotate_inline_error.set(Some(
-                    "Please check the revocation confirmation box before rotating your S3 credentials."
+                    pricing_copy(req_loc)
+                        .rotate_err_confirm_required
                         .to_string(),
                 ));
                 return;
@@ -4381,7 +3997,10 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
             let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
                 let zeroized_raw = Zeroizing::new(raw);
                 rotate_in_flight.set(false);
-                match parse_wire_rotate_response_zeroizing(zeroized_raw.as_str()) {
+                match parse_wire_rotate_response_zeroizing_for_locale(
+                    req_loc,
+                    zeroized_raw.as_str(),
+                ) {
                     WireRotateOutcome::Rotated(creds_box) => {
                         let creds = *creds_box;
                         rotate_sk.update(|z| z.zeroize());
@@ -4406,7 +4025,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                     }
                 }
             }) as Box<dyn FnMut(String)>);
-            s3nomi_rotate_key_json(&ak_val, sk_val.as_str(), true, &cb);
+            s3nomi_rotate_key_json(&ak_val, sk_val.as_str(), true, req_loc.code(), &cb);
             let _ = rotate_cb_slot.try_update_value(|slot| *slot = Some(cb));
         }
         #[cfg(not(feature = "hydrate"))]
@@ -4427,13 +4046,10 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
         <div id="manage-account">
             <AccountStatusPanel hydrated=hydrated />
             <div class="price-card standalone" id="manage-billing">
-                <h2>"Existing subscriber? Manage billing or cancel"</h2>
-                <p>
-                    "Open a single-use Stripe Billing Portal session to cancel auto-renewal (keeping \
-                     full storage access through the end of your paid 365-day term), update an expiring \
-                     payment card before Year-2 renewal, or download invoices and VAT/tax receipts."
-                </p>
+                <h2>{move || pricing_copy(active_locale()).billing_h3}</h2>
+                <p>{move || pricing_copy(active_locale()).billing_body}</p>
                 {move || {
+                    let p = pricing_copy(active_locale());
                     billing_error().map(|code| {
                         let legal = crate::legal::active_legal_config();
                         let mailto_href = format!("mailto:{}", legal.contact_email);
@@ -4444,31 +4060,32 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         match code.as_str() {
                             "invalid_credentials" => view! {
                                 <p class="alert" role="alert">
-                                    "Could not verify those S3 credentials. Both your active "
-                                    <code>"AWS_ACCESS_KEY_ID"</code>" ("<code>"AKIA..."</code>
-                                    ") and matching "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                    " are required to open your Stripe Billing Portal."
+                                    {render_prose_with_ltr_code(p.billing_err_invalid_creds)}
                                 </p>
                             }
                             .into_any(),
                             "inactive_account" => view! {
                                 <p class="alert" role="alert">
-                                    "This S3 account's subscription is currently inactive or past due. "
+                                    {p.billing_err_inactive_prefix}
                                     {match portal_login {
                                         Some(login_url) => view! {
-                                            "Sign in via your "
-                                            <a href=login_url target="_blank" rel="noopener noreferrer">
-                                                "Stripe Billing Portal email link"
-                                            </a>
-                                            " or email "<a href=mailto_href>{email_label}</a>
-                                            " from your checkout email address to update your payment card or access past invoices."
+                                            <span>
+                                                {p.billing_err_inactive_with_portal_before_link}
+                                                <a href=login_url target="_blank" rel="noopener noreferrer">
+                                                    {p.billing_err_inactive_portal_link}
+                                                </a>
+                                                {p.billing_err_inactive_with_portal_mid}
+                                                <a href=mailto_href>{email_label}</a>
+                                                {p.billing_err_inactive_with_portal_after}
+                                            </span>
                                         }
                                         .into_any(),
                                         None => view! {
-                                            "Please email "<a href=mailto_href>{email_label}</a>
-                                            " from your Stripe checkout email address (quoting your "
-                                            <code>"AWS_ACCESS_KEY_ID"</code>
-                                            ") for a direct Stripe Billing Portal link to update your card or download invoices."
+                                            <span>
+                                                {p.billing_err_inactive_no_portal_before_email}
+                                                <a href=mailto_href>{email_label}</a>
+                                                {render_prose_with_ltr_code(p.billing_err_inactive_no_portal_after_email)}
+                                            </span>
                                         }
                                         .into_any(),
                                     }}
@@ -4477,25 +4094,27 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             .into_any(),
                             "no_stripe_customer" => view! {
                                 <p class="alert" role="alert">
-                                    "No hosted Stripe customer record is linked to this access key. Please email "
+                                    {p.billing_err_no_customer_before_email}
                                     <a href=mailto_href>{email_label}</a>
-                                    " quoting your "<code>"AWS_ACCESS_KEY_ID"</code>
-                                    " for billing assistance."
+                                    {render_prose_with_ltr_code(p.billing_err_no_customer_after_email)}
                                 </p>
                             }
                             .into_any(),
                             "rate_limited" => view! {
-                                <p class="alert" role="alert">
-                                    "Too many Billing Portal attempts from this address or key. Please wait a moment and try again."
-                                </p>
+                                <p class="alert" role="alert">{p.billing_err_rate_limited}</p>
                             }
                             .into_any(),
                             _ => view! {
                                 <p class="alert" role="alert">
-                                    "We couldn't open the Stripe Billing Portal right now. Please try again in a moment."
+                                    {p.billing_err_unavailable}
                                     {ref_opt.map(|r| view! {
-                                        " If this persists, quote reference "<code>{r}</code>
-                                        " to "<a href=mailto_href>{email_label}</a>"."
+                                        <span>
+                                            {p.quote_ref_prefix}
+                                            <code>{r}</code>
+                                            {p.quote_ref_mid}
+                                            <a href=mailto_href>{email_label}</a>
+                                            {p.quote_ref_suffix}
+                                        </span>
                                     })}
                                 </p>
                             }
@@ -4510,15 +4129,17 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                     on:submit=on_billing_submit
                 >
                     <input type="hidden" name="return_to" value="pricing" />
+                    <input type="hidden" name="lang" value=move || active_locale().code() />
                     <div class="field-group">
                         <label class="field-label" for="billing-access-key-id">
-                            "Your S3 Access Key ID ("<code>"AWS_ACCESS_KEY_ID"</code>")"
+                            {move || render_prose_with_ltr_code(pricing_copy(active_locale()).ak_required_label)}
                         </label>
                         <input
                             id="billing-access-key-id"
                             class="text-input"
                             type="text"
                             name="access_key_id"
+                            dir="ltr"
                             required=true
                             minlength="16"
                             maxlength="36"
@@ -4534,17 +4155,18 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                     </div>
                     <div class="field-group">
                         <label class="field-label" for="billing-secret-access-key">
-                            "Your S3 Secret Access Key ("<code>"AWS_SECRET_ACCESS_KEY"</code>", required to verify account ownership)"
+                            {move || render_prose_with_ltr_code(pricing_copy(active_locale()).sk_required_label)}
                         </label>
                         <input
                             id="billing-secret-access-key"
                             class="text-input"
                             type="password"
                             name="secret_access_key"
+                            dir="ltr"
                             required=true
                             minlength="32"
                             maxlength="128"
-                            placeholder="40-character secret key"
+                            placeholder=move || pricing_copy(active_locale()).status_sk_placeholder
                             autocomplete="off"
                         />
                     </div>
@@ -4557,14 +4179,16 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             aria-busy=move || if billing_submitting.get() { "true" } else { "false" }
                         >
                             {move || {
+                                let p = pricing_copy(active_locale());
                                 if billing_submitting.get() {
-                                    "Opening Billing Portal…"
+                                    p.opening_billing_btn
                                 } else {
-                                    "Open Stripe Billing Portal"
+                                    p.open_billing_btn
                                 }
                             }}
                         </button>
                         {move || {
+                            let btn_lbl = pricing_copy(active_locale()).billing_email_signin_btn;
                             crate::download::active_app_release_config()
                                 .stripe_portal_login_url
                                 .map(|login_url| view! {
@@ -4574,22 +4198,21 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         target="_blank"
                                         rel="noopener noreferrer"
                                     >
-                                        "Sign in by billing email"
+                                        {btn_lbl}
                                     </a>
                                 })
                         }}
                     </div>
                     {move || {
+                        let p = pricing_copy(active_locale());
                         let legal = crate::legal::active_legal_config();
                         let mailto_href = format!("mailto:{}", legal.contact_email);
                         let email_label = legal.contact_email;
                         view! {
                             <p class="fine">
-                                "Lost your "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                "? Email "<a href=mailto_href>{email_label}</a>
-                                " from the billing email used at Stripe Checkout (quoting your "
-                                <code>"Tenant ID"</code>" "<code>"cus_..."</code>" or "
-                                <code>"AKIA..."</code>" if saved) to cancel auto-renewal or request a billing link."
+                                {render_prose_with_ltr_code(p.billing_lost_before_email)}
+                                <a href=mailto_href>{email_label}</a>
+                                {render_prose_with_ltr_code(p.billing_lost_after_email)}
                             </p>
                         }
                     }}
@@ -4597,13 +4220,8 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
             </div>
 
             <div class="price-card standalone" id="rotate-keys">
-                <h2>"Suspect key exposure? Rotate S3 credentials"</h2>
-                <p>
-                    "Atomically revoke your current "<code>"AWS_ACCESS_KEY_ID"</code>" and "
-                    <code>"AWS_SECRET_ACCESS_KEY"</code>
-                    " and mint a replacement S3 key pair on your existing "<code>"Tenant ID"</code>
-                    " and bucket—without re-encrypting or affecting your stored vault objects."
-                </p>
+                <h2>{move || pricing_copy(active_locale()).rotate_h3}</h2>
+                <p>{move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotate_body)}</p>
                 {move || {
                     if let Some(creds) = rotated_creds.get() {
                         return view! {
@@ -4619,6 +4237,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                     view! {
                         <div>
                             {move || {
+                                let p = pricing_copy(active_locale());
                                 if let Some(msg) = rotate_inline_error.get() {
                                     return Some(view! {
                                         <p class="alert" role="alert">{msg}</p>
@@ -4631,35 +4250,27 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                     let ref_opt = error_ref_param();
                                     match code.as_str() {
                                         "confirm_required" => view! {
-                                            <p class="alert" role="alert">
-                                                "Please check the revocation confirmation box before rotating your S3 credentials. Your existing key was not changed."
-                                            </p>
+                                            <p class="alert" role="alert">{p.rotate_err_confirm_required}</p>
                                         }.into_any(),
                                         "invalid_credentials" => view! {
                                             <p class="alert" role="alert">
-                                                "Could not verify your current "<code>"AWS_ACCESS_KEY_ID"</code>
-                                                " and "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                                ". Your existing key was NOT revoked."
+                                                {render_prose_with_ltr_code(p.rotate_err_invalid_creds)}
                                             </p>
                                         }.into_any(),
                                         "inactive_account" => view! {
-                                            <p class="alert" role="alert">
-                                                "This S3 account's subscription is currently inactive or expired. Renew or update your payment method in the Billing Portal above first."
-                                            </p>
+                                            <p class="alert" role="alert">{p.rotate_err_inactive_account}</p>
                                         }.into_any(),
                                         "rate_limited" => view! {
-                                            <p class="alert" role="alert">
-                                                "Key rotation is temporarily rate-limited (300-second per-account cooldown after a recent rotation). Please wait a few minutes and try again—your existing key was NOT revoked."
-                                            </p>
+                                            <p class="alert" role="alert">{p.rotate_err_rate_limited}</p>
                                         }.into_any(),
                                         _ => view! {
                                             <p class="alert" role="alert">
-                                                "Self-service key rotation is temporarily unavailable—your existing key was NOT revoked. Please email "
+                                                {p.rotate_err_unavailable_before_email}
                                                 <a href=mailto_href>{email_label}</a>
                                                 {ref_opt.map(|r| view! {
-                                                    " quoting reference "<code>{r}</code>
+                                                    <span>{p.rotate_err_unavailable_quote_ref}<code>{r}</code></span>
                                                 })}
-                                                " for immediate credential rotation."
+                                                {p.rotate_err_unavailable_after_email}
                                             </p>
                                         }.into_any(),
                                     }
@@ -4672,15 +4283,17 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                 on:submit=on_rotate_submit
                             >
                                 <input type="hidden" name="return_to" value="pricing" />
+                                <input type="hidden" name="lang" value=move || active_locale().code() />
                                 <div class="field-group">
                                     <label class="field-label" for="rotate-access-key-id">
-                                        "Current S3 Access Key ID ("<code>"AWS_ACCESS_KEY_ID"</code>")"
+                                        {move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotate_current_ak_label)}
                                     </label>
                                     <input
                                         id="rotate-access-key-id"
                                         class="text-input"
                                         type="text"
                                         name="access_key_id"
+                                        dir="ltr"
                                         required=true
                                         minlength="16"
                                         maxlength="36"
@@ -4697,17 +4310,18 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                 </div>
                                 <div class="field-group">
                                     <label class="field-label" for="rotate-secret-access-key">
-                                        "Current S3 Secret Access Key ("<code>"AWS_SECRET_ACCESS_KEY"</code>")"
+                                        {move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotate_current_sk_label)}
                                     </label>
                                     <input
                                         id="rotate-secret-access-key"
                                         class="text-input"
                                         type="password"
                                         name="secret_access_key"
+                                        dir="ltr"
                                         required=true
                                         minlength="32"
                                         maxlength="128"
-                                        placeholder="Current 40-character secret key"
+                                        placeholder=move || pricing_copy(active_locale()).rotate_current_sk_placeholder
                                         autocomplete="off"
                                         on:input=move |ev| {
                                             rotate_sk.update(|z| {
@@ -4729,11 +4343,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                             rotate_confirmed_revoke.set(event_target_checked(&ev));
                                         }
                                     />
-                                    <span>
-                                        "I understand my current "<code>"AWS_ACCESS_KEY_ID"</code>
-                                        " and "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                        " will be immediately and permanently revoked."
-                                    </span>
+                                    <span>{move || render_prose_with_ltr_code(pricing_copy(active_locale()).confirm_rotate_checkbox)}</span>
                                 </label>
                                 <div class="cta-row">
                                     <button
@@ -4745,10 +4355,11 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         on:click=move |_| rotate_auto_dl.set(false)
                                     >
                                         {move || {
+                                            let p = pricing_copy(active_locale());
                                             if rotate_in_flight.get() {
-                                                "Rotating credentials…"
+                                                p.rotating_btn
                                             } else {
-                                                "Rotate & Reveal New Secret Key"
+                                                p.rotate_btn
                                             }
                                         }}
                                     </button>
@@ -4760,24 +4371,19 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         disabled=move || rotate_in_flight.get()
                                         on:click=move |_| rotate_auto_dl.set(true)
                                     >
-                                        "Rotate & Download s3nomi-credentials.env"
+                                        {move || pricing_copy(active_locale()).rotate_download_btn}
                                     </button>
                                 </div>
                                 {move || {
+                                    let p = pricing_copy(active_locale());
                                     let legal = crate::legal::active_legal_config();
                                     let mailto_href = format!("mailto:{}", legal.contact_email);
                                     let email_label = legal.contact_email;
                                     view! {
                                         <p class="fine">
-                                            "Missed your one-time Welcome key without claiming it? Reopen your original "
-                                            <code>"/welcome?session_id=cs_..."</code>
-                                            " URL within 30 days. Lost an already-claimed secret key? Email "
+                                            {render_prose_with_ltr_code(p.rotate_fine_before_email)}
                                             <a href=mailto_href>{email_label}</a>
-                                            " from your verified Stripe checkout email quoting your "
-                                            <code>"Tenant ID"</code>" ("<code>"cus_..."</code>") or "
-                                            <code>"AWS_ACCESS_KEY_ID"</code>
-                                            ". (S3 gateway keys can be rotated; your zero-knowledge encryption passphrase and "
-                                            <code>"Tenant ID"</code>" salt can never be recovered by S3nomi.)"
+                                            {render_prose_with_ltr_code(p.rotate_fine_after_email)}
                                         </p>
                                     }
                                 }}
@@ -4813,12 +4419,11 @@ enum CopyFeedbackState {
 #[component]
 pub fn CopyButton(
     value: Zeroizing<String>,
-    aria_label: &'static str,
+    #[prop(into)] aria_label: TextProp,
     hydrated: RwSignal<bool>,
-    #[prop(optional)] button_text: Option<&'static str>,
+    #[prop(optional, into)] button_text: Option<TextProp>,
     #[prop(optional)] btn_class: Option<&'static str>,
 ) -> impl IntoView {
-    let default_text = button_text.unwrap_or("Copy");
     let class_name = btn_class.unwrap_or("copy-btn");
     let feedback = RwSignal::new(CopyFeedbackState::Idle);
     let stored_val = StoredValue::new(value);
@@ -4867,26 +4472,38 @@ pub fn CopyButton(
         }
     };
 
+    let stored_aria = StoredValue::new(aria_label);
+    let stored_btn_text = StoredValue::new(button_text);
+
     view! {
         <Show when=move || hydrated.get()>
             <button
                 type="button"
                 class=class_name
-                aria-label=aria_label
+                aria-label=move || stored_aria.with_value(|a| a.get())
                 on:click=on_click
             >
-                {move || match feedback.get() {
-                    CopyFeedbackState::Idle => default_text,
-                    CopyFeedbackState::Copied => "Copied ✓",
-                    CopyFeedbackState::Failed => "Select manually",
+                {move || {
+                    let dl = crate::i18n::download::download_copy(active_locale());
+                    match feedback.get() {
+                        CopyFeedbackState::Idle => stored_btn_text.with_value(|opt| {
+                            opt.as_ref()
+                                .map(|t| t.get().into_owned())
+                                .unwrap_or_else(|| dl.copy_default.to_owned())
+                        }),
+                        CopyFeedbackState::Copied => dl.copied_feedback.to_owned(),
+                        CopyFeedbackState::Failed => dl.copy_failed_feedback.to_owned(),
+                    }
                 }}
             </button>
             <span class="visually-hidden" role="status" aria-live="polite">
-                {move || match feedback.get() {
-                    CopyFeedbackState::Idle => String::new(),
-                    CopyFeedbackState::Copied => format!("{aria_label}: copied to clipboard."),
-                    CopyFeedbackState::Failed => {
-                        format!("{aria_label}: clipboard unavailable; please select and copy manually.")
+                {move || {
+                    let lbl = stored_aria.with_value(|a| a.get());
+                    let dl = crate::i18n::download::download_copy(active_locale());
+                    match feedback.get() {
+                        CopyFeedbackState::Idle => String::new(),
+                        CopyFeedbackState::Copied => format!("{lbl}: {}", dl.copied_feedback),
+                        CopyFeedbackState::Failed => format!("{lbl}: {}", dl.copy_failed_feedback),
                     }
                 }}
             </span>
@@ -4996,9 +4613,14 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
     let is_ssr_get_or_head = req_parts
         .as_ref()
         .is_none_or(|p| matches!(p.method, axum::http::Method::GET | axum::http::Method::HEAD));
-    let is_ssr_welcome_get = req_parts
+    let req_locale = req_parts
         .as_ref()
-        .is_some_and(|p| p.method == axum::http::Method::GET && p.uri.path() == "/welcome");
+        .map(|p| crate::i18n::resolve_locale_from_path_and_query(p.uri.path(), p.uri.query()))
+        .unwrap_or_default();
+    let is_ssr_welcome_get = req_parts.as_ref().is_some_and(|p| {
+        p.method == axum::http::Method::GET
+            && crate::i18n::strip_locale_prefix(p.uri.path()).0 == "/welcome"
+    });
     let poll_attempt = req_parts
         .as_ref()
         .and_then(|p| p.uri.query())
@@ -5131,7 +4753,8 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
 
     if is_ssr_welcome_get
         && let Some(ref resp) = resp_opts
-        && let Some(refresh_val) = build_noscript_refresh_content(
+        && let Some(refresh_val) = build_noscript_refresh_content_for_locale(
+            req_locale,
             session_id.trim(),
             &view.status,
             poll_attempt,
@@ -5159,6 +4782,20 @@ fn WelcomeRevealedCredentials(
     saved_confirmed: RwSignal<bool>,
     hydrated: RwSignal<bool>,
 ) -> impl IntoView {
+    let one_time_live = use_context::<OneTimeSecretLiveFlag>();
+    if let Some(flag) = one_time_live {
+        flag.0.set(true);
+    }
+    #[cfg(feature = "hydrate")]
+    s3nomi_set_one_time_secret_live(true);
+    on_cleanup(move || {
+        #[cfg(feature = "hydrate")]
+        s3nomi_set_one_time_secret_live(false);
+        if let Some(flag) = one_time_live {
+            flag.0.set(false);
+        }
+    });
+
     let env_file = build_credentials_env_file_zeroizing(
         &creds.access_key,
         creds.secret_key.as_str(),
@@ -5173,193 +4810,184 @@ fn WelcomeRevealedCredentials(
         &creds.bucket,
     );
     let env_for_download = StoredValue::new(env_file.clone());
-    let dl_status = RwSignal::new(Option::<&'static str>::None);
-
-    let ak_display = creds.access_key.clone();
-    let sk_display = creds.secret_key.as_str().to_owned();
-    let bkt_display = creds.bucket.clone();
-    let ep_display = creds.endpoint_url.clone();
-    let tid_display = creds.tenant_id.clone();
-    let cli_display = cli_snippet.as_str().to_owned();
-
-    let ak_copy = Zeroizing::new(creds.access_key.clone());
-    let sk_copy = creds.secret_key.clone();
-    let bkt_copy = Zeroizing::new(creds.bucket.clone());
-    let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
-    let tid_copy = Zeroizing::new(creds.tenant_id.clone());
-
-    let app_ep = creds.endpoint_url;
-    let app_tid = creds.tenant_id;
-    let app_bkt = creds.bucket;
-    let app_ak = creds.access_key;
-    let app_sk = creds.secret_key;
+    let dl_ok = RwSignal::new(Option::<bool>::None);
 
     let on_download_env = move |_| {
         #[cfg(feature = "hydrate")]
         {
             let ok = env_for_download
                 .with_value(|buf| s3nomi_download_env_blob("s3nomi-credentials.env", buf.as_str()));
-            dl_status.set(Some(if ok {
-                "Downloaded s3nomi-credentials.env (keep permissions 0600)."
-            } else {
-                "Browser blocked automatic download—use \"Copy .env exports\" instead."
-            }));
+            dl_ok.set(Some(ok));
         }
         #[cfg(not(feature = "hydrate"))]
         {
-            let _ = (&env_for_download, &dl_status);
+            let _ = (&env_for_download, &dl_ok);
         }
     };
 
-    view! {
-        <h1>"Your S3nomi Credentials"</h1>
-        <p class="alert" role="alert">
-            "Save your "<code>"AWS_ACCESS_KEY_ID"</code>", "<code>"AWS_SECRET_ACCESS_KEY"</code>
-            ", and "<code>"Tenant ID"</code>
-            " now before closing or navigating away from this tab—this secret key is shown only once and has now been permanently erased from our server. S3nomi is zero-knowledge and never emails your secret key. Keep your "
-            <code>"AWS_ACCESS_KEY_ID"</code>
-            " handy—you will also use it whenever you purchase a 10 GiB quota top-up."
-        </p>
-        <div class="creds-card">
-            <h2>"S3 Account & Access Keys"</h2>
-            <dl class="creds-grid">
-                <dt>"AWS_ACCESS_KEY_ID"</dt>
-                <dd>
-                    <span class="cred-dd-row">
-                        <code>{ak_display}</code>
-                        <CopyButton
-                            value=ak_copy
-                            aria_label="Copy AWS_ACCESS_KEY_ID"
-                            hydrated=hydrated
-                        />
-                    </span>
-                </dd>
-                <dt>"AWS_SECRET_ACCESS_KEY"</dt>
-                <dd>
-                    <span class="cred-dd-row">
-                        <code>{sk_display}</code>
-                        <CopyButton
-                            value=sk_copy
-                            aria_label="Copy AWS_SECRET_ACCESS_KEY"
-                            hydrated=hydrated
-                        />
-                    </span>
-                </dd>
-                <dt>"Default Bucket"</dt>
-                <dd>
-                    <span class="cred-dd-row">
-                        <code>{bkt_display}</code>
-                        <CopyButton
-                            value=bkt_copy
-                            aria_label="Copy Default Bucket"
-                            hydrated=hydrated
-                        />
-                    </span>
-                </dd>
-                <dt>"S3 Endpoint URL"</dt>
-                <dd>
-                    <span class="cred-dd-row">
-                        <code>{ep_display}</code>
-                        <CopyButton
-                            value=ep_copy
-                            aria_label="Copy S3 Endpoint URL"
-                            hydrated=hydrated
-                        />
-                    </span>
-                </dd>
-                <dt>"S3 Region"</dt>
-                <dd><code>"us-east-1"</code></dd>
-                <dt>"Tenant ID"</dt>
-                <dd>
-                    <span class="cred-dd-row">
-                        <code>{tid_display}</code>
-                        <CopyButton
-                            value=tid_copy
-                            aria_label="Copy Tenant ID"
-                            hydrated=hydrated
-                        />
-                    </span>
-                </dd>
-                {(creds.monthly_quota_bytes > 0).then(|| view! {
-                    <dt>"Monthly Quota Cap"</dt>
-                    <dd>{format_gib(creds.monthly_quota_bytes)}</dd>
-                })}
-                {(creds.yearly_quota_bytes > 0).then(|| view! {
-                    <dt>"Annual Quota Cap"</dt>
-                    <dd>{format_gib(creds.yearly_quota_bytes)}</dd>
-                })}
-            </dl>
-            <div class="cta-row">
-                <button
-                    type="button"
-                    class="btn btn-primary"
-                    on:click=on_download_env
-                >
-                    "Download s3nomi-credentials.env"
-                </button>
-                <CopyButton
-                    value=env_file
-                    aria_label="Copy s3nomi-credentials.env exports"
-                    button_text="Copy .env exports"
-                    btn_class="btn btn-ghost"
-                    hydrated=hydrated
-                />
-            </div>
-            {move || {
-                dl_status.get().map(|msg| view! {
-                    <p class="fine" role="status" aria-live="polite">{msg}</p>
-                })
-            }}
-            <h3>"Quickstart with AWS CLI"</h3>
-            <pre tabindex="0" aria-label="AWS CLI environment variables and upload command">
-                <code>{cli_display}</code>
-            </pre>
-            <div class="code-actions">
-                <CopyButton
-                    value=cli_snippet
-                    aria_label="Copy AWS CLI quickstart commands"
-                    button_text="Copy CLI commands"
-                    btn_class="btn btn-ghost btn-sm"
-                    hydrated=hydrated
-                />
-            </div>
-        </div>
-        <WelcomeAppQuickstart
-            endpoint_url=app_ep
-            tenant_id=app_tid
-            bucket=app_bkt
-            access_key=app_ak
-            secret_claimable=false
-            revealed_secret=app_sk
-            hydrated=hydrated
-        />
-        <div class="creds-confirm-box">
-            <label class="checkbox-row" for="confirm-secret-saved">
-                <input
-                    id="confirm-secret-saved"
-                    type="checkbox"
-                    prop:checked=move || saved_confirmed.get()
-                    on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
-                />
-                <span>
-                    "I have saved my one-time "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                    " and "<code>"Tenant ID"</code>" in a safe place."
-                </span>
-            </label>
-            <p id="confirm-secret-hint" class="fine">
-                {move || {
-                    if saved_confirmed.get() {
-                        "Confirmation recorded. You can safely navigate away from this page."
-                    } else {
-                        "Accidental tab-close and link navigation warnings stay active until you check this box."
-                    }
-                }}
+    move || {
+        let loc = active_locale();
+        let w = welcome_copy(loc);
+        let ch = chrome_copy(loc);
+
+        let ak_display = creds.access_key.clone();
+        let sk_display = creds.secret_key.as_str().to_owned();
+        let bkt_display = creds.bucket.clone();
+        let ep_display = creds.endpoint_url.clone();
+        let tid_display = creds.tenant_id.clone();
+        let cli_display = cli_snippet.as_str().to_owned();
+
+        let ak_copy = Zeroizing::new(creds.access_key.clone());
+        let sk_copy = creds.secret_key.clone();
+        let bkt_copy = Zeroizing::new(creds.bucket.clone());
+        let ep_copy = Zeroizing::new(creds.endpoint_url.clone());
+        let tid_copy = Zeroizing::new(creds.tenant_id.clone());
+
+        let app_ep = creds.endpoint_url.clone();
+        let app_tid = creds.tenant_id.clone();
+        let app_bkt = creds.bucket.clone();
+        let app_ak = creds.access_key.clone();
+        let app_sk = creds.secret_key.clone();
+
+        view! {
+            <h1>{w.revealed_h1}</h1>
+            <p class="alert" role="alert">
+                {render_prose_with_ltr_code(w.revealed_alert)}
             </p>
-        </div>
-        {move || {
-            if saved_confirmed.get() {
+            <div class="creds-card">
+                <h2>{w.revealed_card_h2}</h2>
+                <dl class="creds-grid">
+                    <dt>{w.field_ak}</dt>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code dir="ltr">{ak_display}</code>
+                            <CopyButton
+                                value=ak_copy
+                                aria_label=w.copy_ak_aria
+                                hydrated=hydrated
+                            />
+                        </span>
+                    </dd>
+                    <dt>{w.field_sk}</dt>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code dir="ltr">{sk_display}</code>
+                            <CopyButton
+                                value=sk_copy
+                                aria_label=w.copy_sk_aria
+                                hydrated=hydrated
+                            />
+                        </span>
+                    </dd>
+                    <dt>{w.field_bucket}</dt>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code dir="ltr">{bkt_display}</code>
+                            <CopyButton
+                                value=bkt_copy
+                                aria_label=w.copy_bucket_aria
+                                hydrated=hydrated
+                            />
+                        </span>
+                    </dd>
+                    <dt>{w.field_endpoint}</dt>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code dir="ltr">{ep_display}</code>
+                            <CopyButton
+                                value=ep_copy
+                                aria_label=w.copy_endpoint_aria
+                                hydrated=hydrated
+                            />
+                        </span>
+                    </dd>
+                    <dt>{w.field_region}</dt>
+                    <dd><code dir="ltr">"us-east-1"</code></dd>
+                    <dt>{w.field_tid}</dt>
+                    <dd>
+                        <span class="cred-dd-row">
+                            <code dir="ltr">{tid_display}</code>
+                            <CopyButton
+                                value=tid_copy
+                                aria_label=w.copy_tid_aria
+                                hydrated=hydrated
+                            />
+                        </span>
+                    </dd>
+                    {(creds.monthly_quota_bytes > 0).then(|| view! {
+                        <dt>{w.field_monthly_cap}</dt>
+                        <dd>{format_gib_localized(loc, creds.monthly_quota_bytes)}</dd>
+                    })}
+                    {(creds.yearly_quota_bytes > 0).then(|| view! {
+                        <dt>{w.field_annual_cap}</dt>
+                        <dd>{format_gib_localized(loc, creds.yearly_quota_bytes)}</dd>
+                    })}
+                </dl>
+                <div class="cta-row">
+                    <button
+                        type="button"
+                        class="btn btn-primary"
+                        on:click=on_download_env
+                    >
+                        {w.download_env_btn}
+                    </button>
+                    <CopyButton
+                        value=env_file.clone()
+                        aria_label=w.copy_env_aria
+                        button_text=w.copy_env_btn
+                        btn_class="btn btn-ghost"
+                        hydrated=hydrated
+                    />
+                </div>
+                {dl_ok.get().map(|ok| view! {
+                    <p class="fine" role="status" aria-live="polite">
+                        {if ok { w.dl_ok_msg } else { w.dl_blocked_msg }}
+                    </p>
+                })}
+                <h3>{w.quickstart_cli_h3}</h3>
+                <pre tabindex="0" aria-label=w.cli_pre_aria dir="ltr">
+                    <code>{cli_display}</code>
+                </pre>
+                <div class="code-actions">
+                    <CopyButton
+                        value=cli_snippet.clone()
+                        aria_label=w.copy_cli_aria
+                        button_text=w.copy_cli_btn
+                        btn_class="btn btn-ghost btn-sm"
+                        hydrated=hydrated
+                    />
+                </div>
+            </div>
+            <WelcomeAppQuickstart
+                endpoint_url=app_ep
+                tenant_id=app_tid
+                bucket=app_bkt
+                access_key=app_ak
+                secret_claimable=false
+                revealed_secret=app_sk
+                hydrated=hydrated
+            />
+            <div class="creds-confirm-box">
+                <label class="checkbox-row" for="confirm-secret-saved">
+                    <input
+                        id="confirm-secret-saved"
+                        type="checkbox"
+                        prop:checked=move || saved_confirmed.get()
+                        on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
+                    />
+                    <span>{render_prose_with_ltr_code(w.confirm_saved_checkbox)}</span>
+                </label>
+                <p id="confirm-secret-hint" class="fine">
+                    {if saved_confirmed.get() {
+                        w.confirm_saved_recorded
+                    } else {
+                        w.confirm_saved_guard_active
+                    }}
+                </p>
+            </div>
+            {if saved_confirmed.get() {
                 view! {
-                    <p><A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A></p>
+                    <p><A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{ch.back_to_home}</A></p>
                 }
                 .into_any()
             } else {
@@ -5371,13 +4999,13 @@ fn WelcomeRevealedCredentials(
                             disabled=true
                             aria-describedby="confirm-secret-hint"
                         >
-                            "Back to home (confirm saved above)"
+                            {w.back_home_confirm_above_btn}
                         </button>
                     </p>
                 }
                 .into_any()
-            }
-        }}
+            }}
+        }
     }
 }
 
@@ -5608,13 +5236,16 @@ fn Welcome() -> impl IntoView {
 
     view! {
         <NoIndexPageMeta
-            title="Your S3nomi Account — S3nomi"
-            description="Post-checkout S3nomi account provisioning and one-time credential claim."
+            title=move || welcome_copy(active_locale()).meta_title
+            description=move || welcome_copy(active_locale()).meta_description
         />
         <section class="wrap section narrow prose">
-            <Suspense fallback=move || view! {
-                <h1>"Preparing your S3nomi account…"</h1>
-                <p class="lead">"Verifying your Stripe checkout session and provisioning your storage credentials…"</p>
+            <Suspense fallback=move || {
+                let w = welcome_copy(active_locale());
+                view! {
+                    <h1>{w.suspense_h1}</h1>
+                    <p class="lead">{w.suspense_lead}</p>
+                }
             }>
                 {move || {
                     let sid = session_id();
@@ -5628,6 +5259,8 @@ fn Welcome() -> impl IntoView {
                         }
                         .into_any();
                     }
+                    let loc = active_locale();
+                    let w = welcome_copy(loc);
 
                     let resolved_order = order_res.get().map(|r| match r {
                         Ok(v) => WelcomeOrderView::from_vec(&v),
@@ -5662,112 +5295,108 @@ fn Welcome() -> impl IntoView {
                                 && order.yearly_quota_bytes <= 0;
                             if is_redacted_secretless_topup {
                                 view! {
-                                    <h1>{format!("Top-Up Credited (+{} GiB)", order.quota_gb)}</h1>
+                                    <h1>{format_secretless_topup_h1(loc, order.quota_gb)}</h1>
                                     <p class="lead">
-                                        {format!("+{} GiB of storage quota has been credited to your S3nomi access key.", order.quota_gb)}
+                                        {format_secretless_topup_lead(loc, order.quota_gb)}
                                     </p>
                                     <div class="creds-card">
-                                        <h2>"Top-Up Summary"</h2>
+                                        <h2>{w.topup_summary_h2_secretless}</h2>
                                         <dl class="creds-grid">
                                             {(!order.access_key.is_empty()).then(|| view! {
-                                                <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                                <dt>{w.field_ak}</dt>
                                                 <dd>
                                                     <span class="cred-dd-row">
-                                                        <code>{order.access_key.clone()}</code>
+                                                        <code dir="ltr">{order.access_key.clone()}</code>
                                                         <CopyButton
                                                             value=ak_copy
-                                                            aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                            aria_label=w.copy_ak_aria
                                                             hydrated=hydrated
                                                         />
                                                     </span>
                                                 </dd>
                                             })}
-                                            <dt>"Added Top-Up"</dt>
-                                            <dd>{format!("+{} GiB", order.quota_gb)}</dd>
+                                            <dt>{w.added_topup_label}</dt>
+                                            <dd>{format_added_topup_value(loc, order.quota_gb)}</dd>
                                         </dl>
-                                        <p class="fine">
-                                            "Your existing S3 Access Key ID and Secret Access Key remain active. Unused top-up capacity carries over month to month until exhausted or the end of your annual term."
-                                        </p>
+                                        <p class="fine">{w.topup_carryover_fine}</p>
                                     </div>
                                     <p>
-                                        <A href="/download" {..} class="btn btn-primary">"Open S3nomi App / Web Vault"</A>
+                                        <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
                                         " "
-                                        <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
+                                        <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
                                         " "
-                                        <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
+                                        <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                     </p>
                                 }.into_any()
                             } else {
                                 let bkt_copy = Zeroizing::new(order.bucket.clone());
                                 let tid_copy = Zeroizing::new(order.tenant_id.clone());
                                 view! {
-                                    <h1>"Storage Quota Top-Up Confirmed"</h1>
+                                    <h1>{w.topup_confirmed_h1}</h1>
                                     <p class="lead">
-                                        {format!("+{0} GiB has been added to your S3nomi account.", order.quota_gb)}
+                                        {format_topup_added_lead(loc, order.quota_gb)}
                                     </p>
                                     <div class="creds-card">
-                                        <h2>"Updated Quota Summary"</h2>
+                                        <h2>{w.topup_summary_h2_auth}</h2>
                                         <dl class="creds-grid">
                                             {(!order.access_key.is_empty()).then(|| view! {
-                                                <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                                <dt>{w.field_ak}</dt>
                                                 <dd>
                                                     <span class="cred-dd-row">
-                                                        <code>{order.access_key.clone()}</code>
+                                                        <code dir="ltr">{order.access_key.clone()}</code>
                                                         <CopyButton
                                                             value=ak_copy
-                                                            aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                            aria_label=w.copy_ak_aria
                                                             hydrated=hydrated
                                                         />
                                                     </span>
                                                 </dd>
                                             })}
                                             {(!order.bucket.is_empty()).then(|| view! {
-                                                <dt>"Default Bucket"</dt>
+                                                <dt>{w.field_bucket}</dt>
                                                 <dd>
                                                     <span class="cred-dd-row">
-                                                        <code>{order.bucket.clone()}</code>
+                                                        <code dir="ltr">{order.bucket.clone()}</code>
                                                         <CopyButton
                                                             value=bkt_copy
-                                                            aria_label="Copy Default Bucket"
+                                                            aria_label=w.copy_bucket_aria
                                                             hydrated=hydrated
                                                         />
                                                     </span>
                                                 </dd>
                                             })}
                                             {(!order.tenant_id.is_empty()).then(|| view! {
-                                                <dt>"Tenant ID"</dt>
+                                                <dt>{w.field_tid}</dt>
                                                 <dd>
                                                     <span class="cred-dd-row">
-                                                        <code>{order.tenant_id.clone()}</code>
+                                                        <code dir="ltr">{order.tenant_id.clone()}</code>
                                                         <CopyButton
                                                             value=tid_copy
-                                                            aria_label="Copy Tenant ID"
+                                                            aria_label=w.copy_tid_aria
                                                             hydrated=hydrated
                                                         />
                                                     </span>
                                                 </dd>
                                             })}
-                                            <dt>"Added Top-Up"</dt>
-                                            <dd>{format!("+{} GiB", order.quota_gb)}</dd>
+                                            <dt>{w.added_topup_label}</dt>
+                                            <dd>{format_added_topup_value(loc, order.quota_gb)}</dd>
                                             {(order.monthly_quota_bytes > 0).then(|| view! {
-                                                <dt>"Monthly Quota Cap"</dt>
-                                                <dd>{format_gib(order.monthly_quota_bytes)}</dd>
+                                                <dt>{w.field_monthly_cap}</dt>
+                                                <dd>{format_gib_localized(loc, order.monthly_quota_bytes)}</dd>
                                             })}
                                             {(order.yearly_quota_bytes > 0).then(|| view! {
-                                                <dt>"Annual Quota Cap"</dt>
-                                                <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                                <dt>{w.field_annual_cap}</dt>
+                                                <dd>{format_gib_localized(loc, order.yearly_quota_bytes)}</dd>
                                             })}
                                         </dl>
-                                        <p class="fine">
-                                            "Your existing S3 Access Key ID and Secret Access Key remain active. Unused top-up capacity carries over month to month until exhausted or the end of your annual term."
-                                        </p>
+                                        <p class="fine">{w.topup_carryover_fine}</p>
                                     </div>
                                     <p>
-                                        <A href="/download" {..} class="btn btn-primary">"Open S3nomi App / Web Vault"</A>
+                                        <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
                                         " "
-                                        <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
+                                        <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
                                         " "
-                                        <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
+                                        <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                     </p>
                                 }.into_any()
                             }
@@ -5777,65 +5406,61 @@ fn Welcome() -> impl IntoView {
                             let bkt_copy = Zeroizing::new(order.bucket.clone());
                             let tid_copy = Zeroizing::new(order.tenant_id.clone());
                             view! {
-                                <h1>"Annual Subscription Renewal Confirmed"</h1>
-                                <p class="lead">
-                                    "Your S3nomi annual subscription has been renewed for a new 365-day term."
-                                </p>
+                                <h1>{w.renewal_h1}</h1>
+                                <p class="lead">{w.renewal_lead}</p>
                                 <div class="creds-card">
-                                    <h2>"Renewed Account Summary"</h2>
+                                    <h2>{w.renewal_h2}</h2>
                                     <dl class="creds-grid">
                                         {(!order.access_key.is_empty()).then(|| view! {
-                                            <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                            <dt>{w.field_ak}</dt>
                                             <dd>
                                                 <span class="cred-dd-row">
-                                                    <code>{order.access_key.clone()}</code>
+                                                    <code dir="ltr">{order.access_key.clone()}</code>
                                                     <CopyButton
                                                         value=ak_copy
-                                                        aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                        aria_label=w.copy_ak_aria
                                                         hydrated=hydrated
                                                     />
                                                 </span>
                                             </dd>
                                         })}
                                         {(!order.bucket.is_empty()).then(|| view! {
-                                            <dt>"Default Bucket"</dt>
+                                            <dt>{w.field_bucket}</dt>
                                             <dd>
                                                 <span class="cred-dd-row">
-                                                    <code>{order.bucket.clone()}</code>
+                                                    <code dir="ltr">{order.bucket.clone()}</code>
                                                     <CopyButton
                                                         value=bkt_copy
-                                                        aria_label="Copy Default Bucket"
+                                                        aria_label=w.copy_bucket_aria
                                                         hydrated=hydrated
                                                     />
                                                 </span>
                                             </dd>
                                         })}
-                                        <dt>"Tenant ID"</dt>
+                                        <dt>{w.field_tid}</dt>
                                         <dd>
                                             <span class="cred-dd-row">
-                                                <code>{order.tenant_id.clone()}</code>
+                                                <code dir="ltr">{order.tenant_id.clone()}</code>
                                                 <CopyButton
                                                     value=tid_copy
-                                                    aria_label="Copy Tenant ID"
+                                                    aria_label=w.copy_tid_aria
                                                     hydrated=hydrated
                                                 />
                                             </span>
                                         </dd>
-                                        <dt>"Monthly Quota Cap"</dt>
-                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
-                                        <dt>"Annual Quota Cap"</dt>
-                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                        <dt>{w.field_monthly_cap}</dt>
+                                        <dd>{format_gib_localized(loc, order.monthly_quota_bytes)}</dd>
+                                        <dt>{w.field_annual_cap}</dt>
+                                        <dd>{format_gib_localized(loc, order.yearly_quota_bytes)}</dd>
                                     </dl>
-                                    <p class="fine">
-                                        "Your existing S3 Access Key ID and Secret Access Key remain active."
-                                    </p>
+                                    <p class="fine">{w.renewal_fine}</p>
                                 </div>
                                 <p>
-                                    <A href="/download" {..} class="btn btn-primary">"Open S3nomi App / Web Vault"</A>
+                                    <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
                                     " "
-                                    <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
+                                    <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
                                     " "
-                                    <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
+                                    <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                 </p>
                             }.into_any()
                         }
@@ -5857,6 +5482,7 @@ fn Welcome() -> impl IntoView {
                                     if claim_in_flight.get_untracked() {
                                         return;
                                     }
+                                    let req_loc = active_locale();
                                     let auto_dl = want_auto_download_env.get_untracked();
                                     claim_in_flight.set(true);
                                     claim_error.set(None);
@@ -5866,7 +5492,8 @@ fn Welcome() -> impl IntoView {
                                         move |raw: String| {
                                             let zeroized_raw = Zeroizing::new(raw);
                                             claim_in_flight.set(false);
-                                            match parse_wire_claim_response_zeroizing(
+                                            match parse_wire_claim_response_zeroizing_for_locale(
+                                                req_loc,
                                                 &cb_sid,
                                                 zeroized_raw.as_str(),
                                             ) {
@@ -5901,7 +5528,7 @@ fn Welcome() -> impl IntoView {
                                         },
                                     )
                                         as Box<dyn FnMut(String)>);
-                                    s3nomi_claim_secret_json(&req_sid, &cb);
+                                    s3nomi_claim_secret_json(&req_sid, req_loc.code(), &cb);
                                     let _ = claim_cb_slot.try_update_value(|slot| *slot = Some(cb));
                                 }
                                 #[cfg(not(feature = "hydrate"))]
@@ -5917,67 +5544,63 @@ fn Welcome() -> impl IntoView {
                             };
 
                             view! {
-                                <h1>"Your S3nomi Account Is Ready"</h1>
-                                <p class="lead">
-                                    "Your S3 bucket and access key are active. To protect your credentials from browser prefetching and link scanners, your "
-                                    <code>"AWS_SECRET_ACCESS_KEY"</code>
-                                    " is held until you explicitly reveal it below."
-                                </p>
+                                <h1>{w.preclaim_h1}</h1>
+                                <p class="lead">{render_prose_with_ltr_code(w.preclaim_lead)}</p>
                                 <div class="creds-card">
-                                    <h2>"S3 Account Metadata"</h2>
+                                    <h2>{w.account_metadata_h2}</h2>
                                     <dl class="creds-grid">
-                                        <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                        <dt>{w.field_ak}</dt>
                                         <dd>
                                             <span class="cred-dd-row">
-                                                <code>{order.access_key.clone()}</code>
+                                                <code dir="ltr">{order.access_key.clone()}</code>
                                                 <CopyButton
                                                     value=ak_copy
-                                                    aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                    aria_label=w.copy_ak_aria
                                                     hydrated=hydrated
                                                 />
                                             </span>
                                         </dd>
-                                        <dt>"Default Bucket"</dt>
+                                        <dt>{w.field_bucket}</dt>
                                         <dd>
                                             <span class="cred-dd-row">
-                                                <code>{order.bucket.clone()}</code>
+                                                <code dir="ltr">{order.bucket.clone()}</code>
                                                 <CopyButton
                                                     value=bkt_copy
-                                                    aria_label="Copy Default Bucket"
+                                                    aria_label=w.copy_bucket_aria
                                                     hydrated=hydrated
                                                 />
                                             </span>
                                         </dd>
-                                        <dt>"S3 Endpoint URL"</dt>
+                                        <dt>{w.field_endpoint}</dt>
                                         <dd>
                                             <span class="cred-dd-row">
-                                                <code>{order.endpoint_url.clone()}</code>
+                                                <code dir="ltr">{order.endpoint_url.clone()}</code>
                                                 <CopyButton
                                                     value=ep_copy
-                                                    aria_label="Copy S3 Endpoint URL"
+                                                    aria_label=w.copy_endpoint_aria
                                                     hydrated=hydrated
                                                 />
                                             </span>
                                         </dd>
-                                        <dt>"S3 Region"</dt>
-                                        <dd><code>"us-east-1"</code></dd>
-                                        <dt>"Tenant ID"</dt>
+                                        <dt>{w.field_region}</dt>
+                                        <dd><code dir="ltr">"us-east-1"</code></dd>
+                                        <dt>{w.field_tid}</dt>
                                         <dd>
                                             <span class="cred-dd-row">
-                                                <code>{order.tenant_id.clone()}</code>
+                                                <code dir="ltr">{order.tenant_id.clone()}</code>
                                                 <CopyButton
                                                     value=tid_copy
-                                                    aria_label="Copy Tenant ID"
+                                                    aria_label=w.copy_tid_aria
                                                     hydrated=hydrated
                                                 />
                                             </span>
                                         </dd>
-                                        <dt>"Monthly Quota Cap"</dt>
-                                        <dd>{format_gib(order.monthly_quota_bytes)}</dd>
-                                        <dt>"Annual Quota Cap"</dt>
-                                        <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                        <dt>{w.field_monthly_cap}</dt>
+                                        <dd>{format_gib_localized(loc, order.monthly_quota_bytes)}</dd>
+                                        <dt>{w.field_annual_cap}</dt>
+                                        <dd>{format_gib_localized(loc, order.yearly_quota_bytes)}</dd>
                                     </dl>
-                                    <h3>"One-Time Secret Key Claim"</h3>
+                                    <h3>{w.one_time_claim_h3}</h3>
                                     {move || {
                                         claim_error.get().map(|err_msg| view! {
                                             <p class="alert" role="alert">{err_msg}</p>
@@ -5990,6 +5613,7 @@ fn Welcome() -> impl IntoView {
                                         on:submit=on_claim_submit
                                     >
                                         <input type="hidden" name="session_id" value=sid.clone() />
+                                        <input type="hidden" name="lang" value=move || active_locale().code() />
                                         <div class="cta-row">
                                             <button
                                                 class="btn btn-primary btn-lg"
@@ -6000,10 +5624,11 @@ fn Welcome() -> impl IntoView {
                                                 on:click=move |_| want_auto_download_env.set(false)
                                             >
                                                 {move || {
+                                                    let w = welcome_copy(active_locale());
                                                     if claim_in_flight.get() {
-                                                        "Revealing secret key…"
+                                                        w.revealing_secret_btn
                                                     } else {
-                                                        "Reveal One-Time Secret Key"
+                                                        w.reveal_secret_btn
                                                     }
                                                 }}
                                             </button>
@@ -6015,14 +5640,11 @@ fn Welcome() -> impl IntoView {
                                                 disabled=move || claim_in_flight.get()
                                                 on:click=move |_| want_auto_download_env.set(true)
                                             >
-                                                "Download s3nomi-credentials.env"
+                                                {w.download_env_btn}
                                             </button>
                                         </div>
                                         <p class="fine">
-                                            "Clicking either button claims your "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                            " once and permanently erases it from our server. Have your password manager or "
-                                            <code>".env"</code>" file ready before clicking—and save your "
-                                            <code>"Tenant ID"</code>" alongside your Master Passphrase if using the S3nomi app."
+                                            {render_prose_with_ltr_code(w.one_time_secret_ready_note)}
                                         </p>
                                     </form>
                                 </div>
@@ -6034,14 +5656,14 @@ fn Welcome() -> impl IntoView {
                                     secret_claimable=true
                                     hydrated=hydrated
                                 />
-                                <p><A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A></p>
+                                <p><A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A></p>
                             }.into_any()
                         }
                         Some(order) if order.status == "provisioned" => {
-                            let wipe_reason = if order.secret_key_claimed {
-                                "has already been claimed and permanently wiped from our server."
+                            let wipe_note = if order.secret_key_claimed {
+                                w.already_claimed_note
                             } else {
-                                "was not claimed within the one-time security window and has been permanently wiped from our server."
+                                w.expired_unclaimed_note
                             };
                             let has_full_meta = !order.access_key.is_empty()
                                 || !order.bucket.is_empty()
@@ -6055,85 +5677,82 @@ fn Welcome() -> impl IntoView {
                             let ep_copy = Zeroizing::new(order.endpoint_url.clone());
                             let tid_copy = Zeroizing::new(order.tenant_id.clone());
                             view! {
-                                <h1>"Your S3nomi Account Is Active"</h1>
+                                <h1>{w.active_h1}</h1>
                                 <p class="alert" role="alert">
-                                    "For zero-knowledge security, your "<code>"AWS_SECRET_ACCESS_KEY"</code>
-                                    " is revealed only once and "{wipe_reason}
+                                    {render_prose_with_ltr_code(wipe_note)}
                                 </p>
                                 <div class="creds-card">
-                                    <h2>"S3 Account Metadata"</h2>
+                                    <h2>{w.account_metadata_h2}</h2>
                                     {if has_full_meta {
                                         view! {
                                             <dl class="creds-grid">
                                                 {(!order.access_key.is_empty()).then(|| view! {
-                                                    <dt>"AWS_ACCESS_KEY_ID"</dt>
+                                                    <dt>{w.field_ak}</dt>
                                                     <dd>
                                                         <span class="cred-dd-row">
-                                                            <code>{order.access_key.clone()}</code>
+                                                            <code dir="ltr">{order.access_key.clone()}</code>
                                                             <CopyButton
                                                                 value=ak_copy
-                                                                aria_label="Copy AWS_ACCESS_KEY_ID"
+                                                                aria_label=w.copy_ak_aria
                                                                 hydrated=hydrated
                                                             />
                                                         </span>
                                                     </dd>
                                                 })}
                                                 {(!order.bucket.is_empty()).then(|| view! {
-                                                    <dt>"Default Bucket"</dt>
+                                                    <dt>{w.field_bucket}</dt>
                                                     <dd>
                                                         <span class="cred-dd-row">
-                                                            <code>{order.bucket.clone()}</code>
+                                                            <code dir="ltr">{order.bucket.clone()}</code>
                                                             <CopyButton
                                                                 value=bkt_copy
-                                                                aria_label="Copy Default Bucket"
+                                                                aria_label=w.copy_bucket_aria
                                                                 hydrated=hydrated
                                                             />
                                                         </span>
                                                     </dd>
                                                 })}
                                                 {(!order.endpoint_url.is_empty()).then(|| view! {
-                                                    <dt>"S3 Endpoint URL"</dt>
+                                                    <dt>{w.field_endpoint}</dt>
                                                     <dd>
                                                         <span class="cred-dd-row">
-                                                            <code>{order.endpoint_url.clone()}</code>
+                                                            <code dir="ltr">{order.endpoint_url.clone()}</code>
                                                             <CopyButton
                                                                 value=ep_copy
-                                                                aria_label="Copy S3 Endpoint URL"
+                                                                aria_label=w.copy_endpoint_aria
                                                                 hydrated=hydrated
                                                             />
                                                         </span>
                                                     </dd>
                                                 })}
-                                                <dt>"S3 Region"</dt>
-                                                <dd><code>"us-east-1"</code></dd>
+                                                <dt>{w.field_region}</dt>
+                                                <dd><code dir="ltr">"us-east-1"</code></dd>
                                                 {(!order.tenant_id.is_empty()).then(|| view! {
-                                                    <dt>"Tenant ID"</dt>
+                                                    <dt>{w.field_tid}</dt>
                                                     <dd>
                                                         <span class="cred-dd-row">
-                                                            <code>{order.tenant_id.clone()}</code>
+                                                            <code dir="ltr">{order.tenant_id.clone()}</code>
                                                             <CopyButton
                                                                 value=tid_copy
-                                                                aria_label="Copy Tenant ID"
+                                                                aria_label=w.copy_tid_aria
                                                                 hydrated=hydrated
                                                             />
                                                         </span>
                                                     </dd>
                                                 })}
                                                 {(order.monthly_quota_bytes > 0).then(|| view! {
-                                                    <dt>"Monthly Quota Cap"</dt>
-                                                    <dd>{format_gib(order.monthly_quota_bytes)}</dd>
+                                                    <dt>{w.field_monthly_cap}</dt>
+                                                    <dd>{format_gib_localized(loc, order.monthly_quota_bytes)}</dd>
                                                 })}
                                                 {(order.yearly_quota_bytes > 0).then(|| view! {
-                                                    <dt>"Annual Quota Cap"</dt>
-                                                    <dd>{format_gib(order.yearly_quota_bytes)}</dd>
+                                                    <dt>{w.field_annual_cap}</dt>
+                                                    <dd>{format_gib_localized(loc, order.yearly_quota_bytes)}</dd>
                                                 })}
                                             </dl>
                                         }.into_any()
                                     } else {
                                         view! {
-                                            <p class="fine">
-                                                "Detailed onboarding metadata for this historical checkout session has been archived from the web server. Your S3 bucket and existing credentials remain active on the gateway."
-                                            </p>
+                                            <p class="fine">{w.compacted_note}</p>
                                         }.into_any()
                                     }}
                                 </div>
@@ -6149,29 +5768,30 @@ fn Welcome() -> impl IntoView {
                                 })}
                                 <p>
                                     {(!has_full_meta).then(|| view! {
-                                        <A href="/download" {..} class="btn btn-primary">"Download S3nomi App / Web Vault"</A>
-                                        " "
+                                        <span>
+                                            <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.download_app_vault_btn}</A>
+                                            " "
+                                        </span>
                                     })}
-                                    <A href="/pricing#manage-account" {..} class="btn btn-ghost">"Manage billing or rotate keys"</A>
+                                    <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
                                     " "
-                                    <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
+                                    <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                 </p>
                             }.into_any()
                         }
                         Some(order) if order.status == "awaiting_payment" => {
                             view! {
-                                <h1>"Bank Payment Processing — Bookmark This Page"</h1>
+                                <h1>{w.awaiting_h1}</h1>
                                 <p class="alert" role="alert">
-                                    "Stripe has recorded your checkout ("<code>{sid.clone()}</code>
-                                    ") and is waiting for your bank transfer or debit settlement to clear. Because S3nomi is zero-knowledge and never emails your "
-                                    <code>"AWS_SECRET_ACCESS_KEY"</code>
-                                    ", please bookmark this exact page URL now and return once your payment settles to reveal your one-time secret key."
+                                    {w.awaiting_part1}
+                                    <code dir="ltr">{sid.clone()}</code>
+                                    {render_prose_with_ltr_code(w.awaiting_part2)}
                                 </p>
                                 <div class="cta-row">
                                     <form
                                         class="inline-action-form"
                                         method="get"
-                                        action="/welcome"
+                                        action=loc.localize_path("/welcome")
                                         on:submit=move |ev| {
                                             ev.prevent_default();
                                             trigger_manual_refresh();
@@ -6185,15 +5805,16 @@ fn Welcome() -> impl IntoView {
                                             aria-busy=move || if is_refreshing() { "true" } else { "false" }
                                         >
                                             {move || {
+                                                let w = welcome_copy(active_locale());
                                                 if is_refreshing() {
-                                                    "Checking payment status…"
+                                                    w.awaiting_checking_btn
                                                 } else {
-                                                    "Check payment status"
+                                                    w.awaiting_check_btn
                                                 }
                                             }}
                                         </button>
                                     </form>
-                                    <A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A>
+                                    <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                 </div>
                             }.into_any()
                         }
@@ -6202,20 +5823,18 @@ fn Welcome() -> impl IntoView {
                             let mailto_btn = format!("mailto:{}", legal.contact_email);
                             let email_label = legal.contact_email;
                             view! {
-                                <h1>"Order Automatically Refunded — EEA Purchases Excluded"</h1>
-                                <div class="card" role="region" aria-label="EEA Purchase Automatically Refunded">
-                                    <p class="alert" role="alert">
-                                        "Purchases using a billing address or payment method issued in the 30 European Economic Area (EEA) countries (EU-27, Iceland, Liechtenstein, and Norway) are excluded at launch. No storage credentials were provisioned, any recurring subscription has been canceled, and any captured payment has been automatically refunded to your original payment method."
-                                    </p>
+                                <h1>{w.eea_h1}</h1>
+                                <div class="card" role="region" aria-label=w.eea_region_aria>
+                                    <p class="alert" role="alert">{w.eea_body}</p>
                                     <p class="fine">
-                                        "Refunds typically appear on your bank or card statement within 5–10 business days. Reference session ID: "
-                                        <code>{sid}</code>
-                                        ". Questions? Email "
+                                        {w.eea_fine_before_sid}
+                                        <code dir="ltr">{sid}</code>
+                                        {w.eea_fine_before_email}
                                         <a href=mailto_btn.clone()>{email_label}</a>"."
                                     </p>
                                     <div class="cta-row">
-                                        <A href="/pricing" {..} class="btn btn-primary">"Return to Pricing"</A>
-                                        <a class="btn btn-ghost" href=mailto_btn>"Contact Support"</a>
+                                        <A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{w.return_pricing_btn}</A>
+                                        <a class="btn btn-ghost" href=mailto_btn>{w.contact_support_btn}</a>
                                     </div>
                                 </div>
                             }.into_any()
@@ -6226,18 +5845,18 @@ fn Welcome() -> impl IntoView {
                             let mailto_btn = mailto_alert.clone();
                             let email_label = legal.contact_email;
                             view! {
-                                <h1>"Account Provisioning Could Not Complete"</h1>
+                                <h1>{w.failed_h1}</h1>
                                 <p class="alert" role="alert">
-                                    "We were unable to apply this order automatically (for example, if a payment failed to settle or a top-up referenced an inactive access key). Please email "
+                                    {w.failed_before_email}
                                     <a href=mailto_alert>{email_label}</a>
-                                    " quoting session ID "
-                                    <code>{sid}</code>
-                                    " so we can resolve or refund your order promptly."
+                                    {w.failed_before_sid}
+                                    <code dir="ltr">{sid}</code>
+                                    {w.failed_after_sid}
                                 </p>
                                 <p>
-                                    <A href="/pricing" {..} class="btn btn-primary">"Return to Pricing"</A>
+                                    <A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{w.return_pricing_btn}</A>
                                     " "
-                                    <a class="btn btn-ghost" href=mailto_btn>"Contact Support"</a>
+                                    <a class="btn btn-ghost" href=mailto_btn>{w.contact_support_btn}</a>
                                 </p>
                             }.into_any()
                         }
@@ -6253,37 +5872,38 @@ fn Welcome() -> impl IntoView {
                                     || auto_poll_elapsed_secs.get() >= MAX_AUTO_POLL_ELAPSED_SECS
                             };
                             view! {
-                                <h1>"Provisioning your S3nomi account…"</h1>
-                                <p class="lead">
-                                    "Stripe has approved your purchase. We are generating your S3 credentials and bucket now—this page checks automatically with backoff for up to a minute."
-                                </p>
+                                <h1>{w.pending_h1}</h1>
+                                <p class="lead">{w.pending_lead}</p>
                                 {move || {
+                                    let cur_loc = active_locale();
+                                    let w = welcome_copy(cur_loc);
                                     if timed_out() {
                                         let m_href = support_mailto.clone();
                                         let m_lbl = support_email.clone();
                                         let s_code = sid_alert.clone();
                                         view! {
                                             <p class="alert" role="alert">
-                                                "Provisioning is taking longer than expected (over 60 seconds elapsed), so automatic background polling has paused. Your Stripe checkout ("
-                                                <code>{s_code.clone()}</code>
-                                                ") is safely recorded—please bookmark this page URL and click "
-                                                <strong>"Refresh credentials now"</strong>
-                                                " below in a moment, or email "
+                                                {w.paused_60s_part1}
+                                                <code dir="ltr">{s_code.clone()}</code>
+                                                {w.paused_60s_part2}
+                                                <strong>{w.refresh_status_btn}</strong>
+                                                {w.paused_60s_part3}
                                                 <a href=m_href>{m_lbl}</a>
-                                                " quoting session ID "<code>{s_code}</code>
-                                                " if this persists."
+                                                {w.paused_60s_part4}<code dir="ltr">{s_code}</code>
+                                                {w.paused_60s_part5}
                                             </p>
                                         }.into_any()
                                     } else {
                                         let elapsed = auto_poll_elapsed_secs.get();
                                         let checks = auto_poll_attempts.get().max(poll_from_query());
+                                        let total_checks = if elapsed > 0 {
+                                            PENDING_POLL_BACKOFF_SECS.len()
+                                        } else {
+                                            NOJS_POLL_BACKOFF_SECS.len()
+                                        };
                                         (checks > 0).then(|| view! {
                                             <p class="fine" role="status" aria-live="polite">
-                                                {if elapsed > 0 {
-                                                    format!("Still provisioning ({elapsed}s elapsed; automatic check {checks} of {})…", PENDING_POLL_BACKOFF_SECS.len())
-                                                } else {
-                                                    format!("Still provisioning (automatic check {checks} of {})…", NOJS_POLL_BACKOFF_SECS.len())
-                                                }}
+                                                {format_poll_progress(cur_loc, elapsed, checks, total_checks)}
                                             </p>
                                         }).into_any()
                                     }
@@ -6292,7 +5912,7 @@ fn Welcome() -> impl IntoView {
                                     <form
                                         class="inline-action-form"
                                         method="get"
-                                        action="/welcome"
+                                        action=loc.localize_path("/welcome")
                                         on:submit=move |ev| {
                                             ev.prevent_default();
                                             trigger_manual_refresh();
@@ -6306,10 +5926,11 @@ fn Welcome() -> impl IntoView {
                                             aria-busy=move || if is_refreshing() { "true" } else { "false" }
                                         >
                                             {move || {
+                                                let w = welcome_copy(active_locale());
                                                 if is_refreshing() {
-                                                    "Refreshing credentials…"
+                                                    w.refreshing_status_btn
                                                 } else {
-                                                    "Refresh credentials now"
+                                                    w.refresh_status_btn
                                                 }
                                             }}
                                         </button>
@@ -6331,29 +5952,28 @@ fn Welcome() -> impl IntoView {
                                     || auto_poll_elapsed_secs.get() >= MAX_AUTO_POLL_ELAPSED_SECS
                             };
                             view! {
-                                <h1>"Verifying your S3nomi checkout…"</h1>
+                                <h1>{w.verifying_h1}</h1>
                                 <p class="lead">
                                     {if is_rl {
-                                        format!(
-                                            "Checkout status checks are temporarily rate-limited; we will retry automatically in about {retry_hint} seconds. Please keep this page open."
-                                        )
+                                        format_rate_limited_lead(loc, retry_hint)
                                     } else {
-                                        "We are temporarily waiting on checkout verification and will retry automatically with backoff. Please keep this page open.".to_string()
+                                        w.temp_unavailable_lead.to_string()
                                     }}
                                 </p>
                                 {move || {
+                                    let w = welcome_copy(active_locale());
                                     timed_out().then(|| {
                                         let m_href = support_mailto.clone();
                                         let m_lbl = support_email.clone();
                                         let s_code = sid_alert.clone();
                                         view! {
                                             <p class="alert" role="alert">
-                                                "Verification is still waiting on a temporary upstream response (over 60 seconds elapsed), so automatic retries have paused. Please click "
-                                                <strong>"Retry verification now"</strong>
-                                                " below in a moment, or email "
+                                                {w.verifying_paused_part1}
+                                                <strong>{w.retry_verification_btn}</strong>
+                                                {w.verifying_paused_part2}
                                                 <a href=m_href>{m_lbl}</a>
-                                                " quoting session ID "<code>{s_code}</code>
-                                                " if this continues."
+                                                {w.verifying_paused_part3}<code dir="ltr">{s_code}</code>
+                                                {w.verifying_paused_part4}
                                             </p>
                                         }
                                     })
@@ -6362,7 +5982,7 @@ fn Welcome() -> impl IntoView {
                                     <form
                                         class="inline-action-form"
                                         method="get"
-                                        action="/welcome"
+                                        action=loc.localize_path("/welcome")
                                         on:submit=move |ev| {
                                             ev.prevent_default();
                                             trigger_manual_refresh();
@@ -6376,10 +5996,11 @@ fn Welcome() -> impl IntoView {
                                             aria-busy=move || if is_refreshing() { "true" } else { "false" }
                                         >
                                             {move || {
+                                                let w = welcome_copy(active_locale());
                                                 if is_refreshing() {
-                                                    "Retrying verification…"
+                                                    w.retrying_verification_btn
                                                 } else {
-                                                    "Retry verification now"
+                                                    w.retry_verification_btn
                                                 }
                                             }}
                                         </button>
@@ -6390,32 +6011,28 @@ fn Welcome() -> impl IntoView {
                         _ => {
                             let _ = &saved_pending_claim;
                             view! {
-                                <h1>"Thank you"</h1>
-                                <p class="lead">
-                                    "After completing Stripe Checkout, you are redirected here with your "
-                                    <code>"session_id"</code>" to reveal and copy your "<code>"AWS_ACCESS_KEY_ID"</code>
-                                    " and "<code>"AWS_SECRET_ACCESS_KEY"</code>" directly on screen."
-                                </p>
+                                <h1>{w.missing_h1}</h1>
+                                <p class="lead">{render_prose_with_ltr_code(w.missing_lead)}</p>
                                 {move || {
+                                    let w = welcome_copy(active_locale());
                                     saved_pending_claim.get().map(|(_saved_sid, saved_url)| view! {
-                                        <div class="card ticket-card" role="region" aria-label="Saved Claim Ticket">
-                                            <h2>"Saved Claim Ticket Found"</h2>
-                                            <p class="fine">
-                                                "This browser session has a saved Claim Ticket waiting from your recent checkout:"
-                                            </p>
+                                        <div class="card ticket-card" role="region" aria-label=w.saved_ticket_region_aria>
+                                            <h2>{w.saved_ticket_h2}</h2>
+                                            <p class="fine">{w.saved_ticket_lead}</p>
                                             <div class="cta-row">
                                                 <a class="btn btn-primary" href=saved_url>
-                                                    "Resume your saved Claim Ticket"
+                                                    {w.saved_ticket_resume_btn}
                                                 </a>
                                             </div>
                                         </div>
                                     })
                                 }}
                                 <p>
-                                    "Need to subscribe or add a 10–100 GiB top-up to an existing "
-                                    <code>"AWS_ACCESS_KEY_ID"</code>"? Visit the "<A href="/pricing#topup">"Pricing page"</A>"."
+                                    {render_prose_with_ltr_code(w.missing_pricing_before_link)}
+                                    <A href=loc.localize_path("/pricing#topup")>{w.missing_pricing_link}</A>
+                                    {w.missing_pricing_after_link}
                                 </p>
-                                <p><A href="/" exact=true {..} class="btn btn-ghost">"Back to home"</A></p>
+                                <p><A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A></p>
                             }.into_any()
                         }
                     }
@@ -6435,13 +6052,20 @@ fn NotFound() -> impl IntoView {
     }
     view! {
         <NoIndexPageMeta
-            title="Page not found — S3nomi"
-            description="The requested page could not be found on S3nomi."
+            title=move || chrome_copy(active_locale()).not_found_meta_title
+            description=move || chrome_copy(active_locale()).not_found_meta_desc
         />
-        <section class="wrap section narrow prose">
-            <h1>"Page not found"</h1>
-            <p>"That page doesn't exist. Try the "<A href="/" exact=true>"home page"</A>"."</p>
-        </section>
+        {move || {
+            let loc = active_locale();
+            let ch = chrome_copy(loc);
+            view! {
+                <section class="wrap section narrow prose">
+                    <h1>{ch.not_found_h1}</h1>
+                    <p>{ch.not_found_lead}</p>
+                    <p><A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{ch.back_to_home}</A></p>
+                </section>
+            }
+        }}
     }
 }
 
@@ -6490,12 +6114,16 @@ pub(crate) async fn render_ssr_for_test_with_release(
         .output_name("s3nomi_site")
         .site_root("target/site")
         .build();
+    let parsed_uri: axum::http::Uri = uri.parse().unwrap();
+    let req_locale =
+        crate::i18n::resolve_locale_from_path_and_query(parsed_uri.path(), parsed_uri.query());
     let origin = crate::legal::SiteOrigin(crate::legal::sanitize_public_site_origin(site_url));
     let handler = leptos_axum::render_app_to_stream_in_order_with_context(
         move || {
             provide_context(legal_cfg.clone());
             provide_context(app_release_cfg.clone());
             provide_context(origin.clone());
+            provide_context(req_locale);
         },
         move || shell(options.clone()),
     );
@@ -8684,5 +8312,168 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn welcome_revealed_credentials_locale_override_never_remounts_or_clears_flag() {
+        use leptos::prelude::{Memo, Owner, RwSignal};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let owner = Owner::new();
+        owner.with(|| {
+            let in_mem = InMemoryLocaleOverride(RwSignal::new(None));
+            let one_time_live = OneTimeSecretLiveFlag(RwSignal::new(false));
+            provide_context(in_mem);
+            provide_context(one_time_live);
+            provide_context(SiteLocale::En);
+            provide_context(crate::legal::LegalConfig::default());
+            provide_context(crate::legal::SiteOrigin("https://s3nomi.net".to_string()));
+            provide_context(crate::download::AppReleaseConfig::default());
+
+            let session_id = RwSignal::new("cs_live_616_reactive_test_0001".to_string());
+            let claimed_creds = RwSignal::new(Some(HydratedClaimedCredentials {
+                session_id: "cs_live_616_reactive_test_0001".to_string(),
+                order_type: "new".to_string(),
+                tenant_id: "cus_616reactive".to_string(),
+                bucket: "sn-a7k9m2p4q8r3t5v2".to_string(),
+                access_key: "AKIA616REACTIVE00001".to_string(),
+                secret_key: Zeroizing::new(
+                    "REACTIVE_616_SECRET_0123456789ABCDEFGHIJK".to_string(),
+                ),
+                endpoint_url: "https://s3.s3nomi.net".to_string(),
+                quota_gb: 100,
+                monthly_quota_bytes: 9_019_431_322,
+                yearly_quota_bytes: 107_374_182_400,
+            }));
+            let saved_confirmed = RwSignal::new(false);
+            let hydrated = RwSignal::new(true);
+
+            let outer_runs = Arc::new(AtomicUsize::new(0));
+            let cleanup_runs = Arc::new(AtomicUsize::new(0));
+            let child_owner_slot: StoredValue<Option<Owner>> = StoredValue::new(None);
+
+            let outer_runs_c = Arc::clone(&outer_runs);
+            let cleanup_runs_c = Arc::clone(&cleanup_runs);
+
+            // Mirrors `Welcome()`'s outer Suspense branch order: `claimed_creds` check precedes
+            // `active_locale()`, so mutating `InMemoryLocaleOverride` must NOT re-run this memo
+            // or unmount `<WelcomeRevealedCredentials />`.
+            let outer_branch = Memo::new(move |_| {
+                outer_runs_c.fetch_add(1, Ordering::SeqCst);
+                let _old = child_owner_slot.try_update_value(|slot| slot.take()).flatten();
+                let sid = session_id.get();
+                if let Some(creds) = claimed_creds.get().filter(|c| c.session_id == sid) {
+                    let child = Owner::current().map(|p| p.child()).unwrap_or_default();
+                    let _view = child.with(|| {
+                        let cr = Arc::clone(&cleanup_runs_c);
+                        on_cleanup(move || {
+                            cr.fetch_add(1, Ordering::SeqCst);
+                        });
+                        view! {
+                            <WelcomeRevealedCredentials
+                                creds=creds
+                                saved_confirmed=saved_confirmed
+                                hydrated=hydrated
+                            />
+                        }
+                    });
+                    child_owner_slot.set_value(Some(child));
+                    return true;
+                }
+                let _loc = active_locale();
+                false
+            });
+            let inner_locale_probe = Memo::new(move |_| active_locale());
+
+            assert!(outer_branch.get());
+            assert_eq!(inner_locale_probe.get(), SiteLocale::En);
+            assert_eq!(outer_runs.load(Ordering::SeqCst), 1);
+            assert_eq!(cleanup_runs.load(Ordering::SeqCst), 0);
+            assert!(one_time_live.0.get_untracked());
+            assert_eq!(in_mem.0.get_untracked(), None);
+
+            for next_loc in [SiteLocale::Es, SiteLocale::Ar, SiteLocale::Zh] {
+                in_mem.0.set(Some(next_loc));
+                assert!(outer_branch.get());
+                assert_eq!(inner_locale_probe.get(), next_loc);
+                assert_eq!(
+                    outer_runs.load(Ordering::SeqCst),
+                    1,
+                    "InMemoryLocaleOverride({next_loc:?}) must NOT re-run outer Welcome branch"
+                );
+                assert_eq!(
+                    cleanup_runs.load(Ordering::SeqCst),
+                    0,
+                    "InMemoryLocaleOverride({next_loc:?}) must NOT unmount WelcomeRevealedCredentials"
+                );
+                assert!(
+                    one_time_live.0.get_untracked(),
+                    "OneTimeSecretLiveFlag must remain true across {next_loc:?}"
+                );
+                assert_eq!(
+                    in_mem.0.get_untracked(),
+                    Some(next_loc),
+                    "InMemoryLocaleOverride must NOT be cleared to None on {next_loc:?}"
+                );
+            }
+
+            // Verify rendering `<WelcomeRevealedCredentials />` in its own inner observer
+            // renders the localized `Zh` UI without clearing `InMemoryLocaleOverride`.
+            let zh_creds = claimed_creds.get_untracked().unwrap();
+            let zh_probe_owner = Owner::current().map(|p| p.child()).unwrap_or_default();
+            let zh_html = zh_probe_owner.with(|| {
+                view! {
+                    <WelcomeRevealedCredentials
+                        creds=zh_creds
+                        saved_confirmed=saved_confirmed
+                        hydrated=hydrated
+                    />
+                }
+                .to_html()
+            });
+            assert!(zh_html.contains("AKIA616REACTIVE00001"));
+            assert!(zh_html.contains(crate::i18n::welcome::welcome_copy(SiteLocale::Zh).revealed_h1));
+            assert_eq!(in_mem.0.get_untracked(), Some(SiteLocale::Zh));
+            drop(zh_probe_owner);
+            assert_eq!(in_mem.0.get_untracked(), Some(SiteLocale::Zh));
+
+            // Also verify `<RotatedCredentialsReveal />` does not clear `InMemoryLocaleOverride`
+            // on mount or across `Es -> Ar -> Zh` locale changes.
+            let rotated = HydratedRotatedCredentials {
+                tenant_id: "cus_616rotated".to_string(),
+                bucket: "sn-a7k9m2p4q8r3t5v2".to_string(),
+                old_access_key: "AKIA616OLDKEY0000001".to_string(),
+                access_key: "AKIA616ROTATED000002".to_string(),
+                secret_key: Zeroizing::new(
+                    "ROTATED_616_SECRET_0123456789ABCDEFGHIJKL".to_string(),
+                ),
+                endpoint_url: "https://s3.s3nomi.net".to_string(),
+                monthly_quota_bytes: 9_019_431_322,
+                yearly_quota_bytes: 107_374_182_400,
+            };
+            let rot_child = Owner::current().map(|p| p.child()).unwrap_or_default();
+            let rot_html = rot_child.with(|| {
+                view! {
+                    <RotatedCredentialsReveal
+                        creds=rotated
+                        saved_confirmed=saved_confirmed
+                        hydrated=hydrated
+                    />
+                }
+                .to_html()
+            });
+            assert!(rot_html.contains("AKIA616ROTATED000002"));
+            assert!(one_time_live.0.get_untracked());
+            assert_eq!(in_mem.0.get_untracked(), Some(SiteLocale::Zh));
+
+            // Dropping the child owner runs `on_cleanup`, resetting `OneTimeSecretLiveFlag`
+            // while STILL preserving `InMemoryLocaleOverride`.
+            drop(rot_child);
+            assert!(!one_time_live.0.get_untracked());
+            assert_eq!(in_mem.0.get_untracked(), Some(SiteLocale::Zh));
+        });
     }
 }
