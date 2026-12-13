@@ -3766,6 +3766,7 @@ mod server {
                                 <li><a href=\"/faq\"{nav_target}>FAQ</a></li>\
                                 <li><a href=\"/terms\"{nav_target}>Terms</a></li>\
                                 <li><a href=\"/privacy\"{nav_target}>Privacy</a></li>\
+                                <li><a href=\"/law-enforcement\"{nav_target}>Law Enforcement</a></li>\
                             </ul>\
                         </nav>\
                     </div>\
@@ -5160,6 +5161,12 @@ mod server {
                 "/privacy/",
                 get(|uri: axum::http::Uri| async move {
                     redirect_canonical_trailing_slash("/privacy", false, uri)
+                }),
+            )
+            .route(
+                "/law-enforcement/",
+                get(|uri: axum::http::Uri| async move {
+                    redirect_canonical_trailing_slash("/law-enforcement", false, uri)
                 }),
             )
             .route(
@@ -8245,6 +8252,7 @@ mod server {
             //    all expose `mailto:info@s3nomi.net` and `s3nomi LLC` without placeholders
             for path in [
                 "/privacy",
+                "/law-enforcement",
                 "/docs",
                 "/pricing?error=1&ref=deadbeef",
                 "/welcome?session_id=cs_failed_2_2",
@@ -8304,8 +8312,11 @@ mod server {
             assert!(
                 claim_html.contains("aria-label=\"Footer\"")
                     && claim_html.contains("href=\"/terms\"")
-                    && claim_html.contains("href=\"/privacy\""),
-                "standalone claim page must include full legal footer nav:\n{claim_html}"
+                    && claim_html.contains("href=\"/privacy\"")
+                    && claim_html.contains(
+                        "href=\"/law-enforcement\" target=\"_blank\" rel=\"noopener noreferrer\""
+                    ),
+                "standalone claim page must include full legal footer nav with tab protection:\n{claim_html}"
             );
 
             srv.abort();
@@ -9024,6 +9035,7 @@ mod server {
                 ("/faq", "https://s3nomi.net/faq"),
                 ("/terms", "https://s3nomi.net/terms"),
                 ("/privacy", "https://s3nomi.net/privacy"),
+                ("/law-enforcement", "https://s3nomi.net/law-enforcement"),
             ];
             let mut rendered_pages: HashMap<String, String> = HashMap::new();
 
@@ -9169,6 +9181,7 @@ mod server {
                 ("/faq/", "/faq"),
                 ("/terms/", "/terms"),
                 ("/privacy/", "/privacy"),
+                ("/law-enforcement/", "/law-enforcement"),
                 ("/healthz/", "/healthz"),
             ];
             for (req_uri, expected_loc) in trailing_cases {

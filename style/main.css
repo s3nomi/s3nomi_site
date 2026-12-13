@@ -273,6 +273,7 @@ details p:last-child { margin-bottom: 1rem; }
   .text-input { border-color: FieldText; }
   .ticks li::before { background: CanvasText; forced-color-adjust: none; }
   .card, .panel, .price-card, .creds-card, .toc, details, .checkout-waiver-box, .eligibility-note { border: 1px solid CanvasText; }
+  .docs th, .docs td, .legal th, .legal td { border-color: CanvasText; }
 }
 
 /* Legal pages */
@@ -288,14 +289,14 @@ details p:last-child { margin-bottom: 1rem; }
 
 /* Docs */
 .table-scroll { overflow-x: auto; max-width: 100%; margin: 1rem 0 1.5rem; }
-.docs table { width: 100%; border-collapse: collapse; margin: 0; font-size: 1rem; }
-.docs > table { margin: 1rem 0 1.5rem; }
-.docs th, .docs td { text-align: left; vertical-align: top; padding: 0.75rem 0.9rem; border: 1px solid var(--border); }
-.docs thead th { background: var(--surface-2); }
-.docs tbody th { white-space: nowrap; font-weight: 600; }
+.docs table, .legal table { width: 100%; border-collapse: collapse; margin: 0; font-size: 1rem; }
+.docs > table, .legal > table { margin: 1rem 0 1.5rem; }
+.docs th, .docs td, .legal th, .legal td { text-align: start; vertical-align: top; padding: 0.75rem 0.9rem; border: 1px solid var(--border); }
+.docs thead th, .legal thead th { background: var(--surface-2); }
+.docs tbody th, .legal tbody th { white-space: nowrap; font-weight: 600; }
 .docs pre { margin: 1rem 0 1.5rem; }
 .docs h3 { margin-top: 1.75rem; }
 @media (max-width: 40rem) {
-  .docs th, .docs td { padding: 0.55rem 0.65rem; }
-  .docs tbody th { white-space: normal; overflow-wrap: anywhere; }
+  .docs th, .docs td, .legal th, .legal td { padding: 0.55rem 0.65rem; }
+  .docs tbody th, .legal tbody th { white-space: normal; overflow-wrap: anywhere; }
 }

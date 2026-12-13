@@ -1,6 +1,6 @@
 use crate::docs::Docs;
 use crate::download::{Download, WelcomeAppQuickstart};
-use crate::legal::{Privacy, Terms};
+use crate::legal::{LawEnforcement, Privacy, Terms};
 use leptos::prelude::*;
 use leptos_meta::{Link, Meta, MetaTags, Stylesheet, Title, provide_meta_context};
 use leptos_router::{
@@ -222,6 +222,7 @@ pub fn App() -> impl IntoView {
                     <Route path=StaticSegment("welcome") view=Welcome ssr=SsrMode::Async />
                     <Route path=StaticSegment("terms") view=Terms />
                     <Route path=StaticSegment("privacy") view=Privacy />
+                    <Route path=StaticSegment("law-enforcement") view=LawEnforcement />
                 </Routes>
             </main>
             <SiteFooter />
@@ -308,6 +309,7 @@ fn SiteFooter() -> impl IntoView {
                         <li><A href="/faq">"FAQ"</A></li>
                         <li><A href="/terms">"Terms"</A></li>
                         <li><A href="/privacy">"Privacy"</A></li>
+                        <li><A href="/law-enforcement">"Law Enforcement"</A></li>
                     </ul>
                 </nav>
             </div>
@@ -5660,7 +5662,17 @@ mod tests {
         let (_, docs_css) = css.split_once("/* Docs */").expect("Docs CSS section");
         assert!(
             !docs_css.contains("display: block"),
-            ".docs table cells/rows must NOT use display: block at max-width: 40rem (breaks thead alignment and WAI-ARIA table semantics)"
+            ".docs and .legal table cells/rows must NOT use display: block at max-width: 40rem (breaks thead alignment and WAI-ARIA table semantics)"
+        );
+        assert!(
+            docs_css.contains(".docs table, .legal table")
+                && docs_css.contains(".docs th, .docs td, .legal th, .legal td")
+                && docs_css.contains(".docs thead th, .legal thead th")
+                && docs_css.contains(".docs tbody th, .legal tbody th"),
+            "legal tables (e.g. /law-enforcement SCA matrix) must share .docs responsive table styling"
+        );
+        assert!(
+            css.contains(".docs th, .docs td, .legal th, .legal td { border-color: CanvasText; }")
         );
         assert!(
             !css.contains("minmax(19rem, 1fr)") && !css.contains("minmax(15rem, 1fr)"),
@@ -5697,6 +5709,7 @@ mod tests {
             ("/faq", 2),
             ("/terms", 1),
             ("/privacy", 1),
+            ("/law-enforcement", 1),
             ("/nonexistent-404", 0),
         ] {
             let (_, html) = render_ssr_for_test(path, legal.clone(), "https://s3nomi.net").await;
