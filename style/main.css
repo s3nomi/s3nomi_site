@@ -203,8 +203,8 @@ details.confirm-leave-gate[open] > summary { border-bottom: 0; margin-bottom: 0.
 
 .checkout { margin: 0; }
 .checkout .fine { margin: 0.6rem 0 0; }
-.checkout-invite-box, .checkout-anon-box { margin-bottom: 0.9rem; text-align: start; }
-.checkout-invite-box .fine, .checkout-anon-box .fine { margin: 0.35rem 0 0; }
+.checkout-invite-box { margin-bottom: 0.9rem; text-align: start; }
+.checkout-invite-box .fine { margin: 0.35rem 0 0; }
 .checkout-waiver-box {
   margin-bottom: 0.9rem; text-align: start;
   background: var(--surface-2); border: 1.5px solid var(--ui-border);
@@ -334,8 +334,9 @@ meter.status-meter {
 .mission-band { text-align: center; }
 .mission-band p { margin-inline: auto; }
 .cards { list-style: none; padding: 0; margin: 2rem 0 0; display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+ul.cards.feature-cards { grid-template-columns: 1fr; }
+@media (min-width: 44rem) { ul.cards.feature-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .platform-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
-.platform-badge { display: inline-block; font-size: 0.82rem; font-weight: 700; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 0.2rem 0.65rem; margin-bottom: 0.75rem; }
 .card, .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; }
 .card p, .panel p:last-child { margin-bottom: 0; }
 .two-col { display: grid; gap: 1.5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); margin-top: 1.5rem; }

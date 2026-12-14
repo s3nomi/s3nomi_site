@@ -1347,8 +1347,8 @@ mod server {
     /// (`/_s3nomi/admin/onboard`) on a strict **fail-closed, secret-mandatory** basis (`3.3.1`, `3.9.2`):
     /// - Rejects empty/malformed `secret_access_key` BEFORE sending any request so secretless `AKIA...`
     ///   strings can never hijack a subscriber's Stripe Billing Portal session,
-    /// - Passes `"allow_inactive": true` for Billing Portal recovery so past-due/expired subscribers
-    ///   receive actionable billing-email recovery guidance rather than a false `"invalid key"` error.
+    /// - Passes `"allow_inactive": true` for Billing Portal checks so past-due/expired subscribers
+    ///   receive actionable inactive-account status/rescue guidance rather than a false `"invalid key"` error.
     pub(crate) async fn authenticate_billing_against_s3nomi(
         admin: &AdminAuthConfig,
         access_key_id: &str,
@@ -2138,28 +2138,6 @@ mod server {
         }
     }
 
-    fn parse_checkout_anonymous_flag(body_str: &str, is_json: bool) -> Result<bool, &'static str> {
-        let trimmed = body_str.trim();
-        if trimmed.is_empty() {
-            return Ok(false);
-        }
-        if is_json {
-            let mut val: serde_json::Value =
-                serde_json::from_str(trimmed).map_err(|_| "invalid JSON checkout payload")?;
-            let res = match val.as_object() {
-                None => Err("checkout JSON payload must be an object"),
-                Some(obj) => match obj.get("anonymous") {
-                    None | Some(serde_json::Value::Null) => Ok(false),
-                    Some(serde_json::Value::Bool(b)) => Ok(*b),
-                    _ => Err("anonymous field must be boolean"),
-                },
-            };
-            orders::zeroize_json_value(&mut val);
-            return res;
-        }
-        parse_checkout_bool_flag(body_str, false, "anonymous", "unrecognized anonymous flag")
-    }
-
     fn parse_checkout_waiver_flag(body_str: &str, is_json: bool) -> Result<bool, &'static str> {
         parse_checkout_bool_flag(
             body_str,
@@ -2199,7 +2177,6 @@ mod server {
         sid: &str,
         claim_url: &str,
         checkout_url: &str,
-        anonymous: bool,
         legal: &LegalConfig,
     ) -> Zeroizing<String> {
         let p = pricing_copy(loc);
@@ -2210,20 +2187,13 @@ mod server {
         let url_label_esc = escape_html_zeroizing(p.ticket_url_label);
         let dl_btn_esc = escape_html_zeroizing(p.ticket_download_txt_btn);
         let cont_btn_esc = escape_html_zeroizing(p.ticket_continue_stripe_btn);
-        let anon_notice = if anonymous {
-            format!(
-                "<p class=\"alert\" role=\"note\">{}</p>",
-                escape_html_zeroizing(p.ticket_lead_anon).as_str()
-            )
-        } else {
-            format!(
-                "<p class=\"fine\">{}</p>",
-                escape_html_zeroizing(p.ticket_lead_standard).as_str()
-            )
-        };
+        let ticket_notice = format!(
+            "<p class=\"fine\">{}</p>",
+            escape_html_zeroizing(p.ticket_lead_standard).as_str()
+        );
         let inner = format!(
             "<h1>{}</h1>\
-             {anon_notice}\
+             {ticket_notice}\
              <div class=\"card\">\
                  <p><strong>{}</strong></p>\
                  <p class=\"ticket-url\"><code dir=\"ltr\">{}</code></p>\
@@ -2440,28 +2410,6 @@ mod server {
             }
             st.rate_limiter.record_beta_invite_valid(&client_key);
         }
-        let anonymous = match parse_checkout_anonymous_flag(body_str, is_json_ct) {
-            Ok(flag) => flag,
-            Err(msg) => {
-                let p = pricing_copy(req_loc);
-                let localized_msg = if msg == "duplicate form field" {
-                    p.guard_dup_form_msg
-                } else {
-                    p.guard_invalid_anon_flag_msg
-                };
-                return render_checkout_guard_error_for_locale(
-                    req_loc,
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
-                    None,
-                    p.guard_invalid_checkout_h1,
-                    &format_backtick_html_escaped(localized_msg),
-                    prefers_json,
-                    &st.legal,
-                    &pricing_href,
-                );
-            }
-        };
         match parse_checkout_waiver_flag(body_str, is_json_ct) {
             Ok(true) => {}
             Ok(false) | Err(_) => {
@@ -2495,9 +2443,8 @@ mod server {
             );
         }
 
-        let mut resp = match stripe::create_checkout_session_with_options_and_locale_tracked(
+        let mut resp = match stripe::create_checkout_session_with_locale_tracked(
             &st.stripe,
-            anonymous,
             req_loc,
             Some(&st.stripe_lookup_guard),
         )
@@ -2526,7 +2473,6 @@ mod server {
                         &sid,
                         &claim_url,
                         &checkout_url,
-                        anonymous,
                         &st.legal,
                     );
                     let mut r = Response::builder()
@@ -4472,11 +4418,16 @@ mod server {
             .unwrap()
     }
 
-    async fn serve_main_css() -> Response {
+    async fn serve_main_css(State(st): State<AppState>) -> Response {
+        let cache_ctl = if st.is_production() {
+            "public, max-age=3600"
+        } else {
+            "no-cache"
+        };
         Response::builder()
             .status(StatusCode::OK)
             .header(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")
-            .header(axum::http::header::CACHE_CONTROL, "public, max-age=3600")
+            .header(axum::http::header::CACHE_CONTROL, cache_ctl)
             .body(Body::from(MAIN_CSS))
             .unwrap()
     }
@@ -5146,6 +5097,7 @@ mod server {
             switcher_query,
             nav_target,
         );
+        let css_href = s3nomi_site::app::main_css_href();
         Zeroizing::new(format!(
             "<!DOCTYPE html>\
             <html lang=\"{}\" dir=\"{}\">\
@@ -5155,7 +5107,7 @@ mod server {
                 <meta name=\"color-scheme\" content=\"light dark\" />\
                 <meta name=\"referrer\" content=\"no-referrer\" />\
                 <meta name=\"robots\" content=\"noindex, nofollow\" />\
-                <link id=\"leptos\" rel=\"stylesheet\" href=\"/pkg/s3nomi_site.css\" />\
+                <link id=\"leptos\" rel=\"stylesheet\" href=\"{css_href}\" />\
                 <link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" />\
                 <title>{}</title>\
             </head>\
@@ -14977,11 +14929,12 @@ mod server {
                     assert!(body.contains(needle), "{name} must document `{needle}`");
                 }
             }
-            assert!(
-                doc("SETUP.md").contains("no-email.s3nomi.net")
-                    && doc("SETUP.md").contains("MX 0 ."),
-                "SETUP.md must document RFC 7505 null-MX (`MX 0 .`) hygiene for no-email.s3nomi.net"
-            );
+            for (name, body) in FOURTEEN_DOC_SUITE {
+                assert!(
+                    !body.contains("no-email.s3nomi.net") && !body.contains("anon-<"),
+                    "{name} must not reference retired @no-email.s3nomi.net or anon-<hex> discard-email workarounds"
+                );
+            }
             for name in [
                 "PRIVACY.md",
                 "LAW_ENFORCEMENT.md",
@@ -15021,7 +14974,7 @@ mod server {
                 "SECURITY.md",
             ] {
                 let body = doc(name);
-                for needle in ["sealed_issuer_box", "dmca@s3nomi.net", "abuse@s3nomi.net"] {
+                for needle in ["sealed_issuer_box", "dmca@s3nomi.net", "stop@s3nomi.net"] {
                     assert!(
                         body.contains(needle),
                         "{name} must document offline hybrid-PQ abuse escrow `{needle}`"
@@ -15044,19 +14997,26 @@ mod server {
                 }
             }
             for needle in [
-                "anon-",
+                "Stripe.js",
                 "LapsedNaturalExpiry",
                 "PaymentRevoked",
                 "17 U.S.C. § 512(c)",
                 "17 U.S.C. § 512(g)(3)",
                 "MIT OR Apache-2.0",
+                "auditable for a fee under an NDA",
             ] {
                 assert!(
                     doc("TERMS_OF_SERVICE.md").contains(needle),
                     "TERMS_OF_SERVICE.md must document `{needle}`"
                 );
             }
-            assert!(doc("PRIVACY.md").contains("anon-"));
+            for name in ["README.md", "SPECIFICATION.md"] {
+                assert!(
+                    doc(name).contains("auditable for a fee under an NDA"),
+                    "{name} must document NDA auditability for s3nomi server"
+                );
+            }
+            assert!(doc("PRIVACY.md").contains("Stripe.js"));
             assert!(doc("LAW_ENFORCEMENT.md").contains("HEL1"));
 
             for name in [
@@ -16492,7 +16452,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn checkout_claim_ticket_anonymous_cgnat_admin_url_and_compacted_status_6_1() {
+        async fn checkout_claim_ticket_cgnat_admin_url_and_compacted_status() {
             use std::sync::Mutex;
             use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -16650,19 +16610,19 @@ mod server {
                 .build()
                 .unwrap();
 
-            // 2. HTML `POST /checkout` with `anonymous=1`: `200 OK` Zero-JS Claim Ticket page + CSP `script-src 'none'`.
-            let anon_html_resp = client
+            // 2. HTML `POST /checkout`: `200 OK` Zero-JS Claim Ticket page + CSP `script-src 'none'`.
+            let ticket_html_resp = client
                 .post(format!("http://{site_addr}/checkout"))
                 .header("origin", "https://s3nomi.net")
                 .header("sec-fetch-site", "same-origin")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body("anonymous=1&confirm_immediate_provisioning=1")
+                .body("confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(anon_html_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(ticket_html_resp.status(), reqwest::StatusCode::OK);
             assert!(
-                anon_html_resp
+                ticket_html_resp
                     .headers()
                     .get("cache-control")
                     .unwrap()
@@ -16671,11 +16631,11 @@ mod server {
                     .contains("no-store")
             );
             assert_eq!(
-                anon_html_resp.headers().get("referrer-policy").unwrap(),
+                ticket_html_resp.headers().get("referrer-policy").unwrap(),
                 "no-referrer"
             );
             assert!(
-                anon_html_resp
+                ticket_html_resp
                     .headers()
                     .get("content-security-policy")
                     .unwrap()
@@ -16683,21 +16643,21 @@ mod server {
                     .unwrap()
                     .contains("script-src 'none'")
             );
-            let anon_html = anon_html_resp.text().await.unwrap();
-            assert!(anon_html.contains("cs_live_ticket_sess_0000000001"));
-            assert!(anon_html.contains(
+            let ticket_html = ticket_html_resp.text().await.unwrap();
+            assert!(ticket_html.contains("cs_live_ticket_sess_0000000001"));
+            assert!(ticket_html.contains(
                 "<code dir=\"ltr\">https://s3nomi.net/welcome?session_id=cs_live_ticket_sess_0000000001</code>"
             ));
-            assert!(anon_html.contains("class=\"ticket-url\""));
-            assert!(anon_html.contains("class=\"cta-row\""));
-            assert!(anon_html.contains("class=\"inline-action-form\""));
-            assert!(anon_html.contains("class=\"btn btn-ghost\""));
-            assert!(!anon_html.contains("btn-secondary"));
-            assert!(!anon_html.contains("class=\"muted\""));
-            assert!(anon_html.contains("/checkout/claim-ticket"));
-            assert!(anon_html.contains("Anonymous zero-email checkout selected"));
+            assert!(ticket_html.contains("class=\"ticket-url\""));
+            assert!(ticket_html.contains("class=\"cta-row\""));
+            assert!(ticket_html.contains("class=\"inline-action-form\""));
+            assert!(ticket_html.contains("class=\"btn btn-ghost\""));
+            assert!(!ticket_html.contains("btn-secondary"));
+            assert!(!ticket_html.contains("class=\"muted\""));
+            assert!(ticket_html.contains("/checkout/claim-ticket"));
+            assert!(ticket_html.contains("Welcome URL"));
             assert!(
-                anon_html
+                ticket_html
                     .contains("https://checkout.stripe.com/c/pay/cs_live_ticket_sess_0000000001")
             );
             assert_eq!(customer_calls.load(Ordering::SeqCst), 0);
@@ -16767,7 +16727,7 @@ mod server {
                 .unwrap();
             assert_eq!(csrf_ticket.status(), reqwest::StatusCode::FORBIDDEN);
 
-            // 4. JSON `POST /checkout` returns JSON Claim Ticket payload, and HPP `anonymous=0&anonymous=1` returns `400`.
+            // 4. JSON `POST /checkout` returns JSON Claim Ticket payload, and HPP duplicate `lang` returns `400`.
             let json_resp = client
                 .post(format!("http://{site_addr}/checkout"))
                 .header("origin", "https://s3nomi.net")
@@ -16775,7 +16735,7 @@ mod server {
                 .header("content-type", "application/json")
                 .header("accept", "application/json")
                 .header("x-real-ip", "198.51.100.77")
-                .body("{\"anonymous\":false,\"confirm_immediate_provisioning\":true}")
+                .body("{\"confirm_immediate_provisioning\":true}")
                 .send()
                 .await
                 .unwrap();
@@ -16798,7 +16758,7 @@ mod server {
                 .header("sec-fetch-site", "same-origin")
                 .header("content-type", "application/x-www-form-urlencoded")
                 .header("x-real-ip", "198.51.100.78")
-                .body("anonymous=0&anonymous=1&confirm_immediate_provisioning=1")
+                .body("lang=en&lang=es&confirm_immediate_provisioning=1")
                 .send()
                 .await
                 .unwrap();
@@ -16844,7 +16804,7 @@ mod server {
                 .header("content-type", "application/json")
                 .header("accept", "application/json")
                 .header("x-real-ip", "198.51.100.79")
-                .body("{\"anonymous\":true,\"confirm_immediate_provisioning\":true}")
+                .body("{\"confirm_immediate_provisioning\":true}")
                 .send()
                 .await
                 .unwrap();
@@ -17246,17 +17206,14 @@ mod server {
             //    with ZERO `s3nomi` or Stripe API calls on BOTH `/checkout` and `/checkout/topup`!
             for (bad_body, is_json) in [
                 ("", false),
-                ("anonymous=1", false),
+                ("lang=en", false),
                 ("confirm_immediate_provisioning=0", false),
                 (
                     "confirm_immediate_provisioning=0&confirm_immediate_provisioning=1",
                     false,
                 ),
-                ("{\"anonymous\":false}", true),
-                (
-                    "{\"anonymous\":true,\"confirm_immediate_provisioning\":false}",
-                    true,
-                ),
+                ("{\"lang\":\"en\"}", true),
+                ("{\"confirm_immediate_provisioning\":false}", true),
             ] {
                 let mut req = client
                     .post(format!("http://{site_addr}/checkout"))
@@ -19659,9 +19616,9 @@ mod server {
                     "198.51.100.96",
                     "/checkout",
                     "https://s3nomi.net/ar/pricing",
-                    ar_p.guard_invalid_checkout_h1,
-                    ar_p.guard_invalid_anon_flag_msg,
-                    "lang=ar&anonymous=bogus&confirm_immediate_provisioning=1",
+                    ar_p.guard_waiver_h1,
+                    ar_p.waiver_required_alert,
+                    "lang=ar&confirm_immediate_provisioning=bogus",
                 ),
             ] {
                 let dup_resp = client
@@ -19702,7 +19659,7 @@ mod server {
                 );
                 for forbidden_en in [
                     "duplicate form field",
-                    "unrecognized anonymous flag",
+                    "unrecognized immediate-provisioning confirmation flag",
                     "Invalid Account Status Request",
                     "Invalid Checkout Session",
                     "Invalid Session ID",
@@ -21112,22 +21069,27 @@ mod server {
                 .build()
                 .unwrap();
 
-            // 1. Standard checkout (`anonymous` omitted) vs Anonymous checkout (`anonymous=1`):
-            //    Standard omits `customer_email` so Stripe collects its own receipt email on `checkout.stripe.com`,
-            //    whereas `anonymous=1` sends `customer_email=anon-<32hex>%40no-email.s3nomi.net`.
-            for (body_form, expect_discard_addr) in [
+            // 1. Every `POST /checkout` (both form-urlencoded and JSON) omits `customer_email`
+            //    and `customer` when creating the Stripe Checkout Session (100% zero-email checkout).
+            for (body_payload, is_json) in [
                 ("confirm_immediate_provisioning=1", false),
-                ("confirm_immediate_provisioning=1&anonymous=1", true),
+                (
+                    r#"{"confirm_immediate_provisioning":true,"lang":"en"}"#,
+                    true,
+                ),
             ] {
-                let r = client
+                let mut req = client
                     .post(format!("http://{site_addr}/checkout"))
                     .header("origin", "https://s3nomi.net")
-                    .header("sec-fetch-site", "same-origin")
-                    .header("content-type", "application/x-www-form-urlencoded")
-                    .body(body_form)
-                    .send()
-                    .await
-                    .unwrap();
+                    .header("sec-fetch-site", "same-origin");
+                if is_json {
+                    req = req
+                        .header("content-type", "application/json")
+                        .header("accept", "application/json");
+                } else {
+                    req = req.header("content-type", "application/x-www-form-urlencoded");
+                }
+                let r = req.body(body_payload).send().await.unwrap();
                 assert_eq!(r.status(), reqwest::StatusCode::OK);
                 let _ = r.text().await.unwrap();
                 let last_posted = posted_checkout_bodies
@@ -21136,18 +21098,10 @@ mod server {
                     .last()
                     .cloned()
                     .unwrap();
-                if expect_discard_addr {
-                    assert!(
-                        last_posted.contains("customer_email=anon-")
-                            && last_posted.contains("%40no-email.s3nomi.net"),
-                        "anonymous=1 checkout must pass anon-<hex>@no-email.s3nomi.net to Stripe: {last_posted}"
-                    );
-                } else {
-                    assert!(
-                        !last_posted.contains("customer_email="),
-                        "standard checkout must let Stripe collect receipt email solely on checkout.stripe.com: {last_posted}"
-                    );
-                }
+                assert!(
+                    !last_posted.contains("customer_email=") && !last_posted.contains("customer="),
+                    "zero-email checkout must never send customer_email or customer to Stripe: {last_posted}"
+                );
             }
 
             // 2. All 6 Stripe webhook event families carrying rich email PII must append `"email": null`
@@ -21333,20 +21287,16 @@ mod server {
                     assert_eq!(resp.status(), reqwest::StatusCode::OK);
                     let html = resp.text().await.unwrap();
                     assert!(
-                        !html.contains("em2:") && !html.contains("em1:"),
-                        "{prefix}{route} must not render retired em2:/em1: claims"
+                        !html.contains("em2:")
+                            && !html.contains("em1:")
+                            && !html.contains("@no-email.s3nomi.net")
+                            && !html.contains("name=\"anonymous\""),
+                        "{prefix}{route} must not render retired em2:/em1: or @no-email.s3nomi.net claims"
                     );
-                    if route == "/pricing" {
-                        assert!(
-                            html.contains("@no-email.s3nomi.net") && html.contains("Stripe"),
-                            "{prefix}{route} must render updated Stripe receipt vs @no-email.s3nomi.net checkbox copy"
-                        );
-                    } else {
-                        assert!(
-                            html.contains("pr1:"),
-                            "{prefix}{route} must document pr1: payment-reference blind digests"
-                        );
-                    }
+                    assert!(
+                        html.contains("pr1:"),
+                        "{prefix}{route} must document pr1: payment-reference blind digests"
+                    );
                 }
             }
 
@@ -21458,7 +21408,7 @@ mod server {
                             "seal_box_hybrid_pq",
                             "dmca@s3nomi.net",
                             "dmca.copyright.gov",
-                            "abuse@s3nomi.net",
+                            "stop@s3nomi.net",
                         ] {
                             assert!(
                                 html.contains(needle),
@@ -21596,7 +21546,7 @@ mod server {
                 .header("sec-fetch-site", "same-origin")
                 .header("accept", "application/json")
                 .header("content-type", "application/json")
-                .body(r#"{"anonymous":false,"confirm_immediate_provisioning":true,"lang":"en"}"#)
+                .body(r#"{"confirm_immediate_provisioning":true,"lang":"en"}"#)
                 .send()
                 .await
                 .unwrap();
@@ -21679,7 +21629,7 @@ mod server {
                 .header("sec-fetch-site", "same-origin")
                 .header("accept", "application/json")
                 .header("content-type", "application/json")
-                .body(r#"{"anonymous":false,"confirm_immediate_provisioning":true,"lang":"en"}"#)
+                .body(r#"{"confirm_immediate_provisioning":true,"lang":"en"}"#)
                 .send()
                 .await
                 .unwrap();
@@ -21734,7 +21684,7 @@ mod server {
                     .header("sec-fetch-site", "same-origin")
                     .header("accept", "application/json")
                     .header("content-type", "application/json")
-                    .body(r#"{"anonymous":false,"confirm_immediate_provisioning":true,"invite_code":"WRONG","lang":"en"}"#)
+                    .body(r#"{"confirm_immediate_provisioning":true,"invite_code":"WRONG","lang":"en"}"#)
                     .send()
                     .await
                     .unwrap();
@@ -21750,7 +21700,7 @@ mod server {
                 .header("sec-fetch-site", "same-origin")
                 .header("accept", "application/json")
                 .header("content-type", "application/json")
-                .body(r#"{"anonymous":false,"confirm_immediate_provisioning":true,"invite_code":"BETA-BRAVO-2026","lang":"en"}"#)
+                .body(r#"{"confirm_immediate_provisioning":true,"invite_code":"BETA-BRAVO-2026","lang":"en"}"#)
                 .send()
                 .await
                 .unwrap();
@@ -21811,9 +21761,7 @@ mod server {
                     .header("sec-fetch-site", "same-origin")
                     .header("accept", "application/json")
                     .header("content-type", "application/json")
-                    .body(
-                        r#"{"anonymous":false,"confirm_immediate_provisioning":true,"lang":"en"}"#,
-                    )
+                    .body(r#"{"confirm_immediate_provisioning":true,"lang":"en"}"#)
                     .send()
                     .await
                     .unwrap();

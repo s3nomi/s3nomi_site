@@ -95,7 +95,7 @@ const EN: HomeCopy = HomeCopy {
     cta_download_app: "Download the app",
     cta_launch_web_vault: "Launch Web Vault",
     mission_h2: "Your storage funds something bigger",
-    mission_body: "We intend to direct net proceeds toward `bigger_picture` and a clean-rewrite Autonomi node (`ant-node-sel4`) on the seL4 MCS microkernel—governed by a 7-layer Lean 4.33.0, Sireum HAMR, Verus, and Vermilion verification pipeline with mechanical anti-reward-hacking gates—while keeping the `s3nomi` gateway and `s3nomi_app` client open-source under `MIT OR Apache-2.0`.",
+    mission_body: "We intend to direct net proceeds toward `bigger_picture` and a clean-rewrite Autonomi node (`ant-node-sel4`) on the seL4 MCS microkernel—governed by a 7-layer Lean 4.33.0, Sireum HAMR, Verus, and Vermilion verification pipeline with mechanical anti-reward-hacking gates—while keeping the `s3nomi_app` client and `s3nomi-cli` open-source under `MIT OR Apache-2.0`, with the `s3nomi` gateway server auditable for a fee under an NDA for the time being.",
     cta_read_mission: "Read the mission",
 };
 
@@ -161,7 +161,7 @@ const ES: HomeCopy = HomeCopy {
     cta_download_app: "Descargar la app",
     cta_launch_web_vault: "Abrir Web Vault",
     mission_h2: "Tu almacenamiento financia algo más grande",
-    mission_body: "Planeamos destinar los ingresos netos a `bigger_picture` y a una reescritura limpia del nodo Autonomi (`ant-node-sel4`) sobre el micronúcleo seL4 MCS—regido por una canalización de verificación de 7 capas con Lean 4.33.0, Sireum HAMR, Verus y Vermilion y controles mecánicos contra optimización fraudulenta—manteniendo la puerta de enlace `s3nomi` y el cliente `s3nomi_app` en código abierto bajo `MIT OR Apache-2.0`.",
+    mission_body: "Planeamos destinar los ingresos netos a `bigger_picture` y a una reescritura limpia del nodo Autonomi (`ant-node-sel4`) sobre el micronúcleo seL4 MCS—regido por una canalización de verificación de 7 capas con Lean 4.33.0, Sireum HAMR, Verus y Vermilion y controles mecánicos contra optimización fraudulenta—manteniendo el cliente `s3nomi_app` y `s3nomi-cli` en código abierto bajo `MIT OR Apache-2.0`, mientras que el servidor de puerta de enlace `s3nomi` es auditable por una tarifa bajo un acuerdo de confidencialidad (NDA) por el momento.",
     cta_read_mission: "Leer la misión",
 };
 
@@ -227,7 +227,7 @@ const AR: HomeCopy = HomeCopy {
     cta_download_app: "تنزيل التطبيق",
     cta_launch_web_vault: "فتح Web Vault",
     mission_h2: "تخزينك يموّل هدفًا أكبر",
-    mission_body: "نعتزم توجيه صافي العائدات إلى `bigger_picture` وإعادة كتابة نظيفة لعقدة Autonomi (`ant-node-sel4`) على النواة الدقيقة seL4 MCS—تحت إشراف خط تحقق من 7 طبقات بـ Lean 4.33.0 وSireum HAMR وVerus وVermilion مع بوابات آلية تمنع التحايل على الاختبارات—مع إبقاء بوابة `s3nomi` وعميل `s3nomi_app` مفتوحَي المصدر برخصة `MIT OR Apache-2.0`.",
+    mission_body: "نعتزم توجيه صافي العائدات إلى `bigger_picture` وإعادة كتابة نظيفة لعقدة Autonomi (`ant-node-sel4`) على النواة الدقيقة seL4 MCS—تحت إشراف خط تحقق من 7 طبقات بـ Lean 4.33.0 وSireum HAMR وVerus وVermilion مع بوابات آلية تمنع التحايل على الاختبارات—مع إبقاء عميل `s3nomi_app` و`s3nomi-cli` مفتوحَي المصدر برخصة `MIT OR Apache-2.0`، في حين أن خادم البوابة `s3nomi` متاح للتدقيق مقابل رسوم بموجب اتفاقية عدم إفصاح (NDA) في الوقت الحالي.",
     cta_read_mission: "اقرأ الرسالة",
 };
 
@@ -293,7 +293,7 @@ const ZH: HomeCopy = HomeCopy {
     cta_download_app: "下载应用",
     cta_launch_web_vault: "启动 Web Vault",
     mission_h2: "您的存储正在资助更宏大的目标",
-    mission_body: "我们计划将净收益用于 `bigger_picture` 以及基于 seL4 MCS 微内核重写 Autonomi 节点（`ant-node-sel4`）—由结合 Lean 4.33.0、Sireum HAMR、Verus 与 Vermilion 及机械防作弊门禁的 7 层验证流水线治理—同时将 `s3nomi` 网关与 `s3nomi_app` 客户端以 `MIT OR Apache-2.0` 协议保持开源。",
+    mission_body: "我们计划将净收益用于 `bigger_picture` 以及基于 seL4 MCS 微内核重写 Autonomi 节点（`ant-node-sel4`）—由结合 Lean 4.33.0、Sireum HAMR、Verus 与 Vermilion 及机械防作弊门禁的 7 层验证流水线治理—同时保持 `s3nomi_app` 客户端与 `s3nomi-cli` 以 `MIT OR Apache-2.0` 协议开源，而 `s3nomi` 网关服务端目前可在签署保密协议（NDA）后付费接受代码审计。",
     cta_read_mission: "阅读使命宣言",
 };
 
@@ -359,7 +359,7 @@ const RU: HomeCopy = HomeCopy {
     cta_download_app: "Скачать приложение",
     cta_launch_web_vault: "Открыть Web Vault",
     mission_h2: "Ваше хранилище финансирует большее дело",
-    mission_body: "Мы планируем направлять чистую выручку на проект `bigger_picture` и чистую переработку узла Autonomi (`ant-node-sel4`) на микроядре seL4 MCS — с 7-уровневым конвейером верификации на Lean 4.33.0, Sireum HAMR, Verus и Vermilion и механическими проверками против подгонки результатов, — оставляя шлюз `s3nomi` и клиент `s3nomi_app` открытыми под лицензией `MIT OR Apache-2.0`.",
+    mission_body: "Мы планируем направлять чистую выручку на проект `bigger_picture` и чистую переработку узла Autonomi (`ant-node-sel4`) на микроядре seL4 MCS — с 7-уровневым конвейером верификации на Lean 4.33.0, Sireum HAMR, Verus и Vermilion и механическими проверками против подгонки результатов, — сохраняя клиент `s3nomi_app` и `s3nomi-cli` открытыми под лицензией `MIT OR Apache-2.0`, тогда как сервер шлюза `s3nomi` на данный момент доступен для платного аудита по соглашению о неразглашении (NDA).",
     cta_read_mission: "О миссии проекта",
 };
 
@@ -425,7 +425,7 @@ const HI: HomeCopy = HomeCopy {
     cta_download_app: "ऐप डाउनलोड करें",
     cta_launch_web_vault: "Web Vault खोलें",
     mission_h2: "आपका भंडारण कुछ बड़े उद्देश्य को वित्तपोषित करता है",
-    mission_body: "हमारा उद्देश्य शुद्ध आय को `bigger_picture` और seL4 MCS माइक्रोकर्नेल पर साफ-सुथरे ढंग से पुनः लिखे गए Autonomi नोड (`ant-node-sel4`) की ओर निर्देशित करना है—जो यांत्रिक एंटी-रिवॉर्ड-हैकिंग गेट के साथ 7-स्तरीय Lean 4.33.0, Sireum HAMR, Verus और Vermilion सत्यापन पाइपलाइन द्वारा संचालित है—जबकि `s3nomi` गेटवे और `s3nomi_app` क्लाइंट को `MIT OR Apache-2.0` के अंतर्गत ओपन-सोर्स रखा गया है।",
+    mission_body: "हमारा उद्देश्य शुद्ध आय को `bigger_picture` और seL4 MCS माइक्रोकर्नेल पर साफ-सुथरे ढंग से पुनः लिखे गए Autonomi नोड (`ant-node-sel4`) की ओर निर्देशित करना है—जो यांत्रिक एंटी-रिवॉर्ड-हैकिंग गेट के साथ 7-स्तरीय Lean 4.33.0, Sireum HAMR, Verus और Vermilion सत्यापन पाइपलाइन द्वारा संचालित है—जबकि `s3nomi_app` क्लाइंट और `s3nomi-cli` को `MIT OR Apache-2.0` के अंतर्गत ओपन-सोर्स रखा गया है और `s3nomi` गेटवे सर्वर फ़िलहाल एक गोपनीयता समझौते (NDA) के अंतर्गत शुल्क देकर ऑडिट योग्य है।",
     cta_read_mission: "मिशन पढ़ें",
 };
 

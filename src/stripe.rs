@@ -2941,44 +2941,14 @@ pub async fn create_checkout_session_tracked(
     cfg: &StripeConfig,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<(String, String), String> {
-    create_checkout_session_with_options_tracked(cfg, false, guard).await
+    create_checkout_session_with_locale_tracked(cfg, crate::i18n::SiteLocale::En, guard).await
 }
 
-/// Generates a 128-bit CSPRNG encrypted discard email address (`anon-<32-hex>@no-email.s3nomi.net`)
-/// so anonymous zero-email Stripe checkouts never collect buyer email and never call
-/// `POST /v1/customers` (preventing unauthenticated orphan `cus_*` flooding).
-fn generate_anonymous_checkout_email_zeroizing() -> Result<Zeroizing<String>, String> {
-    let mut rand_bytes = Zeroizing::new([0u8; 16]);
-    getrandom::getrandom(&mut *rand_bytes)
-        .map_err(|e| format!("failed to generate CSPRNG bytes for anonymous checkout: {e}"))?;
-    let mut hex_buf = Zeroizing::new(hex::encode(*rand_bytes));
-    let email = Zeroizing::new(format!("anon-{}@no-email.s3nomi.net", hex_buf.as_str()));
-    hex_buf.zeroize();
-    Ok(email)
-}
-
-/// Creates a subscription Checkout Session (`anonymous == true` omits `customer` and passes a
-/// 128-bit CSPRNG `@no-email.s3nomi.net` discard address + `metadata[anonymous]=1`) and registers
-/// its minted `cs_*` ID in `guard`, returning `(session_id, checkout_url)`.
-pub async fn create_checkout_session_with_options_tracked(
+/// Locale-aware zero-email subscription Checkout Session creator: localizes `success_url`,
+/// `cancel_url`, and Stripe `locale` (mapping `Ar`/`Hi` -> `"auto"`, `Es` -> `"es-419"`),
+/// omits `customer` and `customer_email`, and registers the minted `cs_*` ID in `guard`.
+pub async fn create_checkout_session_with_locale_tracked(
     cfg: &StripeConfig,
-    anonymous: bool,
-    guard: Option<&StripeLookupGuard>,
-) -> Result<(String, String), String> {
-    create_checkout_session_with_options_and_locale_tracked(
-        cfg,
-        anonymous,
-        crate::i18n::SiteLocale::En,
-        guard,
-    )
-    .await
-}
-
-/// Locale-aware subscription Checkout Session creator (`6.16`): localizes `success_url`,
-/// `cancel_url`, and Stripe `locale` (mapping `Ar`/`Hi` -> `"auto"`, `Es` -> `"es-419"`).
-pub async fn create_checkout_session_with_options_and_locale_tracked(
-    cfg: &StripeConfig,
-    anonymous: bool,
     locale: crate::i18n::SiteLocale,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<(String, String), String> {
@@ -3020,15 +2990,6 @@ pub async fn create_checkout_session_with_options_and_locale_tracked(
             MONTHLY_QUOTA_GB.into(),
         ),
     ];
-    let mut anon_email_opt = if anonymous {
-        let anon_email = generate_anonymous_checkout_email_zeroizing()?;
-        form.push(("customer_email".into(), anon_email.as_str().to_owned()));
-        form.push(("metadata[anonymous]".into(), "1".into()));
-        form.push(("subscription_data[metadata][anonymous]".into(), "1".into()));
-        Some(anon_email)
-    } else {
-        None
-    };
     match &cfg.price_id {
         Some(id) => {
             form.push(("line_items[0][price]".into(), id.clone()));
@@ -3054,9 +3015,6 @@ pub async fn create_checkout_session_with_options_and_locale_tracked(
     }
 
     let res = send_checkout_form(cfg, key, &form, guard).await;
-    if let Some(ref mut ae) = anon_email_opt {
-        ae.zeroize();
-    }
     for (_, val) in &mut form {
         val.zeroize();
     }
@@ -4037,8 +3995,8 @@ fn resolve_topup_metadata_quota_gb(meta_sources: &[&serde_json::Value]) -> serde
 }
 
 /// Unconditionally discards customer email addresses across all Stripe checkout and webhook
-/// normalizers (`100%` zero-email infrastructure: Stripe remains the sole custodian of payment/receipt
-/// PII, while `s3nomi_site` never extracts, retains, hashes, or persists buyer email addresses).
+/// normalizers (`100%` zero-email infrastructure: checkout disables email collection and
+/// `s3nomi_site` never extracts, retains, hashes, or persists any email string).
 #[inline]
 fn sanitize_extracted_email(_raw_email: Option<&str>) -> Option<&'static str> {
     None
@@ -8556,7 +8514,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn anonymous_checkout_mints_no_email_address_and_scrubs_all_webhook_events_6_1_2() {
+    async fn checkout_session_omits_customer_email_and_scrubs_all_webhook_events() {
         use axum::{Router, routing::post};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -8585,7 +8543,7 @@ mod tests {
                             let body_str = String::from_utf8_lossy(&body).into_owned();
                             cf.lock().unwrap().push(body_str);
                             let idx = s.fetch_add(1, Ordering::SeqCst) + 1;
-                            let sid = format!("cs_live_anon_test_{idx:012}");
+                            let sid = format!("cs_live_zero_email_test_{idx:012}");
                             axum::Json(serde_json::json!({
                                 "id": sid,
                                 "url": format!("https://checkout.stripe.com/c/pay/{sid}")
@@ -8600,147 +8558,121 @@ mod tests {
         test_cfg.api_base = format!("http://{addr}");
         let guard = StripeLookupGuard::new();
 
-        // 1. `anonymous=true` sends `customer_email=anon-<32-hex>@no-email.s3nomi.net` + anonymous metadata,
-        //    never calls `POST /v1/customers`, omits `customer`, and records `sid` in `guard`.
-        let (anon_sid, anon_url) =
-            create_checkout_session_with_options_tracked(&test_cfg, true, Some(&guard))
-                .await
-                .unwrap();
+        // 1. Zero-email checkout never calls `POST /v1/customers`, omits both `customer` and
+        //    `customer_email`, and records `sid` in `guard`.
+        let (sid_en, url_en) = create_checkout_session_with_locale_tracked(
+            &test_cfg,
+            crate::i18n::SiteLocale::En,
+            Some(&guard),
+        )
+        .await
+        .unwrap();
         assert_eq!(customer_calls.load(Ordering::SeqCst), 0);
-        assert!(anon_url.starts_with("https://checkout.stripe.com/c/pay/"));
-        assert!(guard.is_locally_minted(&anon_sid));
+        assert!(url_en.starts_with("https://checkout.stripe.com/c/pay/"));
+        assert!(guard.is_locally_minted(&sid_en));
 
-        // 2. Non-anonymous `anonymous=false` sends neither synthetic email nor `anonymous=1`.
-        let (std_sid, _) =
-            create_checkout_session_with_options_tracked(&test_cfg, false, Some(&guard))
-                .await
-                .unwrap();
+        let (sid_es, _) = create_checkout_session_with_locale_tracked(
+            &test_cfg,
+            crate::i18n::SiteLocale::Es,
+            Some(&guard),
+        )
+        .await
+        .unwrap();
         assert_eq!(customer_calls.load(Ordering::SeqCst), 0);
-        assert!(guard.is_locally_minted(&std_sid));
+        assert!(guard.is_locally_minted(&sid_es));
 
         let forms = captured_forms.lock().unwrap().clone();
         assert_eq!(forms.len(), 2);
-        assert!(
-            forms[0].contains("line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=10000"),
-            "anonymous inline subscription checkout must bill 10000 cents ($100): {}",
-            forms[0]
-        );
-        assert!(
-            forms[1].contains("line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=10000"),
-            "standard inline subscription checkout must bill 10000 cents ($100): {}",
-            forms[1]
-        );
-        let parsed_anon: Vec<(String, String)> =
-            reqwest::Url::parse(&format!("http://localhost/?{}", forms[0]))
-                .unwrap()
-                .query_pairs()
-                .into_owned()
-                .collect();
-        let anon_email = parsed_anon
-            .iter()
-            .find(|(k, _)| k == "customer_email")
-            .map(|(_, v)| v.clone())
-            .expect("anonymous checkout must send synthetic customer_email");
-        let local_part = anon_email
-            .strip_prefix("anon-")
-            .and_then(|s| s.strip_suffix("@no-email.s3nomi.net"))
-            .expect("synthetic anonymous email format");
-        assert_eq!(local_part.len(), 32);
-        assert!(
-            local_part
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        );
-        assert!(!parsed_anon.iter().any(|(k, _)| k == "customer"));
-        assert!(parsed_anon.contains(&("metadata[anonymous]".into(), "1".into())));
-        assert!(
-            parsed_anon.contains(&("subscription_data[metadata][anonymous]".into(), "1".into()))
-        );
+        for form_body in &forms {
+            assert!(
+                form_body.contains("line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=10000"),
+                "inline subscription checkout must bill 10000 cents ($100): {form_body}",
+            );
+            let parsed: Vec<(String, String)> =
+                reqwest::Url::parse(&format!("http://localhost/?{form_body}"))
+                    .unwrap()
+                    .query_pairs()
+                    .into_owned()
+                    .collect();
+            assert!(!parsed.iter().any(|(k, _)| k == "customer"));
+            assert!(!parsed.iter().any(|(k, _)| k == "customer_email"));
+        }
 
-        let parsed_std: Vec<(String, String)> =
-            reqwest::Url::parse(&format!("http://localhost/?{}", forms[1]))
-                .unwrap()
-                .query_pairs()
-                .into_owned()
-                .collect();
-        assert!(!parsed_std.iter().any(|(k, _)| k == "customer_email"));
-        assert!(!parsed_std.iter().any(|(k, _)| k == "metadata[anonymous]"));
-
-        // 3. All 6 webhook/checkout normalizers scrub `email` -> `null` on `anonymous="1"` OR `@no-email.s3nomi.net`.
+        // 2. All 6 webhook/checkout normalizers unconditionally scrub any email string -> `null`.
         let evts = [
             serde_json::json!({
-                "id": "evt_anon_cs",
+                "id": "evt_zero_cs",
                 "type": "checkout.session.completed",
                 "data": { "object": {
-                    "id": "cs_live_anon_evt_1",
+                    "id": "cs_live_zero_evt_1",
                     "mode": "subscription",
                     "payment_status": "paid",
-                    "customer": "cus_anon_1",
-                    "customer_details": { "email": anon_email.to_ascii_uppercase() },
-                    "metadata": { "order_type": "subscription", "anonymous": "1" }
+                    "customer": "cus_zero_1",
+                    "customer_details": { "email": "LEAK-ATTEMPT@EXAMPLE.COM" },
+                    "metadata": { "order_type": "subscription" }
                 }}
             }),
             serde_json::json!({
-                "id": "evt_anon_in_paid",
+                "id": "evt_zero_in_paid",
                 "type": "invoice.paid",
                 "data": { "object": {
-                    "id": "in_anon_1",
-                    "customer": "cus_anon_1",
-                    "subscription": "sub_anon_1",
+                    "id": "in_zero_1",
+                    "customer": "cus_zero_1",
+                    "subscription": "sub_zero_1",
                     "billing_reason": "subscription_cycle",
                     "customer_email": "leak-attempt@example.com",
-                    "subscription_details": { "metadata": { "order_type": "subscription", "anonymous": "1" } },
+                    "subscription_details": { "metadata": { "order_type": "subscription" } },
                     "lines": { "data": [{ "quantity": 1, "metadata": { "order_type": "subscription" } }] }
                 }}
             }),
             serde_json::json!({
-                "id": "evt_anon_in_fail",
+                "id": "evt_zero_in_fail",
                 "type": "invoice.payment_failed",
                 "data": { "object": {
-                    "id": "in_anon_fail_1",
-                    "customer": "cus_anon_1",
-                    "subscription": "sub_anon_1",
-                    "customer_email": anon_email,
+                    "id": "in_zero_fail_1",
+                    "customer": "cus_zero_1",
+                    "subscription": "sub_zero_1",
+                    "customer_email": "leak-attempt@example.com",
                     "billing_reason": "subscription_cycle",
                     "lines": { "data": [{ "metadata": { "order_type": "subscription" } }] }
                 }}
             }),
             serde_json::json!({
-                "id": "evt_anon_sub_del",
+                "id": "evt_zero_sub_del",
                 "type": "customer.subscription.deleted",
                 "data": { "object": {
-                    "id": "sub_anon_1",
+                    "id": "sub_zero_1",
                     "status": "canceled",
-                    "customer": "cus_anon_1",
-                    "customer_email": anon_email,
-                    "metadata": { "order_type": "subscription", "anonymous": "1" }
+                    "customer": "cus_zero_1",
+                    "customer_email": "leak-attempt@example.com",
+                    "metadata": { "order_type": "subscription" }
                 }}
             }),
             serde_json::json!({
-                "id": "evt_anon_refund",
+                "id": "evt_zero_refund",
                 "type": "charge.refunded",
                 "data": { "object": {
-                    "id": "ch_anon_refund_1",
+                    "id": "ch_zero_refund_1",
                     "refunded": true,
                     "amount": 10000,
                     "amount_refunded": 10000,
-                    "customer": "cus_anon_1",
-                    "receipt_email": anon_email,
-                    "metadata": { "order_type": "subscription", "anonymous": "1" }
+                    "customer": "cus_zero_1",
+                    "receipt_email": "leak-attempt@example.com",
+                    "metadata": { "order_type": "subscription" }
                 }}
             }),
             serde_json::json!({
-                "id": "evt_anon_dispute",
+                "id": "evt_zero_dispute",
                 "type": "charge.dispute.created",
                 "data": { "object": {
-                    "id": "dp_anon_1",
+                    "id": "dp_zero_1",
                     "reason": "fraudulent",
-                    "metadata": { "order_type": "subscription", "anonymous": "true" },
+                    "metadata": { "order_type": "subscription" },
                     "charge": {
-                        "id": "ch_anon_dp_1",
-                        "customer": "cus_anon_1",
+                        "id": "ch_zero_dp_1",
+                        "customer": "cus_zero_1",
                         "billing_details": { "email": "should-be-scrubbed@example.com" },
-                        "metadata": { "order_type": "subscription", "anonymous": "1" }
+                        "metadata": { "order_type": "subscription" }
                     }
                 }}
             }),
@@ -8755,30 +8687,12 @@ mod tests {
                 "email must be scrubbed to null for {}",
                 ev["type"]
             );
+            assert!(
+                !serde_json::to_string(&rec).unwrap().contains('@'),
+                "email leaked in {}",
+                ev["type"]
+            );
         }
-
-        // Standard non-anonymous checkouts also unconditionally discard email (`"email": null`):
-        let normal_cs = serde_json::json!({
-            "id": "evt_std_cs",
-            "type": "checkout.session.completed",
-            "data": { "object": {
-                "id": "cs_live_std_evt_1",
-                "mode": "subscription",
-                "payment_status": "paid",
-                "customer": "cus_std_1",
-                "customer_details": { "email": "alice@example.com" },
-                "metadata": { "order_type": "subscription" }
-            }}
-        });
-        let (_, std_rec) = extract_webhook_order_record_with_cfg(&normal_cs, Some(&test_cfg))
-            .unwrap()
-            .unwrap();
-        assert!(std_rec["email"].is_null());
-        assert!(
-            !serde_json::to_string(&std_rec)
-                .unwrap()
-                .contains("alice@example.com")
-        );
 
         srv.abort();
     }
@@ -8996,7 +8910,7 @@ mod tests {
         test_cfg.api_base = format!("http://{addr}");
 
         // Both subscription and topup sessions pass `billing_address_collection=required` (and NEVER `allowed_countries`)
-        let _ = create_checkout_session_with_options_tracked(&test_cfg, false, None)
+        let _ = create_checkout_session_tracked(&test_cfg, None)
             .await
             .unwrap();
         let _ = create_topup_checkout_session_with_quantity_tracked(
@@ -9579,35 +9493,23 @@ mod tests {
     #[test]
     fn discards_customer_emails_across_all_checkout_and_webhook_normalizers() {
         assert!(sanitize_extracted_email(Some("alice@example.com")).is_none());
-        assert!(
-            sanitize_extracted_email(Some(
-                "anon-0123456789abcdef0123456789abcdef@no-email.s3nomi.net"
-            ))
-            .is_none()
-        );
+        assert!(sanitize_extracted_email(Some("bob@example.org")).is_none());
 
         let mut live_cfg = cfg();
         live_cfg.price_id = Some("price_annual_live".into());
         live_cfg.topup_price_id = Some("price_topup_live".into());
 
-        // 1. Both standard (`anonymous=false`) and anonymous (`anonymous=true`) checkout session
-        //    normalizations unconditionally serialize `"email": null` and leak zero email strings.
-        for (tag, anon_flag, cs_email) in [
-            ("std_sub", None, "std-buyer@example.com"),
-            (
-                "anon_sub",
-                Some("1"),
-                "anon-deadbeef0123456789abcdef01234567@no-email.s3nomi.net",
-            ),
+        // 1. Subscription checkout session normalizations unconditionally serialize `"email": null`
+        //    and leak zero email strings even if upstream payloads include unexpected email fields.
+        for (tag, cs_email) in [
+            ("sub_a", "buyer-a@example.com"),
+            ("sub_b", "buyer-b@example.org"),
         ] {
-            let mut meta = serde_json::json!({
+            let meta = serde_json::json!({
                 "order_type": "subscription",
                 "price_id": "price_annual_live",
                 "email": "meta-email@example.com",
             });
-            if let Some(flag) = anon_flag {
-                meta["anonymous"] = serde_json::json!(flag);
-            }
             let session_obj = serde_json::json!({
                 "id": format!("cs_live_{tag}_0123456789abcdef"),
                 "object": "checkout.session",
@@ -9635,18 +9537,15 @@ mod tests {
             );
         }
 
-        // Top-up standard & anonymous checkout sessions also emit `"email": null`.
-        for (tag, anon_flag) in [("std_topup", None), ("anon_topup", Some("1"))] {
-            let mut meta = serde_json::json!({
+        // Top-up checkout sessions also unconditionally emit `"email": null`.
+        for tag in ["topup_a", "topup_b"] {
+            let meta = serde_json::json!({
                 "order_type": "topup",
                 "access_key_id": "AKIA1234567890ABCDEF",
                 "quota_gb": "10",
                 "price_id": "price_topup_live",
                 "email": "topup-meta@example.com",
             });
-            if let Some(flag) = anon_flag {
-                meta["anonymous"] = serde_json::json!(flag);
-            }
             let topup_session = serde_json::json!({
                 "id": format!("cs_live_{tag}_0123456789abcdef"),
                 "object": "checkout.session",

@@ -134,80 +134,35 @@ pub(crate) fn PageMeta(
     canonical_path: &'static str,
 ) -> impl IntoView {
     let origin = crate::legal::active_site_origin();
+    let loc = active_locale();
+    let canonical_url = format!("{origin}{}", loc.localize_path(canonical_path));
     #[cfg(feature = "ssr")]
-    let (title, description, canonical_url, og_url, og_locale_prop): (
-        TextProp,
-        TextProp,
-        String,
-        TextProp,
-        TextProp,
-    ) = {
-        let loc = active_locale();
-        let canonical_url = format!("{origin}{}", loc.localize_path(canonical_path));
-        (
-            title.get().into_owned().into(),
-            description.get().into_owned().into(),
-            canonical_url.clone(),
-            canonical_url.into(),
-            loc.og_locale().into(),
-        )
-    };
+    let (title, description, og_url, og_locale_prop): (TextProp, TextProp, TextProp, TextProp) = (
+        title.get().into_owned().into(),
+        description.get().into_owned().into(),
+        canonical_url.clone().into(),
+        loc.og_locale().into(),
+    );
     #[cfg(not(feature = "ssr"))]
-    let (origin_canon, og_url, og_locale_prop): (String, TextProp, TextProp) = {
-        let origin_canon = origin.clone();
-        let origin_og = origin;
-        (
-            origin_canon,
-            (move || {
-                format!(
-                    "{origin_og}{}",
-                    active_locale().localize_path(canonical_path)
-                )
-            })
-            .into(),
-            (move || active_locale().og_locale()).into(),
-        )
-    };
+    let (og_url, og_locale_prop): (TextProp, TextProp) = (
+        (move || format!("{origin}{}", active_locale().localize_path(canonical_path))).into(),
+        (move || active_locale().og_locale()).into(),
+    );
     let title_og = title.clone();
     let desc_og = description.clone();
 
-    #[cfg(feature = "ssr")]
-    {
-        view! {
-            <Title text=title />
-            <Meta name="description" content=description />
-            <Link rel="canonical" href=canonical_url />
-            <Meta property="og:type" content="website" />
-            <Meta property="og:site_name" content="S3nomi" />
-            <Meta property="og:locale" content=og_locale_prop />
-            <Meta property="og:title" content=title_og />
-            <Meta property="og:description" content=desc_og />
-            <Meta property="og:url" content=og_url />
-            <Meta name="twitter:card" content="summary" />
-            <HreflangLinks canonical_path=canonical_path />
-        }
-    }
-    #[cfg(not(feature = "ssr"))]
-    {
-        view! {
-            <Title text=title />
-            <Meta name="description" content=description />
-            {move || {
-                let canonical_href = format!(
-                    "{origin_canon}{}",
-                    active_locale().localize_path(canonical_path)
-                );
-                view! { <Link rel="canonical" href=canonical_href /> }
-            }}
-            <Meta property="og:type" content="website" />
-            <Meta property="og:site_name" content="S3nomi" />
-            <Meta property="og:locale" content=og_locale_prop />
-            <Meta property="og:title" content=title_og />
-            <Meta property="og:description" content=desc_og />
-            <Meta property="og:url" content=og_url />
-            <Meta name="twitter:card" content="summary" />
-            <HreflangLinks canonical_path=canonical_path />
-        }
+    view! {
+        <Title text=title />
+        <Meta name="description" content=description />
+        <Link rel="canonical" href=canonical_url />
+        <Meta property="og:type" content="website" />
+        <Meta property="og:site_name" content="S3nomi" />
+        <Meta property="og:locale" content=og_locale_prop />
+        <Meta property="og:title" content=title_og />
+        <Meta property="og:description" content=desc_og />
+        <Meta property="og:url" content=og_url />
+        <Meta name="twitter:card" content="summary" />
+        <HreflangLinks canonical_path=canonical_path />
     }
 }
 
@@ -329,30 +284,23 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     }
 }
 
-/// Synchronizes `<html lang dir>` on hydrated client-side `<A>` route transitions and in-memory
-/// one-time-secret language toggles without duplicating SSR `<html lang dir>` attributes.
-#[component]
-fn ReactiveHtmlLangDir() -> impl IntoView {
-    #[cfg(feature = "hydrate")]
-    {
-        view! {
-            <leptos_meta::Html
-                {..}
-                attr:lang=move || active_locale().code()
-                attr:dir=move || active_locale().dir()
-            />
-        }
-    }
-}
-
-/// Synchronizes `#fragment` anchor targets across initial hydration and client-side `<A>` route
-/// transitions: opens target `<details id="...">` disclosures (such as `/faq#manage-billing` and
-/// `/faq#rotate-keys`), scrolls the target element into view after mount, and clears any
-/// `InMemoryLocaleOverride` whenever `location.pathname` actually changes across real navigation.
+/// Synchronizes `<html lang dir>` and `#fragment` anchor targets across initial hydration,
+/// client-side `<A>` route transitions, and in-memory one-time-secret language toggles: opens
+/// target `<details id="...">` disclosures (such as `/faq#manage-billing` and `/faq#rotate-keys`),
+/// scrolls the target element into view after mount, and clears any `InMemoryLocaleOverride`
+/// whenever `location.pathname` actually changes across real navigation.
+///
+/// NOTE: Must return `()` identically across both `ssr` and `hydrate` targets so `tachys`'s
+/// `<body>` hydration cursor never diverges between SSR placeholder comments (`<!>`) and
+/// `leptos_meta::Html` (`HtmlView`).
 #[component]
 fn RouteHashSync() -> impl IntoView {
     #[cfg(feature = "hydrate")]
     {
+        Effect::new(move |_| {
+            let loc = active_locale();
+            s3nomi_replace_url_and_html_lang_dir("", loc.code(), loc.dir());
+        });
         let location = leptos_router::hooks::use_location();
         let in_mem = use_context::<InMemoryLocaleOverride>();
         let prev_path: StoredValue<Option<String>> = StoredValue::new(None);
@@ -410,6 +358,38 @@ fn RouteHashSync() -> impl IntoView {
     }
 }
 
+/// Content-hashed `/pkg/s3nomi_site.css?v=<fnv1a64>` href so `style/main.css` updates bust
+/// browser caches immediately across both `cargo leptos watch` live reloads and production deploys.
+pub fn main_css_href() -> &'static str {
+    static HREF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HREF.get_or_init(|| {
+        const CSS_BYTES: &[u8] = include_str!("../style/main.css").as_bytes();
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut i = 0;
+        while i < CSS_BYTES.len() {
+            h ^= CSS_BYTES[i] as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+            i += 1;
+        }
+        format!("/pkg/s3nomi_site.css?v={h:016x}")
+    })
+    .as_str()
+}
+
+/// Exposes `leptos_router::location::Location` directly in Leptos context inside `<Router>`
+/// (`leptos_router::Router` only provides its private `RouterContext`), so `active_locale()` and
+/// `<LanguageSwitcher />` reactively track client-side pathname/query transitions without full
+/// page reloads while callers outside `<Router>` (`shell()`) still fall back safely to `None`.
+#[component(transparent)]
+fn RouterLocationScope<Chil>(children: TypedChildren<Chil>) -> impl IntoView
+where
+    Chil: IntoView,
+{
+    provide_context(leptos_router::hooks::use_location());
+    let children = children.into_inner();
+    children()
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
@@ -428,12 +408,12 @@ pub fn App() -> impl IntoView {
     };
 
     view! {
-        <ReactiveHtmlLangDir />
-        <Stylesheet id="leptos" href="/pkg/s3nomi_site.css" />
+        <Stylesheet id="leptos" href=main_css_href() />
         <Link rel="icon" href="/favicon.svg" type_="image/svg+xml" />
 
         <Router>
-            <a class="skip-link" href="#main" on:click=on_skip_link_click>
+            <RouterLocationScope>
+                <a class="skip-link" href="#main" on:click=on_skip_link_click>
                 {move || chrome_copy(active_locale()).skip_to_main}
             </a>
             <div
@@ -520,6 +500,7 @@ pub fn App() -> impl IntoView {
                 </Routes>
             </main>
             <SiteFooter />
+            </RouterLocationScope>
         </Router>
     }
 }
@@ -567,6 +548,13 @@ fn LanguageSwitcher(menu_id: &'static str) -> impl IntoView {
     let location = use_context::<leptos_router::location::Location>();
     let in_mem = use_context::<InMemoryLocaleOverride>();
     let one_time_live = use_context::<OneTimeSecretLiveFlag>();
+    // Defer `/welcome?session_id=cs_...` query propagation until post-hydration so unverified
+    // `session_id` capability tokens are never echoed into SSR `<header>`/`<footer>` HTML (`2.9.3`).
+    let hydrated = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        hydrated.set(true);
+    });
 
     let on_keydown = move |ev: leptos::ev::KeyboardEvent| {
         #[cfg(feature = "hydrate")]
@@ -589,10 +577,19 @@ fn LanguageSwitcher(menu_id: &'static str) -> impl IntoView {
             .as_ref()
             .map(|l| l.pathname.get())
             .unwrap_or_else(|| curr_loc.localize_path("/"));
-        let search_opt = location
-            .as_ref()
-            .map(|l| l.search.get())
-            .filter(|s| !s.is_empty());
+        let is_welcome_path = crate::i18n::strip_locale_prefix(&pathname)
+            .0
+            .trim_end_matches('/')
+            == "/welcome";
+        let allow_query = !is_welcome_path || hydrated.get();
+        let search_opt = allow_query
+            .then(|| {
+                location
+                    .as_ref()
+                    .map(|l| l.search.get())
+                    .filter(|s| !s.is_empty())
+            })
+            .flatten();
         let summary_aria = format!("{}: {}", ch.lang_switcher_aria, curr_loc.endonym());
         let list_items = ALL_LOCALES
             .into_iter()
@@ -789,7 +786,6 @@ struct HydratedCheckoutTicket {
     session_id: String,
     claim_url: String,
     checkout_url: String,
-    anonymous: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -886,11 +882,7 @@ fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
     move || {
         let loc = active_locale();
         let p = pricing_copy(loc);
-        let notice = if ticket.anonymous {
-            p.ticket_lead_anon
-        } else {
-            p.ticket_lead_standard
-        };
+        let notice = p.ticket_lead_standard;
         let claim_url = ticket.claim_url.clone();
         let sid = ticket.session_id.clone();
         let checkout_url = ticket.checkout_url.clone();
@@ -976,8 +968,6 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
     let is_invite_invalid =
         move || (has_page_error_alert && query_invite_err()) || inline_invite_err.get();
     let submitting = RwSignal::new(false);
-    let anonymous_checked = RwSignal::new(false);
-    let anon_input_ref = NodeRef::<leptos::html::Input>::new();
     let waiver_checked = RwSignal::new(false);
     let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
     let checkout_ticket = RwSignal::new(Option::<HydratedCheckoutTicket>::None);
@@ -997,9 +987,6 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
     #[cfg(feature = "hydrate")]
     {
         Effect::new(move |_| {
-            if let Some(el) = anon_input_ref.get() {
-                anonymous_checked.set(el.checked());
-            }
             if let Some(el) = waiver_input_ref.get() {
                 waiver_checked.set(el.checked());
             }
@@ -1018,9 +1005,6 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
         });
         let ps_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
             submitting.set(false);
-            if let Some(el) = anon_input_ref.get_untracked() {
-                anonymous_checked.set(el.checked());
-            }
             if let Some(el) = waiver_input_ref.get_untracked() {
                 waiver_checked.set(el.checked());
             }
@@ -1078,11 +1062,6 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
             };
             inline_invite_err.set(false);
             // Always read live DOM `.checked()` directly so pre-hydration clicks and BFcache restores are honored.
-            let is_anon = anon_input_ref
-                .get_untracked()
-                .map(|el| el.checked())
-                .unwrap_or_else(|| anonymous_checked.get_untracked());
-            anonymous_checked.set(is_anon);
             let is_waiver_ok = waiver_input_ref
                 .get_untracked()
                 .map(|el| el.checked())
@@ -1113,7 +1092,6 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                             session_id,
                             claim_url,
                             checkout_url,
-                            anonymous: is_anon,
                         }));
                     }
                     WireCheckoutOutcome::Error(msg) => {
@@ -1128,13 +1106,7 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                     }
                 }
             }) as Box<dyn FnMut(String)>);
-            s3nomi_start_checkout_json(
-                is_anon,
-                is_waiver_ok,
-                raw_invite.as_str(),
-                req_loc.code(),
-                &cb,
-            );
+            s3nomi_start_checkout_json(is_waiver_ok, raw_invite.as_str(), req_loc.code(), &cb);
             let _ = checkout_cb_slot.try_update_value(|slot| *slot = Some(cb));
         }
         #[cfg(not(feature = "hydrate"))]
@@ -1146,8 +1118,6 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                 &invite_input_ref,
                 &invite_touched,
                 &inline_invite_err,
-                &anonymous_checked,
-                &anon_input_ref,
                 &waiver_checked,
                 &waiver_input_ref,
                 &checkout_ticket,
@@ -1207,23 +1177,6 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                         </div>
                     }
                 })}
-                <div class="checkout-anon-box">
-                    <label class="checkbox-row" for="checkout-anonymous">
-                        <input
-                            id="checkout-anonymous"
-                            node_ref=anon_input_ref
-                            type="checkbox"
-                            name="anonymous"
-                            value="1"
-                            aria-describedby="checkout-anonymous-hint"
-                            on:change=move |ev| anonymous_checked.set(event_target_checked(&ev))
-                        />
-                        <span>{move || pricing_copy(active_locale()).anonymous_checkbox_label}</span>
-                    </label>
-                    <p id="checkout-anonymous-hint" class="fine">
-                        {move || render_prose_with_ltr_code(pricing_copy(active_locale()).anonymous_checkbox_hint)}
-                    </p>
-                </div>
                 <div class="checkout-waiver-box">
                     <label class="checkbox-row waiver-checkbox-row" for="checkout-waiver">
                         <input
@@ -1669,7 +1622,7 @@ fn Home() -> impl IntoView {
                 <section class="band" aria-labelledby="features-title">
                     <div class="wrap">
                         <h2 id="features-title">{h.features_h2}</h2>
-                        <ul class="cards">{cards_list}</ul>
+                        <ul class="cards feature-cards">{cards_list}</ul>
                     </div>
                 </section>
 
@@ -1933,9 +1886,7 @@ fn Pricing() -> impl IntoView {
                             .into_any(),
                             "deactivated_key" => view! {
                                 <p id="topup-error-alert" class="alert" role="alert" tabindex="-1">
-                                    {render_prose_with_ltr_code(p.topup_err_deactivated_before_email)}
-                                    <a href=mailto_href>{email_label}</a>
-                                    {render_prose_with_ltr_code(p.topup_err_deactivated_after_email)}
+                                    {render_prose_with_ltr_code(p.topup_err_deactivated)}
                                 </p>
                             }
                             .into_any(),
@@ -2149,11 +2100,7 @@ fn Faq() -> impl IntoView {
         {move || {
             let loc = active_locale();
             let f = faq_copy(loc);
-            let legal = crate::legal::active_legal_config();
-            let mailto_href = format!("mailto:{}", legal.contact_email);
-            let email_label = legal.contact_email;
             let rel = crate::download::active_app_release_config();
-            let portal_login = rel.stripe_portal_login_url;
             let web_vault_para = format_faq_web_vault_paragraph(loc, &rel.web_app_url);
 
             view! {
@@ -2218,28 +2165,7 @@ fn Faq() -> impl IntoView {
                                 <A href=loc.localize_path("/pricing#manage-billing")>{f.q9_manage_billing_link_label}</A>
                                 {render_prose_with_ltr_code(f.q9_billing_p2_after_link)}
                             </p>
-                            {match portal_login {
-                                Some(login_url) => view! {
-                                    <p>
-                                        {render_prose_with_ltr_code(f.q9_lost_keys_with_portal_before_portal)}
-                                        <a href=login_url target="_blank" rel="noopener noreferrer">
-                                            {f.q9_portal_link_label}
-                                        </a>
-                                        {render_prose_with_ltr_code(f.q9_lost_keys_with_portal_mid_email)}
-                                        <a href=mailto_href.clone()>{email_label.clone()}</a>
-                                        {render_prose_with_ltr_code(f.q9_lost_keys_with_portal_after_email)}
-                                    </p>
-                                }
-                                .into_any(),
-                                None => view! {
-                                    <p>
-                                        {render_prose_with_ltr_code(f.q9_lost_keys_no_portal_before_email)}
-                                        <a href=mailto_href.clone()>{email_label.clone()}</a>
-                                        {render_prose_with_ltr_code(f.q9_lost_keys_no_portal_after_email)}
-                                    </p>
-                                }
-                                .into_any(),
-                            }}
+                            <p>{render_prose_with_ltr_code(f.q9_zero_email_keys_note)}</p>
                         </details>
                         <details id="rotate-keys" prop:open=move || rotate_keys_open.get()>
                             <summary>{f.q10_rotate_q}</summary>
@@ -2248,11 +2174,7 @@ fn Faq() -> impl IntoView {
                                 <A href=loc.localize_path("/pricing#rotate-keys")>{f.q10_rotate_link_label}</A>
                                 {render_prose_with_ltr_code(f.q10_rotate_p1_after_link)}
                             </p>
-                            <p>
-                                {render_prose_with_ltr_code(f.q10_rotate_p2_before_email)}
-                                <a href=mailto_href>{email_label}</a>
-                                {render_prose_with_ltr_code(f.q10_rotate_p2_after_email)}
-                            </p>
+                            <p>{render_prose_with_ltr_code(f.q10_rotate_p2_zero_email)}</p>
                         </details>
                         <details>
                             <summary>{f.q11_open_source_q}</summary>
@@ -3295,11 +3217,10 @@ export function s3nomi_clear_pending_claim_session(matchingSessionId) {
   } catch (_) {}
 }
 
-export function s3nomi_start_checkout_json(anonymous, confirmImmediateProvisioning, inviteCode, lang, onDone) {
+export function s3nomi_start_checkout_json(confirmImmediateProvisioning, inviteCode, lang, onDone) {
   const SEP = '\\x1f';
   const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
   const payload = {
-    anonymous: !!anonymous,
     confirm_immediate_provisioning: !!confirmImmediateProvisioning,
     lang: lang || 'en'
   };
@@ -3419,7 +3340,6 @@ extern "C" {
     fn s3nomi_load_pending_claim_session() -> String;
     fn s3nomi_clear_pending_claim_session(matching_session_id: &str);
     fn s3nomi_start_checkout_json(
-        anonymous: bool,
         confirm_immediate_provisioning: bool,
         invite_code: &str,
         lang: &str,
@@ -5728,8 +5648,6 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         let legal = crate::legal::active_legal_config();
                         let mailto_href = format!("mailto:{}", legal.contact_email);
                         let email_label = legal.contact_email;
-                        let portal_login =
-                            crate::download::active_app_release_config().stripe_portal_login_url;
                         let ref_opt = error_ref_param();
                         match code.as_str() {
                             "invalid_credentials" => view! {
@@ -5740,29 +5658,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             .into_any(),
                             "inactive_account" => view! {
                                 <p id="billing-error-alert" class="alert" role="alert" tabindex="-1">
-                                    {p.billing_err_inactive_prefix}
-                                    {match portal_login {
-                                        Some(login_url) => view! {
-                                            <span>
-                                                {p.billing_err_inactive_with_portal_before_link}
-                                                <a href=login_url target="_blank" rel="noopener noreferrer">
-                                                    {p.billing_err_inactive_portal_link}
-                                                </a>
-                                                {p.billing_err_inactive_with_portal_mid}
-                                                <a href=mailto_href>{email_label}</a>
-                                                {p.billing_err_inactive_with_portal_after}
-                                            </span>
-                                        }
-                                        .into_any(),
-                                        None => view! {
-                                            <span>
-                                                {p.billing_err_inactive_no_portal_before_email}
-                                                <a href=mailto_href>{email_label}</a>
-                                                {render_prose_with_ltr_code(p.billing_err_inactive_no_portal_after_email)}
-                                            </span>
-                                        }
-                                        .into_any(),
-                                    }}
+                                    {render_prose_with_ltr_code(p.billing_err_inactive)}
                                 </p>
                             }
                             .into_any(),
@@ -5872,35 +5768,10 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                 }
                             }}
                         </button>
-                        {move || {
-                            let btn_lbl = pricing_copy(active_locale()).billing_email_signin_btn;
-                            crate::download::active_app_release_config()
-                                .stripe_portal_login_url
-                                .map(|login_url| view! {
-                                    <a
-                                        class="btn btn-ghost btn-lg"
-                                        href=login_url
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                    >
-                                        {btn_lbl}
-                                    </a>
-                                })
-                        }}
                     </div>
-                    {move || {
-                        let p = pricing_copy(active_locale());
-                        let legal = crate::legal::active_legal_config();
-                        let mailto_href = format!("mailto:{}", legal.contact_email);
-                        let email_label = legal.contact_email;
-                        view! {
-                            <p class="fine">
-                                {render_prose_with_ltr_code(p.billing_lost_before_email)}
-                                <a href=mailto_href>{email_label}</a>
-                                {render_prose_with_ltr_code(p.billing_lost_after_email)}
-                            </p>
-                        }
-                    }}
+                    <p class="fine">
+                        {move || render_prose_with_ltr_code(pricing_copy(active_locale()).billing_zero_email_notice)}
+                    </p>
                 </form>
             </div>
 
@@ -6087,19 +5958,9 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                         {move || pricing_copy(active_locale()).rotate_download_kit_btn}
                                     </button>
                                 </div>
-                                {move || {
-                                    let p = pricing_copy(active_locale());
-                                    let legal = crate::legal::active_legal_config();
-                                    let mailto_href = format!("mailto:{}", legal.contact_email);
-                                    let email_label = legal.contact_email;
-                                    view! {
-                                        <p class="fine">
-                                            {render_prose_with_ltr_code(p.rotate_fine_before_email)}
-                                            <a href=mailto_href>{email_label}</a>
-                                            {render_prose_with_ltr_code(p.rotate_fine_after_email)}
-                                        </p>
-                                    }
-                                }}
+                                <p class="fine">
+                                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotate_zero_email_fine)}
+                                </p>
                             </form>
                         </div>
                     }
@@ -8698,7 +8559,9 @@ mod tests {
         assert!(home_html.contains("s3nomi-v3-argon2id-tenant-salt"));
         assert!(home_html.contains("id=\"main\""));
         assert!(home_html.contains("id=\"how\""));
+        assert!(home_html.contains("class=\"cards feature-cards\""));
         assert!(home_html.contains("MIT OR Apache-2.0"));
+        assert!(home_html.contains("auditable for a fee under an NDA"));
         assert!(!home_html.contains("Code Vault"));
         assert!(!home_html.contains("DRM"));
         assert!(!home_html.contains("2,000"));
@@ -8790,7 +8653,12 @@ mod tests {
         assert!(!mission_html.contains("consumed-payment anti-replay ring"));
         assert!(!mission_html.contains("5 MiB to 512 KiB"));
         assert!(mission_html.contains("MIT OR Apache-2.0"));
-        assert!(mission_html.contains("Growing the Autonomi network &amp; open-source stack"));
+        assert!(mission_html.contains("auditable for a fee under an NDA"));
+        assert!(
+            mission_html.contains(
+                "Growing the Autonomi network, open-source client &amp; NDA server audits"
+            )
+        );
         assert!(!mission_html.contains("Code Vault"));
         assert!(!mission_html.contains("DRM"));
         assert!(!mission_html.contains("2,000"));
@@ -8804,6 +8672,7 @@ mod tests {
         assert!(faq_html.contains("up to 240s default wait"));
         assert!(faq_html.contains("clones its DataMap at only the 32 KiB metadata floor"));
         assert!(faq_html.contains("MIT OR Apache-2.0"));
+        assert!(faq_html.contains("auditable for a fee under an NDA"));
         assert!(!faq_html.contains("s3nomi-cus-"));
         assert!(faq_html.contains("https://s3.s3nomi.net/{bucket}"));
         assert!(faq_html.contains("{bucket}.s3.s3nomi.net"));
@@ -9116,7 +8985,7 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test]
-    async fn pricing_and_faq_3_3_render_billing_portal_key_rotation_portal_login_url_and_error_banners()
+    async fn pricing_and_faq_render_billing_portal_key_rotation_zero_email_notices_and_error_banners()
      {
         let legal = crate::legal::LegalConfig::default();
         let rel_with_portal = crate::download::AppReleaseConfig {
@@ -9126,9 +8995,9 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. Default `/pricing` with `STRIPE_PORTAL_LOGIN_URL` renders `#manage-account`, `#manage-billing`,
-        //    `#rotate-keys`, `POST /billing-portal`, `POST /account/rotate-key` (`html` & `env`),
-        //    `Sign in by billing email`, and ZERO `role="alert"` banners!
+        // 1. `/pricing` renders `#manage-account`, `#manage-billing`, `#rotate-keys`,
+        //    content-hashed `/pkg/s3nomi_site.css?v=`, explicit zero-email key-recovery notices,
+        //    ZERO email-login / signup-email recovery links, and ZERO `role="alert"` banners!
         let (status, pr_html) = render_ssr_for_test_with_release(
             "/pricing",
             legal.clone(),
@@ -9138,6 +9007,7 @@ mod tests {
         .await;
         assert_eq!(status, axum::http::StatusCode::OK);
         assert!(!pr_html.contains("role=\"alert\""));
+        assert!(pr_html.contains("/pkg/s3nomi_site.css?v="));
         assert!(pr_html.contains("id=\"manage-account\""));
         assert!(pr_html.contains("id=\"manage-billing\""));
         assert!(pr_html.contains("id=\"rotate-keys\""));
@@ -9149,8 +9019,11 @@ mod tests {
         assert!(pr_html.contains(
             "name=\"s3nomi-portal-login-url\" content=\"https://billing.stripe.com/p/login/live_s3nomi_portal\""
         ));
-        assert!(pr_html.contains("href=\"https://billing.stripe.com/p/login/live_s3nomi_portal\""));
-        assert!(pr_html.contains("Sign in by billing email"));
+        assert!(!pr_html.contains("href=\"https://billing.stripe.com/p/login/"));
+        assert!(!pr_html.contains("Sign in by billing email"));
+        assert!(!pr_html.contains("from the billing email"));
+        assert!(!pr_html.contains("from your verified Stripe checkout email"));
+        assert!(pr_html.contains("stores zero customer email addresses"));
 
         // 2. Error query states on `/pricing` render clear, non-destructive `role="alert"` guidance
         for (uri, expected_snippet) in [
@@ -9160,7 +9033,7 @@ mod tests {
             ),
             (
                 "/pricing?billing_error=inactive_account",
-                "Stripe Billing Portal email link",
+                "Check Account Status &amp; Notices",
             ),
             (
                 "/pricing?billing_error=no_stripe_customer",
@@ -9204,9 +9077,14 @@ mod tests {
                 err_html.contains(expected_snippet),
                 "uri={uri} missing snippet {expected_snippet:?}"
             );
+            assert!(
+                !err_html.contains("Stripe Billing Portal email link")
+                    && !err_html.contains("checkout email"),
+                "uri={uri} must not promise checkout-email recovery"
+            );
         }
 
-        // 3. `/faq` renders step-by-step `#manage-billing` and `#rotate-keys` sections linking to `/pricing`
+        // 3. `/faq` renders `#manage-billing` and `#rotate-keys` linking to `/pricing` with zero email-recovery claims
         let (_, faq_html) =
             render_ssr_for_test_with_release("/faq", legal, rel_with_portal, "https://s3nomi.net")
                 .await;
@@ -9215,7 +9093,10 @@ mod tests {
         assert!(faq_html.contains("href=\"/pricing#topup\""));
         assert!(faq_html.contains("href=\"/pricing#manage-billing\""));
         assert!(faq_html.contains("href=\"/pricing#rotate-keys\""));
-        assert!(faq_html.contains("https://billing.stripe.com/p/login/live_s3nomi_portal"));
+        assert!(!faq_html.contains("href=\"https://billing.stripe.com/p/login/"));
+        assert!(!faq_html.contains("via your checkout email"));
+        assert!(!faq_html.contains("email-verified key rotation"));
+        assert!(faq_html.contains("stores zero customer email addresses"));
     }
 
     #[test]
@@ -9605,20 +9486,17 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test]
-    async fn pricing_and_home_render_anonymous_zero_email_checkout_checkbox_6_1_2() {
+    async fn pricing_and_home_render_zero_email_checkout_without_anonymous_email_checkbox() {
         let legal = crate::legal::LegalConfig::default();
         for path in ["/", "/pricing"] {
             let (_, html) = render_ssr_for_test(path, legal.clone(), "https://s3nomi.net").await;
             assert!(
-                html.contains("name=\"anonymous\"")
-                    && html.contains("value=\"1\"")
-                    && html.contains(
-                        "Skip Stripe Receipt Email Too (Anonymous @no-email.s3nomi.net Checkout)"
-                    )
-                    && html.contains(
-                        "S3nomi never receives, stores, hashes, or emails customer addresses on any checkout."
-                    ),
-                "{path} must render accessible anonymous zero-email checkbox inside CheckoutForm"
+                html.contains("name=\"confirm_immediate_provisioning\"")
+                    && !html.contains("name=\"anonymous\"")
+                    && !html.contains("checkout-anonymous")
+                    && !html.contains("@no-email.s3nomi.net")
+                    && !html.contains("no-email.s3nomi.net"),
+                "{path} must render zero-email CheckoutForm without @no-email.s3nomi.net anonymous checkbox"
             );
         }
 
@@ -12216,6 +12094,54 @@ mod tests {
             assert!(snippet.contains("force_path_style = true"));
             assert!(snippet.contains("-o s3.bucket-lookup=path"));
             assert!(snippet.contains("s3nomi-cli"));
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn ssr_body_first_child_is_skip_link_and_ui_sources_have_zero_cfg_gated_view_splits() {
+        for path in ["/", "/pricing", "/ar/docs", "/es/faq"] {
+            let (_, html) = render_ssr_for_test_with_release(
+                path,
+                crate::legal::LegalConfig::default(),
+                crate::download::AppReleaseConfig::default(),
+                "https://s3nomi.net",
+            )
+            .await;
+            let after_body = html
+                .split_once("<body>")
+                .map(|(_, rest)| rest.trim_start())
+                .expect("SSR output must contain <body>");
+            let preview: String = after_body.chars().take(96).collect();
+            assert!(
+                !after_body.starts_with("<!>") && after_body.starts_with("<a "),
+                "SSR {path} must emit skip-link `<a ...>` immediately inside `<body>` without any stray `<!>` placeholder that would shift `hydrate_body(App)`'s DOM cursor; got: {preview}"
+            );
+            if path == "/pricing" {
+                assert!(
+                    html.contains("href=\"/es/pricing\"") && html.contains("href=\"/ar/pricing\""),
+                    "RouterLocationScope must provide Location context so LanguageSwitcher preserves `/pricing` across locales"
+                );
+            }
+            if path == "/ar/docs" {
+                assert!(
+                    html.contains("href=\"/docs\"") && html.contains("href=\"/es/docs\""),
+                    "RouterLocationScope must provide Location context so LanguageSwitcher preserves `/docs` across locales"
+                );
+            }
+        }
+
+        for (name, src) in [
+            ("src/app.rs", include_str!("app.rs")),
+            ("src/docs.rs", include_str!("docs.rs")),
+            ("src/download.rs", include_str!("download.rs")),
+            ("src/legal.rs", include_str!("legal.rs")),
+        ] {
+            let prod_part = src.split("\nmod tests").next().unwrap_or(src);
+            assert!(
+                !prod_part.contains("<leptos_meta::Html"),
+                "{name} must not render `<leptos_meta::Html` under a target-specific cfg gate (causes `()` `<!>` vs `HtmlView` `<body>` hydration cursor mismatch)"
+            );
         }
     }
 }

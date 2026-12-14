@@ -1521,6 +1521,7 @@ mod tests {
         assert!(!terms_html.contains("s3nomi.com"));
         assert!(!terms_html.contains("s3nomi.io"));
         assert!(terms_html.contains("MIT OR Apache-2.0"));
+        assert!(terms_html.contains("auditable for a fee under an NDA"));
         assert!(!terms_html.contains("Code Vault"));
         assert!(!terms_html.contains("DRM"));
         assert!(!terms_html.contains("2,000"));
@@ -1549,7 +1550,7 @@ mod tests {
             "1,200",
             "dmca@s3nomi.net",
             "dmca.copyright.gov",
-            "abuse@s3nomi.net",
+            "stop@s3nomi.net",
         ] {
             assert!(
                 terms_html.contains(token),
@@ -1590,6 +1591,8 @@ mod tests {
         assert!(priv_html.contains("mailto:legal@s3nomi.net"));
         assert!(!priv_html.contains("em2:"));
         assert!(!priv_html.contains("em1:"));
+        assert!(!priv_html.contains("@no-email.s3nomi.net"));
+        assert!(priv_html.contains("Stripe.js"));
         assert!(priv_html.contains("pr1:"));
         assert!(priv_html.contains("24 hours"));
         assert!(priv_html.contains("30 days"));
@@ -1621,7 +1624,7 @@ mod tests {
             "1,200",
             "dmca@s3nomi.net",
             "dmca.copyright.gov",
-            "abuse@s3nomi.net",
+            "stop@s3nomi.net",
         ] {
             assert!(
                 priv_html.contains(token),
@@ -1727,7 +1730,7 @@ mod tests {
             "1,200",
             "dmca@s3nomi.net",
             "dmca.copyright.gov",
-            "abuse@s3nomi.net",
+            "stop@s3nomi.net",
         ] {
             assert!(
                 html.contains(token),

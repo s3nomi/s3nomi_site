@@ -48,8 +48,8 @@ pub const CODEBERG_RELEASES_MIRROR_URL: &str = "https://codeberg.org/s3nomi/s3no
 const INVALID_UTF8_SENTINEL: &str = "\0<invalid-non-utf8>";
 
 /// Runtime configuration for `s3nomi_app` Web Vault URL, binary release origin, version tag,
-/// optional iOS App Store / TestFlight link, optional Stripe Customer Portal hosted email-login
-/// link (`STRIPE_PORTAL_LOGIN_URL`), production-required per-platform SHA-256 digests, and
+/// optional iOS App Store / TestFlight link, optional custom Stripe Billing Portal CSP origin URL
+/// (`STRIPE_PORTAL_LOGIN_URL`), production-required per-platform SHA-256 digests, and
 /// optional `s3nomi-cli` Linux binary SHA-256 digest (`S3NOMI_SHA256_CLI`).
 ///
 /// Validated at server startup (`validate` / `validate_production`) and hydrated deterministically
@@ -908,15 +908,15 @@ pub fn Download() -> impl IntoView {
                         <h1>{dl.h1_before_em}<em>{dl.h1_em}</em>{dl.h1_after_em}</h1>
                         <p class="lead">{render_prose_with_ltr_code(dl.lead)}</p>
                         <div class="cta-row">
+                            <a class="btn btn-primary btn-lg" href="#platforms">{dl.cta_platforms}</a>
                             <a
-                                class="btn btn-primary btn-lg"
+                                class="btn btn-ghost btn-lg"
                                 href=web_hero_url
                                 target="_blank"
                                 rel="noopener noreferrer"
                             >
                                 {dl.cta_launch_web}
                             </a>
-                            <a class="btn btn-ghost btn-lg" href="#platforms">{dl.cta_platforms}</a>
                             <a class="btn btn-ghost" href="#verify">{dl.cta_verify_pq}</a>
                             <a class="btn btn-ghost" href="#setup">{dl.cta_setup}</a>
                         </div>
@@ -928,7 +928,6 @@ pub fn Download() -> impl IntoView {
                     <p class="lead">{render_prose_with_ltr_code(dl.platforms_lead)}</p>
                     <ul class="cards platform-cards">
                         <li class="card">
-                            <p class="platform-badge">{dl.linux_badge}</p>
                             <h3>{dl.linux_h3}</h3>
                             <p>{render_prose_with_ltr_code(dl.linux_desc)}</p>
                             <p class="fine">
@@ -948,7 +947,6 @@ pub fn Download() -> impl IntoView {
                         </li>
 
                         <li class="card">
-                            <p class="platform-badge">{dl.macos_badge}</p>
                             <h3>{dl.macos_h3}</h3>
                             <p>{render_prose_with_ltr_code(dl.macos_desc)}</p>
                             <p class="fine">
@@ -968,7 +966,6 @@ pub fn Download() -> impl IntoView {
                         </li>
 
                         <li class="card">
-                            <p class="platform-badge">{dl.windows_badge}</p>
                             <h3>{dl.windows_h3}</h3>
                             <p>{render_prose_with_ltr_code(dl.windows_desc)}</p>
                             <p class="fine">
@@ -988,7 +985,6 @@ pub fn Download() -> impl IntoView {
                         </li>
 
                         <li class="card">
-                            <p class="platform-badge">{dl.web_badge}</p>
                             <h3>{dl.web_h3}</h3>
                             <p>{render_prose_with_ltr_code(dl.web_desc)}</p>
                             <p class="fine">
@@ -996,7 +992,7 @@ pub fn Download() -> impl IntoView {
                             </p>
                             <div class="cta-row">
                                 <a
-                                    class="btn btn-primary"
+                                    class="btn btn-ghost"
                                     href=web_card_url
                                     target="_blank"
                                     rel="noopener noreferrer"
@@ -1007,7 +1003,6 @@ pub fn Download() -> impl IntoView {
                         </li>
 
                         <li class="card">
-                            <p class="platform-badge">{dl.android_badge}</p>
                             <h3>{dl.android_h3}</h3>
                             <p>{render_prose_with_ltr_code(dl.android_desc)}</p>
                             <p class="fine">
@@ -1027,7 +1022,6 @@ pub fn Download() -> impl IntoView {
                         </li>
 
                         <li class="card">
-                            <p class="platform-badge">{dl.ios_badge}</p>
                             <h3>{dl.ios_h3}</h3>
                             <p>{render_prose_with_ltr_code(dl.ios_desc)}</p>
                             <div class="cta-row">
@@ -1044,7 +1038,7 @@ pub fn Download() -> impl IntoView {
                                     }.into_any(),
                                     None => view! {
                                         <a
-                                            class="btn btn-primary"
+                                            class="btn btn-ghost"
                                             href=web_ios_url
                                             target="_blank"
                                             rel="noopener noreferrer"
@@ -1428,6 +1422,26 @@ mod tests {
         assert!(html.contains("id=\"platforms\""));
         assert!(html.contains("id=\"verify\""));
         assert!(html.contains("id=\"setup\""));
+        assert!(!html.contains("platform-badge"));
+        let hero_platforms_idx = html
+            .find("class=\"btn btn-primary btn-lg\" href=\"#platforms\"")
+            .or_else(|| html.find("href=\"#platforms\" class=\"btn btn-primary btn-lg\""))
+            .expect("Platform Binaries hero CTA must be primary btn-primary btn-lg");
+        let hero_web_idx = html
+            .find(">Launch Web Vault<")
+            .expect("Launch Web Vault hero CTA must render");
+        assert!(
+            hero_platforms_idx < hero_web_idx,
+            "Platform Binaries primary CTA must appear before Launch Web Vault"
+        );
+        assert!(
+            html[..hero_web_idx]
+                .rsplit('<')
+                .next()
+                .unwrap_or("")
+                .contains("btn btn-ghost btn-lg"),
+            "Launch Web Vault hero CTA must use non-primary btn-ghost styling"
+        );
         assert!(html.contains("MIT OR Apache-2.0"));
         assert!(!html.contains("Code Vault"));
         assert!(!html.contains("DRM"));

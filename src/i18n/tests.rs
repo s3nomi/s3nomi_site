@@ -310,8 +310,6 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("annual_fine_print", p.annual_fine_print),
             ("waiver_required_alert", p.waiver_required_alert),
             ("provisional_fine_print", p.provisional_fine_print),
-            ("anonymous_checkbox_label", p.anonymous_checkbox_label),
-            ("anonymous_checkbox_hint", p.anonymous_checkbox_hint),
             ("waiver_checkbox_label", p.waiver_checkbox_label),
             ("waiver_required_hint", p.waiver_required_hint),
             ("idle_submit_label", p.idle_submit_label),
@@ -1146,15 +1144,11 @@ async fn ssr_six_locale_meta_switcher_aria_and_legal_precedence_callout() {
     // 4. Q10 on `/faq` and `/es/faq` renders Paragraph 1 before Paragraph 2 without duplicating
     //    the unclaimed-Welcome-tab instruction.
     for (faq_path, p1_marker, p2_marker) in [
-        (
-            "/faq",
-            "Rotate S3 Access Credentials",
-            "reopen your original",
-        ),
+        ("/faq", "Rotate S3 Access Credentials", "reopen your saved"),
         (
             "/es/faq",
             "Rotar credenciales de acceso S3",
-            "vuelva a abrir su URL original",
+            "vuelva a abrir su URL guardada del Ticket de Reclamo",
         ),
     ] {
         let (faq_st, faq_html) = render_ssr_for_test(faq_path, legal.clone(), origin).await;
@@ -1210,32 +1204,18 @@ fn all_six_locales_enforce_zero_email_copy_and_retire_em2_email_index_claims() {
 
         let p = pricing::pricing_copy(loc);
         assert!(
-            !p.anonymous_checkbox_label.trim().is_empty(),
-            "[{code}] anonymous_checkbox_label must not be empty"
+            !p.ticket_lead_standard.trim().is_empty()
+                && !p.ticket_lead_standard.contains("@no-email.s3nomi.net"),
+            "[{code}] ticket_lead_standard must explain zero-email claim ticket without @no-email.s3nomi.net"
+        );
+        let ticket_txt = pricing::format_claim_ticket_txt(
+            loc,
+            "cs_test_12345678",
+            "https://s3nomi.net/welcome?session_id=cs_test_12345678",
         );
         assert!(
-            !p.anonymous_checkbox_hint.trim().is_empty(),
-            "[{code}] anonymous_checkbox_hint must not be empty"
-        );
-        assert!(
-            p.anonymous_checkbox_label.contains("Stripe"),
-            "[{code}] anonymous_checkbox_label must reference Stripe"
-        );
-        assert!(
-            p.anonymous_checkbox_label.contains("@no-email.s3nomi.net"),
-            "[{code}] anonymous_checkbox_label must reference @no-email.s3nomi.net"
-        );
-        assert!(
-            p.anonymous_checkbox_hint.contains("Stripe"),
-            "[{code}] anonymous_checkbox_hint must reference Stripe"
-        );
-        assert!(
-            p.anonymous_checkbox_hint.contains("@no-email.s3nomi.net"),
-            "[{code}] anonymous_checkbox_hint must reference @no-email.s3nomi.net"
-        );
-        assert!(
-            p.anonymous_checkbox_hint.contains("checkout.stripe.com"),
-            "[{code}] anonymous_checkbox_hint must reference checkout.stripe.com"
+            !ticket_txt.contains("@no-email.s3nomi.net") && !ticket_txt.contains("anonymous"),
+            "[{code}] format_claim_ticket_txt must not mention @no-email.s3nomi.net or anonymous workaround"
         );
         assert!(
             p.annual_ticks_before_app
@@ -1243,19 +1223,74 @@ fn all_six_locales_enforce_zero_email_copy_and_retire_em2_email_index_claims() {
                 .any(|t| t.contains("pr1:") && t.contains("email: null")),
             "[{code}] pricing annual_ticks_before_app must reference email: null and pr1:"
         );
+        for (field_name, txt) in [
+            (
+                "pricing.billing_zero_email_notice",
+                p.billing_zero_email_notice,
+            ),
+            ("pricing.billing_err_inactive", p.billing_err_inactive),
+            ("pricing.rotate_zero_email_fine", p.rotate_zero_email_fine),
+        ] {
+            assert!(
+                !txt.trim().is_empty()
+                    && !txt.contains("checkout email")
+                    && !txt.contains("billing email")
+                    && !txt.contains("email-verified"),
+                "[{code}] {field_name} must state zero-email policy without promising email-based recovery"
+            );
+        }
+
+        let h = home::home_copy(loc);
+        let m = mission::mission_copy(loc);
+        let fq = faq::faq_copy(loc);
+        let tm = legal::terms_copy(loc);
+        for (field_name, txt) in [
+            ("home.mission_body", h.mission_body),
+            ("mission.meta_description", m.meta_description),
+            ("mission.s1_intro", m.s1_intro),
+            ("mission.s5_h2", m.s5_h2),
+            (
+                "mission.s5_open_source_and_network_body",
+                m.s5_open_source_and_network_body,
+            ),
+            (
+                "faq.q11_open_source_before_mission",
+                fq.q11_open_source_before_mission,
+            ),
+            ("terms.s6_p", tm.s6_p),
+        ] {
+            assert!(
+                txt.contains("NDA"),
+                "[{code}] {field_name} must disclose NDA auditability for s3nomi server"
+            );
+        }
+
+        for (field_name, txt) in [
+            ("faq.q9_zero_email_keys_note", fq.q9_zero_email_keys_note),
+            ("faq.q10_rotate_p2_zero_email", fq.q10_rotate_p2_zero_email),
+        ] {
+            assert!(
+                !txt.trim().is_empty()
+                    && !txt.contains("checkout email")
+                    && !txt.contains("billing email")
+                    && !txt.contains("email-verified"),
+                "[{code}] {field_name} must state zero-email policy without promising email-based recovery"
+            );
+        }
 
         let priv_copy = legal::privacy_copy(loc);
         assert!(
             priv_copy.meta_description.contains("pr1:")
+                && priv_copy.meta_description.contains("Stripe.js")
                 && !priv_copy.meta_description.contains(em2_needle)
                 && !priv_copy.meta_description.contains(em1_needle),
-            "[{code}] privacy meta_description must retain pr1: and retire {em2_needle}/{em1_needle}"
+            "[{code}] privacy meta_description must retain pr1:, Stripe.js, and retire {em2_needle}/{em1_needle}"
         );
         assert!(
-            priv_copy.s1_bullets[0].1.contains("@no-email.s3nomi.net")
-                && priv_copy.s1_bullets[0].1.contains("checkout.stripe.com")
+            priv_copy.s1_bullets[0].1.contains("Stripe.js")
+                && !priv_copy.s1_bullets[0].1.contains("@no-email.s3nomi.net")
                 && !priv_copy.s1_bullets[0].1.contains(em2_needle),
-            "[{code}] privacy s1_bullets[0] must explain Stripe-only receipt PII vs @no-email.s3nomi.net"
+            "[{code}] privacy s1_bullets[0] must explain Stripe.js zero-email checkout without @no-email.s3nomi.net"
         );
         assert!(
             priv_copy.s1_bullets[1].1.contains("pr1:")
@@ -1362,7 +1397,7 @@ fn all_six_locales_disclose_s3nomi_link_object_blind_shares_and_offline_pq_abuse
         "1,200",
         "dmca@s3nomi.net",
         "dmca.copyright.gov",
-        "abuse@s3nomi.net",
+        "stop@s3nomi.net",
     ];
     let forbidden_tokens = ["app.s3nomi.net/s/", "GET /_s3nomi/shares?bucket="];
 

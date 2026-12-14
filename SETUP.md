@@ -75,7 +75,7 @@ STRIPE_SECRET_KEY="rk_live_REPLACE_WITH_LIVE_KEY"
 STRIPE_WEBHOOK_SECRET="whsec_REPLACE_WITH_LIVE_WEBHOOK_SECRET"
 STRIPE_PRICE_ID="price_REPLACE_ANNUAL_100_USD"
 STRIPE_TOPUP_PRICE_ID="price_REPLACE_TOPUP_10_USD"
-# Optional Billing Portal config & Stripe-hosted lost-key login fallback (for buyers who gave Stripe a receipt email):
+# Optional Billing Portal config & custom portal CSP origin allowlist:
 # STRIPE_PORTAL_CONFIG_ID="bpc_..."
 # STRIPE_PORTAL_LOGIN_URL="https://billing.stripe.com/p/login/..."
 
@@ -144,12 +144,7 @@ If isolating `s3nomi_site` on a dedicated web host separate from the bare-metal 
 - Run `caddy` (`s3nomi.net`), `s3nomi_site`, `/var/lib/s3nomi_site/orders.jsonl`, and `s3nomi_provisioner` together on the web host (sharing `/etc/s3nomi/blind_index.key`).
 - Establish an encrypted WireGuard point-to-point interface (`wg0`, e.g., `100.64.0.1` web host `<->` `100.64.0.2` `s3nomi` storage host) and set `S3NOMI_ADMIN_URL="http://100.64.0.2:8080"`. Both `s3nomi_site`'s `validate_local_admin_base_url` and `s3nomi`'s `verify_admin_http_request` natively accept direct RFC 6598 `100.64.0.0/10` (as well as RFC 1918 and IPv6 ULA `fc00::/7`) peers while rejecting proxy-forwarded headers.
 
-### 4.4 `no-email.s3nomi.net` Null-MX DNS & Stripe Receipt Bounce Hygiene
-Because `s3nomi_site` operates **100% zero-email infrastructure** (`"email": null` on `100%` of `orders.jsonl` records) while allowing buyers who check `anonymous=1` on `/pricing` to pass an ephemeral discard address (`anon-<32hex>@no-email.s3nomi.net`) so **even Stripe** collects no email:
-- **Authoritative DNS Null-MX (RFC 7505) & Strict Reject-All SPF:** Publish `no-email.s3nomi.net. IN MX 0 .` and `no-email.s3nomi.net. IN TXT "v=spf1 -all"` in authoritative DNS so any outbound mail attempt toward `@no-email.s3nomi.net` fails fast at DNS lookup without external SMTP retry queues, deferred spools, or bounce backscatter.
-- **Stripe Dashboard Receipt & Bounce Hygiene:** Keep `no-email.s3nomi.net` isolated from primary `s3nomi.net` sender domains, and verify in the Stripe Dashboard (**Settings -> Emails**) that Stripe-sent customer receipts/invoices use Stripe's own delivery infrastructure without routing through `s3nomi.net` custom-domain SMTP reputation (and with zero custom webhook/mailer dependency, since `s3nomi_site` delivers receipts via `POST /checkout/claim-ticket` and notices via `x-s3nomi-pending-notices` / `GET /_s3nomi/notices`).
-
-### 4.5 External S3 CLI & SDK Path-Style Quickstart (`https://s3.s3nomi.net`)
+### 4.4 External S3 CLI & SDK Path-Style Quickstart (`https://s3.s3nomi.net`)
 External S3 tools default to virtual-hosted-style URLs (`{bucket}.s3.s3nomi.net`), which trigger TLS hostname mismatches against `https://s3.s3nomi.net` unless explicitly configured for path-style addressing (`https://s3.s3nomi.net/{bucket}/{key}`):
 
 - **AWS CLI v2:**
