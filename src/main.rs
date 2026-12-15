@@ -2226,7 +2226,34 @@ mod server {
         )
     }
 
+    fn parse_checkout_pass_plan(
+        body_str: &str,
+        is_json_ct: bool,
+    ) -> Result<stripe::CheckoutPassPlan, &'static str> {
+        if is_json_ct {
+            let trimmed = body_str.trim();
+            if trimmed.is_empty() {
+                return Ok(stripe::CheckoutPassPlan::Annual1Yr);
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                return Err("invalid JSON checkout payload");
+            };
+            let raw = v.get("plan").and_then(serde_json::Value::as_str);
+            return stripe::CheckoutPassPlan::from_form_str(raw);
+        }
+        let plan_opt = parse_unique_form_field_zeroizing(body_str, "plan")?;
+        stripe::CheckoutPassPlan::from_form_str(plan_opt.as_deref().map(|z| z.as_str()))
+    }
+
     async fn checkout(State(st): State<AppState>, req: Request) -> Response {
+        checkout_impl(st, req, false).await
+    }
+
+    async fn checkout_pass(State(st): State<AppState>, req: Request) -> Response {
+        checkout_impl(st, req, true).await
+    }
+
+    async fn checkout_impl(st: AppState, req: Request, pass_mode: bool) -> Response {
         if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
             let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
             insert_no_store_no_referrer_headers(resp.headers_mut());
@@ -2427,6 +2454,42 @@ mod server {
                 );
             }
         }
+        if let Err(retry_secs) = st.rate_limiter.check_uncompleted_checkout_cap(&client_key) {
+            let p = pricing_copy(req_loc);
+            let msg = format_guard_rate_checkout_msg(req_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                p.guard_rate_checkout_h1,
+                &format_backtick_html_escaped(&msg),
+                prefers_json,
+                &st.legal,
+                &pricing_href,
+            );
+        }
+        let pass_plan = if pass_mode {
+            match parse_checkout_pass_plan(body_str, is_json_ct) {
+                Ok(plan) => Some(plan),
+                Err(_) => {
+                    let p = pricing_copy(req_loc);
+                    return render_checkout_guard_error_for_locale(
+                        req_loc,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        None,
+                        p.guard_invalid_checkout_h1,
+                        &format_backtick_html_escaped(p.guard_dup_form_msg),
+                        prefers_json,
+                        &st.legal,
+                        &pricing_href,
+                    );
+                }
+            }
+        } else {
+            None
+        };
         if let Err(retry_secs) = st.rate_limiter.check_topup_global_checkout() {
             let p = pricing_copy(req_loc);
             let msg = format_guard_rate_checkout_msg(req_loc, retry_secs);
@@ -2443,14 +2506,30 @@ mod server {
             );
         }
 
-        let mut resp = match stripe::create_checkout_session_with_locale_tracked(
-            &st.stripe,
-            req_loc,
-            Some(&st.stripe_lookup_guard),
-        )
-        .await
-        {
+        let session_res = match pass_plan {
+            Some(plan) => {
+                stripe::create_pass_checkout_session_with_locale_tracked(
+                    &st.stripe,
+                    plan,
+                    req_loc,
+                    Some(&st.stripe_lookup_guard),
+                )
+                .await
+            }
+            None => {
+                stripe::create_checkout_session_with_locale_tracked(
+                    &st.stripe,
+                    req_loc,
+                    Some(&st.stripe_lookup_guard),
+                )
+                .await
+            }
+        };
+
+        let mut resp = match session_res {
             Ok((sid, checkout_url)) => {
+                st.rate_limiter
+                    .record_minted_checkout_session(&client_key, &sid);
                 let claim_url = format!(
                     "{}{}?session_id={sid}",
                     st.stripe.site_url.trim_end_matches('/'),
@@ -3111,7 +3190,11 @@ mod server {
             )
             .await
             {
-                Ok(pair) => pair,
+                Ok(pair) => {
+                    st.rate_limiter
+                        .record_minted_checkout_session(&client_key, &pair.0);
+                    pair
+                }
                 Err(e) => {
                     let reference = error_ref();
                     tracing::error!(error_ref = %reference, "top-up checkout failed: {e}");
@@ -3147,6 +3230,411 @@ mod server {
                 );
             }
         }
+        let mut resp = Redirect::to(&checkout_url).into_response();
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    pub(crate) async fn checkout_renew(State(st): State<AppState>, req: Request) -> Response {
+        if content_length_exceeds(req.headers(), MAX_CHECKOUT_FORM_BYTES) {
+            let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+        let prefers_json = prefers_json_response(req.headers());
+        let is_json_ct = req
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
+        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let pre_renew_href = format!("{}#renew-pass", pre_loc.localize_path("/pricing"));
+        if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
+            let p = pricing_copy(pre_loc);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
+                StatusCode::FORBIDDEN,
+                "csrf_rejected",
+                None,
+                p.guard_csrf_topup_h1,
+                &format_backtick_html_escaped(p.guard_csrf_topup_msg),
+                prefers_json,
+                &st.legal,
+                &pre_renew_href,
+            );
+        }
+        let client_key = extract_request_rate_key(&req);
+        if let Err(retry_secs) = st.rate_limiter.check_topup_pre_body(&client_key) {
+            let p = pricing_copy(pre_loc);
+            let msg = format_guard_rate_topup_pre_msg(pre_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                pre_loc,
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                p.guard_rate_topup_h1,
+                &format_backtick_html_escaped(&msg),
+                prefers_json,
+                &st.legal,
+                &pre_renew_href,
+            );
+        }
+
+        let (parts, body) = req.into_parts();
+        let body = match read_bounded_body_with_timeout(
+            body,
+            MAX_CHECKOUT_FORM_BYTES,
+            st.server_limits.form_body_timeout,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(code) => {
+                let mut resp = code.into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+        };
+
+        let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
+        let (waiver_res, parsed_ak, parsed_sk, parsed_plan, req_loc) = if is_json_ct {
+            let trimmed = form_str.trim();
+            if trimmed.is_empty() {
+                (
+                    Ok(false),
+                    Ok(None),
+                    Ok(None),
+                    Ok(stripe::CheckoutPassPlan::Annual1Yr),
+                    pre_loc,
+                )
+            } else {
+                match serde_json::from_str::<serde_json::Value>(trimmed) {
+                    Ok(mut parsed_json) => {
+                        let w_res = parse_checkout_bool_value_from_json(
+                            &parsed_json,
+                            "confirm_immediate_provisioning",
+                            "unrecognized immediate-provisioning confirmation flag",
+                        );
+                        let json_loc = resolve_locale_from_code_or_referer(
+                            parsed_json.get("lang").and_then(serde_json::Value::as_str),
+                            &parts.headers,
+                        );
+                        let plan_res = stripe::CheckoutPassPlan::from_form_str(
+                            parsed_json.get("plan").and_then(serde_json::Value::as_str),
+                        );
+                        let (ak_res, sk_res) = match parsed_json.as_object() {
+                            Some(obj) => {
+                                let ak = match obj.get("access_key_id") {
+                                    None | Some(serde_json::Value::Null) => Ok(None),
+                                    Some(serde_json::Value::String(s)) => {
+                                        Ok(Some(Zeroizing::new(s.clone())))
+                                    }
+                                    Some(_) => Err("invalid access_key_id JSON type"),
+                                };
+                                let sk = match obj.get("secret_access_key") {
+                                    None | Some(serde_json::Value::Null) => Ok(None),
+                                    Some(serde_json::Value::String(s)) => {
+                                        Ok(Some(Zeroizing::new(s.clone())))
+                                    }
+                                    Some(_) => Err("invalid secret_access_key JSON type"),
+                                };
+                                (ak, sk)
+                            }
+                            None => (Err("renew JSON payload must be an object"), Ok(None)),
+                        };
+                        orders::zeroize_json_value(&mut parsed_json);
+                        (w_res, ak_res, sk_res, plan_res, json_loc)
+                    }
+                    Err(_) => (
+                        Err("invalid JSON checkout payload"),
+                        Ok(None),
+                        Ok(None),
+                        Ok(stripe::CheckoutPassPlan::Annual1Yr),
+                        pre_loc,
+                    ),
+                }
+            }
+        } else {
+            let loc = match parse_unique_locale_from_form(&form_str, &parts.headers) {
+                Ok(l) => l,
+                Err(_) => pre_loc,
+            };
+            let w_res = parse_checkout_waiver_flag(&form_str, false);
+            let ak_res = parse_unique_form_field_zeroizing(&form_str, "access_key_id");
+            let sk_res = parse_unique_form_field_zeroizing(&form_str, "secret_access_key");
+            let plan_res = parse_unique_form_field_zeroizing(&form_str, "plan").and_then(|opt| {
+                stripe::CheckoutPassPlan::from_form_str(opt.as_deref().map(|z| z.as_str()))
+            });
+            (w_res, ak_res, sk_res, plan_res, loc)
+        };
+        form_str.zeroize();
+
+        let renew_href = format!("{}#renew-pass", req_loc.localize_path("/pricing"));
+        let Ok(plan) = parsed_plan else {
+            let p = pricing_copy(req_loc);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                None,
+                p.guard_invalid_checkout_h1,
+                &format_backtick_html_escaped(p.guard_dup_form_msg),
+                prefers_json,
+                &st.legal,
+                &renew_href,
+            );
+        };
+        match waiver_res {
+            Ok(true) => {}
+            Ok(false) | Err(_) => {
+                let p = pricing_copy(req_loc);
+                return render_checkout_guard_error_for_locale(
+                    req_loc,
+                    StatusCode::BAD_REQUEST,
+                    "waiver_required",
+                    None,
+                    p.guard_waiver_h1,
+                    &format_backtick_html_escaped(p.waiver_required_alert),
+                    prefers_json,
+                    &st.legal,
+                    &renew_href,
+                );
+            }
+        }
+        let ak_raw = match parsed_ak {
+            Ok(Some(v)) => v,
+            Ok(None) | Err(_) => {
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
+                    "invalid_key",
+                    "",
+                    None,
+                    None,
+                );
+            }
+        };
+        let ak_norm = stripe::normalize_access_key_id(ak_raw.as_str());
+        let sk_raw = match parsed_sk {
+            Ok(opt) => opt,
+            Err(_) => {
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
+                    "invalid_secret",
+                    &ak_norm,
+                    None,
+                    None,
+                );
+            }
+        };
+        let sk_trimmed: Option<Zeroizing<String>> = sk_raw.and_then(|mut s| {
+            let t = s.trim().to_owned();
+            s.zeroize();
+            if t.is_empty() {
+                None
+            } else {
+                Some(Zeroizing::new(t))
+            }
+        });
+        let has_secret = sk_trimmed.is_some();
+
+        if !stripe::is_valid_access_key_id(&ak_norm) {
+            let _ = st
+                .rate_limiter
+                .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
+            return build_topup_error_redirect_for_locale(
+                req_loc,
+                "invalid_key",
+                &ak_norm,
+                None,
+                None,
+            );
+        }
+        if let Some(ref sk) = sk_trimmed
+            && !stripe::is_valid_secret_access_key(sk.as_str())
+        {
+            let _ = st
+                .rate_limiter
+                .record_topup_invalid_key(&client_key, Some(&ak_norm));
+            return build_topup_error_redirect_for_locale(
+                req_loc,
+                "invalid_secret",
+                &ak_norm,
+                None,
+                None,
+            );
+        }
+
+        if let Err(retry_secs) = st
+            .rate_limiter
+            .check_topup_target_rate(&ak_norm, has_secret)
+        {
+            let p = pricing_copy(req_loc);
+            let msg = format_guard_rate_topup_pre_msg(req_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                p.guard_rate_topup_h1,
+                &format_backtick_html_escaped(&msg),
+                prefers_json,
+                &st.legal,
+                &renew_href,
+            );
+        }
+
+        if let Err(retry_secs) = st.rate_limiter.check_uncompleted_checkout_cap(&client_key) {
+            let p = pricing_copy(req_loc);
+            let msg = format_guard_rate_checkout_msg(req_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                p.guard_rate_checkout_h1,
+                &format_backtick_html_escaped(&msg),
+                prefers_json,
+                &st.legal,
+                &renew_href,
+            );
+        }
+
+        // Allow both active and naturally lapsed (`LapsedNaturalExpiry`) passes to renew.
+        let validated_tenant_id = match validate_key_against_s3nomi(
+            &st.admin,
+            &ak_norm,
+            sk_trimmed.as_deref().map(|s| s.as_str()),
+        )
+        .await
+        {
+            KeyValidationOutcome::Valid { tenant_id } => {
+                st.rate_limiter
+                    .record_topup_valid_key(&client_key, has_secret.then_some(&ak_norm));
+                tenant_id
+            }
+            KeyValidationOutcome::InvalidKey => {
+                let _ = st
+                    .rate_limiter
+                    .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
+                    "unknown_key",
+                    &ak_norm,
+                    None,
+                    None,
+                );
+            }
+            KeyValidationOutcome::SecretMismatch => {
+                let _ = st
+                    .rate_limiter
+                    .record_topup_invalid_key(&client_key, Some(&ak_norm));
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
+                    "secret_mismatch",
+                    &ak_norm,
+                    None,
+                    None,
+                );
+            }
+            KeyValidationOutcome::SubscriptionExpired => {
+                st.rate_limiter
+                    .record_topup_valid_key(&client_key, has_secret.then_some(&ak_norm));
+                None
+            }
+            KeyValidationOutcome::KeyDeactivated => {
+                let _ = st
+                    .rate_limiter
+                    .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
+                    "deactivated_key",
+                    &ak_norm,
+                    None,
+                    None,
+                );
+            }
+            KeyValidationOutcome::AccountInactive => {
+                let _ = st
+                    .rate_limiter
+                    .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
+                    "inactive_account",
+                    &ak_norm,
+                    None,
+                    None,
+                );
+            }
+            KeyValidationOutcome::ServiceUnavailable(reason) => {
+                let reference = error_ref();
+                tracing::error!(
+                    error_ref = %reference,
+                    "pass renewal key validation unavailable (failing closed): {reason}"
+                );
+                return build_topup_error_redirect_for_locale(
+                    req_loc,
+                    "unavailable",
+                    &ak_norm,
+                    None,
+                    Some(&reference),
+                );
+            }
+        };
+
+        if let Err(retry_secs) = st.rate_limiter.check_topup_global_checkout() {
+            let p = pricing_copy(req_loc);
+            let msg = format_guard_rate_topup_global_msg(req_loc, retry_secs);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                Some(retry_secs),
+                p.guard_rate_checkout_h1,
+                &format_backtick_html_escaped(&msg),
+                prefers_json,
+                &st.legal,
+                &renew_href,
+            );
+        }
+
+        let secret_authenticated = has_secret;
+        let stripe_customer_id = if secret_authenticated {
+            validated_tenant_id
+                .as_deref()
+                .filter(|id| stripe::is_valid_stripe_customer_id(id))
+        } else {
+            None
+        };
+        let (minted_session_id, checkout_url) =
+            match stripe::create_renew_checkout_session_with_auth_plan_and_locale_tracked(
+                &st.stripe,
+                &ak_norm,
+                plan,
+                stripe_customer_id,
+                secret_authenticated,
+                req_loc,
+                Some(&st.stripe_lookup_guard),
+            )
+            .await
+            {
+                Ok(pair) => {
+                    st.rate_limiter
+                        .record_minted_checkout_session(&client_key, &pair.0);
+                    pair
+                }
+                Err(e) => {
+                    let reference = error_ref();
+                    tracing::error!(error_ref = %reference, "pass renewal checkout failed: {e}");
+                    return build_topup_error_redirect_for_locale(
+                        req_loc,
+                        "unavailable",
+                        &ak_norm,
+                        None,
+                        Some(&reference),
+                    );
+                }
+            };
+        let _ = minted_session_id;
         let mut resp = Redirect::to(&checkout_url).into_response();
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
@@ -3546,6 +4034,7 @@ mod server {
         let Ok(mut event) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return StatusCode::BAD_REQUEST;
         };
+        let is_efw_webhook = event["type"].as_str() == Some("radar.early_fraud_warning.created");
         let event_type = event["type"].as_str().unwrap_or("");
         if matches!(
             event_type,
@@ -3606,6 +4095,34 @@ mod server {
                 }
                 return StatusCode::OK;
             }
+            if let Some(sid) = event["data"]["object"]["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| stripe::is_valid_checkout_session_id(s))
+                && matches!(
+                    event["data"]["object"]
+                        .get("payment_status")
+                        .and_then(serde_json::Value::as_str),
+                    Some("paid") | Some("no_payment_required")
+                )
+            {
+                st.rate_limiter.mark_checkout_session_completed(sid);
+            }
+            if stripe::is_prepaid_topup_over_cap(&event["data"]["object"]) {
+                let s = &event["data"]["object"];
+                let pi = s["payment_intent"]["id"]
+                    .as_str()
+                    .or_else(|| s["payment_intent"].as_str());
+                let ch = s["payment_intent"]["latest_charge"]["id"]
+                    .as_str()
+                    .or_else(|| s["latest_charge"]["id"].as_str())
+                    .or_else(|| s["charge"]["id"].as_str());
+                if let Err(e) = stripe::create_prepaid_cap_refund(&st.stripe, pi, ch).await {
+                    tracing::error!("cannot refund over-cap prepaid top-up on Stripe webhook: {e}");
+                    return StatusCode::INTERNAL_SERVER_ERROR;
+                }
+                return StatusCode::OK;
+            }
         }
         let async_update =
             match stripe::extract_async_checkout_payment_state_with_cfg(&event, Some(&st.stripe)) {
@@ -3643,10 +4160,11 @@ mod server {
                 }
             }
         }
-        if stripe::dispute_event_needs_charge_hydration(&event, Some(&st.stripe))
+        if (stripe::dispute_event_needs_charge_hydration(&event, Some(&st.stripe))
+            || stripe::efw_event_needs_charge_hydration(&event, Some(&st.stripe)))
             && let Err(e) = stripe::hydrate_dispute_webhook_charge(&st.stripe, &mut event).await
         {
-            tracing::error!("cannot hydrate disputed charge on Stripe webhook: {e}");
+            tracing::error!("cannot hydrate charge on Stripe webhook: {e}");
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
         let extracted =
@@ -3704,6 +4222,19 @@ mod server {
                         }
                     }
                 }
+            }
+            if is_efw_webhook
+                && let Err(e) = stripe::create_fraud_warning_refund(
+                    &st.stripe,
+                    record["payment_intent_id"].as_str(),
+                    record["charge_id"].as_str(),
+                )
+                .await
+            {
+                tracing::error!(
+                    "cannot auto-refund early fraud warning charge on Stripe webhook: {e}"
+                );
+                return StatusCode::INTERNAL_SERVER_ERROR;
             }
             if record["order_type"].as_str() == Some("topup")
                 && record["secret_authenticated"].as_bool() == Some(false)
@@ -8399,8 +8930,10 @@ mod server {
             .route("/robots.txt", get(serve_robots_txt))
             .route("/pkg/s3nomi_site.css", get(serve_main_css))
             .route("/checkout", post(checkout))
+            .route("/checkout/pass", post(checkout_pass))
             .route("/checkout/claim-ticket", post(checkout_claim_ticket))
             .route("/checkout/topup", post(checkout_topup))
+            .route("/checkout/renew", post(checkout_renew))
             .route("/billing-portal", post(billing_portal))
             .route("/account/status", post(account_status))
             .route(
@@ -9147,6 +9680,8 @@ mod server {
                     site_url: "https://s3nomi.com".into(),
                     api_base: "https://api.stripe.com".into(),
                     price_id: None,
+                    pass_price_id: None,
+                    starter_pass_price_id: None,
                     topup_price_id: None,
                     portal_config_id: None,
                     orders_path: orders_path.into(),
@@ -10406,6 +10941,8 @@ mod server {
                 site_url: "https://s3nomi.net".into(),
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
+                pass_price_id: None,
+                starter_pass_price_id: None,
                 topup_price_id: None,
                 portal_config_id: None,
                 orders_path: "data/orders.jsonl".into(),
@@ -12177,6 +12714,8 @@ mod server {
                 site_url: "https://s3nomi.net".into(),
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
+                pass_price_id: None,
+                starter_pass_price_id: None,
                 topup_price_id: None,
                 portal_config_id: None,
                 orders_path: "data/orders.jsonl".into(),
@@ -16570,6 +17109,8 @@ mod server {
                     site_url: "https://s3nomi.net".into(),
                     api_base: format!("http://{stripe_addr}"),
                     price_id: Some("price_ticket_annual".into()),
+                    pass_price_id: None,
+                    starter_pass_price_id: None,
                     topup_price_id: Some("price_ticket_topup".into()),
                     portal_config_id: None,
                     orders_path: orders_path.clone(),
@@ -18237,6 +18778,8 @@ mod server {
                 site_url: "https://s3nomi.net".into(),
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
+                pass_price_id: None,
+                starter_pass_price_id: None,
                 topup_price_id: None,
                 portal_config_id: None,
                 orders_path: "data/orders.jsonl".into(),

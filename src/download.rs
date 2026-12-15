@@ -925,7 +925,6 @@ pub fn Download() -> impl IntoView {
 
                 <section class="wrap section" id="platforms" aria-labelledby="platforms-title">
                     <h2 id="platforms-title">{platforms_h2_text}</h2>
-                    <p class="lead">{render_prose_with_ltr_code(dl.platforms_lead)}</p>
                     <ul class="cards platform-cards">
                         <li class="card">
                             <h3>{dl.linux_h3}</h3>

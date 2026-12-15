@@ -48,9 +48,15 @@ use zeroize::{Zeroize, Zeroizing};
 pub const PRICE_USD: u32 = 100;
 pub const QUOTA_GB: u32 = 100;
 pub const MONTHLY_QUOTA_GB: &str = "8.4";
+pub const ANNUAL_DURATION_DAYS: u32 = 365;
+pub const STARTER_PASS_PRICE_USD: u32 = 40;
+pub const STARTER_PASS_QUOTA_GB: u32 = 40;
+pub const STARTER_PASS_MONTHLY_QUOTA_GB: &str = "6.7";
+pub const STARTER_PASS_DURATION_DAYS: u32 = 180;
 pub const TOPUP_PRICE_USD: u32 = 10;
 pub const TOPUP_QUOTA_GB: u32 = 10;
 pub const MAX_TOPUP_QUANTITY: u32 = 10;
+pub const MAX_PREPAID_TOPUP_QUANTITY: u32 = 2;
 
 /// Sanitizes an `ak` query parameter on `/pricing` so prefilled `AWS_ACCESS_KEY_ID` values are
 /// strictly bounded (`1..=36` ASCII alphanumeric characters) and normalized to uppercase `AKIA...`,
@@ -951,8 +957,27 @@ fn SecretKeyToggleButton(
 
 /// Plain HTML form: works without JavaScript (`POST /checkout` -> `200 OK` Claim Ticket page),
 /// and enhances progressively when hydrated to save a `sessionStorage` Claim Ticket backup in-place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CheckoutRailKind {
+    #[default]
+    AnnualAutoRenew,
+    PrepaidPass1Yr,
+    StarterPass6Mo,
+}
+
 #[component]
-fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
+fn CheckoutForm(
+    #[prop(optional)] has_page_error_alert: bool,
+    #[prop(default = "/checkout")] action_path: &'static str,
+    #[prop(optional)] plan: Option<&'static str>,
+    #[prop(default = "")] id_prefix: &'static str,
+    #[prop(default = CheckoutRailKind::AnnualAutoRenew)] rail_kind: CheckoutRailKind,
+) -> impl IntoView {
+    let invite_input_id = format!("{id_prefix}checkout-invite-code");
+    let invite_hint_id = format!("{id_prefix}checkout-invite-hint");
+    let waiver_input_id = format!("{id_prefix}checkout-waiver");
+    let waiver_hint_id = format!("{id_prefix}checkout-waiver-hint");
+    let inline_err_id = format!("{id_prefix}checkout-inline-error-alert");
     let gate = crate::legal::active_checkout_gate_config();
     let query = use_query_map();
     let query_waiver_err =
@@ -986,6 +1011,8 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
     let pageshow_handle: StoredValue<JsTimerHandle, LocalStorage> = StoredValue::new_local(None);
     #[cfg(feature = "hydrate")]
     {
+        let invite_input_id_eff = invite_input_id.clone();
+        let waiver_input_id_eff = waiver_input_id.clone();
         Effect::new(move |_| {
             if let Some(el) = waiver_input_ref.get() {
                 waiver_checked.set(el.checked());
@@ -996,10 +1023,10 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
             if has_page_error_alert && !did_focus_query_err.with_value(|done| *done) {
                 if query_invite_err() && gate.beta_invite_required {
                     did_focus_query_err.set_value(true);
-                    s3nomi_focus_element_by_id("checkout-invite-code");
+                    s3nomi_focus_element_by_id(&invite_input_id_eff);
                 } else if query_waiver_err() {
                     did_focus_query_err.set_value(true);
-                    s3nomi_focus_element_by_id("checkout-waiver");
+                    s3nomi_focus_element_by_id(&waiver_input_id_eff);
                 }
             }
         });
@@ -1025,120 +1052,148 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
         });
     }
 
-    let on_submit = move |ev: leptos::ev::SubmitEvent| {
-        #[cfg(feature = "hydrate")]
-        {
-            ev.prevent_default();
-            if submitting.get_untracked() {
-                return;
-            }
-            let req_loc = active_locale();
-            if gate.checkout_paused {
-                checkout_error.set(Some(
-                    pricing_copy(req_loc).checkout_error_paused.to_string(),
-                ));
-                s3nomi_focus_element_by_id("checkout-inline-error-alert");
-                return;
-            }
-            let raw_invite = if gate.beta_invite_required {
-                let v = invite_input_ref
-                    .get_untracked()
-                    .map(|el| Zeroizing::new(el.value()))
-                    .unwrap_or_else(|| invite_code.with_untracked(|z| z.clone()));
-                invite_code.set(v.clone());
-                if v.trim().is_empty() {
-                    inline_invite_err.set(true);
-                    checkout_error.set(Some(
-                        pricing_copy(req_loc)
-                            .checkout_error_invalid_invite
-                            .to_string(),
-                    ));
-                    s3nomi_focus_element_by_id("checkout-invite-code");
+    let on_submit = {
+        let invite_input_id = invite_input_id.clone();
+        let waiver_input_id = waiver_input_id.clone();
+        let inline_err_id = inline_err_id.clone();
+        move |ev: leptos::ev::SubmitEvent| {
+            #[cfg(feature = "hydrate")]
+            {
+                ev.prevent_default();
+                if submitting.get_untracked() {
                     return;
                 }
-                v
-            } else {
-                Zeroizing::new(String::new())
-            };
-            inline_invite_err.set(false);
-            // Always read live DOM `.checked()` directly so pre-hydration clicks and BFcache restores are honored.
-            let is_waiver_ok = waiver_input_ref
-                .get_untracked()
-                .map(|el| el.checked())
-                .unwrap_or_else(|| waiver_checked.get_untracked());
-            waiver_checked.set(is_waiver_ok);
-            if !is_waiver_ok {
-                inline_waiver_err.set(true);
-                checkout_error.set(Some(
-                    pricing_copy(req_loc).checkout_error_waiver.to_string(),
-                ));
-                s3nomi_focus_element_by_id("checkout-waiver");
-                return;
-            }
-            inline_waiver_err.set(false);
-            submitting.set(true);
-            checkout_error.set(None);
-            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
-                submitting.set(false);
-                let is_inv_err = raw.contains("invalid_invite_code");
-                match parse_wire_checkout_response_for_locale(req_loc, &raw) {
-                    WireCheckoutOutcome::Ready {
-                        session_id,
-                        claim_url,
-                        checkout_url,
-                    } => {
-                        s3nomi_save_pending_claim_session(&session_id, &claim_url);
-                        checkout_ticket.set(Some(HydratedCheckoutTicket {
+                let req_loc = active_locale();
+                if gate.checkout_paused {
+                    checkout_error.set(Some(
+                        pricing_copy(req_loc).checkout_error_paused.to_string(),
+                    ));
+                    s3nomi_focus_element_by_id(&inline_err_id);
+                    return;
+                }
+                let raw_invite = if gate.beta_invite_required {
+                    let v = invite_input_ref
+                        .get_untracked()
+                        .map(|el| Zeroizing::new(el.value()))
+                        .unwrap_or_else(|| invite_code.with_untracked(|z| z.clone()));
+                    invite_code.set(v.clone());
+                    if v.trim().is_empty() {
+                        inline_invite_err.set(true);
+                        checkout_error.set(Some(
+                            pricing_copy(req_loc)
+                                .checkout_error_invalid_invite
+                                .to_string(),
+                        ));
+                        s3nomi_focus_element_by_id(&invite_input_id);
+                        return;
+                    }
+                    v
+                } else {
+                    Zeroizing::new(String::new())
+                };
+                inline_invite_err.set(false);
+                // Always read live DOM `.checked()` directly so pre-hydration clicks and BFcache restores are honored.
+                let is_waiver_ok = waiver_input_ref
+                    .get_untracked()
+                    .map(|el| el.checked())
+                    .unwrap_or_else(|| waiver_checked.get_untracked());
+                waiver_checked.set(is_waiver_ok);
+                if !is_waiver_ok {
+                    inline_waiver_err.set(true);
+                    checkout_error.set(Some(
+                        pricing_copy(req_loc).checkout_error_waiver.to_string(),
+                    ));
+                    s3nomi_focus_element_by_id(&waiver_input_id);
+                    return;
+                }
+                inline_waiver_err.set(false);
+                submitting.set(true);
+                checkout_error.set(None);
+                let invite_focus = invite_input_id.clone();
+                let err_focus = inline_err_id.clone();
+                let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
+                    submitting.set(false);
+                    let is_inv_err = raw.contains("invalid_invite_code");
+                    match parse_wire_checkout_response_for_locale(req_loc, &raw) {
+                        WireCheckoutOutcome::Ready {
                             session_id,
                             claim_url,
                             checkout_url,
-                        }));
-                    }
-                    WireCheckoutOutcome::Error(msg) => {
-                        if is_inv_err && gate.beta_invite_required {
-                            inline_invite_err.set(true);
-                            checkout_error.set(Some(msg));
-                            s3nomi_focus_element_by_id("checkout-invite-code");
-                        } else {
-                            checkout_error.set(Some(msg));
-                            s3nomi_focus_element_by_id("checkout-inline-error-alert");
+                        } => {
+                            s3nomi_save_pending_claim_session(&session_id, &claim_url);
+                            checkout_ticket.set(Some(HydratedCheckoutTicket {
+                                session_id,
+                                claim_url,
+                                checkout_url,
+                            }));
+                        }
+                        WireCheckoutOutcome::Error(msg) => {
+                            if is_inv_err && gate.beta_invite_required {
+                                inline_invite_err.set(true);
+                                checkout_error.set(Some(msg));
+                                s3nomi_focus_element_by_id(&invite_focus);
+                            } else {
+                                checkout_error.set(Some(msg));
+                                s3nomi_focus_element_by_id(&err_focus);
+                            }
                         }
                     }
-                }
-            }) as Box<dyn FnMut(String)>);
-            s3nomi_start_checkout_json(is_waiver_ok, raw_invite.as_str(), req_loc.code(), &cb);
-            let _ = checkout_cb_slot.try_update_value(|slot| *slot = Some(cb));
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            let _ = (
-                &ev,
-                &submitting,
-                &invite_code,
-                &invite_input_ref,
-                &invite_touched,
-                &inline_invite_err,
-                &waiver_checked,
-                &waiver_input_ref,
-                &checkout_ticket,
-                &checkout_error,
-                &inline_waiver_err,
-            );
+                })
+                    as Box<dyn FnMut(String)>);
+                s3nomi_start_checkout_target_json(
+                    action_path,
+                    plan.unwrap_or(""),
+                    is_waiver_ok,
+                    raw_invite.as_str(),
+                    req_loc.code(),
+                    &cb,
+                );
+                let _ = checkout_cb_slot.try_update_value(|slot| *slot = Some(cb));
+            }
+            #[cfg(not(feature = "hydrate"))]
+            {
+                let _ = (
+                    &ev,
+                    &submitting,
+                    &invite_code,
+                    &invite_input_ref,
+                    &invite_touched,
+                    &inline_invite_err,
+                    &waiver_checked,
+                    &waiver_input_ref,
+                    &checkout_ticket,
+                    &checkout_error,
+                    &inline_waiver_err,
+                    &invite_input_id,
+                    &waiver_input_id,
+                    &inline_err_id,
+                    &action_path,
+                    &plan,
+                );
+            }
         }
     };
 
+    let invite_hint_id_attr = invite_hint_id.clone();
+    let invite_hint_desc = invite_hint_id.clone();
+    let inline_err_desc_inv = inline_err_id.clone();
+    let waiver_hint_id_attr = waiver_hint_id.clone();
+    let waiver_hint_desc = waiver_hint_id.clone();
+    let inline_err_desc_waiv = inline_err_id.clone();
+
     view! {
         <div class="checkout-block">
-            <form class="checkout" method="post" action="/checkout" on:submit=on_submit>
+            <form class="checkout" method="post" action=action_path on:submit=on_submit>
                 <input type="hidden" name="lang" value=move || active_locale().code() />
+                {plan.map(|p| view! { <input type="hidden" name="plan" value=p /> })}
                 {gate.beta_invite_required.then(|| {
                     view! {
                         <div class="field-group checkout-invite-box">
-                            <label class="field-label" for="checkout-invite-code">
+                            <label class="field-label" for=invite_input_id.clone()>
                                 {move || pricing_copy(active_locale()).beta_invite_label}
                             </label>
                             <input
-                                id="checkout-invite-code"
+                                id=invite_input_id.clone()
                                 node_ref=invite_input_ref
                                 class="text-input"
                                 type="text"
@@ -1156,13 +1211,13 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                                         inline_invite_err.get(),
                                     ) {
                                         (true, true) => {
-                                            "checkout-error-alert checkout-inline-error-alert checkout-invite-hint"
+                                            format!("checkout-error-alert {inline_err_desc_inv} {invite_hint_desc}")
                                         }
-                                        (true, false) => "checkout-error-alert checkout-invite-hint",
+                                        (true, false) => format!("checkout-error-alert {invite_hint_desc}"),
                                         (false, true) => {
-                                            "checkout-inline-error-alert checkout-invite-hint"
+                                            format!("{inline_err_desc_inv} {invite_hint_desc}")
                                         }
-                                        (false, false) => "checkout-invite-hint",
+                                        (false, false) => invite_hint_desc.clone(),
                                     }
                                 }
                                 on:input=move |ev| {
@@ -1171,16 +1226,16 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                                     invite_code.set(Zeroizing::new(event_target_value(&ev)));
                                 }
                             />
-                            <p id="checkout-invite-hint" class="fine">
+                            <p id=invite_hint_id_attr.clone() class="fine">
                                 {move || pricing_copy(active_locale()).beta_invite_hint}
                             </p>
                         </div>
                     }
                 })}
                 <div class="checkout-waiver-box">
-                    <label class="checkbox-row waiver-checkbox-row" for="checkout-waiver">
+                    <label class="checkbox-row waiver-checkbox-row" for=waiver_input_id.clone()>
                         <input
-                            id="checkout-waiver"
+                            id=waiver_input_id.clone()
                             node_ref=waiver_input_ref
                             type="checkbox"
                             name="confirm_immediate_provisioning"
@@ -1193,13 +1248,13 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                                     inline_waiver_err.get() && !waiver_checked.get(),
                                 ) {
                                     (true, true) => {
-                                        "checkout-error-alert checkout-inline-error-alert checkout-waiver-hint"
+                                        format!("checkout-error-alert {inline_err_desc_waiv} {waiver_hint_desc}")
                                     }
-                                    (true, false) => "checkout-error-alert checkout-waiver-hint",
+                                    (true, false) => format!("checkout-error-alert {waiver_hint_desc}"),
                                     (false, true) => {
-                                        "checkout-inline-error-alert checkout-waiver-hint"
+                                        format!("{inline_err_desc_waiv} {waiver_hint_desc}")
                                     }
-                                    (false, false) => "checkout-waiver-hint",
+                                    (false, false) => waiver_hint_desc.clone(),
                                 }
                             }
                             on:change=move |ev| {
@@ -1212,10 +1267,13 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                         />
                         <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
                     </label>
-                    <p id="checkout-waiver-hint" class="fine">
+                    <p id=waiver_hint_id_attr.clone() class="fine">
                         {move || pricing_copy(active_locale()).waiver_required_hint}
                     </p>
                 </div>
+                <p class="fine checkout-clickwrap-summary">
+                    {move || pricing_copy(active_locale()).clickwrap_summary}
+                </p>
                 <button
                     class="btn btn-primary btn-lg"
                     type="submit"
@@ -1236,7 +1294,20 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                         } else if submitting.get() {
                             pricing_copy(loc).submitting_label.to_string()
                         } else {
-                            format_annual_submit_label(loc, QUOTA_GB, MONTHLY_QUOTA_GB, PRICE_USD)
+                            match rail_kind {
+                                CheckoutRailKind::AnnualAutoRenew => format_annual_submit_label(
+                                    loc,
+                                    QUOTA_GB,
+                                    MONTHLY_QUOTA_GB,
+                                    PRICE_USD,
+                                ),
+                                CheckoutRailKind::PrepaidPass1Yr => {
+                                    pricing_copy(loc).pass_submit_label.to_string()
+                                }
+                                CheckoutRailKind::StarterPass6Mo => {
+                                    pricing_copy(loc).starter_submit_label.to_string()
+                                }
+                            }
                         }
                     }}
                 </button>
@@ -1262,7 +1333,7 @@ fn CheckoutForm(#[prop(optional)] has_page_error_alert: bool) -> impl IntoView {
                     .map(|err_msg| {
                         view! {
                             <p
-                                id="checkout-inline-error-alert"
+                                id=inline_err_id.clone()
                                 class="alert"
                                 role="alert"
                                 tabindex="-1"
@@ -1826,6 +1897,109 @@ fn Pricing() -> impl IntoView {
                 <CheckoutForm has_page_error_alert=true />
             </div>
 
+            <div class="price-card standalone" id="prepaid-pass">
+                <h2>{move || pricing_copy(active_locale()).pass_h2}</h2>
+                <p class="price">
+                    <span class="visually-hidden">
+                        {move || format!("${PRICE_USD} USD {}", pricing_copy(active_locale()).pass_h2)}
+                    </span>
+                    <span class="currency" aria-hidden="true">"$"</span>
+                    <span class="amount" aria-hidden="true">{PRICE_USD}</span>
+                    <span class="per" aria-hidden="true">{move || pricing_copy(active_locale()).per_year}</span>
+                </p>
+                <p class="fine">{move || render_prose_with_ltr_code(pricing_copy(active_locale()).pass_lead)}</p>
+                <CheckoutForm
+                    action_path="/checkout/pass"
+                    plan="annual"
+                    id_prefix="pass-"
+                    rail_kind=CheckoutRailKind::PrepaidPass1Yr
+                />
+            </div>
+
+            <div class="price-card standalone" id="starter-pass">
+                <h2>{move || pricing_copy(active_locale()).starter_h2}</h2>
+                <p class="price">
+                    <span class="visually-hidden">
+                        {move || format!("${STARTER_PASS_PRICE_USD} USD {}", pricing_copy(active_locale()).starter_h2)}
+                    </span>
+                    <span class="currency" aria-hidden="true">"$"</span>
+                    <span class="amount" aria-hidden="true">{STARTER_PASS_PRICE_USD}</span>
+                    <span class="per" aria-hidden="true">{move || pricing_copy(active_locale()).starter_per_6mo}</span>
+                </p>
+                <p class="fine">{move || render_prose_with_ltr_code(pricing_copy(active_locale()).starter_lead)}</p>
+                <CheckoutForm
+                    action_path="/checkout/pass"
+                    plan="starter"
+                    id_prefix="starter-"
+                    rail_kind=CheckoutRailKind::StarterPass6Mo
+                />
+            </div>
+
+            <div class="price-card standalone" id="renew-pass">
+                <h2>{move || pricing_copy(active_locale()).renew_h2}</h2>
+                <p class="fine">{move || render_prose_with_ltr_code(pricing_copy(active_locale()).renew_lead)}</p>
+                <form class="checkout topup-form" method="post" action="/checkout/renew">
+                    <input type="hidden" name="lang" value=move || active_locale().code() />
+                    <div class="field-group">
+                        <label class="field-label" for="renew-access-key-id">
+                            {move || pricing_copy(active_locale()).ak_label}
+                        </label>
+                        <input
+                            id="renew-access-key-id"
+                            class="text-input"
+                            type="text"
+                            dir="ltr"
+                            name="access_key_id"
+                            required=true
+                            autocomplete="off"
+                            spellcheck="false"
+                            placeholder="AKIA..."
+                        />
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label" for="renew-secret-access-key">
+                            {move || pricing_copy(active_locale()).sk_optional_label}
+                        </label>
+                        <input
+                            id="renew-secret-access-key"
+                            class="text-input"
+                            type="password"
+                            dir="ltr"
+                            name="secret_access_key"
+                            autocomplete="off"
+                            spellcheck="false"
+                        />
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label" for="renew-plan-select">
+                            {move || pricing_copy(active_locale()).renew_plan_label}
+                        </label>
+                        <select id="renew-plan-select" class="text-input" name="plan">
+                            <option value="annual">{move || pricing_copy(active_locale()).renew_plan_annual_opt}</option>
+                            <option value="starter">{move || pricing_copy(active_locale()).renew_plan_starter_opt}</option>
+                        </select>
+                    </div>
+                    <div class="checkout-waiver-box">
+                        <label class="checkbox-row waiver-checkbox-row" for="renew-waiver">
+                            <input
+                                id="renew-waiver"
+                                type="checkbox"
+                                name="confirm_immediate_provisioning"
+                                value="1"
+                                required=true
+                            />
+                            <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
+                        </label>
+                    </div>
+                    <p class="fine checkout-clickwrap-summary">
+                        {move || pricing_copy(active_locale()).clickwrap_summary}
+                    </p>
+                    <button class="btn btn-primary btn-lg" type="submit">
+                        {move || pricing_copy(active_locale()).renew_submit_label}
+                    </button>
+                </form>
+            </div>
+
             <div class="price-card standalone" id="topup">
                 <h2>{move || format_topup_h2(active_locale(), TOPUP_PRICE_USD, TOPUP_QUOTA_GB)}</h2>
                 <p class="price">
@@ -1847,6 +2021,7 @@ fn Pricing() -> impl IntoView {
                             .collect_view()
                     }}
                 </ul>
+                <p class="fine">{move || pricing_copy(active_locale()).prepaid_topup_cap_note}</p>
                 {move || {
                     let loc = active_locale();
                     let p = pricing_copy(loc);
@@ -2190,6 +2365,10 @@ fn Faq() -> impl IntoView {
                             <p>{render_prose_with_ltr_code(f.q12_pq_grover_p2)}</p>
                             <p>{render_prose_with_ltr_code(f.q12_pq_boundaries_p3)}</p>
                             <p>{render_prose_with_ltr_code(&web_vault_para)}</p>
+                        </details>
+                        <details>
+                            <summary>{f.q13_giftcard_tor_q}</summary>
+                            <p>{render_prose_with_ltr_code(f.q13_giftcard_tor_a)}</p>
                         </details>
                     </div>
                 </section>
@@ -3217,17 +3396,20 @@ export function s3nomi_clear_pending_claim_session(matchingSessionId) {
   } catch (_) {}
 }
 
-export function s3nomi_start_checkout_json(confirmImmediateProvisioning, inviteCode, lang, onDone) {
+export function s3nomi_start_checkout_target_json(actionPath, plan, confirmImmediateProvisioning, inviteCode, lang, onDone) {
   const SEP = '\\x1f';
   const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
   const payload = {
     confirm_immediate_provisioning: !!confirmImmediateProvisioning,
     lang: lang || 'en'
   };
+  if (plan && String(plan).trim() !== '') {
+    payload.plan = String(plan).trim();
+  }
   if (inviteCode && String(inviteCode).trim() !== '') {
     payload.invite_code = String(inviteCode).trim();
   }
-  fetch('/checkout', {
+  fetch(actionPath || '/checkout', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -3255,6 +3437,10 @@ export function s3nomi_start_checkout_json(confirmImmediateProvisioning, inviteC
   }).catch(() => {
     onDone('0\\x1fnetwork_error\\x1f\\x1f\\x1f\\x1f');
   });
+}
+
+export function s3nomi_start_checkout_json(confirmImmediateProvisioning, inviteCode, lang, onDone) {
+  return s3nomi_start_checkout_target_json('/checkout', '', confirmImmediateProvisioning, inviteCode, lang, onDone);
 }
 
 export function s3nomi_pair_lookup_json(slot4, onDone) {
@@ -3339,6 +3525,14 @@ extern "C" {
     fn s3nomi_save_pending_claim_session(session_id: &str, claim_url: &str);
     fn s3nomi_load_pending_claim_session() -> String;
     fn s3nomi_clear_pending_claim_session(matching_session_id: &str);
+    fn s3nomi_start_checkout_target_json(
+        action_path: &str,
+        plan: &str,
+        confirm_immediate_provisioning: bool,
+        invite_code: &str,
+        lang: &str,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
     fn s3nomi_start_checkout_json(
         confirm_immediate_provisioning: bool,
         invite_code: &str,
@@ -9959,12 +10153,12 @@ mod tests {
             pr_html
                 .matches("name=\"confirm_immediate_provisioning\"")
                 .count(),
-            2,
-            "both CheckoutForm and TopupCheckoutForm on /pricing must include confirm_immediate_provisioning"
+            5,
+            "all checkout, pass, renew, and topup forms on /pricing must include confirm_immediate_provisioning"
         );
         assert_eq!(
             pr_html.matches(IMMEDIATE_PROVISIONING_WAIVER_COPY).count(),
-            2
+            5
         );
         assert!(pr_html.contains("id=\"checkout-waiver\""));
         assert!(pr_html.contains("id=\"topup-waiver\""));
@@ -10763,12 +10957,21 @@ mod tests {
             let (_, pricing_html) =
                 render_ssr_for_test(&pricing_path, legal.clone(), "https://s3nomi.net").await;
             let expected_annual_sr = format_annual_price_sr(loc, PRICE_USD);
+            let p_copy = pricing_copy(loc);
+            let expected_pass_sr = format!("${PRICE_USD} USD {}", p_copy.pass_h2);
+            let expected_starter_sr =
+                format!("${STARTER_PASS_PRICE_USD} USD {}", p_copy.starter_h2);
             let expected_topup_sr =
                 format_topup_price_sr(loc, TOPUP_PRICE_USD, TOPUP_QUOTA_GB, MAX_TOPUP_QUANTITY);
             assert_price_blocks_accessible(
                 &pricing_html,
                 &pricing_path,
-                &[&expected_annual_sr, &expected_topup_sr],
+                &[
+                    &expected_annual_sr,
+                    &expected_pass_sr,
+                    &expected_starter_sr,
+                    &expected_topup_sr,
+                ],
             );
             let topup_live_tag = find_opening_tag(&pricing_html, "id=\"topup-quantity-live\"");
             assert!(topup_live_tag.contains("class=\"fine\""));

@@ -14,7 +14,9 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::app::{
-    MAX_TOPUP_QUANTITY, MONTHLY_QUOTA_GB, PRICE_USD, QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB,
+    ANNUAL_DURATION_DAYS, MAX_PREPAID_TOPUP_QUANTITY, MAX_TOPUP_QUANTITY, MONTHLY_QUOTA_GB,
+    PRICE_USD, QUOTA_GB, STARTER_PASS_DURATION_DAYS, STARTER_PASS_MONTHLY_QUOTA_GB,
+    STARTER_PASS_PRICE_USD, STARTER_PASS_QUOTA_GB, TOPUP_PRICE_USD, TOPUP_QUOTA_GB,
 };
 
 /// Maximum number of top-up quantity packs per checkout session (`$10 / 10 GiB` each).
@@ -196,8 +198,12 @@ pub struct StripeConfig {
     pub site_url: String,
     /// Base URL for Stripe's REST API (`https://api.stripe.com` in production; overridable in tests).
     pub api_base: String,
-    /// Optional pre-created Stripe Price id for the annual plan; otherwise inline price_data is used.
+    /// Optional pre-created Stripe Price id for the annual auto-renew plan; otherwise inline price_data is used.
     pub price_id: Option<String>,
+    /// Optional pre-created Stripe Price id for the 1-year prepaid pass (`mode: "payment"`); otherwise inline price_data is used.
+    pub pass_price_id: Option<String>,
+    /// Optional pre-created Stripe Price id for the 6-month / 40 GiB starter pass (`mode: "payment"`); otherwise inline price_data is used.
+    pub starter_pass_price_id: Option<String>,
     /// Optional pre-created Stripe Price id for the 10 GiB top-up; otherwise inline price_data is used.
     pub topup_price_id: Option<String>,
     /// Optional Stripe Billing Portal Configuration ID (`bpc_...`) passed to `POST /v1/billing_portal/sessions`.
@@ -219,6 +225,8 @@ impl std::fmt::Debug for StripeConfig {
             .field("site_url", &self.site_url)
             .field("api_base", &self.api_base)
             .field("price_id", &self.price_id)
+            .field("pass_price_id", &self.pass_price_id)
+            .field("starter_pass_price_id", &self.starter_pass_price_id)
             .field("topup_price_id", &self.topup_price_id)
             .field("portal_config_id", &self.portal_config_id)
             .field("orders_path", &self.orders_path)
@@ -438,6 +446,8 @@ impl StripeConfig {
                 .map(|s| trim_origin_trailing_slashes(&s))
                 .unwrap_or_else(|| DEFAULT_STRIPE_API_BASE.into()),
             price_id: get_plain(&mut lookup, "STRIPE_PRICE_ID"),
+            pass_price_id: get_plain(&mut lookup, "STRIPE_PASS_PRICE_ID"),
+            starter_pass_price_id: get_plain(&mut lookup, "STRIPE_STARTER_PASS_PRICE_ID"),
             topup_price_id: get_plain(&mut lookup, "STRIPE_TOPUP_PRICE_ID"),
             portal_config_id: get_plain(&mut lookup, "STRIPE_PORTAL_CONFIG_ID"),
             orders_path: get_plain(&mut lookup, "ORDERS_FILE")
@@ -532,51 +542,58 @@ impl StripeConfig {
                 }
             }
         }
-        if let Some(id) = self.price_id.as_deref() {
-            if id == INVALID_UTF8_SENTINEL {
-                problems.push("STRIPE_PRICE_ID contains invalid non-UTF-8 bytes".into());
-            } else if !is_visible_ascii_token(id) {
-                problems.push(
-                    "STRIPE_PRICE_ID must contain only visible ASCII characters without whitespace"
-                        .into(),
-                );
-            } else if !id.starts_with("price_") {
-                problems.push("STRIPE_PRICE_ID must start with price_".into());
-            } else if is_placeholder_token_body(id.strip_prefix("price_").unwrap_or("")) {
-                problems.push("STRIPE_PRICE_ID is incomplete or uses a placeholder value".into());
+        fn validate_optional_prefixed_id(
+            val: Option<&str>,
+            env_name: &str,
+            prefix: &str,
+            problems: &mut Vec<String>,
+        ) {
+            if let Some(id) = val {
+                if id == INVALID_UTF8_SENTINEL {
+                    problems.push(format!("{env_name} contains invalid non-UTF-8 bytes"));
+                } else if !is_visible_ascii_token(id) {
+                    problems.push(format!(
+                        "{env_name} must contain only visible ASCII characters without whitespace"
+                    ));
+                } else if !id.starts_with(prefix) {
+                    problems.push(format!("{env_name} must start with {prefix}"));
+                } else if is_placeholder_token_body(id.strip_prefix(prefix).unwrap_or("")) {
+                    problems.push(format!(
+                        "{env_name} is incomplete or uses a placeholder value"
+                    ));
+                }
             }
         }
-        if let Some(id) = self.topup_price_id.as_deref() {
-            if id == INVALID_UTF8_SENTINEL {
-                problems.push("STRIPE_TOPUP_PRICE_ID contains invalid non-UTF-8 bytes".into());
-            } else if !is_visible_ascii_token(id) {
-                problems.push(
-                    "STRIPE_TOPUP_PRICE_ID must contain only visible ASCII characters without whitespace"
-                        .into(),
-                );
-            } else if !id.starts_with("price_") {
-                problems.push("STRIPE_TOPUP_PRICE_ID must start with price_".into());
-            } else if is_placeholder_token_body(id.strip_prefix("price_").unwrap_or("")) {
-                problems
-                    .push("STRIPE_TOPUP_PRICE_ID is incomplete or uses a placeholder value".into());
-            }
-        }
-        if let Some(id) = self.portal_config_id.as_deref() {
-            if id == INVALID_UTF8_SENTINEL {
-                problems.push("STRIPE_PORTAL_CONFIG_ID contains invalid non-UTF-8 bytes".into());
-            } else if !is_visible_ascii_token(id) {
-                problems.push(
-                    "STRIPE_PORTAL_CONFIG_ID must contain only visible ASCII characters without whitespace"
-                        .into(),
-                );
-            } else if !id.starts_with("bpc_") {
-                problems.push("STRIPE_PORTAL_CONFIG_ID must start with bpc_".into());
-            } else if is_placeholder_token_body(id.strip_prefix("bpc_").unwrap_or("")) {
-                problems.push(
-                    "STRIPE_PORTAL_CONFIG_ID is incomplete or uses a placeholder value".into(),
-                );
-            }
-        }
+        validate_optional_prefixed_id(
+            self.price_id.as_deref(),
+            "STRIPE_PRICE_ID",
+            "price_",
+            &mut problems,
+        );
+        validate_optional_prefixed_id(
+            self.pass_price_id.as_deref(),
+            "STRIPE_PASS_PRICE_ID",
+            "price_",
+            &mut problems,
+        );
+        validate_optional_prefixed_id(
+            self.starter_pass_price_id.as_deref(),
+            "STRIPE_STARTER_PASS_PRICE_ID",
+            "price_",
+            &mut problems,
+        );
+        validate_optional_prefixed_id(
+            self.topup_price_id.as_deref(),
+            "STRIPE_TOPUP_PRICE_ID",
+            "price_",
+            &mut problems,
+        );
+        validate_optional_prefixed_id(
+            self.portal_config_id.as_deref(),
+            "STRIPE_PORTAL_CONFIG_ID",
+            "bpc_",
+            &mut problems,
+        );
         if self.site_url == INVALID_UTF8_SENTINEL {
             problems.push("SITE_URL contains invalid non-UTF-8 bytes".into());
         } else if !(self.site_url.starts_with("http://") || self.site_url.starts_with("https://")) {
@@ -1946,10 +1963,15 @@ fn evict_cooldown_map_if_needed(map: &mut HashMap<String, Instant>, key: &str, n
     }
 }
 
+pub const MAX_UNCOMPLETED_CHECKOUTS_PER_IP_HOUR: usize = 3;
+pub const UNCOMPLETED_CHECKOUT_WINDOW: Duration = Duration::from_secs(3600);
+
 struct EndpointRateLimiterInner {
     limits: EndpointRateLimits,
     ip_hasher: EphemeralIpHasher,
     checkout_ip_buckets: HashMap<[u8; 16], TokenBucket>,
+    uncompleted_checkouts_by_ip: HashMap<[u8; 16], Vec<Instant>>,
+    uncompleted_session_owners: HashMap<String, ([u8; 16], Instant)>,
     topup_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     topup_key_buckets: HashMap<String, TokenBucket>,
     topup_ip_backoff: HashMap<[u8; 16], ExponentialBackoffEntry>,
@@ -1993,6 +2015,16 @@ impl EndpointRateLimiterInner {
         sweep_token_buckets(&mut self.pair_lookup_ip_buckets, now);
         sweep_token_buckets(&mut self.pair_seal_ip_buckets, now);
         sweep_token_buckets(&mut self.pair_consume_ip_buckets, now);
+        let cutoff = now.checked_sub(UNCOMPLETED_CHECKOUT_WINDOW);
+        self.uncompleted_checkouts_by_ip.retain(|_, ts| {
+            if let Some(c) = cutoff {
+                ts.retain(|t| *t > c);
+            }
+            !ts.is_empty()
+        });
+        if let Some(c) = cutoff {
+            self.uncompleted_session_owners.retain(|_, (_, t)| *t > c);
+        }
     }
 }
 
@@ -2025,6 +2057,8 @@ impl EndpointRateLimiter {
             limits,
             ip_hasher: EphemeralIpHasher::new_at(now),
             checkout_ip_buckets: HashMap::new(),
+            uncompleted_checkouts_by_ip: HashMap::new(),
+            uncompleted_session_owners: HashMap::new(),
             topup_ip_buckets: HashMap::new(),
             topup_key_buckets: HashMap::new(),
             topup_ip_backoff: HashMap::new(),
@@ -2150,6 +2184,124 @@ impl EndpointRateLimiter {
         }
         g.checkout_global.tokens -= 1.0;
         Ok(())
+    }
+
+    /// Rejects callers that already have `>= MAX_UNCOMPLETED_CHECKOUTS_PER_IP_HOUR` (`3`)
+    /// uncompleted Stripe Checkout Sessions created from the same `/32` IPv4 or `/64` IPv6
+    /// within the last hour (`3600s`) so gift-card balance-testing bots cannot probe BINs.
+    pub fn check_uncompleted_checkout_cap(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+    ) -> Result<(), u64> {
+        self.check_uncompleted_checkout_cap_at(client_key, Instant::now())
+    }
+
+    pub fn check_uncompleted_checkout_cap_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let ip = client_key.into_canonical_client_ip();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (curr_key, prev_key) = g.ip_hasher.hash_pair(&ip, now);
+        if let Some(pk) = prev_key
+            && curr_key != pk
+            && let Some(prev_vec) = g.uncompleted_checkouts_by_ip.remove(&pk)
+        {
+            g.uncompleted_checkouts_by_ip
+                .entry(curr_key)
+                .or_default()
+                .extend(prev_vec);
+        }
+        let cutoff = now.checked_sub(UNCOMPLETED_CHECKOUT_WINDOW);
+        if let Some(ts) = g.uncompleted_checkouts_by_ip.get_mut(&curr_key) {
+            if let Some(c) = cutoff {
+                ts.retain(|t| *t > c);
+            }
+            if ts.len() >= MAX_UNCOMPLETED_CHECKOUTS_PER_IP_HOUR {
+                let oldest = ts.iter().copied().min().unwrap_or(now);
+                let retry_after = UNCOMPLETED_CHECKOUT_WINDOW
+                    .saturating_sub(now.saturating_duration_since(oldest))
+                    .as_secs()
+                    .max(1);
+                return Err(retry_after);
+            }
+        }
+        Ok(())
+    }
+
+    /// Records a newly minted uncompleted Stripe Checkout Session (`cs_*`) against the caller's
+    /// `/32` IPv4 or `/64` IPv6 digest.
+    pub fn record_minted_checkout_session(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        session_id: &str,
+    ) {
+        self.record_minted_checkout_session_at(client_key, session_id, Instant::now());
+    }
+
+    pub fn record_minted_checkout_session_at(
+        &self,
+        client_key: impl IntoCanonicalClientIp,
+        session_id: &str,
+        now: Instant,
+    ) {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        let ip = client_key.into_canonical_client_ip();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (curr_key, _) = g.ip_hasher.hash_pair(&ip, now);
+        if g.uncompleted_checkouts_by_ip.len() >= MAX_IP_BUCKETS
+            && !g.uncompleted_checkouts_by_ip.contains_key(&curr_key)
+        {
+            g.sweep_idle_at(now);
+            if g.uncompleted_checkouts_by_ip.len() >= MAX_IP_BUCKETS
+                && let Some(oldest_k) = g
+                    .uncompleted_checkouts_by_ip
+                    .iter()
+                    .min_by_key(|(_, v)| v.iter().copied().max().unwrap_or(now))
+                    .map(|(k, _)| *k)
+            {
+                g.uncompleted_checkouts_by_ip.remove(&oldest_k);
+            }
+        }
+        if g.uncompleted_session_owners.len() >= MAX_MINTED_SESSIONS
+            && !g.uncompleted_session_owners.contains_key(sid)
+            && let Some(oldest_sid) = g
+                .uncompleted_session_owners
+                .iter()
+                .min_by_key(|(_, (_, t))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            g.uncompleted_session_owners.remove(&oldest_sid);
+        }
+        g.uncompleted_checkouts_by_ip
+            .entry(curr_key)
+            .or_default()
+            .push(now);
+        g.uncompleted_session_owners
+            .insert(sid.to_owned(), (curr_key, now));
+    }
+
+    /// Clears a Checkout Session from the caller's uncompleted-session cap once paid/completed.
+    pub fn mark_checkout_session_completed(&self, session_id: &str) {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ip_key, minted_at)) = g.uncompleted_session_owners.remove(sid)
+            && let Some(ts) = g.uncompleted_checkouts_by_ip.get_mut(&ip_key)
+        {
+            if let Some(pos) = ts.iter().position(|t| *t == minted_at) {
+                ts.swap_remove(pos);
+            }
+            if ts.is_empty() {
+                g.uncompleted_checkouts_by_ip.remove(&ip_key);
+            }
+        }
     }
 
     /// Pre-body gate for `POST /checkout`: rejects callers currently in `beta_invite_ip_backoff`
@@ -3021,6 +3173,285 @@ pub async fn create_checkout_session_with_locale_tracked(
     res
 }
 
+/// Prepaid one-time pass tiers (`mode: "payment"`, `auto_renew=false`) compatible with
+/// non-reloadable retail Visa/Mastercard gift cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckoutPassPlan {
+    /// 1-Year Prepaid Pass: `$100.00 USD`, `100 GiB/yr`, `8.4 GiB/30-day cycle`, `365` days.
+    Annual1Yr,
+    /// 6-Month Starter Pass: `$40.00 USD`, `40 GiB / 6 months`, `6.7 GiB/30-day cycle`, `180` days.
+    Starter6Mo,
+}
+
+impl CheckoutPassPlan {
+    pub fn from_form_str(raw: Option<&str>) -> Result<Self, &'static str> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(Self::Annual1Yr),
+            Some(v) if v.eq_ignore_ascii_case("annual") || v.eq_ignore_ascii_case("1y") => {
+                Ok(Self::Annual1Yr)
+            }
+            Some(v)
+                if v.eq_ignore_ascii_case("starter")
+                    || v.eq_ignore_ascii_case("6m")
+                    || v.eq_ignore_ascii_case("starter_6m") =>
+            {
+                Ok(Self::Starter6Mo)
+            }
+            Some(_) => Err("unsupported pass plan"),
+        }
+    }
+
+    pub const fn price_usd(self) -> u32 {
+        match self {
+            Self::Annual1Yr => PRICE_USD,
+            Self::Starter6Mo => STARTER_PASS_PRICE_USD,
+        }
+    }
+
+    pub const fn quota_gb(self) -> u32 {
+        match self {
+            Self::Annual1Yr => QUOTA_GB,
+            Self::Starter6Mo => STARTER_PASS_QUOTA_GB,
+        }
+    }
+
+    pub const fn monthly_quota_gb(self) -> &'static str {
+        match self {
+            Self::Annual1Yr => MONTHLY_QUOTA_GB,
+            Self::Starter6Mo => STARTER_PASS_MONTHLY_QUOTA_GB,
+        }
+    }
+
+    pub const fn duration_days(self) -> u32 {
+        match self {
+            Self::Annual1Yr => ANNUAL_DURATION_DAYS,
+            Self::Starter6Mo => STARTER_PASS_DURATION_DAYS,
+        }
+    }
+
+    pub fn configured_price_id(self, cfg: &StripeConfig) -> Option<&str> {
+        match self {
+            Self::Annual1Yr => cfg.pass_price_id.as_deref(),
+            Self::Starter6Mo => cfg.starter_pass_price_id.as_deref(),
+        }
+    }
+}
+
+fn append_pass_plan_line_item(
+    cfg: &StripeConfig,
+    plan: CheckoutPassPlan,
+    form: &mut Vec<(String, String)>,
+) {
+    match plan.configured_price_id(cfg) {
+        Some(id) => {
+            form.push(("line_items[0][price]".into(), id.to_owned()));
+            form.push(("metadata[price_id]".into(), id.to_owned()));
+            form.push((
+                "payment_intent_data[metadata][price_id]".into(),
+                id.to_owned(),
+            ));
+        }
+        None => {
+            let p = "line_items[0][price_data]";
+            let name = match plan {
+                CheckoutPassPlan::Annual1Yr => {
+                    format!(
+                        "S3nomi 1-Year Prepaid Pass ({QUOTA_GB} GiB, {MONTHLY_QUOTA_GB} GiB/30d)"
+                    )
+                }
+                CheckoutPassPlan::Starter6Mo => format!(
+                    "S3nomi 6-Month Starter Pass ({STARTER_PASS_QUOTA_GB} GiB, {STARTER_PASS_MONTHLY_QUOTA_GB} GiB/30d)"
+                ),
+            };
+            form.extend([
+                (format!("{p}[currency]"), "usd".into()),
+                (
+                    format!("{p}[unit_amount]"),
+                    (plan.price_usd() * 100).to_string(),
+                ),
+                (format!("{p}[product_data][name]"), name),
+                (
+                    format!("{p}[product_data][description]"),
+                    format!(
+                        "One-time prepaid pass ({} GiB total, {} GiB/30d, {} days, no auto-renew)",
+                        plan.quota_gb(),
+                        plan.monthly_quota_gb(),
+                        plan.duration_days()
+                    ),
+                ),
+            ]);
+        }
+    }
+}
+
+/// Creates a one-time zero-email Prepaid Pass Checkout Session (`mode: "payment"`, `auto_renew: "false"`)
+/// for either the 1-Year Prepaid Pass (`$100 / 100 GiB`) or 6-Month Starter Pass (`$40 / 40 GiB`),
+/// omitting `customer` and `customer_email` so non-reloadable retail gift cards work without MIT flags.
+pub async fn create_pass_checkout_session_with_locale_tracked(
+    cfg: &StripeConfig,
+    plan: CheckoutPassPlan,
+    locale: crate::i18n::SiteLocale,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<(String, String), String> {
+    let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
+    let base_site = cfg.site_url.trim_end_matches('/');
+    let pfx = locale.path_prefix();
+    let quota_str = plan.quota_gb().to_string();
+    let monthly_str = plan.monthly_quota_gb().to_string();
+    let duration_str = plan.duration_days().to_string();
+
+    let mut form: Vec<(String, String)> = vec![
+        ("mode".into(), "payment".into()),
+        ("locale".into(), locale.stripe_locale().into()),
+        (
+            "success_url".into(),
+            format!("{base_site}{pfx}/welcome?session_id={{CHECKOUT_SESSION_ID}}"),
+        ),
+        ("cancel_url".into(), format!("{base_site}{pfx}/pricing")),
+        ("allow_promotion_codes".into(), "true".into()),
+        ("billing_address_collection".into(), "required".into()),
+        (
+            "custom_text[submit][message]".into(),
+            format!(
+                "One-time prepaid pass (no auto-renew). By purchasing you agree to the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy). \
+                 Data is encrypted client-side; we cannot recover lost keys."
+            ),
+        ),
+        ("line_items[0][quantity]".into(), "1".into()),
+        ("metadata[order_type]".into(), "subscription".into()),
+        ("metadata[auto_renew]".into(), "false".into()),
+        ("metadata[quota_gb]".into(), quota_str.clone()),
+        ("metadata[monthly_quota_gb]".into(), monthly_str.clone()),
+        ("metadata[duration_days]".into(), duration_str.clone()),
+        (
+            "payment_intent_data[metadata][order_type]".into(),
+            "subscription".into(),
+        ),
+        (
+            "payment_intent_data[metadata][auto_renew]".into(),
+            "false".into(),
+        ),
+        ("payment_intent_data[metadata][quota_gb]".into(), quota_str),
+        (
+            "payment_intent_data[metadata][monthly_quota_gb]".into(),
+            monthly_str,
+        ),
+        (
+            "payment_intent_data[metadata][duration_days]".into(),
+            duration_str,
+        ),
+    ];
+    append_pass_plan_line_item(cfg, plan, &mut form);
+
+    let res = send_checkout_form(cfg, key, &form, guard).await;
+    for (_, val) in &mut form {
+        val.zeroize();
+    }
+    res
+}
+
+/// Creates a one-time manual pass renewal Checkout Session (`mode: "payment"`, `order_type: "renewal"`)
+/// bound to an existing `access_key_id` (`AKIA...`) so prepaid pass holders can extend their existing
+/// Tenant ID and bucket without rotating keys or migrating data.
+pub async fn create_renew_checkout_session_with_auth_plan_and_locale_tracked(
+    cfg: &StripeConfig,
+    access_key_id: &str,
+    plan: CheckoutPassPlan,
+    customer_id: Option<&str>,
+    secret_authenticated: bool,
+    locale: crate::i18n::SiteLocale,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<(String, String), String> {
+    let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
+    let ak = normalize_access_key_id(access_key_id);
+    if !is_valid_access_key_id(&ak) {
+        return Err("invalid AWS_ACCESS_KEY_ID format (expected AKIA...)".into());
+    }
+    let base_site = cfg.site_url.trim_end_matches('/');
+    let pfx = locale.path_prefix();
+    let quota_str = plan.quota_gb().to_string();
+    let monthly_str = plan.monthly_quota_gb().to_string();
+    let duration_str = plan.duration_days().to_string();
+    let auth_flag = if secret_authenticated {
+        "true"
+    } else {
+        "false"
+    };
+
+    let mut form: Vec<(String, String)> = vec![
+        ("mode".into(), "payment".into()),
+        ("locale".into(), locale.stripe_locale().into()),
+        (
+            "success_url".into(),
+            format!("{base_site}{pfx}/welcome?session_id={{CHECKOUT_SESSION_ID}}"),
+        ),
+        ("cancel_url".into(), format!("{base_site}{pfx}/pricing")),
+        ("allow_promotion_codes".into(), "true".into()),
+        ("billing_address_collection".into(), "required".into()),
+        ("client_reference_id".into(), ak.clone()),
+        ("line_items[0][quantity]".into(), "1".into()),
+        ("metadata[order_type]".into(), "renewal".into()),
+        ("metadata[auto_renew]".into(), "false".into()),
+        ("metadata[access_key_id]".into(), ak.clone()),
+        ("metadata[quota_gb]".into(), quota_str.clone()),
+        ("metadata[monthly_quota_gb]".into(), monthly_str.clone()),
+        ("metadata[duration_days]".into(), duration_str.clone()),
+        (
+            "metadata[secret_authenticated]".into(),
+            auth_flag.to_string(),
+        ),
+        (
+            "payment_intent_data[metadata][order_type]".into(),
+            "renewal".into(),
+        ),
+        (
+            "payment_intent_data[metadata][auto_renew]".into(),
+            "false".into(),
+        ),
+        ("payment_intent_data[metadata][access_key_id]".into(), ak),
+        ("payment_intent_data[metadata][quota_gb]".into(), quota_str),
+        (
+            "payment_intent_data[metadata][monthly_quota_gb]".into(),
+            monthly_str,
+        ),
+        (
+            "payment_intent_data[metadata][duration_days]".into(),
+            duration_str,
+        ),
+        (
+            "payment_intent_data[metadata][secret_authenticated]".into(),
+            auth_flag.to_string(),
+        ),
+    ];
+    if secret_authenticated
+        && let Some(cid) = customer_id
+            .map(str::trim)
+            .filter(|c| is_valid_stripe_customer_id(c))
+    {
+        form.push(("customer".into(), cid.to_owned()));
+    }
+    append_pass_plan_line_item(cfg, plan, &mut form);
+
+    let res = match send_checkout_form(cfg, key, &form, guard).await {
+        Ok(ok) => Ok(ok),
+        Err(err)
+            if secret_authenticated
+                && customer_id
+                    .map(str::trim)
+                    .is_some_and(is_valid_stripe_customer_id)
+                && err.contains("resource_missing") =>
+        {
+            form.retain(|(k, _)| k != "customer");
+            send_checkout_form(cfg, key, &form, guard).await
+        }
+        Err(err) => Err(err),
+    };
+    for (_, val) in &mut form {
+        val.zeroize();
+    }
+    res
+}
+
 /// Normalizes a user-supplied `AWS_ACCESS_KEY_ID` by trimming whitespace and uppercasing ASCII
 /// characters so accidental lowercase `akia...` pastes match `s3nomi`'s uppercase `AKIA...` store keys.
 pub fn normalize_access_key_id(raw: &str) -> String {
@@ -3790,6 +4221,10 @@ pub fn classify_s3nomi_session_ownership(
         "subscription"
     } else if raw_order_type.eq_ignore_ascii_case("topup") {
         "topup"
+    } else if raw_order_type.eq_ignore_ascii_case("renewal")
+        || raw_order_type.eq_ignore_ascii_case("renew")
+    {
+        "renewal"
     } else {
         return if s.get("success_url").is_some() {
             SessionOwnership::Invalid("unsupported S3nomi metadata.order_type")
@@ -3798,18 +4233,35 @@ pub fn classify_s3nomi_session_ownership(
         };
     };
 
+    let is_pass_no_autorenew = match &s["metadata"]["auto_renew"] {
+        serde_json::Value::Bool(false) => true,
+        serde_json::Value::String(v) if v.trim().eq_ignore_ascii_case("false") => true,
+        _ => false,
+    };
+
     if let Some(mode) = s["mode"].as_str().map(str::trim).filter(|m| !m.is_empty()) {
-        if order_type == "subscription" && mode != "subscription" {
-            return SessionOwnership::Invalid(
-                "subscription checkout session must have mode=subscription",
-            );
+        if order_type == "subscription" {
+            if mode == "payment" {
+                if !is_pass_no_autorenew {
+                    return SessionOwnership::Invalid(
+                        "subscription checkout session with mode=payment requires auto_renew=false",
+                    );
+                }
+            } else if mode != "subscription" {
+                return SessionOwnership::Invalid(
+                    "subscription checkout session must have mode=subscription",
+                );
+            }
         }
         if order_type == "topup" && mode != "payment" {
             return SessionOwnership::Invalid("topup checkout session must have mode=payment");
         }
+        if order_type == "renewal" && mode != "payment" {
+            return SessionOwnership::Invalid("renewal checkout session must have mode=payment");
+        }
     }
 
-    if order_type == "topup" {
+    if order_type == "topup" || order_type == "renewal" {
         let Some(raw_ak) = s["metadata"]["access_key_id"]
             .as_str()
             .or_else(|| s["client_reference_id"].as_str())
@@ -3830,11 +4282,28 @@ pub fn classify_s3nomi_session_ownership(
                 .get(0)
                 .and_then(|li| str_or_obj_id(&li["price"]))
         });
-        if order_type == "subscription"
-            && let (Some(expected), Some(actual)) = (c.price_id.as_deref(), session_price_id)
-            && expected != actual.trim()
+        if order_type == "subscription" && !is_pass_no_autorenew {
+            if let (Some(expected), Some(actual)) = (c.price_id.as_deref(), session_price_id)
+                && expected != actual.trim()
+            {
+                return SessionOwnership::Invalid(
+                    "subscription checkout session price_id mismatch",
+                );
+            }
+        } else if (order_type == "renewal"
+            || (order_type == "subscription" && is_pass_no_autorenew))
+            && let Some(actual) = session_price_id
         {
-            return SessionOwnership::Invalid("subscription checkout session price_id mismatch");
+            let pass_ids: Vec<&str> = [
+                c.pass_price_id.as_deref(),
+                c.starter_pass_price_id.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if !pass_ids.is_empty() && !pass_ids.contains(&actual.trim()) {
+                return SessionOwnership::Invalid("pass checkout session price_id mismatch");
+            }
         }
         if order_type == "topup"
             && let (Some(expected), Some(actual)) = (c.topup_price_id.as_deref(), session_price_id)
@@ -4092,6 +4561,22 @@ pub fn normalize_checkout_session_order_record_with_cfg(
         let secret_authenticated =
             extract_topup_secret_authenticated(&session_meta_sources).unwrap_or(false);
         rec["secret_authenticated"] = serde_json::Value::Bool(secret_authenticated);
+    } else if order_type == "renewal"
+        && let Some(secret_authenticated) =
+            extract_topup_secret_authenticated(&session_meta_sources)
+    {
+        rec["secret_authenticated"] = serde_json::Value::Bool(secret_authenticated);
+    }
+    let is_no_autorenew = match &s["metadata"]["auto_renew"] {
+        serde_json::Value::Bool(false) => true,
+        serde_json::Value::String(v) if v.trim().eq_ignore_ascii_case("false") => true,
+        _ => false,
+    };
+    if is_no_autorenew {
+        rec["auto_renew"] = serde_json::Value::Bool(false);
+    }
+    if let Some(dur) = non_empty_field(&[&s["metadata"]], "duration_days") {
+        rec["duration_days"] = dur.clone();
     }
     Ok(rec)
 }
@@ -4149,13 +4634,10 @@ pub fn extract_async_checkout_payment_state_with_cfg(
     Ok(Some((session_id, order_type.to_owned(), async_state)))
 }
 
-/// Returns `true` when `event` is a `charge.dispute.created` webhook carrying an unexpanded
-/// `charge: "ch_..."` ID without inline tenant identifiers (`customer` / `access_key_id`),
-/// and `cfg` has a configured `STRIPE_SECRET_KEY` (with no live/test `livemode` mismatch) so
-/// `POST /stripe/webhook` can hydrate `event["data"]["object"]["charge"]` from Stripe's REST API.
-pub fn dispute_event_needs_charge_hydration(
+fn event_needs_charge_hydration(
     event: &serde_json::Value,
     cfg: Option<&StripeConfig>,
+    expected_type: &str,
 ) -> bool {
     let Some(c) = cfg else {
         return false;
@@ -4175,7 +4657,7 @@ pub fn dispute_event_needs_charge_hydration(
             return false;
         }
     }
-    if event["type"].as_str() != Some("charge.dispute.created") {
+    if event["type"].as_str() != Some(expected_type) {
         return false;
     }
     let d = &event["data"]["object"];
@@ -4195,13 +4677,28 @@ pub fn dispute_event_needs_charge_hydration(
     !has_inline_tenant
 }
 
-/// Hydrates `event["data"]["object"]["charge"]` on an HMAC-verified `charge.dispute.created` webhook
-/// via `GET {api_base}/v1/charges/{charge_id}?expand[]=invoice` so `customer`,
-/// `invoice`, and `metadata` (`order_type`, `access_key_id`, `quota_gb`) are populated even when Stripe
-/// delivers `charge` unexpanded (buyer email fields are always discarded).
-///
-/// Returns `Err(...)` on transient HTTP/network/`429`/`5xx` failures so `POST /stripe/webhook` responds
-/// with HTTP `500` and Stripe retries automatically.
+/// Returns `true` when `event` is a `charge.dispute.created` webhook carrying an unexpanded
+/// `charge: "ch_..."` ID without inline tenant identifiers (`customer` / `access_key_id`),
+/// and `cfg` has a configured `STRIPE_SECRET_KEY` (with no live/test `livemode` mismatch) so
+/// `POST /stripe/webhook` can hydrate `event["data"]["object"]["charge"]` from Stripe's REST API.
+pub fn dispute_event_needs_charge_hydration(
+    event: &serde_json::Value,
+    cfg: Option<&StripeConfig>,
+) -> bool {
+    event_needs_charge_hydration(event, cfg, "charge.dispute.created")
+}
+
+/// Returns `true` when `event` is a `radar.early_fraud_warning.created` webhook carrying an
+/// unexpanded `charge: "ch_..."` ID without inline tenant identifiers.
+pub fn efw_event_needs_charge_hydration(
+    event: &serde_json::Value,
+    cfg: Option<&StripeConfig>,
+) -> bool {
+    event_needs_charge_hydration(event, cfg, "radar.early_fraud_warning.created")
+}
+
+/// Hydrates `event["data"]["object"]["charge"]` via `GET {api_base}/v1/charges/{charge_id}?expand[]=invoice`
+/// for `charge.dispute.created` and `radar.early_fraud_warning.created` webhooks.
 pub async fn hydrate_dispute_webhook_charge(
     cfg: &StripeConfig,
     event: &mut serde_json::Value,
@@ -4241,7 +4738,7 @@ pub async fn hydrate_dispute_webhook_charge(
         })?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {
-        tracing::warn!("disputed charge lookup returned 404 Not Found from Stripe");
+        tracing::warn!("charge lookup returned 404 Not Found from Stripe");
         return Ok(());
     }
     if !status.is_success() {
@@ -4958,14 +5455,13 @@ pub async fn cancel_stripe_subscription_for_eea(
     ))
 }
 
-/// Issues a full automatic refund (`POST /v1/refunds`) stamped with
-/// `metadata[s3nomi_eea_excluded]="1"` for a paid EEA-excluded Checkout Session.
-/// Treats `"charge_already_refunded"` idempotently as `Ok(...)`, failing closed (`Err(...)`) on
-/// `5xx`/`429`/network errors so Stripe retries.
-pub async fn create_eea_excluded_refund(
+async fn create_stripe_refund(
     cfg: &StripeConfig,
     payment_intent_id: Option<&str>,
     charge_id: Option<&str>,
+    reason: &str,
+    meta_key: &str,
+    meta_val: &str,
 ) -> Result<EeaRefundOutcome, String> {
     let pi = payment_intent_id
         .map(str::trim)
@@ -4974,7 +5470,7 @@ pub async fn create_eea_excluded_refund(
         .map(str::trim)
         .filter(|id| is_valid_stripe_charge_id(id));
     if pi.is_none() && ch.is_none() {
-        return Err("missing payment_intent or charge id for EEA refund".into());
+        return Err("missing payment_intent or charge id for Stripe refund".into());
     }
     let key = cfg
         .secret_key_str()
@@ -4984,14 +5480,15 @@ pub async fn create_eea_excluded_refund(
     if !is_visible_ascii_token(key) {
         return Err("STRIPE_SECRET_KEY contains invalid characters".into());
     }
+    let meta_field = format!("metadata[{meta_key}]");
     let mut form: Vec<(&str, &str)> = Vec::with_capacity(4);
     if let Some(pi_id) = pi {
         form.push(("payment_intent", pi_id));
     } else if let Some(ch_id) = ch {
         form.push(("charge", ch_id));
     }
-    form.push(("reason", "requested_by_customer"));
-    form.push(("metadata[s3nomi_eea_excluded]", "1"));
+    form.push(("reason", reason));
+    form.push((&meta_field, meta_val));
 
     let endpoint = format!("{}/v1/refunds", cfg.api_base.trim_end_matches('/'));
     let resp = http_client()?
@@ -5024,7 +5521,10 @@ pub async fn create_eea_excluded_refund(
         .unwrap_or("")
         .to_ascii_lowercase();
     if status == reqwest::StatusCode::BAD_REQUEST
-        && (err_code == "charge_already_refunded" || err_msg.contains("already been refunded"))
+        && (err_code == "charge_already_refunded"
+            || err_code == "charge_disputed"
+            || err_msg.contains("already been refunded")
+            || err_msg.contains("has been disputed"))
     {
         return Ok(EeaRefundOutcome {
             charge_id: ch.map(ToOwned::to_owned),
@@ -5036,6 +5536,94 @@ pub async fn create_eea_excluded_refund(
     Err(format!(
         "stripe refund error {status} (type={clean_type}, code={clean_code})"
     ))
+}
+
+/// Issues a full automatic refund (`POST /v1/refunds`) stamped with
+/// `metadata[s3nomi_eea_excluded]="1"` for a paid EEA-excluded Checkout Session.
+/// Treats `"charge_already_refunded"` idempotently as `Ok(...)`, failing closed (`Err(...)`) on
+/// `5xx`/`429`/network errors so Stripe retries.
+pub async fn create_eea_excluded_refund(
+    cfg: &StripeConfig,
+    payment_intent_id: Option<&str>,
+    charge_id: Option<&str>,
+) -> Result<EeaRefundOutcome, String> {
+    create_stripe_refund(
+        cfg,
+        payment_intent_id,
+        charge_id,
+        "requested_by_customer",
+        EEA_EXCLUDED_REFUND_META_KEY,
+        "1",
+    )
+    .await
+}
+
+/// Issues a full automatic refund (`POST /v1/refunds`, `reason="fraudulent"`) when
+/// `radar.early_fraud_warning.created` fires so the alert never escalates into a `$15` chargeback.
+pub async fn create_fraud_warning_refund(
+    cfg: &StripeConfig,
+    payment_intent_id: Option<&str>,
+    charge_id: Option<&str>,
+) -> Result<EeaRefundOutcome, String> {
+    create_stripe_refund(
+        cfg,
+        payment_intent_id,
+        charge_id,
+        "fraudulent",
+        "s3nomi_early_fraud_warning",
+        "1",
+    )
+    .await
+}
+
+/// Issues a full automatic refund (`POST /v1/refunds`) when a `card_funding = "prepaid"` top-up
+/// exceeds `MAX_PREPAID_TOPUP_QUANTITY` (`2` packs = `$20 / 20 GiB`).
+pub async fn create_prepaid_cap_refund(
+    cfg: &StripeConfig,
+    payment_intent_id: Option<&str>,
+    charge_id: Option<&str>,
+) -> Result<EeaRefundOutcome, String> {
+    create_stripe_refund(
+        cfg,
+        payment_intent_id,
+        charge_id,
+        "requested_by_customer",
+        "s3nomi_prepaid_cap_exceeded",
+        "1",
+    )
+    .await
+}
+
+/// Returns `true` when a hydrated top-up Checkout Session was paid with a `prepaid` card
+/// (`payment_method_details.card.funding == "prepaid"`) and requests more than
+/// `MAX_PREPAID_TOPUP_QUANTITY` (`2`) packs (`> 20 GiB`).
+pub fn is_prepaid_topup_over_cap(s: &serde_json::Value) -> bool {
+    let is_topup = s["metadata"]["order_type"]
+        .as_str()
+        .is_some_and(|ot| ot.trim().eq_ignore_ascii_case("topup"));
+    if !is_topup {
+        return false;
+    }
+    let funding_is_prepaid = [
+        &s["payment_intent"]["latest_charge"]["payment_method_details"]["card"]["funding"],
+        &s["latest_charge"]["payment_method_details"]["card"]["funding"],
+        &s["charge"]["payment_method_details"]["card"]["funding"],
+    ]
+    .iter()
+    .any(|v| {
+        v.as_str()
+            .is_some_and(|f| f.trim().eq_ignore_ascii_case("prepaid"))
+    });
+    if !funding_is_prepaid {
+        return false;
+    }
+    let max_prepaid_gb = u64::from(MAX_PREPAID_TOPUP_QUANTITY) * u64::from(TOPUP_QUOTA_GB);
+    if let Ok(serde_json::Value::String(gb_str)) = resolve_topup_session_quota_gb(s)
+        && let Ok(gb) = gb_str.parse::<u64>()
+    {
+        return gb > max_prepaid_gb;
+    }
+    false
 }
 
 /// Best-effort cancellation of an unpaid/pending async (e.g. SEPA) `PaymentIntent` for an
@@ -5345,6 +5933,24 @@ fn build_revocation_order_record(
     })
 }
 
+fn charge_price_id_matches_cfg(c: &StripeConfig, is_topup: bool, actual_pid: &str) -> bool {
+    if is_topup {
+        return c
+            .topup_price_id
+            .as_deref()
+            .is_none_or(|exp| exp == actual_pid);
+    }
+    let allowed: Vec<&str> = [
+        c.price_id.as_deref(),
+        c.pass_price_id.as_deref(),
+        c.starter_pass_price_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    allowed.is_empty() || allowed.contains(&actual_pid)
+}
+
 /// Extracts an `(event_id, order_record)` pair from a verified Stripe webhook event payload.
 ///
 /// Supported events:
@@ -5556,21 +6162,13 @@ pub fn extract_webhook_order_record_with_cfg(
                     .and_then(serde_json::Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
+                && !charge_price_id_matches_cfg(c, is_topup, actual_pid)
             {
-                let expected = if is_topup {
-                    c.topup_price_id.as_deref()
+                return if raw_ot.is_some() {
+                    Err("disputed charge price_id mismatch")
                 } else {
-                    c.price_id.as_deref()
+                    Ok(None)
                 };
-                if let Some(exp) = expected
-                    && exp != actual_pid
-                {
-                    return if raw_ot.is_some() {
-                        Err("disputed charge price_id mismatch")
-                    } else {
-                        Ok(None)
-                    };
-                }
             }
 
             let access_key_id_owned = non_empty_field(&meta_sources, "access_key_id")
@@ -5634,6 +6232,127 @@ pub fn extract_webhook_order_record_with_cfg(
                 charge_id,
                 payment_intent_id,
                 dispute_id,
+                target_invoice_id,
+                target_session_id,
+            );
+            Ok(Some((event_id.to_owned(), rec)))
+        }
+        "radar.early_fraud_warning.created" => {
+            let efw = &event["data"]["object"];
+            let efw_id = str_or_obj_id(efw);
+            let ch = &efw["charge"];
+            let pi = &efw["payment_intent"];
+            let ch_inv = &ch["invoice"];
+            let target_invoice_id = str_or_obj_id(ch_inv);
+            let charge_id = str_or_obj_id(ch);
+            let payment_intent_id =
+                str_or_obj_id(pi).or_else(|| str_or_obj_id(&ch["payment_intent"]));
+            let meta_sources = [
+                &ch["metadata"],
+                &pi["metadata"],
+                &ch_inv["subscription_details"]["metadata"],
+                &ch_inv["parent"]["subscription_details"]["metadata"],
+                &ch_inv["metadata"],
+                &efw["metadata"],
+            ];
+            if has_eea_excluded_refund_marker(&meta_sources, Some(ch)) {
+                return Ok(None);
+            }
+            let raw_ot = non_empty_field(&meta_sources, "order_type")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let is_topup = match raw_ot {
+                Some(ot) if ot.eq_ignore_ascii_case("topup") => true,
+                Some(ot)
+                    if ot.eq_ignore_ascii_case("subscription")
+                        || ot.eq_ignore_ascii_case("renewal")
+                        || ot.eq_ignore_ascii_case("renew") =>
+                {
+                    false
+                }
+                Some(_) => return Ok(None),
+                None => {
+                    if target_invoice_id.is_none() {
+                        return Ok(None);
+                    }
+                    false
+                }
+            };
+            if let Some(c) = cfg
+                && let Some(actual_pid) = non_empty_field(&meta_sources, "price_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                && !charge_price_id_matches_cfg(c, is_topup, actual_pid)
+            {
+                return if raw_ot.is_some() {
+                    Err("early fraud warning charge price_id mismatch")
+                } else {
+                    Ok(None)
+                };
+            }
+            let access_key_id_owned = non_empty_field(&meta_sources, "access_key_id")
+                .and_then(serde_json::Value::as_str)
+                .map(normalize_access_key_id)
+                .filter(|s| !s.is_empty() && !s.contains('@'));
+            let access_key_id = access_key_id_owned.as_deref();
+            if is_topup
+                && let Some(ak) = access_key_id
+                && !is_valid_access_key_id(ak)
+            {
+                return Err("early fraud warning topup charge has invalid access_key_id");
+            }
+            let customer = str_or_obj_id(&ch["customer"])
+                .or_else(|| str_or_obj_id(&pi["customer"]))
+                .or_else(|| str_or_obj_id(&ch_inv["customer"]))
+                .filter(|c| !c.contains('@'));
+            let subscription = str_or_obj_id(&ch["subscription"])
+                .or_else(|| str_or_obj_id(&ch_inv["subscription"]))
+                .or_else(|| {
+                    str_or_obj_id(&ch_inv["parent"]["subscription_details"]["subscription"])
+                });
+            let target_session_id = non_empty_field(&meta_sources, "session_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|id| is_valid_checkout_session_id(id));
+
+            if is_topup {
+                if access_key_id.is_none() && customer.is_none() {
+                    return Err(
+                        "early fraud warning topup charge missing access_key_id and customer",
+                    );
+                }
+            } else if customer.is_none() && access_key_id.is_none() && target_session_id.is_none() {
+                return Err(
+                    "early fraud warning webhook missing non-email tenant identifier (customer, access_key_id, or target_session_id)",
+                );
+            }
+
+            let revocation_id = match efw_id {
+                Some(id) => format!("efw:{id}"),
+                None => format!("efw_charge:{}", charge_id.unwrap_or(event_id)),
+            };
+            let (out_order_type, quota_gb) = if is_topup {
+                (
+                    "revoke_topup",
+                    resolve_topup_metadata_quota_gb(&meta_sources),
+                )
+            } else {
+                ("deactivate", serde_json::Value::Null)
+            };
+            let rec = build_revocation_order_record(
+                event_id,
+                revocation_id,
+                out_order_type,
+                "early_fraud_warning",
+                access_key_id,
+                customer,
+                subscription,
+                quota_gb,
+                charge_id,
+                payment_intent_id,
+                None,
                 target_invoice_id,
                 target_session_id,
             );
@@ -5709,21 +6428,13 @@ pub fn extract_webhook_order_record_with_cfg(
                     .and_then(serde_json::Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
+                && !charge_price_id_matches_cfg(c, is_topup, actual_pid)
             {
-                let expected = if is_topup {
-                    c.topup_price_id.as_deref()
+                return if raw_ot.is_some() {
+                    Err("refunded charge price_id mismatch")
                 } else {
-                    c.price_id.as_deref()
+                    Ok(None)
                 };
-                if let Some(exp) = expected
-                    && exp != actual_pid
-                {
-                    return if raw_ot.is_some() {
-                        Err("refunded charge price_id mismatch")
-                    } else {
-                        Ok(None)
-                    };
-                }
             }
 
             let access_key_id_owned = non_empty_field(&meta_sources, "access_key_id")
@@ -6200,6 +6911,8 @@ mod tests {
             site_url: "https://s3nomi.net".into(),
             api_base: "https://api.stripe.com".into(),
             price_id: None,
+            pass_price_id: None,
+            starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: None,
             orders_path: "data/orders.jsonl".into(),
@@ -7409,6 +8122,8 @@ mod tests {
             site_url: "https://s3nomi.net".into(),
             api_base: "https://api.stripe.com".into(),
             price_id: None,
+            pass_price_id: None,
+            starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: Some("bpc_live_portal_cfg_123".into()),
             orders_path: "data/orders.jsonl".into(),
@@ -10379,5 +11094,235 @@ mod tests {
                 .check_beta_invite_backoff_at("203.0.113.99", t0)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn pass_checkout_session_accepts_mode_payment_with_auto_renew_false_and_starter_plan() {
+        let mut live_cfg = cfg();
+        live_cfg.pass_price_id = Some("price_pass_1yr_live".into());
+        live_cfg.starter_pass_price_id = Some("price_starter_6mo_live".into());
+
+        let starter_sess = serde_json::json!({
+            "id": "cs_live_starter_pass_1",
+            "object": "checkout.session",
+            "mode": "payment",
+            "payment_status": "paid",
+            "livemode": true,
+            "customer": "cus_starter_1",
+            "customer_details": { "email": "buyer@example.com" },
+            "metadata": {
+                "order_type": "subscription",
+                "auto_renew": "false",
+                "price_id": "price_starter_6mo_live",
+                "quota_gb": "40",
+                "monthly_quota_gb": "6.7",
+                "duration_days": "180"
+            }
+        });
+        let rec = normalize_checkout_session_order_record_with_cfg(
+            "evt_starter_1",
+            &starter_sess,
+            None,
+            Some(&live_cfg),
+        )
+        .expect("starter pass with mode=payment and auto_renew=false must normalize");
+        assert_eq!(rec["order_type"], "subscription");
+        assert_eq!(rec["quota_gb"], "40");
+        assert_eq!(rec["monthly_quota_gb"], "6.7");
+        assert_eq!(rec["auto_renew"], false);
+        assert_eq!(rec["duration_days"], "180");
+        assert!(rec["email"].is_null(), "zero-email contract preserved");
+
+        let bad_mode_payment = serde_json::json!({
+            "id": "cs_live_bad_payment_1",
+            "object": "checkout.session",
+            "mode": "payment",
+            "payment_status": "paid",
+            "livemode": true,
+            "metadata": { "order_type": "subscription" }
+        });
+        assert!(
+            normalize_checkout_session_order_record_with_cfg(
+                "evt_bad_1",
+                &bad_mode_payment,
+                None,
+                Some(&live_cfg)
+            )
+            .is_err(),
+            "mode=payment subscription without auto_renew=false must still be rejected"
+        );
+    }
+
+    #[test]
+    fn renew_checkout_session_normalizes_renewal_record_with_zero_email() {
+        let mut live_cfg = cfg();
+        live_cfg.pass_price_id = Some("price_pass_1yr_live".into());
+        let renew_sess = serde_json::json!({
+            "id": "cs_live_renew_1",
+            "object": "checkout.session",
+            "mode": "payment",
+            "payment_status": "paid",
+            "livemode": true,
+            "customer": "cus_pass_holder_1",
+            "customer_details": { "email": "giftcard@example.com" },
+            "metadata": {
+                "order_type": "renewal",
+                "auto_renew": "false",
+                "access_key_id": "akia1234567890abcdef",
+                "price_id": "price_pass_1yr_live",
+                "quota_gb": "100",
+                "monthly_quota_gb": "8.4",
+                "duration_days": "365"
+            }
+        });
+        let rec = normalize_checkout_session_order_record_with_cfg(
+            "evt_renew_1",
+            &renew_sess,
+            None,
+            Some(&live_cfg),
+        )
+        .expect("manual pass renewal must normalize");
+        assert_eq!(rec["order_type"], "renewal");
+        assert_eq!(rec["access_key_id"], "AKIA1234567890ABCDEF");
+        assert_eq!(rec["quota_gb"], "100");
+        assert_eq!(rec["auto_renew"], false);
+        assert!(rec["email"].is_null());
+    }
+
+    #[test]
+    fn uncompleted_checkout_cap_blocks_fourth_abandoned_session_and_clears_on_completion() {
+        let t0 = Instant::now();
+        let lim = EndpointRateLimiter::with_limits_at(EndpointRateLimits::default(), t0);
+        let ip = "198.51.100.42";
+        for i in 0..MAX_UNCOMPLETED_CHECKOUTS_PER_IP_HOUR {
+            assert!(lim.check_uncompleted_checkout_cap_at(ip, t0).is_ok());
+            lim.record_minted_checkout_session_at(ip, &format!("cs_test_abandoned_{i}"), t0);
+        }
+        assert!(
+            lim.check_uncompleted_checkout_cap_at(ip, t0 + Duration::from_secs(60))
+                .is_err(),
+            "4th uncompleted session within 1 hour must be blocked"
+        );
+        // Completing one session frees a slot immediately.
+        lim.mark_checkout_session_completed("cs_test_abandoned_0");
+        assert!(
+            lim.check_uncompleted_checkout_cap_at(ip, t0 + Duration::from_secs(61))
+                .is_ok(),
+            "completing a session must decrement the uncompleted count"
+        );
+        // After 1 hour + 1s, remaining uncompleted sessions expire.
+        assert!(
+            lim.check_uncompleted_checkout_cap_at(ip, t0 + Duration::from_secs(3601))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn early_fraud_warning_webhook_emits_deactivation_and_topup_revocation() {
+        let live_cfg = cfg();
+        let sub_efw = serde_json::json!({
+            "id": "evt_efw_sub_1",
+            "type": "radar.early_fraud_warning.created",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "issfr_sub_1",
+                    "charge": {
+                        "id": "ch_efw_sub_1",
+                        "customer": "cus_efw_1",
+                        "payment_intent": "pi_efw_sub_1",
+                        "metadata": {
+                            "order_type": "subscription",
+                            "price_id": "price_live_100"
+                        }
+                    }
+                }
+            }
+        });
+        let (_, sub_rec) = extract_webhook_order_record_with_cfg(&sub_efw, Some(&live_cfg))
+            .expect("EFW extraction should succeed")
+            .expect("EFW should emit deactivation record");
+        assert_eq!(sub_rec["order_type"], "deactivate");
+        assert_eq!(sub_rec["reason"], "early_fraud_warning");
+        assert_eq!(sub_rec["revocation_id"], "efw:issfr_sub_1");
+        assert_eq!(sub_rec["customer"], "cus_efw_1");
+
+        let topup_efw = serde_json::json!({
+            "id": "evt_efw_topup_1",
+            "type": "radar.early_fraud_warning.created",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "issfr_topup_1",
+                    "charge": {
+                        "id": "ch_efw_topup_1",
+                        "payment_intent": "pi_efw_topup_1",
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIAEFW1234567890ABC",
+                            "quota_gb": "20",
+                            "price_id": "price_topup_live_10"
+                        }
+                    }
+                }
+            }
+        });
+        let (_, topup_rec) = extract_webhook_order_record_with_cfg(&topup_efw, Some(&live_cfg))
+            .expect("top-up EFW extraction should succeed")
+            .expect("top-up EFW should emit revoke_topup record");
+        assert_eq!(topup_rec["order_type"], "revoke_topup");
+        assert_eq!(topup_rec["reason"], "early_fraud_warning");
+        assert_eq!(topup_rec["quota_gb"], "20");
+    }
+
+    #[test]
+    fn prepaid_topup_over_two_packs_is_detected_for_auto_refund() {
+        let prepaid_3_packs = serde_json::json!({
+            "metadata": {
+                "order_type": "topup",
+                "unit_quota_gb": "10",
+                "topup_quantity": "3"
+            },
+            "payment_intent": {
+                "latest_charge": {
+                    "payment_method_details": {
+                        "card": { "funding": "prepaid" }
+                    }
+                }
+            }
+        });
+        assert!(is_prepaid_topup_over_cap(&prepaid_3_packs));
+
+        let prepaid_2_packs = serde_json::json!({
+            "metadata": {
+                "order_type": "topup",
+                "unit_quota_gb": "10",
+                "topup_quantity": "2"
+            },
+            "payment_intent": {
+                "latest_charge": {
+                    "payment_method_details": {
+                        "card": { "funding": "prepaid" }
+                    }
+                }
+            }
+        });
+        assert!(!is_prepaid_topup_over_cap(&prepaid_2_packs));
+
+        let credit_5_packs = serde_json::json!({
+            "metadata": {
+                "order_type": "topup",
+                "unit_quota_gb": "10",
+                "topup_quantity": "5"
+            },
+            "payment_intent": {
+                "latest_charge": {
+                    "payment_method_details": {
+                        "card": { "funding": "credit" }
+                    }
+                }
+            }
+        });
+        assert!(!is_prepaid_topup_over_cap(&credit_5_packs));
     }
 }

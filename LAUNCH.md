@@ -25,13 +25,15 @@ Confirm `cargo audit --deny warnings` reports zero advisories (verifying `rustls
 ## 2. Stripe Live Mode Configuration Verification
 
 1. **Live Products & Prices in Stripe Dashboard:**
-   - **Annual Plan (`$100.00 USD / year`, `~$8.33/mo`):** Recurring annual price with metadata `order_type=subscription`, `quota_gb=100`, `monthly_quota_gb=8.4` (`100 GiB/year`, `8.4 GiB/30-day cycle`, `1 GiB = 1,073,741,824 bytes`) -> configure `STRIPE_PRICE_ID=price_...`.
-   - **Storage Top-Up (`$10.00 USD` one-time):** One-time price with metadata `order_type=topup`, `quota_gb=10` (`10 GiB` pack, `1..=10` packs per checkout) -> configure `STRIPE_TOPUP_PRICE_ID=price_...`.
+   - **Annual Auto-Renew Plan (`$100.00 USD / year`, `~$8.33/mo`):** Recurring annual price (`POST /checkout`, `mode: "subscription"`) with metadata `order_type=subscription`, `quota_gb=100`, `monthly_quota_gb=8.4` (`100 GiB/year`, `8.4 GiB/30-day cycle`, `1 GiB = 1,073,741,824 bytes`) -> configure `STRIPE_PRICE_ID=price_...`.
+   - **1-Year Prepaid Pass (`$100.00 USD` one-time):** Non-renewing one-time price (`POST /checkout/pass` & `POST /checkout/renew`, `mode: "payment"`) with metadata `order_type=subscription` (or `renewal`), `auto_renew=false`, `quota_gb=100`, `monthly_quota_gb=8.4`, `duration_days=365` (compatible with non-reloadable retail Visa/Mastercard gift cards) -> configure `STRIPE_PASS_PRICE_ID=price_...`.
+   - **6-Month Starter Pass (`$40.00 USD` one-time):** Non-renewing one-time price (`POST /checkout/pass` `plan=starter` & `POST /checkout/renew`, `mode: "payment"`) with metadata `order_type=subscription` (or `renewal`), `auto_renew=false`, `quota_gb=40`, `monthly_quota_gb=6.7`, `duration_days=180` (sized for `$50` retail gift cards) -> configure `STRIPE_STARTER_PASS_PRICE_ID=price_...`.
+   - **Storage Top-Up (`$10.00 USD` one-time):** One-time price with metadata `order_type=topup`, `quota_gb=10` (`10 GiB` pack, `1..=10` packs per checkout; capped at `2` packs / `$20` for `card_funding = "prepaid"`) -> configure `STRIPE_TOPUP_PRICE_ID=price_...`.
    - **100% Zero-Email Stripe.js Checkout & Non-EEA Exclusion:** Confirm Stripe.js / Stripe Checkout disables customer email collection (paired with the `200 OK` Pre-Checkout Claim Ticket interstitial and `POST /checkout/claim-ticket`), `s3nomi_site` unconditionally discards customer emails across all checkouts and all 6 Stripe webhook event families (`"email": null` on `100%` of `orders.jsonl` records; `0` subscriber emails stored, hashed, or sent by S3nomi), and non-EEA multi-currency payments (US, UK, CH, UA, CA, etc.) remain enabled while `s3nomi_site` enforces the two-layer 30-country EEA exclusion (`EEA_EXCLUDED_COUNTRIES`, `confirm_immediate_provisioning=1`, and automatic `s3nomi_eea_excluded` refunds with anti-clawback).
 2. **Customer Billing Portal Configuration:**
    - Confirm cancellation at period end, payment-method updates, and invoice/VAT receipt downloads are enabled in Stripe Billing Portal -> optionally configure `STRIPE_PORTAL_CONFIG_ID=bpc_...` (and `STRIPE_PORTAL_LOGIN_URL` only if a custom Stripe Billing Portal domain needs CSP `form-action` allowlisting).
 3. **Live Webhook Endpoint (`https://s3nomi.net/stripe/webhook`):**
-   - Confirm subscription to all 8 handled webhook event types:
+   - Confirm subscription to all 9 handled webhook event types:
      1. `checkout.session.completed`
      2. `checkout.session.async_payment_succeeded`
      3. `checkout.session.async_payment_failed`
@@ -40,9 +42,14 @@ Confirm `cargo audit --deny warnings` reports zero advisories (verifying `rustls
      6. `charge.dispute.created`
      7. `charge.refunded`
      8. `customer.subscription.deleted`
+     9. `radar.early_fraud_warning.created` (auto-issues full `reason=fraudulent` Stripe refund and emits `deactivate` / `revoke_topup` before formal `$15` chargeback escalation)
    - Configure `STRIPE_WEBHOOK_SECRET=whsec_...` (verified distinct from staging `whsec_staging_void_vm_secret_key_0123456789`).
-4. **Restricted Live API Key (`STRIPE_SECRET_KEY=rk_live_...` or `sk_live_...`):**
-   - Grant least-privilege permissions: Checkout Sessions (`write`), Billing Portal Sessions (`write`), Refunds (`write`, for automatic `s3nomi_eea_excluded` refunds), and Charges/Invoices (`read`, required for unexpanded `charge.dispute.created` metadata hydration).
+4. **Stripe Radar Rules (Gift-Card Compatibility & Blast-Radius Caps):**
+   - **Relax Unregistered Gift-Card AVS `U`:** Do not auto-block `AVS = Unavailable (U)` on prepaid/unregistered retail gift cards (restrict hard AVS `N` blocks to non-prepaid cards if desired).
+   - **Smart 3DS:** Request 3D Secure (`automatic` / `any` on standard bank cards) to shift fraud liability to the issuer while allowing unenrolled US prepaid gift-card BINs (`3DS = unavailable/attempted`) when Radar risk is normal.
+   - **Prepaid Top-Up Blast-Radius Cap:** Block `card_funding = 'prepaid' and :amount_in_usd: > 20 and metadata['order_type'] = 'topup'` in Radar (backed by `s3nomi_site` webhook auto-refund if `> 2` packs slip through).
+5. **Restricted Live API Key (`STRIPE_SECRET_KEY=rk_live_...` or `sk_live_...`):**
+   - Grant least-privilege permissions: Checkout Sessions (`write`), Billing Portal Sessions (`write`), Refunds (`write`, for automatic `s3nomi_eea_excluded`, `s3nomi_early_fraud_warning`, and `s3nomi_prepaid_cap_exceeded` refunds), and Charges/Invoices (`read`, required for unexpanded `charge.dispute.created` and `radar.early_fraud_warning.created` metadata hydration).
 
 ---
 
