@@ -587,10 +587,11 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
                 "shares_standalone_and_s3s_body",
                 d.shares_standalone_and_s3s_body,
             ),
+            ("notices_h2", d.notices_h2),
             ("notes_h2", d.notes_h2),
             ("security_h2", d.security_h2),
-            ("security_pq_dr_body", d.security_pq_dr_body),
-            ("security_grover_body", d.security_grover_body),
+            ("security_datamap_body", d.security_datamap_body),
+            ("security_faq_link_label", d.security_faq_link_label),
         ] {
             check_catalog_str("docs", loc, f, v);
         }
@@ -601,12 +602,6 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             check_catalog_str("docs", loc, &format!("gotchas[{i}].0"), k);
             check_catalog_str("docs", loc, &format!("gotchas[{i}].1"), v);
         }
-        check_catalog_str(
-            "docs_helpers",
-            loc,
-            "format_docs_web_vault_boundary",
-            &docs::format_docs_web_vault_boundary(loc, "https://app.s3nomi.net"),
-        );
 
         let m = mission::mission_copy(loc);
         for (f, v) in [
@@ -615,6 +610,12 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("eyebrow", m.eyebrow),
             ("h1", m.h1),
             ("lead", m.lead),
+            ("toc_aria_label", m.toc_aria_label),
+            ("toc_today", m.toc_today),
+            ("toc_audit", m.toc_audit),
+            ("toc_proved", m.toc_proved),
+            ("toc_remaining", m.toc_remaining),
+            ("toc_funding", m.toc_funding),
             ("s1_h2", m.s1_h2),
             ("s1_gateway_bullet", m.s1_gateway_bullet),
             ("s1_pq_and_boundaries_bullet", m.s1_pq_and_boundaries_bullet),

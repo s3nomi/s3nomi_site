@@ -59,7 +59,7 @@ const EN: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "Only you hold the keys",
-            "Files are encrypted on your device before upload—and never silently written to the OS Keychain unless you opt in. The gateway inspects AWS CSE headers, every-`64 KiB` full-stream sliding-window Q32.32 Shannon entropy (≥ 7.9 bits/byte), and `151`-node (`150+` file format) magic bytes—rejecting unencrypted uploads with `AccessDenied`.",
+            "Files are encrypted on your device before upload—and never silently written to the OS Keychain unless you opt in. The gateway inspects AWS CSE headers, every-`64 KiB` full-stream sliding-window Q32.32 Shannon entropy (≥ 7.9 bits/byte), and `151`-node magic bytes—rejecting unencrypted uploads with `AccessDenied`.",
         ),
         (
             "Full S3 with economic versioning",
@@ -125,7 +125,7 @@ const ES: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "Solo tú tienes las llaves",
-            "Los archivos se cifran en tu dispositivo antes de subirse—y nunca se guardan en silencio en el llavero del sistema operativo salvo que lo autorices. La puerta de enlace inspecciona encabezados AWS CSE, entropía de Shannon Q32.32 en ventana deslizante de cada `64 KiB` (≥ 7.9 bits/byte) y bytes mágicos de `151` nodos (`150+` formatos de archivo), rechazando cargas sin cifrar con `AccessDenied`.",
+            "Los archivos se cifran en tu dispositivo antes de subirse—y nunca se guardan en silencio en el llavero del sistema operativo salvo que lo autorices. La puerta de enlace inspecciona encabezados AWS CSE, entropía de Shannon Q32.32 en ventana deslizante de cada `64 KiB` (≥ 7.9 bits/byte) y bytes mágicos de `151` nodos, rechazando cargas sin cifrar con `AccessDenied`.",
         ),
         (
             "S3 completo con versionado económico",
@@ -191,7 +191,7 @@ const AR: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "أنت وحدك من يملك المفاتيح",
-            "تُشفَّر الملفات على جهازك قبل الرفع—ولا تُكتب أبدًا بصمت في سلسلة مفاتيح نظام التشغيل إلا بموافقتك الصريحة. تفحص البوابة ترويسات AWS CSE، وإنتروبيا شانون Q32.32 بنافذة منزلقة لكل `64 KiB` عبر التدفق الكامل (≥ 7.9 بت/بايت)، والبايتات السحرية عبر `151` عقدة (`150+` صيغة ملف)، وترفض أي رفع غير مشفر برمز `AccessDenied`.",
+            "تُشفَّر الملفات على جهازك قبل الرفع—ولا تُكتب أبدًا بصمت في سلسلة مفاتيح نظام التشغيل إلا بموافقتك الصريحة. تفحص البوابة ترويسات AWS CSE، وإنتروبيا شانون Q32.32 بنافذة منزلقة لكل `64 KiB` عبر التدفق الكامل (≥ 7.9 بت/بايت)، والبايتات السحرية عبر `151` عقدة، وترفض أي رفع غير مشفر برمز `AccessDenied`.",
         ),
         (
             "S3 كامل مع إصدارات اقتصادية",
@@ -257,7 +257,7 @@ const ZH: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "只有您掌握密钥",
-            "文件在上传前即在您的设备上加密—除非您主动选择启用，否则绝不会静默写入系统钥匙串。网关会检查 AWS CSE 请求头、每 `64 KiB` 全流滑动窗口 Q32.32 香农熵（≥ 7.9 bits/byte）以及 `151` 节点（`150+` 种文件格式）魔数—未加密的上传会被 `AccessDenied` 拒绝。",
+            "文件在上传前即在您的设备上加密—除非您主动选择启用，否则绝不会静默写入系统钥匙串。网关会检查 AWS CSE 请求头、每 `64 KiB` 全流滑动窗口 Q32.32 香农熵（≥ 7.9 bits/byte）以及 `151` 节点魔数—未加密的上传会被 `AccessDenied` 拒绝。",
         ),
         (
             "完整 S3 与经济型版本控制",
@@ -323,7 +323,7 @@ const RU: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "Ключи хранятся только у вас",
-            "Файлы шифруются на вашем устройстве до загрузки и никогда не сохраняются в системную связку ключей без вашего явного согласия. Шлюз проверяет заголовки AWS CSE, скользящую энтропию Шеннона Q32.32 по каждому блоку `64 KiB` (≥ 7.9 бит/байт) и сигнатуры `151` узла (`150+` форматов файлов), отклоняя незашифрованные загрузки ошибкой `AccessDenied`.",
+            "Файлы шифруются на вашем устройстве до загрузки и никогда не сохраняются в системную связку ключей без вашего явного согласия. Шлюз проверяет заголовки AWS CSE, скользящую энтропию Шеннона Q32.32 по каждому блоку `64 KiB` (≥ 7.9 бит/байт) и сигнатуры `151` узла, отклоняя незашифрованные загрузки ошибкой `AccessDenied`.",
         ),
         (
             "Полный S3 с экономичным версионированием",
@@ -389,7 +389,7 @@ const HI: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "कुंजियाँ केवल आपके पास रहती हैं",
-            "फ़ाइलें अपलोड होने से पहले आपके डिवाइस पर एन्क्रिप्ट होती हैं—और आपकी स्पष्ट अनुमति के बिना OS कीचेन में कभी चुपचाप नहीं लिखी जातीं। गेटवे AWS CSE हेडर, प्रत्येक `64 KiB` पर पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी (≥ 7.9 बिट/बाइट) और `151`-नोड (`150+` फ़ाइल प्रारूप) मैजिक बाइट्स की जाँच करता है—और बिना एन्क्रिप्ट किए अपलोड को `AccessDenied` से अस्वीकार करता है।",
+            "फ़ाइलें अपलोड होने से पहले आपके डिवाइस पर एन्क्रिप्ट होती हैं—और आपकी स्पष्ट अनुमति के बिना OS कीचेन में कभी चुपचाप नहीं लिखी जातीं। गेटवे AWS CSE हेडर, प्रत्येक `64 KiB` पर पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी (≥ 7.9 बिट/बाइट) और `151`-नोड मैजिक बाइट्स की जाँच करता है—और बिना एन्क्रिप्ट किए अपलोड को `AccessDenied` से अस्वीकार करता है।",
         ),
         (
             "किफ़ायती वर्ज़निंग के साथ पूर्ण S3",

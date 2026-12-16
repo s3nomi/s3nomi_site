@@ -3,7 +3,7 @@
 //! (`gateway.rs`, `manifest.rs`).
 
 use crate::app::PageMeta;
-use crate::i18n::docs::{docs_copy, format_docs_web_vault_boundary};
+use crate::i18n::docs::docs_copy;
 use crate::i18n::{SiteLocale, active_locale, render_prose_with_ltr_code};
 use leptos::prelude::*;
 use leptos_router::components::A;
@@ -275,13 +275,15 @@ fn DocsSharesAndNoticesSection(loc: SiteLocale) -> impl IntoView {
     view! {
         <h2 id="shares">{d.shares_h2}</h2>
         <p>{render_prose_with_ltr_code(d.shares_standalone_and_s3s_body)}</p>
+        <p>{render_prose_with_ltr_code(d.shares_opsec_body)}</p>
+        <Code label=d.code_shares_aria code=SHARES_AND_NOTICES />
+
+        <h2 id="notices">{d.notices_h2}</h2>
         <p>
             {render_prose_with_ltr_code(d.shares_notices_before_link)}
             <A href=loc.localize_path("/pricing#manage-account")>{d.shares_manage_account_label}</A>
             {render_prose_with_ltr_code(d.shares_notices_after_link)}
         </p>
-        <p>{render_prose_with_ltr_code(d.shares_opsec_body)}</p>
-        <Code label=d.code_shares_aria code=SHARES_AND_NOTICES />
     }
 }
 
@@ -290,7 +292,6 @@ fn DocsNotesAndSecuritySection(loc: SiteLocale) -> impl IntoView {
     let d = docs_copy(loc);
     let legal = crate::legal::active_legal_config();
     let mailto_href = format!("mailto:{}", legal.contact_email);
-    let web_app_url = crate::download::active_app_release_config().web_app_url;
     let gotchas_list = d
         .gotchas
         .into_iter()
@@ -304,37 +305,6 @@ fn DocsNotesAndSecuritySection(loc: SiteLocale) -> impl IntoView {
             }
         })
         .collect_view();
-    let ext_boundaries_list = d
-        .security_ext_boundaries
-        .into_iter()
-        .map(|b| view! { <li>{render_prose_with_ltr_code(b)}</li> })
-        .collect_view();
-
-    let web_vault_li = if loc == SiteLocale::En {
-        let audit_cmd = format!("s3nomi-cli audit-web {web_app_url}");
-        view! {
-            <li>
-                <span>
-                    <strong>"Browser Web-Vault origin trust vs. native binary verification: "</strong>
-                    "Unlike native "<code dir="ltr">"s3nomi_app"</code>" and "<code dir="ltr">"s3nomi-cli"</code>
-                    " binaries (verified once offline against 2-of-2 "
-                    <code dir="ltr">"Ed25519 + ML-DSA-65"</code>" "<code dir="ltr">"release-manifest.v1.json"</code>" "
-                </span>
-                <span>
-                    "+ the Autonomi "<code dir="ltr">"ML-DSA-65"</code>" "<code dir="ltr">"Pointer"</code>
-                    "), the browser Web Vault ("
-                    <code>{web_app_url}</code>
-                    ") inherently trusts the live HTTPS web origin on each load—audit it first with "
-                    <code dir="ltr">{audit_cmd}</code>
-                    " or use verified native binaries."
-                </span>
-            </li>
-        }
-        .into_any()
-    } else {
-        let formatted = format_docs_web_vault_boundary(loc, &web_app_url);
-        view! { <li>{render_prose_with_ltr_code(&formatted)}</li> }.into_any()
-    };
 
     view! {
         <h2 id="notes">{d.notes_h2}</h2>
@@ -342,12 +312,11 @@ fn DocsNotesAndSecuritySection(loc: SiteLocale) -> impl IntoView {
 
         <h2 id="security">{d.security_h2}</h2>
         <p>{render_prose_with_ltr_code(d.security_datamap_body)}</p>
-        <p>{render_prose_with_ltr_code(d.security_pq_dr_body)}</p>
-        <p>{render_prose_with_ltr_code(d.security_grover_body)}</p>
-        <ul>
-            {ext_boundaries_list}
-            {web_vault_li}
-        </ul>
+        <p>
+            {render_prose_with_ltr_code(d.security_faq_before_link)}
+            <A href=loc.localize_path("/faq")>{d.security_faq_link_label}</A>
+            {render_prose_with_ltr_code(d.security_faq_after_link)}
+        </p>
         <p>
             {d.questions_before_email}
             <a href=mailto_href>{legal.contact_email}</a>
@@ -388,6 +357,7 @@ pub fn Docs() -> impl IntoView {
                             <li><a href="#sources">{d.toc_sources}</a></li>
                             <li><a href="#read">{d.toc_read}</a></li>
                             <li><a href="#shares">{d.toc_shares}</a></li>
+                            <li><a href="#notices">{d.toc_notices}</a></li>
                             <li><a href="#notes">{d.toc_notes}</a></li>
                             <li><a href="#security">{d.toc_security}</a></li>
                         </ul>
@@ -605,7 +575,7 @@ mod tests {
         assert!(html.contains("property=\"og:url\" content=\"https://s3nomi.net/docs\""));
         assert!(html.contains("Out-of-band reads"));
         assert!(html.contains("x-s3nomi-sync"));
-        assert!(html.contains("240 seconds"));
+        assert!(html.contains("240s"));
         assert!(!html.contains("capped at 30 seconds"));
         assert!(html.contains("x-s3nomi-sync-timeout-secs"));
         assert!(html.contains("x-s3nomi-sync-cancel-on-timeout"));
@@ -650,39 +620,12 @@ mod tests {
         assert!(!html.contains("$89"));
         assert!(!html.contains("$7.42"));
 
-        // 6.5 positive assertions: tmpfs /run/s3nomi-fastspool scaled dwell + 64 KiB Q32.32 + 150+/151-node inspection
-        assert!(html.contains("/run/s3nomi-fastspool"));
-        assert!(html.contains("15m–6h"));
-        assert!(html.contains("64 KiB"));
-        assert!(html.contains("Q32.32"));
-        assert!(html.contains("150+"));
-        assert!(html.contains("151"));
-
-        // 6.4 positive assertions: 4-coordinate model, 12.14 403 query-auth rejection, bounded cursor
-        // & NDJSON streaming pagination, 64 MiB Sovereign Rescue Reserve + LapsedNaturalExpiry,
-        // S3S\x01 /_s3nomi/shares (451), /_s3nomi/notices, s3nomi-cli open-share, and Tor/VPN P2P OpSec
-        assert!(html.contains("The four coordinates"));
-        assert!(html.contains("same four values"));
-        assert_eq!(html.matches("<th scope=\"row\">").count(), 4);
-        assert!(html.contains("403 Forbidden"));
-        assert!(html.contains("X-Forwarded-For"));
-        assert!(html.contains("X-Real-IP"));
-        assert!(html.contains("127.0.0.1"));
-        assert!(html.contains("[::1]"));
-        assert!(html.contains("?limit=1..=10000"));
-        assert!(html.contains("?cursor=sn1:"));
-        assert!(html.contains("x-s3nomi-has-more"));
-        assert!(html.contains("x-s3nomi-next-cursor"));
-        assert!(html.contains("?format=ndjson"));
-        assert!(html.contains("x-s3nomi-stream"));
-        assert!(html.contains("s3nomi:stream-error"));
         assert!(html.contains("x-s3nomi-standalone"));
         assert!(html.contains("S3S\\x01"));
         assert!(html.contains("/_s3nomi/shares"));
         assert!(html.contains("/_s3nomi/shares/status"));
         assert!(html.contains("X-S3nomi-Share-Revoke-Token"));
         assert!(html.contains("capsule_id_token_b64"));
-        assert!(html.contains("sealed_issuer_box"));
         assert!(html.contains("s3nomi_oob_wasm"));
         assert!(html.contains("https://s3nomi.link/s/"));
         assert!(!html.contains("app.s3nomi.net/s/"));
@@ -696,42 +639,7 @@ mod tests {
         assert!(html.contains("LapsedNaturalExpiry"));
         assert!(html.contains("PaymentRevoked"));
         assert!(html.contains("SuspendedAbuse"));
-
-        // 6.12 positive assertions: hybrid PQ DR, age-keygen -pq, Grover bound, 3 external boundaries, audit-web
-        assert!(html.contains("X25519 + ML-KEM-768"));
-        assert!(html.contains("FIPS 203"));
-        assert!(html.contains("ML-DSA-65"));
-        assert!(html.contains("FIPS 204"));
-        assert!(html.contains("100% offline"));
-        assert!(html.contains("age-keygen -pq"));
-        assert!(html.contains("age1pq1..."));
-        assert!(html.contains("20 random Diceware/EFF words"));
-        assert!(html.contains("256 bits of entropy"));
-        assert!(html.contains("WebPKI"));
-        assert!(html.contains("X.509"));
-        assert!(html.contains("X25519MLKEM768"));
-        assert!(html.contains("Arbitrum"));
-        assert!(html.contains("secp256k1"));
-        assert!(html.contains("BYO-CSE"));
-        assert!(html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
-        assert!(!html.contains("age -pq"));
-
-        // Custom `S3NOMI_WEB_APP_URL` propagates into `/docs` `#security` Web-Vault `audit-web` notice
-        let (cst_status, cst_html) = crate::app::render_ssr_for_test_with_release(
-            "/docs",
-            LegalConfig::default(),
-            crate::download::AppReleaseConfig {
-                web_app_url: "https://vault.s3nomi.net".into(),
-                ..Default::default()
-            },
-            "https://s3nomi.net",
-        )
-        .await;
-        assert_eq!(cst_status, axum::http::StatusCode::OK);
-        assert!(cst_html.contains("Web Vault (<code>https://vault.s3nomi.net</code>)"));
-        assert!(cst_html.contains("s3nomi-cli audit-web https://vault.s3nomi.net"));
-        assert!(!cst_html.contains("Web Vault (<code>https://app.s3nomi.net</code>)"));
-        assert!(!cst_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+        assert!(html.contains("href=\"/faq\""));
 
         // Verify all 5 code blocks are keyboard-focusable (`<pre tabindex="0" aria-label=...>`).
         assert_eq!(html.matches("<pre tabindex=\"0\" aria-label=\"").count(), 5);
@@ -755,7 +663,7 @@ mod tests {
         assert_eq!(
             anchors,
             vec![
-                "why", "coords", "sources", "read", "shares", "notes", "security"
+                "why", "coords", "sources", "read", "shares", "notices", "notes", "security"
             ]
         );
     }

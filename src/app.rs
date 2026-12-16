@@ -8,8 +8,8 @@ use crate::i18n::pricing::{
     account_status_state_label, format_annual_price_sr, format_annual_submit_label,
     format_checkout_error_unavailable, format_checkout_fine_before_terms,
     format_meter_fallback_localized, format_meter_readout_localized, format_notices_heading,
-    format_rotate_rate_limited_secs, format_rotated_alert, format_status_rate_limited_secs,
-    format_topup_fine, format_topup_h2, format_topup_invalid_qty, format_topup_live_summary,
+    format_pass_checkout_fine_before_terms, format_rotate_rate_limited_secs, format_rotated_alert,
+    format_status_rate_limited_secs, format_topup_fine, format_topup_h2, format_topup_invalid_qty,
     format_topup_pack_option, format_topup_per_pack, format_topup_price_sr, format_topup_qty_label,
     format_topup_secret_mismatch, format_topup_submit_label, pricing_copy,
 };
@@ -1315,8 +1315,20 @@ fn CheckoutForm(
                     {move || {
                         let loc = active_locale();
                         let p = pricing_copy(loc);
-                        let before_terms =
-                            format_checkout_fine_before_terms(loc, TOPUP_QUOTA_GB, TOPUP_PRICE_USD);
+                        let before_terms = match rail_kind {
+                            CheckoutRailKind::AnnualAutoRenew => format_checkout_fine_before_terms(
+                                loc,
+                                TOPUP_QUOTA_GB,
+                                TOPUP_PRICE_USD,
+                            ),
+                            CheckoutRailKind::PrepaidPass1Yr | CheckoutRailKind::StarterPass6Mo => {
+                                format_pass_checkout_fine_before_terms(
+                                    loc,
+                                    TOPUP_QUOTA_GB,
+                                    TOPUP_PRICE_USD,
+                                )
+                            }
+                        };
                         view! {
                             {before_terms}
                             <A href=loc.localize_path("/terms")>{p.terms_label}</A>
@@ -1373,7 +1385,6 @@ fn TopupCheckoutForm(
             Some("invalid_key" | "deactivated_key" | "expired_subscription" | "inactive_account")
         )
     };
-    let sk_invalid = move || topup_err_code().as_deref() == Some("secret_mismatch");
     let qty_invalid = move || topup_err_code().as_deref() == Some("invalid_quantity");
     let inline_waiver_err = RwSignal::new(false);
     let topup_waiver_checked = RwSignal::new(false);
@@ -1382,7 +1393,6 @@ fn TopupCheckoutForm(
             && (topup_err_code().as_deref() == Some("waiver_required") || inline_waiver_err.get())
     };
     let hydrated = RwSignal::new(false);
-    let sk_revealed = RwSignal::new(false);
 
     let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
     let (submitting, dom_disabled, lock_on_submit) = use_redirect_submit_lock();
@@ -1404,7 +1414,6 @@ fn TopupCheckoutForm(
                     | "deactivated_key"
                     | "expired_subscription"
                     | "inactive_account" => "topup-access-key-id",
-                    "secret_mismatch" => "topup-secret-access-key",
                     "invalid_quantity" => "topup-quantity",
                     "waiver_required" => "topup-waiver",
                     _ => "topup-error-alert",
@@ -1425,7 +1434,6 @@ fn TopupCheckoutForm(
                 return;
             }
             inline_waiver_err.set(false);
-            sk_revealed.set(false);
         }
         #[cfg(not(feature = "hydrate"))]
         {
@@ -1434,7 +1442,6 @@ fn TopupCheckoutForm(
                 &inline_waiver_err,
                 &topup_waiver_checked,
                 &hydrated,
-                &sk_revealed,
             );
         }
         lock_on_submit(ev);
@@ -1481,13 +1488,7 @@ fn TopupCheckoutForm(
                     class="text-input"
                     name="quantity"
                     aria-invalid=move || qty_invalid().then_some("true")
-                    aria-describedby=move || {
-                        if qty_invalid() {
-                            "topup-error-alert topup-quantity-live"
-                        } else {
-                            "topup-quantity-live"
-                        }
-                    }
+                    aria-describedby=move || qty_invalid().then_some("topup-error-alert")
                     prop:value=move || topup_qty.get().to_string()
                     on:change=move |ev| {
                         topup_qty.set(parse_prefill_topup_quantity(Some(&event_target_value(&ev))));
@@ -1506,48 +1507,6 @@ fn TopupCheckoutForm(
                         })
                         .collect_view()}
                 </select>
-                <p
-                    id="topup-quantity-live"
-                    class="fine"
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
-                >
-                    {move || {
-                        let q = topup_qty.get();
-                        format_topup_live_summary(
-                            active_locale(),
-                            q,
-                            q * TOPUP_QUOTA_GB,
-                            q * TOPUP_PRICE_USD,
-                        )
-                    }}
-                </p>
-            </div>
-            <div class="field-group">
-                <label class="field-label" for="topup-secret-access-key">
-                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).sk_optional_label)}
-                </label>
-                <div class="secret-input-row">
-                    <input
-                        id="topup-secret-access-key"
-                        class="text-input"
-                        type=move || if hydrated.get() && sk_revealed.get() { "text" } else { "password" }
-                        name="secret_access_key"
-                        dir="ltr"
-                        minlength="32"
-                        maxlength="128"
-                        placeholder=move || pricing_copy(active_locale()).sk_optional_hint
-                        autocomplete="off"
-                        aria-invalid=move || sk_invalid().then_some("true")
-                        aria-describedby=move || sk_invalid().then_some("topup-error-alert")
-                    />
-                    <SecretKeyToggleButton
-                        hydrated=hydrated
-                        revealed=sk_revealed
-                        controls_id="topup-secret-access-key"
-                    />
-                </div>
             </div>
             <div class="checkout-waiver-box">
                 <label class="checkbox-row waiver-checkbox-row" for="topup-waiver">
@@ -1777,36 +1736,16 @@ fn Pricing() -> impl IntoView {
             description=move || pricing_copy(active_locale()).meta_description
             canonical_path="/pricing"
         />
-        <section class="wrap section narrow">
+        <section class="wrap section">
             <h1>{move || pricing_copy(active_locale()).h1}</h1>
-            <p class="eligibility-note" role="note">
-                {move || {
-                    let loc = active_locale();
-                    let p = pricing_copy(loc);
-                    let eea_body_view = if loc == SiteLocale::En {
-                        p.eea_note_body
-                            .split('`')
-                            .enumerate()
-                            .filter(|(_idx, seg)| !seg.is_empty())
-                            .map(|(idx, seg)| {
-                                let owned = seg.to_owned();
-                                if idx % 2 == 1 {
-                                    view! { <code>{owned}</code> }.into_any()
-                                } else {
-                                    owned.into_any()
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    } else {
-                        render_prose_with_ltr_code(p.eea_note_body)
-                    };
-                    view! {
-                        <strong>{p.eea_note_strong}</strong>
-                        {eea_body_view}
-                    }
-                }}
-            </p>
+            <nav aria-label=move || pricing_copy(active_locale()).toc_nav_aria class="toc">
+                <ul>
+                    <li><a href="#plans">{move || pricing_copy(active_locale()).toc_plans}</a></li>
+                    <li><a href="#topup">{move || pricing_copy(active_locale()).toc_topup}</a></li>
+                    <li><a href="#renew-pass">{move || pricing_copy(active_locale()).toc_renew}</a></li>
+                    <li><a href="#manage-account">{move || pricing_copy(active_locale()).toc_manage}</a></li>
+                </ul>
+            </nav>
             <Show when=failed>
                 <p class="alert" role="alert">
                     {move || {
@@ -1829,8 +1768,12 @@ fn Pricing() -> impl IntoView {
                     }}
                 </p>
             </Show>
+            <div id="plans" class="pricing-grid">
             <div class="price-card standalone">
-                <h2>{move || pricing_copy(active_locale()).annual_h2}</h2>
+                <h2>
+                    {move || pricing_copy(active_locale()).annual_h2}
+                    <span aria-hidden="true"><br />"\u{00a0}"</span>
+                </h2>
                 <p class="price">
                     <span class="visually-hidden">
                         {move || format_annual_price_sr(active_locale(), PRICE_USD)}
@@ -1839,33 +1782,6 @@ fn Pricing() -> impl IntoView {
                     <span class="amount" aria-hidden="true">{PRICE_USD}</span>
                     <span class="per" aria-hidden="true">{move || pricing_copy(active_locale()).per_year}</span>
                 </p>
-                {move || {
-                    let loc = active_locale();
-                    let p = pricing_copy(loc);
-                    let before_ticks = p
-                        .annual_ticks_before_app
-                        .into_iter()
-                        .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
-                        .collect_view();
-                    let after_ticks = p
-                        .annual_ticks_after_app
-                        .into_iter()
-                        .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
-                        .collect_view();
-                    view! {
-                        <ul class="ticks">
-                            {before_ticks}
-                            <li>
-                                <span>
-                                    <A href=loc.localize_path("/download")>{p.annual_app_link_label}</A>
-                                    {render_prose_with_ltr_code(p.annual_app_after_link)}
-                                </span>
-                            </li>
-                            {after_ticks}
-                        </ul>
-                        <p class="fine">{p.annual_fine_print}</p>
-                    }
-                }}
                 {move || {
                     let gate = crate::legal::active_checkout_gate_config();
                     gate.checkout_paused.then(|| {
@@ -1907,7 +1823,6 @@ fn Pricing() -> impl IntoView {
                     <span class="amount" aria-hidden="true">{PRICE_USD}</span>
                     <span class="per" aria-hidden="true">{move || pricing_copy(active_locale()).per_year}</span>
                 </p>
-                <p class="fine">{move || render_prose_with_ltr_code(pricing_copy(active_locale()).pass_lead)}</p>
                 <CheckoutForm
                     action_path="/checkout/pass"
                     plan="annual"
@@ -1926,7 +1841,6 @@ fn Pricing() -> impl IntoView {
                     <span class="amount" aria-hidden="true">{STARTER_PASS_PRICE_USD}</span>
                     <span class="per" aria-hidden="true">{move || pricing_copy(active_locale()).starter_per_6mo}</span>
                 </p>
-                <p class="fine">{move || render_prose_with_ltr_code(pricing_copy(active_locale()).starter_lead)}</p>
                 <CheckoutForm
                     action_path="/checkout/pass"
                     plan="starter"
@@ -1934,7 +1848,40 @@ fn Pricing() -> impl IntoView {
                     rail_kind=CheckoutRailKind::StarterPass6Mo
                 />
             </div>
+            </div>
 
+            <div class="panel pricing-shared-features">
+                <h3>{move || pricing_copy(active_locale()).shared_features_h3}</h3>
+                {move || {
+                    let loc = active_locale();
+                    let p = pricing_copy(loc);
+                    let before_ticks = p
+                        .annual_ticks_before_app
+                        .into_iter()
+                        .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
+                        .collect_view();
+                    let after_ticks = p
+                        .annual_ticks_after_app
+                        .into_iter()
+                        .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
+                        .collect_view();
+                    view! {
+                        <ul class="ticks">
+                            {before_ticks}
+                            <li>
+                                <span>
+                                    <A href=loc.localize_path("/download")>{p.annual_app_link_label}</A>
+                                    {render_prose_with_ltr_code(p.annual_app_after_link)}
+                                </span>
+                            </li>
+                            {after_ticks}
+                        </ul>
+                        <p class="fine">{p.annual_fine_print}</p>
+                    }
+                }}
+            </div>
+
+            <div class="pricing-grid-2">
             <div class="price-card standalone" id="renew-pass">
                 <h2>{move || pricing_copy(active_locale()).renew_h2}</h2>
                 <p class="fine">{move || render_prose_with_ltr_code(pricing_copy(active_locale()).renew_lead)}</p>
@@ -2021,7 +1968,6 @@ fn Pricing() -> impl IntoView {
                             .collect_view()
                     }}
                 </ul>
-                <p class="fine">{move || pricing_copy(active_locale()).prepaid_topup_cap_note}</p>
                 {move || {
                     let loc = active_locale();
                     let p = pricing_copy(loc);
@@ -2108,6 +2054,7 @@ fn Pricing() -> impl IntoView {
                 }}
                 <TopupCheckoutForm initial_ak=prefill_ak initial_qty=prefill_qty />
             </div>
+            </div>
 
             <SubscriptionAndKeyManagement />
 
@@ -2123,7 +2070,7 @@ fn MissionGatewayAndClientSection(loc: SiteLocale) -> impl IntoView {
     let pq_clause = format_mission_web_vault_clause(loc, &web_url);
     view! {
         <>
-            <h2>{render_prose_with_ltr_code(m.s1_h2)}</h2>
+            <h2 id="today">{render_prose_with_ltr_code(m.s1_h2)}</h2>
             <p>{render_prose_with_ltr_code(m.s1_intro)}</p>
             <ul class="ticks">
                 <li>{render_prose_with_ltr_code(m.s1_gateway_bullet)}</li>
@@ -2152,7 +2099,7 @@ fn MissionAuditAndHonestySection(loc: SiteLocale) -> impl IntoView {
         .collect_view();
     view! {
         <>
-            <h2>{render_prose_with_ltr_code(m.s2_h2)}</h2>
+            <h2 id="audit">{render_prose_with_ltr_code(m.s2_h2)}</h2>
             <p>{render_prose_with_ltr_code(m.s2_audit_body)}</p>
             <p>{render_prose_with_ltr_code(m.s2_honesty_note)}</p>
             <ul class="ticks">{layers}</ul>
@@ -2170,7 +2117,7 @@ fn MissionSection3ProvedToday(loc: SiteLocale) -> impl IntoView {
         .collect_view();
     view! {
         <>
-            <h2>{render_prose_with_ltr_code(m.s3_h2)}</h2>
+            <h2 id="proved">{render_prose_with_ltr_code(m.s3_h2)}</h2>
             <p>{render_prose_with_ltr_code(m.s3_intro)}</p>
             <ul class="ticks">{items}</ul>
         </>
@@ -2187,7 +2134,7 @@ fn MissionSection4RemainingWork(loc: SiteLocale) -> impl IntoView {
         .collect_view();
     view! {
         <>
-            <h2>{render_prose_with_ltr_code(m.s4_h2)}</h2>
+            <h2 id="remaining">{render_prose_with_ltr_code(m.s4_h2)}</h2>
             <p>{render_prose_with_ltr_code(m.s4_intro)}</p>
             <ul class="ticks">{items}</ul>
         </>
@@ -2209,7 +2156,7 @@ fn MissionFundingAndNetworkSection(loc: SiteLocale) -> impl IntoView {
     let m = mission_copy(loc);
     view! {
         <>
-            <h2>{render_prose_with_ltr_code(m.s5_h2)}</h2>
+            <h2 id="funding">{render_prose_with_ltr_code(m.s5_h2)}</h2>
             <p>{render_prose_with_ltr_code(m.s5_open_source_and_network_body)}</p>
 
             <h2>{m.s5_funding_h2}</h2>
@@ -2241,6 +2188,15 @@ fn Mission() -> impl IntoView {
                     <p class="eyebrow">{m.eyebrow}</p>
                     <h1>{m.h1}</h1>
                     <p class="lead">{render_prose_with_ltr_code(m.lead)}</p>
+                    <nav class="toc" aria-label=m.toc_aria_label>
+                        <ul>
+                            <li><a href="#today">{m.toc_today}</a></li>
+                            <li><a href="#audit">{m.toc_audit}</a></li>
+                            <li><a href="#proved">{m.toc_proved}</a></li>
+                            <li><a href="#remaining">{m.toc_remaining}</a></li>
+                            <li><a href="#funding">{m.toc_funding}</a></li>
+                        </ul>
+                    </nav>
 
                     <MissionGatewayAndClientSection loc=loc />
                     <MissionAuditAndHonestySection loc=loc />
@@ -8820,24 +8776,16 @@ mod tests {
         assert!(mission_html.contains("Quot.sound"));
         assert!(mission_html.contains("pureMultikernelOSLTS"));
         assert!(mission_html.contains("multikernelLTS"));
-        assert!(mission_html.contains("closeGroupReplicaSystem"));
         assert!(mission_html.contains("CarrelVerifiedCache"));
-        assert!(mission_html.contains("0x9400_0000"));
-        assert!(mission_html.contains("PaidList"));
-        assert!(mission_html.contains("pointerPaidStateId"));
-        assert!(mission_html.contains("SysMLHamrCodegen"));
-        assert!(mission_html.contains("1.37"));
-        assert!(mission_html.contains("1.48"));
-        assert!(mission_html.contains("2.20"));
-        assert!(mission_html.contains("2.63"));
-        assert!(mission_html.contains("2.73"));
-        assert!(mission_html.contains("2.74"));
-        assert!(mission_html.contains("CarrelPaymentProofWitness"));
-        assert!(mission_html.contains("STORER_PK_BUF"));
-        assert!(mission_html.contains("STORER_PEER_ID"));
+        assert!(mission_html.contains("ant-node v0.22.0"));
+        assert!(mission_html.contains("id=\"today\""));
+        assert!(mission_html.contains("id=\"funding\""));
         assert!(!mission_html.contains("kcWord"));
         assert!(mission_html.contains("Layers 4–6"));
-        assert!(mission_html.contains("0 lines of production Rust/C node code"));
+        assert!(
+            mission_html
+                .contains("<code dir=\"ltr\">0</code> lines of production Rust/C node code")
+        );
         assert!(mission_html.matches("Qualification:").count() >= 2);
         assert!(!mission_html.contains("8,563"));
         assert!(!mission_html.contains("215 headline"));
@@ -8929,7 +8877,6 @@ mod tests {
         assert!(home_html.contains("~$8.33/month, billed annually — zero automatic overage fees."));
         assert!(home_html.contains("64 KiB"));
         assert!(home_html.contains("Q32.32"));
-        assert!(home_html.contains("150+"));
         assert!(home_html.contains("151"));
         assert!(home_html.contains("/run/s3nomi-fastspool"));
         assert!(home_html.contains("15m–6h"));
@@ -8986,47 +8933,25 @@ mod tests {
         assert!(pr_html.contains("ML-DSA-65"));
         assert!(pr_html.contains("S3G\\x01"));
         assert!(pr_html.contains(".s3nomi-manifest.v3"));
-        assert!(pr_html.contains("150+"));
         assert!(pr_html.contains("151"));
+        assert_eq!(
+            pr_html.matches("Renews yearly; cancel any time.").count(),
+            1
+        );
+        assert_eq!(pr_html.matches("Does not auto-renew.").count(), 2);
 
-        // Mission (`/mission`) 6.5 positive assertions
-        assert!(mission_html.contains("16-keyspace Fjall LSM-tree"));
-        assert!(mission_html.contains("1,100+"));
-        assert!(mission_html.contains("/run/s3nomi-fastspool"));
-        assert!(mission_html.contains("15m–6h"));
-        assert!(mission_html.contains("64 KiB"));
-        assert!(mission_html.contains("Q32.32"));
-        assert!(mission_html.contains("150+"));
-        assert!(mission_html.contains("151"));
+        // Mission (`/mission`) concise positive assertions
+        assert!(mission_html.contains("8.4 GiB/month"));
+        assert!(mission_html.contains("100 GiB/year"));
         assert!(mission_html.contains("age1pq1"));
-        assert!(mission_html.contains("100% zero-email"));
         assert!(!mission_html.contains("em2:"));
         assert!(mission_html.contains("pr1:"));
-        assert!(mission_html.contains("3-way keyless onboarding"));
-        assert!(mission_html.contains("SLOT4-SAS4-PIN4"));
-        assert!(mission_html.contains("K7M4-9R2W-T8X3"));
-        assert!(mission_html.contains("3 local vault postures"));
-        assert!(mission_html.contains("OS Keychain"));
-        assert!(mission_html.contains("QUIC"));
-        assert!(mission_html.contains("WebRTC Direct"));
-        assert!(mission_html.contains(".s3nomi-manifest.v3"));
-        assert!(mission_html.contains("S3G\\x01"));
-        assert!(mission_html.contains("Grandparent Preset"));
-        assert!(mission_html.contains("Ed25519"));
-        assert!(mission_html.contains("ML-DSA-65"));
-        // 6.12 Mission positive assertions
+        assert!(mission_html.contains("Vault Key"));
+        assert!(mission_html.contains("Shamir 2-of-3"));
         assert!(mission_html.contains("X25519 + ML-KEM-768"));
-        assert!(mission_html.contains("FIPS 203"));
-        assert!(mission_html.contains("FIPS 204"));
-        assert!(mission_html.contains("100% offline"));
-        assert!(mission_html.contains("age-keygen -pq"));
-        assert!(mission_html.contains("20 random Diceware/EFF words"));
-        assert!(mission_html.contains("256 bits of entropy"));
+        assert!(mission_html.contains("ML-DSA-65"));
         assert!(mission_html.contains("WebPKI"));
-        assert!(mission_html.contains("X.509"));
-        assert!(mission_html.contains("X25519MLKEM768"));
         assert!(mission_html.contains("Arbitrum"));
-        assert!(mission_html.contains("secp256k1"));
         assert!(mission_html.contains("BYO-CSE"));
         assert!(mission_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
         assert!(!mission_html.contains("age -pq"));
@@ -9037,7 +8962,6 @@ mod tests {
         assert!(faq_html.contains("15m–6h"));
         assert!(faq_html.contains("64 KiB"));
         assert!(faq_html.contains("Q32.32"));
-        assert!(faq_html.contains("150+"));
         assert!(faq_html.contains("151"));
         assert!(faq_html.contains("age1pq1"));
         assert!(faq_html.contains("100% zero-email"));
@@ -9338,7 +9262,6 @@ mod tests {
         assert!(base_html.contains("10 packs — +100 GiB ($100)"));
         assert!(base_html.contains("Add 10 GiB top-up — $10"));
         assert!(base_html.contains("pattern=\"[Aa][Kk][Ii][Aa][A-Za-z0-9]{12,32}\""));
-        assert!(base_html.contains("id=\"topup-secret-access-key\""));
         assert!(base_html.contains("maxlength=\"128\""));
         assert!(base_html.contains("aria-busy=\"false\""));
 
@@ -10146,9 +10069,7 @@ mod tests {
         let (_, pr_html) =
             render_ssr_for_test("/pricing", legal.clone(), "https://s3nomi.net").await;
         assert!(!pr_html.contains("role=\"alert\""));
-        assert!(pr_html.contains("role=\"note\""));
-        assert!(pr_html.contains("Global non-EEA availability"));
-        assert!(pr_html.contains("30 European Economic Area (EEA) countries"));
+        assert!(!pr_html.contains("Global non-EEA availability"));
         assert_eq!(
             pr_html
                 .matches("name=\"confirm_immediate_provisioning\"")
@@ -10651,7 +10572,6 @@ mod tests {
                     "10–100 GiB",
                     "1,073,741,824 bytes",
                     "1.074 GB",
-                    "<code>GB</code>",
                 ],
             ),
             (
@@ -10973,11 +10893,6 @@ mod tests {
                     &expected_topup_sr,
                 ],
             );
-            let topup_live_tag = find_opening_tag(&pricing_html, "id=\"topup-quantity-live\"");
-            assert!(topup_live_tag.contains("class=\"fine\""));
-            assert!(topup_live_tag.contains("role=\"status\""));
-            assert!(topup_live_tag.contains("aria-live=\"polite\""));
-            assert!(topup_live_tag.contains("aria-atomic=\"true\""));
 
             for sub_path in ["/", "/docs", "/terms", "/privacy", "/law-enforcement"] {
                 let localized = loc.localize_path(sub_path);
@@ -11040,11 +10955,6 @@ mod tests {
                 "/pricing?topup_error=invalid_key",
                 "topup-error-alert",
                 vec!["id=\"topup-access-key-id\""],
-            ),
-            (
-                "/pricing?topup_error=secret_mismatch",
-                "topup-error-alert",
-                vec!["id=\"topup-secret-access-key\""],
             ),
             (
                 "/pricing?topup_error=invalid_quantity",

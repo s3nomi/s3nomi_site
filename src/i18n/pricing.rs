@@ -262,6 +262,12 @@ pub struct PricingCopy {
     pub renew_plan_starter_opt: &'static str,
     pub renew_submit_label: &'static str,
     pub prepaid_topup_cap_note: &'static str,
+    pub toc_nav_aria: &'static str,
+    pub toc_plans: &'static str,
+    pub toc_topup: &'static str,
+    pub toc_renew: &'static str,
+    pub toc_manage: &'static str,
+    pub shared_features_h3: &'static str,
 }
 
 static PRICING_EN: PricingCopy = PricingCopy {
@@ -289,7 +295,7 @@ static PRICING_EN: PricingCopy = PricingCopy {
     annual_app_after_link: " + shared-core `s3nomi-cli` (`MIT OR Apache-2.0`): 3-way keyless onboarding, 3 local vault postures (zero silent OS Keychain writes) & 2-of-2 `Ed25519 + ML-DSA-65` release attestation",
     annual_ticks_after_app: [
         "Default Out-of-Band `QUIC` / `WebRTC Direct` P2P reads (`< 1.2 MiB` RAM), `/s/<share_id>#<capsule_key>` zero-egress shares, `.s3nomi-manifest.v3` & `S3G\\x01` 2-of-3 Family Guardian recovery (Grandparent Preset)",
-        "Per-account isolation, 150+ (151-node) full-stream `64 KiB` Q32.32 inspection & decentralized DR chain",
+        "Per-account isolation, 151-node full-stream `64 KiB` Q32.32 inspection & decentralized DR chain",
     ],
     annual_fine_print: "~$8.33/month, billed annually — zero automatic overage fees.",
     waiver_required_alert: "Please check the required non-EEA and immediate-provisioning confirmation box below before continuing to Stripe Checkout. Nothing was charged.",
@@ -537,6 +543,12 @@ static PRICING_EN: PricingCopy = PricingCopy {
     renew_plan_starter_opt: "6-Month Starter Pass — 40 GiB / 180 days ($40)",
     renew_submit_label: "Renew Existing Pass",
     prepaid_topup_cap_note: "Prepaid/gift cards are capped at 2 top-up packs ($20 / 20 GiB) per transaction.",
+    toc_nav_aria: "Jump to section",
+    toc_plans: "Storage plans",
+    toc_topup: "Top-ups ($10 / 10 GiB)",
+    toc_renew: "Renew pass",
+    toc_manage: "Account status & keys",
+    shared_features_h3: "Included with every plan",
 };
 
 static PRICING_ES: PricingCopy = PricingCopy {
@@ -564,7 +576,7 @@ static PRICING_ES: PricingCopy = PricingCopy {
     annual_app_after_link: " + `s3nomi-cli` con núcleo compartido (`MIT OR Apache-2.0`): incorporación sin clave de 3 vías, 3 posturas locales de bóveda (cero escrituras silenciosas al llavero del SO) y certificación de lanzamiento 2-de-2 `Ed25519 + ML-DSA-65`",
     annual_ticks_after_app: [
         "Lecturas P2P fuera de banda predeterminadas por `QUIC` / `WebRTC Direct` (`< 1.2 MiB` RAM), enlaces sin egreso `/s/<share_id>#<capsule_key>`, `.s3nomi-manifest.v3` y recuperación de Guardián Familiar 2-de-3 `S3G\\x01` (Preajuste Abuelos)",
-        "Aislamiento por cuenta, inspección completa de flujo de `64 KiB` Q32.32 con 150+ (151 nodos) firmas y cadena de recuperación ante desastres descentralizada",
+        "Aislamiento por cuenta, inspección completa de flujo de `64 KiB` Q32.32 con 151 nodos y cadena de recuperación ante desastres descentralizada",
     ],
     annual_fine_print: "~$8.33 USD/mes, facturado anualmente — cero cargos automáticos por exceso.",
     waiver_required_alert: "Marca la casilla obligatoria de confirmación fuera del EEE y aprovisionamiento inmediato abajo antes de continuar a Stripe Checkout. No se realizó ningún cargo.",
@@ -812,6 +824,12 @@ static PRICING_ES: PricingCopy = PricingCopy {
     renew_plan_starter_opt: "Pase Inicial de 6 Meses — 40 GiB / 180 días ($40)",
     renew_submit_label: "Renovar Pase Existente",
     prepaid_topup_cap_note: "Las tarjetas prepagadas/de regalo tienen un límite de 2 paquetes ($20 / 20 GiB) por transacción.",
+    toc_nav_aria: "Ir a la sección",
+    toc_plans: "Planes de almacenamiento",
+    toc_topup: "Recargas ($10 / 10 GiB)",
+    toc_renew: "Renovar pase",
+    toc_manage: "Estado de cuenta y claves",
+    shared_features_h3: "Incluido en cada plan",
 };
 
 static PRICING_AR: PricingCopy = PricingCopy {
@@ -839,7 +857,7 @@ static PRICING_AR: PricingCopy = PricingCopy {
     annual_app_after_link: " + أداة `s3nomi-cli` ذات النواة المشتركة (`MIT OR Apache-2.0`): إعداد من 3 طرق بلا مفاتيح، و3 أوضاع خزنة محلية (بلا كتابة صامتة إلى سلسلة مفاتيح النظام) وتوثيق إصدار 2-من-2 `Ed25519 + ML-DSA-65`",
     annual_ticks_after_app: [
         "قراءات P2P خارج النطاق الافتراضية عبر `QUIC` / `WebRTC Direct` (`< 1.2 MiB` RAM)، ومشاركات بلا رسوم خروج `/s/<share_id>#<capsule_key>`، وملف `.s3nomi-manifest.v3` واسترداد وصيّ العائلة 2-من-3 `S3G\\x01` (وضع الأجداد)",
-        "عزل لكل حساب، وفحص تدفق كامل بحجم `64 KiB` Q32.32 مع أكثر من 150 (151 عقدة) توقيعاً وسلسلة تعافٍ من الكوارث لامركزية",
+        "عزل لكل حساب، وفحص تدفق كامل بحجم `64 KiB` Q32.32 عبر 151 عقدة وسلسلة تعافٍ من الكوارث لامركزية",
     ],
     annual_fine_print: "نحو 8.33 دولارات/شهر، تُدفع سنوياً — بلا رسوم تجاوز تلقائية.",
     waiver_required_alert: "يرجى تحديد مربع التأكيد الإلزامي أدناه للشراء خارج المنطقة الاقتصادية الأوروبية والتهيئة الفورية قبل المتابعة إلى Stripe Checkout. لم يُخصم أي مبلغ.",
@@ -1087,6 +1105,12 @@ static PRICING_AR: PricingCopy = PricingCopy {
     renew_plan_starter_opt: "بطاقة بداية 6 أشهر — 40 GiB / 180 يوماً ($40)",
     renew_submit_label: "تجديد البطاقة الحالية",
     prepaid_topup_cap_note: "البطاقات مسبقة الدفع وبطاقات الهدايا محدودة بحد أقصى باقتين ($20 / 20 GiB) لكل معاملة.",
+    toc_nav_aria: "الانتقال إلى القسم",
+    toc_plans: "خطط التخزين",
+    toc_topup: "الزيادات ($10 / 10 GiB)",
+    toc_renew: "تجديد البطاقة",
+    toc_manage: "حالة الحساب والمفاتيح",
+    shared_features_h3: "مشمول مع كل خطة",
 };
 
 static PRICING_ZH: PricingCopy = PricingCopy {
@@ -1114,7 +1138,7 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     annual_app_after_link: " + 共享核心 `s3nomi-cli`（`MIT OR Apache-2.0`）：3 种无密钥引导方式、3 种本地保险库安全姿态（绝不静默写入系统钥匙串）及 2-of-2 `Ed25519 + ML-DSA-65` 发布认证",
     annual_ticks_after_app: [
         "默认带外 `QUIC` / `WebRTC Direct` P2P 读取（`< 1.2 MiB` 内存）、`/s/<share_id>#<capsule_key>` 零流量费分享、`.s3nomi-manifest.v3` 与 `S3G\\x01` 2-of-3 家庭守护者恢复（长辈预设）",
-        "单账户隔离、150+（151 节点）全流 `64 KiB` Q32.32 检测与去中心化容灾恢复链",
+        "单账户隔离、151 节点全流 `64 KiB` Q32.32 检测与去中心化容灾恢复链",
     ],
     annual_fine_print: "约 $8.33/月，按年计费 — 绝无自动超额收费。",
     waiver_required_alert: "继续前往 Stripe Checkout 前，请勾选下方必需的非 EEA 及立即开通确认框。尚未产生任何扣款。",
@@ -1362,6 +1386,12 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     renew_plan_starter_opt: "6 个月入门通行证 — 40 GiB / 180 天 ($40)",
     renew_submit_label: "续期现有通行证",
     prepaid_topup_cap_note: "预付卡/礼品卡每笔交易限购 2 个扩容包（$20 / 20 GiB）。",
+    toc_nav_aria: "跳转到章节",
+    toc_plans: "存储方案",
+    toc_topup: "扩容包 ($10 / 10 GiB)",
+    toc_renew: "续期通行证",
+    toc_manage: "账户状态与密钥",
+    shared_features_h3: "所有方案均包含",
 };
 
 static PRICING_RU: PricingCopy = PricingCopy {
@@ -1389,7 +1419,7 @@ static PRICING_RU: PricingCopy = PricingCopy {
     annual_app_after_link: " + `s3nomi-cli` с общим ядром (`MIT OR Apache-2.0`): 3 способа подключения без ключа, 3 локальных режима хранилища (ноль скрытых записей в связку ключей ОС) и аттестация релиза 2-из-2 `Ed25519 + ML-DSA-65`",
     annual_ticks_after_app: [
         "Внеполосное P2P-чтение по умолчанию через `QUIC` / `WebRTC Direct` (`< 1.2 MiB` RAM), ссылки без платы за исходящий трафик `/s/<share_id>#<capsule_key>`, `.s3nomi-manifest.v3` и восстановление «Семейная страховка» 2-из-3 `S3G\\x01` (пресет для старших)",
-        "Изоляция каждого аккаунта, потоковая проверка 150+ (151-узловая) по `64 KiB` Q32.32 и децентрализованная цепочка аварийного восстановления DR",
+        "Изоляция каждого аккаунта, потоковая 151-узловая проверка по `64 KiB` Q32.32 и децентрализованная цепочка аварийного восстановления DR",
     ],
     annual_fine_print: "~$8.33/мес при оплате за год — без автоматических комиссий за превышение.",
     waiver_required_alert: "Пожалуйста, отметьте обязательный флажок подтверждения покупки вне ЕЭЗ и немедленного предоставления доступа ниже перед переходом к Stripe Checkout. Списания не было.",
@@ -1637,6 +1667,12 @@ static PRICING_RU: PricingCopy = PricingCopy {
     renew_plan_starter_opt: "Стартовый пропуск 6 мес. — 40 GiB / 180 дней ($40)",
     renew_submit_label: "Продлить текущий пропуск",
     prepaid_topup_cap_note: "Для предоплаченных/подарочных карт лимит — не более 2 пакетов ($20 / 20 GiB) за транзакцию.",
+    toc_nav_aria: "Перейти к разделу",
+    toc_plans: "Тарифные планы",
+    toc_topup: "Пакеты расширения ($10 / 10 GiB)",
+    toc_renew: "Продлить пропуск",
+    toc_manage: "Статус аккаунта и ключи",
+    shared_features_h3: "Включено в каждый план",
 };
 
 static PRICING_HI: PricingCopy = PricingCopy {
@@ -1664,7 +1700,7 @@ static PRICING_HI: PricingCopy = PricingCopy {
     annual_app_after_link: " + साझा-कोर `s3nomi-cli` (`MIT OR Apache-2.0`): 3-तरफ़ा कीलेस ऑनबोर्डिंग, 3 स्थानीय वॉल्ट मोड (OS Keychain में कोई मूक लेखन नहीं) और 2-ऑफ़-2 `Ed25519 + ML-DSA-65` रिलीज़ सत्यापन",
     annual_ticks_after_app: [
         "डिफ़ॉल्ट आउट-ऑफ़-बैंड `QUIC` / `WebRTC Direct` P2P रीड (`< 1.2 MiB` RAM), `/s/<share_id>#<capsule_key>` शून्य-इग्रेस शेयर, `.s3nomi-manifest.v3` और `S3G\\x01` 2-ऑफ़-3 फ़ैमिली गार्जियन रिकवरी (ग्रैंडपेरेंट प्रीसेट)",
-        "प्रति-खाता अलगाव, 150+ (151-नोड) फुल-स्ट्रीम `64 KiB` Q32.32 निरीक्षण और विकेंद्रीकृत DR श्रृंखला",
+        "प्रति-खाता अलगाव, 151-नोड फुल-स्ट्रीम `64 KiB` Q32.32 निरीक्षण और विकेंद्रीकृत DR श्रृंखला",
     ],
     annual_fine_print: "~$8.33/माह, वार्षिक बिलिंग — कोई स्वतः ओवरएज शुल्क नहीं।",
     waiver_required_alert: "Stripe Checkout पर आगे बढ़ने से पहले कृपया नीचे दिया गया अनिवार्य गैर-EEA और तत्काल प्रोविज़निंग पुष्टिकरण बॉक्स चुनें। कोई शुल्क नहीं काटा गया है।",
@@ -1912,6 +1948,12 @@ static PRICING_HI: PricingCopy = PricingCopy {
     renew_plan_starter_opt: "6-माह स्टार्टर पास — 40 GiB / 180 दिन ($40)",
     renew_submit_label: "मौजूदा पास नवीनीकृत करें",
     prepaid_topup_cap_note: "प्रीपेड/गिफ्ट कार्ड प्रति लेनदेन अधिकतम 2 टॉप-अप पैक ($20 / 20 GiB) तक सीमित हैं।",
+    toc_nav_aria: "अनुभाग पर जाएँ",
+    toc_plans: "स्टोरेज प्लान",
+    toc_topup: "टॉप-अप ($10 / 10 GiB)",
+    toc_renew: "पास नवीनीकृत करें",
+    toc_manage: "खाता स्थिति और कुंजियाँ",
+    shared_features_h3: "हर प्लान में शामिल",
 };
 
 pub const fn pricing_copy(locale: SiteLocale) -> &'static PricingCopy {
@@ -1978,6 +2020,33 @@ pub fn format_checkout_fine_before_terms(
         ),
         SiteLocale::Hi => format!(
             "Stripe द्वारा सुरक्षित चेकआउट। वार्षिक नवीनीकरण; कभी भी रद्द करें। अधिक स्थान चाहिए? ${topup_usd} में {topup_gb} GiB टॉप-अप जोड़ें। सदस्यता लेकर आप हमारी "
+        ),
+    }
+}
+
+pub fn format_pass_checkout_fine_before_terms(
+    locale: SiteLocale,
+    topup_gb: u32,
+    topup_usd: u32,
+) -> String {
+    match locale {
+        SiteLocale::En => format!(
+            "Secure one-time checkout by Stripe. Does not auto-renew. Need extra room? Add {topup_gb} GiB top-ups for ${topup_usd}. By purchasing you agree to the "
+        ),
+        SiteLocale::Es => format!(
+            "Pago único seguro mediante Stripe. No se renueva automáticamente. ¿Necesitas más espacio? Agrega recargas de {topup_gb} GiB por ${topup_usd}. Al comprar aceptas los "
+        ),
+        SiteLocale::Ar => format!(
+            "دفع آمن لمرة واحدة عبر Stripe. لا يتجدد تلقائياً. هل تحتاج مساحة إضافية؟ أضف شحنات {topup_gb} GiB مقابل {topup_usd} دولارات. بالشراء فإنك توافق على "
+        ),
+        SiteLocale::Zh => format!(
+            "由 Stripe 提供安全一次性结账。不会自动续费。需要更多空间？可按 ${topup_usd} 购买 {topup_gb} GiB 扩容包。购买即表示您同意"
+        ),
+        SiteLocale::Ru => format!(
+            "Безопасная разовая оплата через Stripe. Без автопродления. Нужно больше места? Докупайте пакеты {topup_gb} GiB за ${topup_usd}. Покупая, вы принимаете "
+        ),
+        SiteLocale::Hi => format!(
+            "Stripe द्वारा सुरक्षित एकमुश्त चेकआउट। स्वतः नवीनीकरण नहीं होता। अधिक स्थान चाहिए? ${topup_usd} में {topup_gb} GiB टॉप-अप जोड़ें। खरीदकर आप हमारी "
         ),
     }
 }

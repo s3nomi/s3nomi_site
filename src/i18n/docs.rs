@@ -21,6 +21,7 @@ pub struct DocsCopy {
     pub toc_sources: &'static str,
     pub toc_read: &'static str,
     pub toc_shares: &'static str,
+    pub toc_notices: &'static str,
     pub toc_notes: &'static str,
     pub toc_security: &'static str,
 
@@ -73,6 +74,9 @@ pub struct DocsCopy {
     pub shares_opsec_body: &'static str,
     pub code_shares_aria: &'static str,
 
+    // #notices
+    pub notices_h2: &'static str,
+
     // #notes
     pub notes_h2: &'static str,
     pub gotchas: [(&'static str, &'static str); 6],
@@ -80,9 +84,9 @@ pub struct DocsCopy {
     // #security
     pub security_h2: &'static str,
     pub security_datamap_body: &'static str,
-    pub security_pq_dr_body: &'static str,
-    pub security_grover_body: &'static str,
-    pub security_ext_boundaries: [&'static str; 3],
+    pub security_faq_before_link: &'static str,
+    pub security_faq_link_label: &'static str,
+    pub security_faq_after_link: &'static str,
     pub questions_before_email: &'static str,
     pub questions_mid_terms: &'static str,
     pub terms_link_label: &'static str,
@@ -105,7 +109,8 @@ const EN: DocsCopy = DocsCopy {
     toc_coords: "The four coordinates",
     toc_sources: "Where to get them",
     toc_read: "Reading the object",
-    toc_shares: "Zero-egress share capsules & account notices",
+    toc_shares: "Zero-egress share capsules",
+    toc_notices: "Account notices",
     toc_notes: "Gotchas",
     toc_security: "Security",
 
@@ -123,7 +128,7 @@ const EN: DocsCopy = DocsCopy {
 
     sources_h2: "Where to get them",
     s1_h3: "1. At write time: synchronous PutObject, CopyObject, or CompleteMultipartUpload",
-    s1_body: "Send the `x-s3nomi-sync: true` header (or `x-amz-meta-s3nomi-sync: true` via S3 `Metadata`, or query parameter `?sync=true`) with `PutObject`, `CopyObject`, or `CompleteMultipartUpload`. The gateway then waits until the object is committed to the network and returns the coordinates on the response as `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, and `x-amz-meta-standalone`. The server-side wait is capped at 240 seconds by default (`--sync-timeout-secs 240`; clampable per request via `x-s3nomi-sync-timeout-secs` / `x-s3nomi-sync-timeout-ms` or `?sync_timeout_secs=`, so set your HTTP client socket read timeout to ≥ 300s). If the wait runs out you get a `408 RequestTimeout` error: by default the object stays queued in the spool to finish committing in the background (pass `x-s3nomi-idempotency-key` so retries re-attach without double-charging quota, or `x-s3nomi-sync-cancel-on-timeout: true` to roll back unstarted uploads on timeout). Standalone synchronous uploads and explicit `x-s3nomi-standalone: true` uploads bypass the ~18 MiB container batcher and carry a 12 MiB minimum billable quota floor; synchronous `CopyObject` of an already-committed object still uses zero-copy DataMap cloning at only the 32 KiB metadata floor.",
+    s1_body: "Send `x-s3nomi-sync: true` (or `?sync=true`) with `PutObject`, `CopyObject`, or `CompleteMultipartUpload`. The gateway waits until the object commits to Autonomi (default `240s` cap, configurable via `x-s3nomi-sync-timeout-secs`; set client read timeouts ≥ 300s) and returns `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, and `x-amz-meta-standalone`. On `408 RequestTimeout`, pass `x-s3nomi-idempotency-key` to re-attach retries without double-charging quota, or `x-s3nomi-sync-cancel-on-timeout: true` to cancel unstarted uploads. Standalone sync uploads carry a 12 MiB minimum billable floor.",
     code_sync_put_aria: "Python example: synchronous PutObject",
     s2_h3: "2. Per object: HeadObject and GetObject",
     s2_body: "Both `HeadObject` and `GetObject` (including versioned queries with `?versionId=`) return the same four values as `x-amz-meta-*` headers once the object version is committed (`datamap`, `batch-offset`, `file-length`, and `standalone`). Before that, while it is still queued locally in the spool, you get `batch-offset` and `file-length` but no `datamap`. Treat a missing `datamap` as \"not committed yet\" and retry.",
@@ -150,13 +155,15 @@ const EN: DocsCopy = DocsCopy {
     read_range_body: "For a byte range inside a large standalone object or container, validate the range offset with `checked_add` onto `batch-offset` and either slice a cached container or call `client.data_download_range(&map, range_start, range_len).await?` to fetch only the overlapping 4 MiB chunk records (always check `bytes.len() == range_len`, since `data_download_range` clamps at container EOF).",
     code_read_aria: "Rust example: reading an object from the network",
 
-    shares_h2: "Zero-egress share capsules & account notices",
-    shares_standalone_and_s3s_body: "Standalone 1-object isolation (`x-s3nomi-standalone: true`): Because an Autonomi DataMap grants access to every byte in its container, never share a DataMap from a multi-object batched container (`standalone: false`). Upload shareable objects with `x-s3nomi-standalone: true` (or `x-amz-meta-s3nomi-standalone: true`, carrying the 12 MiB standalone minimum billable quota floor) so the gateway isolates the object in a dedicated 1-object container (`batch-offset: 0`, `standalone: true`). Object-blind capability-authenticated `S3S\\x01` share capsules (`/_s3nomi/shares`): Wrap the standalone DataMap and decryption material inside a client-encrypted `S3S\\x01` capsule and publish it via `POST /_s3nomi/shares` accepting `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` with zero `bucket` or `key` persisted (`0` `share_id -> (bucket, key)` mapping; each record embeds only a fixed-size `1,200`-byte `sealed_issuer_box` encrypted via `X25519 + ML-KEM-768` `seal_box_hybrid_pq` to `s3nomi LLC`'s `100%` offline cold key for statutory `HTTP 451` takedowns). Probe batch status via `POST /_s3nomi/shares/status` and revoke a capsule via `DELETE /_s3nomi/shares/{share_id}` using capability header `X-S3nomi-Share-Revoke-Token`. Share links are hosted on a dedicated eTLD+1 share-drop domain at `https://s3nomi.link/s/<share_id>#<capsule_key>` (serving strictly the Flutter-free `s3nomi_oob_wasm` WebRTC Direct viewer and unauthenticated single-capsule `GET /_s3nomi/shares/{share_id}`, with `/s/*` disabled on `app.s3nomi.net` to insulate the Web Vault and `s3nomi.net` from third-party URL blocklists) while `#<capsule_key>` stays strictly in the URL fragment and never reaches the gateway. Share links disabled following a statutory DMCA `17 U.S.C. § 512(c)` takedown return `HTTP 451 Unavailable For Legal Reasons`.",
-    shares_notices_before_link: "Zero-email notice discovery (`x-s3nomi-pending-notices` & `/_s3nomi/notices`): Zero-email accounts have no email address on file, so the gateway signals pending billing, expiration, and statutory notices via the in-band `x-s3nomi-pending-notices` response header and serves full notice payloads on authenticated `GET /_s3nomi/notices` (also inspectable interactively at ",
+    shares_h2: "Zero-egress share capsules",
+    shares_standalone_and_s3s_body: "Upload shareable objects with `x-s3nomi-standalone: true` (12 MiB minimum floor) so each object sits in its own container (`batch-offset: 0`) and sharing its DataMap never exposes sibling objects. Wrap the DataMap and key inside a client-encrypted `S3S\\x01` capsule and publish via `POST /_s3nomi/shares` (`{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }`—zero `bucket` or `key` stored), probe via `POST /_s3nomi/shares/status`, or revoke via `DELETE /_s3nomi/shares/{share_id}` with `X-S3nomi-Share-Revoke-Token`. Share links resolve on `https://s3nomi.link/s/<share_id>#<capsule_key>` (`/s/*` is disabled on `app.s3nomi.net`); `#<capsule_key>` stays in the URL fragment, and DMCA-takedown links return `HTTP 451 Unavailable For Legal Reasons`.",
+    shares_notices_before_link: "Zero-email accounts have no email on file, so pending billing, expiration, and statutory notices are signaled via the `x-s3nomi-pending-notices` response header and served on authenticated `GET /_s3nomi/notices` (also inspectable at ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ").",
-    shares_opsec_body: "CLI consumption & Tor / VPN P2P OpSec: Consume share links out-of-band at zero gateway egress via `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`, `s3nomi_app`, or the dedicated `s3nomi_oob_wasm` viewer on `s3nomi.link` (`/s/*` is disabled on `app.s3nomi.net`). Whenever network-layer IP anonymity is required, route both `/_s3nomi/shares/{share_id}` / `/s/<share_id>` HTTPS capsule fetches on `s3nomi.link` and direct Autonomi P2P reads (`QUIC` / `WebRTC Direct`) over Tor or a trusted no-log VPN so peer nodes and gateways cannot observe your IP address.",
+    shares_opsec_body: "Consume share links out-of-band at zero gateway egress via `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`, `s3nomi_app`, or the `s3nomi_oob_wasm` viewer on `s3nomi.link`. Route `/s/<share_id>` fetches and direct Autonomi P2P reads (`QUIC` / `WebRTC Direct`) over Tor or a trusted no-log VPN when IP anonymity is required.",
     code_shares_aria: "curl & CLI example: standalone share capsules and account notices",
+
+    notices_h2: "Account notices",
 
     notes_h2: "Gotchas",
     gotchas: [
@@ -166,15 +173,15 @@ const EN: DocsCopy = DocsCopy {
         ),
         (
             "You download the whole container (unless using ranged chunk reads).",
-            "In asynchronous mode, objects ≤ 18 MB stage in volatile RAM `tmpfs` (`/run/s3nomi-fastspool`) and batch into ~18 MiB containers under a size- and pressure-scaled dwell policy (`0s` immediate flush at ≥ 18 MiB or ≥ 500 items, `60s` at 4–18 MiB, and `15m–6h` below 4 MiB). The DataMap refers to the container, not to your slice, so cache downloaded containers in memory or on disk if you read multiple objects sharing the same `datamap`.",
+            "In asynchronous mode, small objects (≤ 18 MiB) are batched together into ~18 MiB containers. The DataMap refers to the container rather than your slice, so cache downloaded containers if you read multiple objects sharing the same `datamap`.",
         ),
         (
             "Ciphertext in, ciphertext out — plus client-side SIV filename privacy.",
-            "What you fetch is exactly what you uploaded: already client-side encrypted (and verified across every `64 KiB` block by full-stream sliding-window Q32.32 Shannon entropy and `150+` / `151`-node format inspection). Both `s3nomi_app` and shared-core `s3nomi-cli` (`open-share`, `audit-web`) encrypt filenames using prefix-preserving SIV path encryption with zero GUI/CLI path collisions. For third-party S3 tools, pair `rclone crypt` (`filename_encryption = standard` EME) and opt-in `--require-opaque-keys` so sensitive filenames stay opaque. Keep your keys, because nobody else can decrypt it.",
+            "Every object must be encrypted client-side before upload (unencrypted or compressed-plaintext uploads are rejected with `403 AccessDenied`). `s3nomi_app` and `s3nomi-cli` handle payload encryption and prefix-preserving SIV filename encryption automatically; with external tools, use `rclone crypt` (`filename_encryption = standard`) and optional `--require-opaque-keys`.",
         ),
         (
             "Overwrites, versioning, and quota.",
-            "Refresh coordinates after an overwrite or delete rather than caching them forever. Because Autonomi storage is permanent and paid for at commit time, deleting or overwriting an object version that has already been committed to the network does not refund storage quota. However: (1) deleting or overwriting an uncommitted object still in the local spool—including rapid overwrites coalesced in place under default `EconomicCoalesced` bucket versioning (opt into `StrictS3` via `x-s3nomi-versioning-mode: strict` on `PutBucketVersioning` if you want every intermediate uncommitted write preserved)—refunds the uncommitted quota in full; (2) uploading a modified object whose convergent 4 MiB chunks already exist on the network (`AlreadyStored`) automatically credits the deduplicated byte fraction back to your monthly and annual quotas on commit; and (3) copying a committed object via server-side `CopyObject` clones its encrypted DataMap without re-uploading payload bytes, charging only the 32 KiB metadata disaster-recovery floor (vs. the 16 KiB batched object floor or 12 MiB standalone sync floor).",
+            "Refresh coordinates after an overwrite or delete rather than caching them forever. Deleting or overwriting an already-committed object version does not refund storage quota, though uncommitted spool overwrites and convergent `AlreadyStored` chunks credit quota automatically (see `/terms` for billing floors).",
         ),
         (
             "Verify what you fetch.",
@@ -188,13 +195,9 @@ const EN: DocsCopy = DocsCopy {
 
     security_h2: "Security",
     security_datamap_body: "Treat a DataMap as a secret capability. Anyone holding it can locate and fetch the stored chunks, so don't log it, put it in URLs or send it to untrusted parties. Your payloads are encrypted with your own keys before upload, so a leaked DataMap on its own does not expose plaintext, but you should still keep it private.",
-    security_pq_dr_body: "Hybrid post-quantum disaster recovery: Gateway disaster-recovery metadata commits use hybrid post-quantum `X25519 + ML-KEM-768` (`FIPS 203`) sealed boxes anchored by an `ML-DSA-65` (`FIPS 204`)-signed Autonomi `Pointer` whose 32-byte recovery decryption seed is held 100% offline against Harvest-Now, Decrypt-Later (HNDL) adversaries.",
-    security_grover_body: "Post-quantum CLI encryption & Grover passphrase bound: For external S3 CLI/SDK uploads, prefer hybrid post-quantum `age-keygen -pq` (`age1pq1...`, e.g. `age -r age1pq1... -o backup.tar.enc backup.tar`) or 256-bit AEAD keys. Under Grover's quantum search algorithm (`2^(n/2)`), 256-bit keys (`ChaCha20-Poly1305`, 256-bit keyless `Vault Key` / 24-word BIP-39 Recovery Kit, and `age1pq1...` recipients) retain 128-bit post-quantum security, whereas passphrases used in Master Passphrase Mode or `age -p` should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words) for equivalent post-quantum HNDL resistance.",
-    security_ext_boundaries: [
-        "External boundary 1 — Public WebPKI ACME X.509 certificate signatures: Public browser CAs sign TLS leaf certificates with classical `ECDSA`/`RSA`, even while TLS 1.3 key exchange uses hybrid `X25519MLKEM768` forward secrecy against passive HNDL capture.",
-        "External boundary 2 — Arbitrum One secp256k1 EVM gas/payment wallet signatures: Used solely by the gateway's hot wallet to pay on-chain Autonomi storage fees—never holding or encrypting customer data.",
-        "External boundary 3 — Bring-Your-Own Client-Side Encryption (BYO-CSE) CLI cipher choice: External S3 CLI/SDK callers who opt for classical `X25519`-only `age1...`, classical PGP, or low-entropy passphrases instead of `age-keygen -pq` (`age1pq1...`) or 256-bit AEAD keys retain classical security for those objects.",
-    ],
+    security_faq_before_link: "For post-quantum cryptography details (`X25519 + ML-KEM-768`, `age-keygen -pq`, and `s3nomi-cli audit-web`), see the ",
+    security_faq_link_label: "FAQ",
+    security_faq_after_link: ".",
     questions_before_email: "Questions or something unclear? Email ",
     questions_mid_terms: " or see contact details on the ",
     terms_link_label: "Terms page",
@@ -217,7 +220,8 @@ const ES: DocsCopy = DocsCopy {
     toc_coords: "Las cuatro coordenadas",
     toc_sources: "Dónde obtenerlas",
     toc_read: "Leer el objeto",
-    toc_shares: "Cápsulas compartidas sin salida y avisos de cuenta",
+    toc_shares: "Cápsulas compartidas sin salida",
+    toc_notices: "Avisos de cuenta",
     toc_notes: "Detalles importantes",
     toc_security: "Seguridad",
 
@@ -262,13 +266,15 @@ const ES: DocsCopy = DocsCopy {
     read_range_body: "Para un rango de bytes dentro de un objeto aislado grande o contenedor, validen el desplazamiento del rango sumando con `checked_add` sobre `batch-offset` y extraigan el tramo de un contenedor en caché o llamen a `client.data_download_range(&map, range_start, range_len).await?` para descargar solo los registros de fragmentos de 4 MiB superpuestos (verifiquen siempre `bytes.len() == range_len`, ya que `data_download_range` recorta al final del contenedor).",
     code_read_aria: "Ejemplo en Rust: lectura de un objeto desde la red",
 
-    shares_h2: "Cápsulas compartidas sin salida y avisos de cuenta",
+    shares_h2: "Cápsulas compartidas sin salida",
     shares_standalone_and_s3s_body: "Aislamiento de 1 objeto (`x-s3nomi-standalone: true`): Dado que un DataMap de Autonomi otorga acceso a cada byte de su contenedor, nunca compartan un DataMap de un contenedor por lotes con múltiples objetos (`standalone: false`). Suban los objetos compartibles con `x-s3nomi-standalone: true` (o `x-amz-meta-s3nomi-standalone: true`, con el piso mínimo facturable de 12 MiB) para que la pasarela aísle el objeto en un contenedor dedicado de 1 objeto (`batch-offset: 0`, `standalone: true`). Cápsulas compartidas `S3S\\x01` ciegas al objeto con capacidades autenticadas (`/_s3nomi/shares`): Envuelvan el DataMap aislado y el material de descifrado en una cápsula `S3S\\x01` cifrada en el cliente y publíquenla mediante `POST /_s3nomi/shares`, que acepta `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` con cero `bucket` o `key` persistidos (`0` mapeo `share_id -> (bucket, key)`; cada registro incrusta únicamente un `sealed_issuer_box` de tamaño fijo de `1,200` bytes cifrado con `X25519 + ML-KEM-768` `seal_box_hybrid_pq` hacia la clave fría `100%` sin conexión de `s3nomi LLC` para retiros legales `HTTP 451`). Consulten el estado por lotes mediante `POST /_s3nomi/shares/status` y revoquen una cápsula mediante `DELETE /_s3nomi/shares/{share_id}` con el encabezado de capacidad `X-S3nomi-Share-Revoke-Token`. Los enlaces compartidos se alojan en un dominio eTLD+1 dedicado en `https://s3nomi.link/s/<share_id>#<capsule_key>` (que sirve estrictamente el visor WebRTC Direct sin Flutter `s3nomi_oob_wasm` y la lectura sin autenticación de una sola cápsula `GET /_s3nomi/shares/{share_id}`, con `/s/*` deshabilitado en `app.s3nomi.net` para aislar el Web Vault y `s3nomi.net` de listas de bloqueo de URL de terceros), mientras `#<capsule_key>` permanece estrictamente en el fragmento de URL y nunca llega a la pasarela. Los enlaces deshabilitados por una notificación legal DMCA `17 U.S.C. § 512(c)` devuelven `HTTP 451 Unavailable For Legal Reasons`.",
     shares_notices_before_link: "Descubrimiento de avisos sin correo electrónico (`x-s3nomi-pending-notices` y `/_s3nomi/notices`): Las cuentas sin correo no tienen dirección registrada, por lo que la pasarela señala avisos pendientes de facturación, vencimiento y notificaciones legales mediante el encabezado de respuesta en banda `x-s3nomi-pending-notices` y sirve los avisos completos en `GET /_s3nomi/notices` autenticado (también consultables de forma interactiva en ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ").",
     shares_opsec_body: "Consumo por CLI y OpSec P2P con Tor / VPN: Consuman enlaces compartidos fuera de banda con cero salida de pasarela mediante `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`, `s3nomi_app` o el visor dedicado `s3nomi_oob_wasm` en `s3nomi.link` (`/s/*` está deshabilitado en `app.s3nomi.net`). Cuando se requiera anonimato de IP en la capa de red, enruten tanto las descargas HTTPS de cápsulas `/_s3nomi/shares/{share_id}` / `/s/<share_id>` en `s3nomi.link` como las lecturas P2P directas en Autonomi (`QUIC` / `WebRTC Direct`) a través de Tor o de una VPN confiable sin registros para que ni los nodos pares ni las pasarelas observen su dirección IP.",
     code_shares_aria: "Ejemplo con curl y CLI: cápsulas compartidas aisladas y avisos de cuenta",
+
+    notices_h2: "Avisos de cuenta",
 
     notes_h2: "Detalles importantes",
     gotchas: [
@@ -282,7 +288,7 @@ const ES: DocsCopy = DocsCopy {
         ),
         (
             "Texto cifrado entra, texto cifrado sale — más privacidad SIV de nombres de archivo en el cliente.",
-            "Lo que recuperan es exactamente lo que subieron: ya cifrado en el cliente (y verificado en cada bloque de `64 KiB` mediante entropía de Shannon Q32.32 en ventana deslizante sobre todo el flujo e inspección de formato de `150+` / `151` nodos). Tanto `s3nomi_app` como `s3nomi-cli` de núcleo compartido (`open-share`, `audit-web`) cifran los nombres de archivo usando cifrado de rutas SIV que preserva prefijos con cero colisiones entre GUI y CLI. Para herramientas S3 de terceros, combinen `rclone crypt` (`filename_encryption = standard` EME) y `--require-opaque-keys` opcional para mantener opacos también los nombres sensibles. Conserven sus claves, porque nadie más puede descifrarlo.",
+            "Lo que recuperan es exactamente lo que subieron: ya cifrado en el cliente (y verificado en cada bloque de `64 KiB` mediante entropía de Shannon Q32.32 en ventana deslizante sobre todo el flujo e inspección de `151` nodos). Tanto `s3nomi_app` como `s3nomi-cli` de núcleo compartido (`open-share`, `audit-web`) cifran los nombres de archivo usando cifrado de rutas SIV que preserva prefijos con cero colisiones entre GUI y CLI. Para herramientas S3 de terceros, combinen `rclone crypt` (`filename_encryption = standard` EME) y `--require-opaque-keys` opcional para mantener opacos también los nombres sensibles. Conserven sus claves, porque nadie más puede descifrarlo.",
         ),
         (
             "Sobrescrituras, versionado y cuota.",
@@ -300,13 +306,9 @@ const ES: DocsCopy = DocsCopy {
 
     security_h2: "Seguridad",
     security_datamap_body: "Traten un DataMap como una capacidad secreta. Cualquiera que lo posea puede localizar y descargar los fragmentos almacenados, así que no lo registren en logs, no lo coloquen en URLs ni lo envíen a terceros no confiables. Sus datos se cifran con sus propias claves antes de subirlos, por lo que un DataMap filtrado por sí solo no expone texto plano, pero igualmente deben mantenerlo privado.",
-    security_pq_dr_body: "Recuperación ante desastres poscuántica híbrida: Las confirmaciones de metadatos de recuperación ante desastres de la pasarela usan cajas selladas híbridas poscuánticas `X25519 + ML-KEM-768` (`FIPS 203`) ancladas por un `Pointer` de Autonomi firmado con `ML-DSA-65` (`FIPS 204`) cuya semilla de descifrado de recuperación de 32 bytes se custodia 100% fuera de línea frente a adversarios de captura presente y descifrado futuro (HNDL).",
-    security_grover_body: "Cifrado poscuántico en CLI y cota de Grover para frases: Para cargas CLI/SDK externas, prefieran `age-keygen -pq` poscuántico híbrido (`age1pq1...`, p. ej. `age -r age1pq1... -o backup.tar.enc backup.tar`) o claves AEAD de 256 bits. Bajo el algoritmo de búsqueda cuántica de Grover (`2^(n/2)`), las claves de 256 bits (`ChaCha20-Poly1305`, la `Vault Key` sin contraseña de 256 bits / Kit de Recuperación BIP-39 de 24 palabras y los destinatarios `age1pq1...`) conservan 128 bits de seguridad poscuántica, mientras que las frases usadas en Modo Frase de Contraseña Maestra o `age -p` deben aportar ≥ 256 bits de entropía (≥ 20 palabras aleatorias Diceware/EFF) para lograr resistencia HNDL poscuántica equivalente.",
-    security_ext_boundaries: [
-        "Frontera externa 1 — Firmas de certificados X.509 de WebPKI ACME público: Las autoridades de certificación públicas de navegadores firman los certificados hoja TLS con `ECDSA`/`RSA` clásico, aun cuando el intercambio de claves TLS 1.3 emplea secreto directo híbrido `X25519MLKEM768` contra captura pasiva HNDL.",
-        "Frontera externa 2 — Firmas `secp256k1` de billetera de gas/pago EVM en Arbitrum One: Utilizadas únicamente por la billetera operativa de la pasarela para pagar tarifas de almacenamiento en Autonomi en cadena; nunca almacenan ni cifran datos de clientes.",
-        "Frontera externa 3 — Elección de cifrado CLI de cliente propio (BYO-CSE): Quienes llamen desde CLI/SDK S3 externos eligiendo `age1...` solo `X25519` clásico, PGP clásico o frases de baja entropía en lugar de `age-keygen -pq` (`age1pq1...`) o claves AEAD de 256 bits conservan seguridad clásica para esos objetos.",
-    ],
+    security_faq_before_link: "Para detalles sobre criptografía poscuántica (`X25519 + ML-KEM-768`, `age-keygen -pq` y `s3nomi-cli audit-web`), consulten las ",
+    security_faq_link_label: "preguntas frecuentes",
+    security_faq_after_link: ".",
     questions_before_email: "¿Preguntas o algo poco claro? Escriban a ",
     questions_mid_terms: " o consulten los datos de contacto en la ",
     terms_link_label: "página de Términos",
@@ -329,7 +331,8 @@ const AR: DocsCopy = DocsCopy {
     toc_coords: "الإحداثيات الأربعة",
     toc_sources: "من أين تحصل عليها",
     toc_read: "قراءة الكائن",
-    toc_shares: "كبسولات المشاركة دون خروج وإشعارات الحساب",
+    toc_shares: "كبسولات المشاركة دون خروج",
+    toc_notices: "إشعارات الحساب",
     toc_notes: "نقاط مهمة",
     toc_security: "الأمان",
 
@@ -374,13 +377,15 @@ const AR: DocsCopy = DocsCopy {
     read_range_body: "لنطاق بايت داخل كائن مستقل كبير أو حاوية، تحقّق من إزاحة النطاق باستخدام `checked_add` فوق `batch-offset` ثم اقتطع من حاوية مخبأة مؤقتًا أو استدعِ `client.data_download_range(&map, range_start, range_len).await?` لجلب سجلات الأجزاء المتداخلة بحجم 4 MiB فقط (تحقّق دائمًا من `bytes.len() == range_len` لأن `data_download_range` يتوقف عند نهاية الحاوية).",
     code_read_aria: "مثال Rust: قراءة كائن من الشبكة",
 
-    shares_h2: "كبسولات المشاركة دون خروج وإشعارات الحساب",
+    shares_h2: "كبسولات المشاركة دون خروج",
     shares_standalone_and_s3s_body: "عزل الكائن الواحد (`x-s3nomi-standalone: true`): لأن Autonomi DataMap يمنح وصولًا إلى كل بايت في حاويته، لا تشارك أبدًا DataMap من حاوية مجمّعة متعددة الكائنات (`standalone: false`). ارفع الكائنات القابلة للمشاركة عبر `x-s3nomi-standalone: true` (أو `x-amz-meta-s3nomi-standalone: true` مع حد أدنى قابل للفوترة قدره 12 MiB) كي تعزل البوابة الكائن في حاوية مخصصة لكائن واحد (`batch-offset: 0` و`standalone: true`). كبسولات المشاركة `S3S\\x01` العمياء عن الكائن والمصادق عليها بالقدرات (`/_s3nomi/shares`): غلّف DataMap المستقل ومواد فك التشفير داخل كبسولة `S3S\\x01` مشفرة لدى العميل وانشرها عبر `POST /_s3nomi/shares` الذي يقبل `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` مع صفر تخزين لـ `bucket` أو `key` (`0` ربط `share_id -> (bucket, key)`؛ يتضمن كل سجل فقط `sealed_issuer_box` بحجم ثابت قدره `1,200` بايت مشفرًا عبر `X25519 + ML-KEM-768` `seal_box_hybrid_pq` إلى المفتاح البارد غير المتصل بنسبة `100%` التابع لـ `s3nomi LLC` لإجراءات الإزالة القانونية `HTTP 451`). استعلم عن الحالة دفعةً واحدة عبر `POST /_s3nomi/shares/status` وألغِ صلاحية الكبسولة عبر `DELETE /_s3nomi/shares/{share_id}` باستخدام ترويسة القدرة `X-S3nomi-Share-Revoke-Token`. تُستضاف روابط المشاركة على نطاق eTLD+1 مخصص عبر `https://s3nomi.link/s/<share_id>#<capsule_key>` (الذي يقدّم حصريًا عارض WebRTC Direct الخالي من Flutter `s3nomi_oob_wasm` وجلب الكبسولة المفردة دون مصادقة `GET /_s3nomi/shares/{share_id}`، مع تعطيل `/s/*` على `app.s3nomi.net` لعزل Web Vault و`s3nomi.net` عن قوائم حظر الروابط الخارجية)، بينما يبقى `#<capsule_key>` حصريًا في جزء الرابط ولا يصل إلى البوابة أبدًا. تُعيد روابط المشاركة المعطّلة إثر إزالة قانونية بموجب DMCA `17 U.S.C. § 512(c)` الرمز `HTTP 451 Unavailable For Legal Reasons`.",
     shares_notices_before_link: "اكتشاف الإشعارات دون بريد إلكتروني (`x-s3nomi-pending-notices` و`/_s3nomi/notices`): لا تملك الحسابات الخالية من البريد عنوانًا مسجلًا، لذا تُشير البوابة إلى إشعارات الفوترة والانتهاء والإشعارات القانونية المعلّقة عبر ترويسة الاستجابة المضمنة `x-s3nomi-pending-notices` وتوفّر الحمولات الكاملة عبر `GET /_s3nomi/notices` المصادق عليه (كما يمكن معاينتها تفاعليًا في ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ").",
     shares_opsec_body: "الاستهلاك عبر CLI وأمن عمليات P2P عبر Tor / VPN: استهلك روابط المشاركة خارج النطاق بصفر خروج عبر البوابة باستخدام `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>` أو `s3nomi_app` أو عارض `s3nomi_oob_wasm` المخصص على `s3nomi.link` (حيث تم تعطيل `/s/*` على `app.s3nomi.net`). كلما تطلب الأمر إخفاء هوية IP على طبقة الشبكة، وجّه كلًا من جلب كبسولات HTTPS عبر `/_s3nomi/shares/{share_id}` / `/s/<share_id>` على `s3nomi.link` وقراءات Autonomi P2P المباشرة (`QUIC` / `WebRTC Direct`) عبر Tor أو VPN موثوق دون سجلات حتى لا تتمكن العُقد النظيرة أو البوابات من رصد عنوان IP الخاص بك.",
     code_shares_aria: "مثال curl وCLI: كبسولات المشاركة المستقلة وإشعارات الحساب",
+
+    notices_h2: "إشعارات الحساب",
 
     notes_h2: "نقاط مهمة",
     gotchas: [
@@ -394,7 +399,7 @@ const AR: DocsCopy = DocsCopy {
         ),
         (
             "نص مشفر يدخل، نص مشفر يخرج — مع خصوصية أسماء الملفات عبر SIV لدى العميل.",
-            "ما تجلبه هو بالضبط ما رفعته: مشفر مسبقًا لدى العميل (ومُتحقَّق منه عبر كل كتلة `64 KiB` بقياس إنتروبيا شانون Q32.32 بنوافذ منزلقة على كامل التدفق وفحص تنسيق `150+` / `151` عقدة). يشفر كل من `s3nomi_app` و`s3nomi-cli` ذي النواة المشتركة (`open-share` و`audit-web`) أسماء الملفات باستخدام تشفير المسارات SIV الحافظ للبادئة دون تصادم بين الواجهة الرسومية وسطر الأوامر. ولأدوات S3 الخارجية، اجمع بين `rclone crypt` (`filename_encryption = standard` EME) وخيار `--require-opaque-keys` لإبقاء الأسماء الحساسة معتمة. احتفظ بمفاتيحك لأنه لا أحد سواك يستطيع فك التشفير.",
+            "ما تجلبه هو بالضبط ما رفعته: مشفر مسبقًا لدى العميل (ومُتحقَّق منه عبر كل كتلة `64 KiB` بقياس إنتروبيا شانون Q32.32 بنوافذ منزلقة على كامل التدفق وفحص `151` عقدة). يشفر كل من `s3nomi_app` و`s3nomi-cli` ذي النواة المشتركة (`open-share` و`audit-web`) أسماء الملفات باستخدام تشفير المسارات SIV الحافظ للبادئة دون تصادم بين الواجهة الرسومية وسطر الأوامر. ولأدوات S3 الخارجية، اجمع بين `rclone crypt` (`filename_encryption = standard` EME) وخيار `--require-opaque-keys` لإبقاء الأسماء الحساسة معتمة. احتفظ بمفاتيحك لأنه لا أحد سواك يستطيع فك التشفير.",
         ),
         (
             "الكتابة الفوقية والإصدارات والحصة.",
@@ -412,13 +417,9 @@ const AR: DocsCopy = DocsCopy {
 
     security_h2: "الأمان",
     security_datamap_body: "تعامل مع DataMap بوصفه صلاحية سرية. فأي شخص يحمله يستطيع تحديد موقع الأجزاء المخزنة وجلبها، لذا لا تسجّله في السجلات ولا تضعه في روابط URL ولا ترسله إلى جهات غير موثوقة. حمولاتك مشفرة بمفاتيحك قبل الرفع، لذا فإن تسرب DataMap وحده لا يكشف النص الصريح، لكن يجب إبقاؤه خاصًا.",
-    security_pq_dr_body: "التعافي الهجين ما بعد الكم من الكوارث: تستخدم عمليات تثبيت البيانات الوصفية للتعافي من الكوارث في البوابة صناديق مختومة هجينة ما بعد الكم `X25519 + ML-KEM-768` (`FIPS 203`) مثبتة عبر `Pointer` على Autonomi موقّع بـ `ML-DSA-65` (`FIPS 204`) وتُحفظ بذرة فك تشفير الاسترداد المكوّنة من 32 بايت دون اتصال بنسبة 100% ضد خصوم الالتقاط الآن وفك التشفير لاحقًا (HNDL).",
-    security_grover_body: "التشفير ما بعد الكم في CLI وحدّ غروفر لعبارات المرور: لعمليات رفع S3 عبر CLI/SDK الخارجية، فضّل التشفير الهجين ما بعد الكم `age-keygen -pq` (`age1pq1...`، مثل `age -r age1pq1... -o backup.tar.enc backup.tar`) أو مفاتيح AEAD بقياس 256 بت. وفق خوارزمية البحث الكمومي لغروفر (`2^(n/2)`)، تحتفظ مفاتيح 256 بت (`ChaCha20-Poly1305` و`Vault Key` دون كلمة مرور بقياس 256 بت / طقم الاسترداد BIP-39 من 24 كلمة ومستلمي `age1pq1...`) بأمان ما بعد الكم بمستوى 128 بت، بينما يجب أن تحمل عبارات المرور في وضع عبارة المرور الرئيسية أو `age -p` إنتروبيا ≥ 256 بت (≥ 20 كلمة عشوائية من Diceware/EFF) لمقاومة HNDL ما بعد الكم المكافئة.",
-    security_ext_boundaries: [
-        "الحد الخارجي 1 — تواقيع شهادات X.509 لـ WebPKI ACME العامة: توقّع هيئات الشهادات العامة شهادات TLS الطرفية بخوارزميات `ECDSA`/`RSA` الكلاسيكية، حتى مع استخدام تبادل مفاتيح TLS 1.3 لسرية أمامية هجينة `X25519MLKEM768` ضد الالتقاط السلبي HNDL.",
-        "الحد الخارجي 2 — تواقيع محفظة الغاز/الدفع `secp256k1` EVM على Arbitrum One: تُستخدم حصريًا بواسطة المحفظة التشغيلية للبوابة لدفع رسوم تخزين Autonomi على السلسلة — ولا تحتفظ ببيانات العملاء أو تشفرها أبدًا.",
-        "الحد الخارجي 3 — خيار خوارزمية CLI للتشفير لدى العميل (BYO-CSE): المتصلون عبر S3 CLI/SDK الخارجيون الذين يختارون `age1...` الكلاسيكي القائم على `X25519` فقط أو PGP الكلاسيكي أو عبارات مرور منخفضة الإنتروبيا بدلًا من `age-keygen -pq` (`age1pq1...`) أو مفاتيح AEAD بقياس 256 بت يحتفظون بأمان كلاسيكي لتلك الكائنات.",
-    ],
+    security_faq_before_link: "لتفاصيل التشفير ما بعد الكم (`X25519 + ML-KEM-768` و`age-keygen -pq` و`s3nomi-cli audit-web`)، راجع ",
+    security_faq_link_label: "الأسئلة الشائعة",
+    security_faq_after_link: ".",
     questions_before_email: "هل لديك أسئلة أو أمر غير واضح؟ راسل ",
     questions_mid_terms: " أو راجع بيانات التواصل في ",
     terms_link_label: "صفحة الشروط",
@@ -441,7 +442,8 @@ const ZH: DocsCopy = DocsCopy {
     toc_coords: "四个坐标",
     toc_sources: "如何获取坐标",
     toc_read: "读取对象",
-    toc_shares: "零出站分享胶囊与账户通知",
+    toc_shares: "零出站分享胶囊",
+    toc_notices: "账户通知",
     toc_notes: "注意事项",
     toc_security: "安全性",
 
@@ -486,13 +488,15 @@ const ZH: DocsCopy = DocsCopy {
     read_range_body: "如需读取大型独立对象或容器中的某个字节区间，请用 `checked_add` 将区间偏移量加到 `batch-offset` 上并校验，然后从缓存容器切片或调用 `client.data_download_range(&map, range_start, range_len).await?` 仅获取重叠的 4 MiB 分块记录（务必检查 `bytes.len() == range_len`，因为 `data_download_range` 会在容器末尾截断）。",
     code_read_aria: "Rust 示例：从网络读取对象",
 
-    shares_h2: "零出站分享胶囊与账户通知",
+    shares_h2: "零出站分享胶囊",
     shares_standalone_and_s3s_body: "单对象独立隔离（`x-s3nomi-standalone: true`）：由于 Autonomi DataMap 会授予其所在容器中每一个字节的访问权限，切勿分享来自多对象批处理容器（`standalone: false`）的 DataMap。请使用 `x-s3nomi-standalone: true`（或 `x-amz-meta-s3nomi-standalone: true`，适用 12 MiB 独立最小计费配额下限）上传可分享对象，使网关将其隔离在专用的单对象容器中（`batch-offset: 0`、`standalone: true`）。对对象盲化的权能认证 `S3S\\x01` 分享胶囊（`/_s3nomi/shares`）：将独立 DataMap 与解密材料封装在客户端加密的 `S3S\\x01` 胶囊中，并通过 `POST /_s3nomi/shares` 发布，接口接收 `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` 且服务端零持久化 `bucket` 或 `key`（`0` `share_id -> (bucket, key)` 映射；每条记录仅嵌入一个固定 `1,200` 字节的 `sealed_issuer_box`，通过 `X25519 + ML-KEM-768` `seal_box_hybrid_pq` 加密至 `s3nomi LLC` 的 `100%` 离线冷密钥，用于法定 `HTTP 451` 下架）。通过 `POST /_s3nomi/shares/status` 批量探测状态，并通过携带权能请求头 `X-S3nomi-Share-Revoke-Token` 的 `DELETE /_s3nomi/shares/{share_id}` 撤销胶囊。分享链接托管在独立的 eTLD+1 分享域名 `https://s3nomi.link/s/<share_id>#<capsule_key>` 上（严格仅提供不含 Flutter 的 `s3nomi_oob_wasm` WebRTC Direct 查看器以及无需认证的单胶囊读取 `GET /_s3nomi/shares/{share_id}`，同时在 `app.s3nomi.net` 上禁用 `/s/*`，以保护 Web Vault 和 `s3nomi.net` 免受第三方 URL 封锁名单波及），而 `#<capsule_key>` 严格保留在 URL 片段中，绝不会发送至网关。因法定 DMCA `17 U.S.C. § 512(c)` 下架通知而被禁用的分享链接会返回 `HTTP 451 Unavailable For Legal Reasons`。",
     shares_notices_before_link: "无邮箱账户通知发现（`x-s3nomi-pending-notices` 与 `/_s3nomi/notices`）：无邮箱账户未在服务端留存邮箱地址，因此网关会通过带内 `x-s3nomi-pending-notices` 响应头提示待处理的账单、到期与法定通知，并在已认证的 `GET /_s3nomi/notices` 提供完整通知载荷（也可在 ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: " 交互式查看）。",
     shares_opsec_body: "CLI 使用与 Tor / VPN P2P 操作安全：通过 `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`、`s3nomi_app` 或 `s3nomi.link` 上的专用 `s3nomi_oob_wasm` 查看器以零网关出站流量带外读取分享链接（`app.s3nomi.net` 已禁用 `/s/*`）。当需要网络层 IP 匿名性时，请将 `s3nomi.link` 上的 `/_s3nomi/shares/{share_id}` / `/s/<share_id>` HTTPS 胶囊拉取以及直接的 Autonomi P2P 读取（`QUIC` / `WebRTC Direct`）一并经由 Tor 或可信的无日志 VPN 路由，使对等节点和网关均无法观测到您的 IP 地址。",
     code_shares_aria: "curl 与 CLI 示例：独立分享胶囊与账户通知",
+
+    notices_h2: "账户通知",
 
     notes_h2: "注意事项",
     gotchas: [
@@ -506,7 +510,7 @@ const ZH: DocsCopy = DocsCopy {
         ),
         (
             "密文进、密文出——外加客户端 SIV 文件名隐私。",
-            "您取回的数据与上传的完全一致：已在客户端完成加密（并在每 `64 KiB` 块上通过全流滑动窗口 Q32.32 香农熵及 `150+` / `151` 节点格式检查验证）。`s3nomi_app` 与共享核心 `s3nomi-cli`（`open-share`、`audit-web`）均使用保留前缀的 SIV 路径加密且零 GUI/CLI 路径冲突。若使用第三方 S3 工具，请搭配 `rclone crypt`（`filename_encryption = standard` EME）和可选参数 `--require-opaque-keys` 以确保敏感文件名同样保持不透明。请妥善保管您的密钥，因为没有任何其他人能够解密。",
+            "您取回的数据与上传的完全一致：已在客户端完成加密（并在每 `64 KiB` 块上通过全流滑动窗口 Q32.32 香农熵及 `151` 节点格式检查验证）。`s3nomi_app` 与共享核心 `s3nomi-cli`（`open-share`、`audit-web`）均使用保留前缀的 SIV 路径加密且零 GUI/CLI 路径冲突。若使用第三方 S3 工具，请搭配 `rclone crypt`（`filename_encryption = standard` EME）和可选参数 `--require-opaque-keys` 以确保敏感文件名同样保持不透明。请妥善保管您的密钥，因为没有任何其他人能够解密。",
         ),
         (
             "覆盖、版本控制与配额。",
@@ -524,13 +528,9 @@ const ZH: DocsCopy = DocsCopy {
 
     security_h2: "安全性",
     security_datamap_body: "请将 DataMap 视为秘密访问凭据。任何持有它的人都可以定位并下载已存储的分块，因此切勿将其写入日志、放入 URL 或发送给不受信任的第三方。您的数据在上传前已使用您自己的密钥加密，因此仅泄露 DataMap 本身不会暴露明文，但仍应严格保密。",
-    security_pq_dr_body: "混合后量子容灾恢复：网关的容灾元数据提交使用混合后量子 `X25519 + ML-KEM-768`（`FIPS 203`）封装盒，并锚定于由 `ML-DSA-65`（`FIPS 204`）签名的 Autonomi `Pointer`，其 32 字节恢复解密种子 100% 离线保管，以抵御“先窃取、后解密”（HNDL）攻击者。",
-    security_grover_body: "后量子 CLI 加密与 Grover 密码短语边界：对于外部 S3 CLI/SDK 上传，请优先采用混合后量子 `age-keygen -pq`（`age1pq1...`，例如 `age -r age1pq1... -o backup.tar.enc backup.tar`）或 256 位 AEAD 密钥。在 Grover 量子搜索算法（`2^(n/2)`）下，256 位密钥（`ChaCha20-Poly1305`、256 位无密码 `Vault Key` / 24 词 BIP-39 恢复套件及 `age1pq1...` 接收方）保留 128 位后量子安全强度；而主密码短语模式或 `age -p` 中使用的密码短语应具备 ≥ 256 位熵（≥ 20 个随机 Diceware/EFF 词），以达到同等的后量子抗 HNDL 能力。",
-    security_ext_boundaries: [
-        "外部边界 1 — 公共 WebPKI ACME X.509 证书签名：公共浏览器 CA 使用经典 `ECDSA`/`RSA` 签发 TLS 叶证书，即便 TLS 1.3 密钥交换已采用混合 `X25519MLKEM768` 前向保密来抵御被动 HNDL 截获。",
-        "外部边界 2 — Arbitrum One secp256k1 EVM Gas/支付钱包签名：仅由网关热钱包用于在链上支付 Autonomi 存储费用，绝不持有或加密任何客户数据。",
-        "外部边界 3 — 自带客户端加密（BYO-CSE）CLI 算法选择：外部 S3 CLI/SDK 调用方若选用仅经典 `X25519` 的 `age1...`、经典 PGP 或低熵密码短语，而非 `age-keygen -pq`（`age1pq1...`）或 256 位 AEAD 密钥，则这些对象仅具备经典安全强度。",
-    ],
+    security_faq_before_link: "有关后量子密码学详情（`X25519 + ML-KEM-768`、`age-keygen -pq` 与 `s3nomi-cli audit-web`），请参阅 ",
+    security_faq_link_label: "常见问题",
+    security_faq_after_link: "。",
     questions_before_email: "如有疑问或不清楚之处？请发送邮件至 ",
     questions_mid_terms: " 或查看 ",
     terms_link_label: "服务条款页面",
@@ -553,7 +553,8 @@ const RU: DocsCopy = DocsCopy {
     toc_coords: "Четыре координаты",
     toc_sources: "Где их получить",
     toc_read: "Чтение объекта",
-    toc_shares: "Капсулы доступа без исходящего трафика и уведомления аккаунта",
+    toc_shares: "Капсулы доступа без исходящего трафика",
+    toc_notices: "Уведомления аккаунта",
     toc_notes: "Нюансы",
     toc_security: "Безопасность",
 
@@ -598,13 +599,15 @@ const RU: DocsCopy = DocsCopy {
     read_range_body: "Для чтения диапазона байтов внутри крупного изолированного объекта или контейнера проверьте смещение диапазона сложением `checked_add` к `batch-offset` и либо возьмите срез из кэшированного контейнера, либо вызовите `client.data_download_range(&map, range_start, range_len).await?`, чтобы загрузить только пересекающиеся 4 MiB-сегменты (всегда проверяйте `bytes.len() == range_len`, так как `data_download_range` обрезает чтение на конце контейнера).",
     code_read_aria: "Пример на Rust: чтение объекта из сети",
 
-    shares_h2: "Капсулы доступа без исходящего трафика и уведомления аккаунта",
+    shares_h2: "Капсулы доступа без исходящего трафика",
     shares_standalone_and_s3s_body: "Изоляция одного объекта (`x-s3nomi-standalone: true`): поскольку Autonomi DataMap даёт доступ ко всем байтам своего контейнера, никогда не передавайте другим DataMap от многообъектного пакетного контейнера (`standalone: false`). Загружайте объекты для обмена с `x-s3nomi-standalone: true` (или `x-amz-meta-s3nomi-standalone: true` с минимальным порогом квоты 12 MiB), чтобы шлюз изолировал объект в отдельном однообъектном контейнере (`batch-offset: 0`, `standalone: true`). Слепые к объектам капсулы доступа `S3S\\x01` с проверкой по способностям (`/_s3nomi/shares`): упакуйте изолированный DataMap и материал для расшифровки в клиентски зашифрованную капсулу `S3S\\x01` и публикуйте её через `POST /_s3nomi/shares`, принимающий `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` с нулевым сохранением `bucket` или `key` (`0` сопоставлений `share_id -> (bucket, key)`; каждая запись содержит лишь фиксированный `1,200`-байтовый `sealed_issuer_box`, зашифрованный по схеме `X25519 + ML-KEM-768` `seal_box_hybrid_pq` на `100%` офлайн-ключ `s3nomi LLC` для предусмотренных законом удалений `HTTP 451`). Пакетную проверку статуса выполняйте через `POST /_s3nomi/shares/status`, а отзыв капсулы — через `DELETE /_s3nomi/shares/{share_id}` с заголовком способности `X-S3nomi-Share-Revoke-Token`. Ссылки размещаются на выделенном eTLD+1 домене `https://s3nomi.link/s/<share_id>#<capsule_key>` (обслуживающем исключительно лёгкий WebRTC Direct-просмотрщик `s3nomi_oob_wasm` без Flutter и неаутентифицированное чтение одной капсулы `GET /_s3nomi/shares/{share_id}`; маршруты `/s/*` на `app.s3nomi.net` отключены для изоляции Web Vault и `s3nomi.net` от сторонних списков блокировки URL), тогда как `#<capsule_key>` остаётся строго во фрагменте URL и никогда не попадает на шлюз. Ссылки, отключённые по предусмотренному законом уведомлению DMCA `17 U.S.C. § 512(c)`, возвращают `HTTP 451 Unavailable For Legal Reasons`.",
     shares_notices_before_link: "Обнаружение уведомлений без email (`x-s3nomi-pending-notices` и `/_s3nomi/notices`): у аккаунтов без email нет адреса электронной почты в базе, поэтому шлюз сигнализирует об ожидающих биллинговых, сроковых и юридических уведомлениях через заголовок ответа `x-s3nomi-pending-notices` и отдаёт полные тексты уведомлений по аутентифицированному `GET /_s3nomi/notices` (также доступно интерактивно на ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ").",
     shares_opsec_body: "Использование через CLI и сетевая анонимность (Tor / VPN): открывайте ссылки вне шлюза с нулевым исходящим трафиком через `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`, `s3nomi_app` или выделенный просмотрщик `s3nomi_oob_wasm` на `s3nomi.link` (`/s/*` на `app.s3nomi.net` отключён). Когда требуется анонимность IP-адреса на сетевом уровне, направляйте как HTTPS-запросы за капсулой `/_s3nomi/shares/{share_id}` / `/s/<share_id>` на `s3nomi.link`, так и прямое P2P-чтение Autonomi (`QUIC` / `WebRTC Direct`) через Tor или доверенный VPN без ведения логов, чтобы ни пиры, ни шлюзы не видели ваш IP-адрес.",
     code_shares_aria: "Пример curl и CLI: изолированные капсулы доступа и уведомления аккаунта",
+
+    notices_h2: "Уведомления аккаунта",
 
     notes_h2: "Нюансы",
     gotchas: [
@@ -618,7 +621,7 @@ const RU: DocsCopy = DocsCopy {
         ),
         (
             "Шифротекст на входе, шифротекст на выходе — плюс клиентская приватность имён файлов через SIV.",
-            "Вы получаете ровно то, что загрузили: данные уже зашифрованы на стороне клиента (и проверены по каждому блоку `64 KiB` скользящим окном энтропии Шеннона Q32.32 по всему потоку и анализом формата для `150+` / `151` узлов). И `s3nomi_app`, и `s3nomi-cli` с общим ядром (`open-share`, `audit-web`) шифруют имена файлов с помощью SIV-шифрования путей с сохранением префиксов без коллизий между GUI и CLI. Для сторонних S3-инструментов используйте `rclone crypt` (`filename_encryption = standard` EME) и опцию `--require-opaque-keys`, чтобы чувствительные имена файлов оставались непрозрачными. Берегите свои ключи: никто другой не сможет их расшифровать.",
+            "Вы получаете ровно то, что загрузили: данные уже зашифрованы на стороне клиента (и проверены по каждому блоку `64 KiB` скользящим окном энтропии Шеннона Q32.32 по всему потоку и анализом `151` узла). И `s3nomi_app`, и `s3nomi-cli` с общим ядром (`open-share`, `audit-web`) шифруют имена файлов с помощью SIV-шифрования путей с сохранением префиксов без коллизий между GUI и CLI. Для сторонних S3-инструментов используйте `rclone crypt` (`filename_encryption = standard` EME) и опцию `--require-opaque-keys`, чтобы чувствительные имена файлов оставались непрозрачными. Берегите свои ключи: никто другой не сможет их расшифровать.",
         ),
         (
             "Перезапись, версионирование и квота.",
@@ -636,13 +639,9 @@ const RU: DocsCopy = DocsCopy {
 
     security_h2: "Безопасность",
     security_datamap_body: "Относитесь к DataMap как к секретному мандату доступа. Любой, кто им обладает, может найти и скачать сохранённые фрагменты, поэтому не записывайте его в логи, не помещайте в URL и не передавайте недоверенным лицам. Ваши данные шифруются вашими ключами до загрузки, поэтому утечка одного лишь DataMap не раскрывает открытый текст, но его всё равно нужно хранить в тайне.",
-    security_pq_dr_body: "Гибридное постквантовое аварийное восстановление: фиксации метаданных аварийного восстановления шлюза используют гибридные постквантовые запечатанные контейнеры `X25519 + ML-KEM-768` (`FIPS 203`), привязанные к Autonomi `Pointer` с подписью `ML-DSA-65` (`FIPS 204`), 32-байтный ключ расшифровки которых хранится на 100% офлайн для защиты от атак «перехвати сейчас — расшифруй потом» (HNDL).",
-    security_grover_body: "Постквантовое шифрование в CLI и граница Гровера для парольных фраз: для внешних загрузок через S3 CLI/SDK предпочитайте гибридный постквантовый `age-keygen -pq` (`age1pq1...`, например `age -r age1pq1... -o backup.tar.enc backup.tar`) или 256-битные ключи AEAD. По квантовому алгоритму поиска Гровера (`2^(n/2)`) 256-битные ключи (`ChaCha20-Poly1305`, 256-битный беспарольный `Vault Key` / Набор восстановления BIP-39 из 24 слов и получатели `age1pq1...`) сохраняют 128-битную постквантовую стойкость, тогда как парольные фразы в режиме Мастер-парольной фразы или `age -p` должны нести ≥ 256 бит энтропии (≥ 20 случайных слов Diceware/EFF) для эквивалентной постквантовой защиты от HNDL.",
-    security_ext_boundaries: [
-        "Внешняя граница 1 — подписи публичных сертификатов WebPKI ACME X.509: публичные браузерные УЦ подписывают листовые TLS-сертификаты классическими алгоритмами `ECDSA`/`RSA`, даже при том что обмен ключами TLS 1.3 использует гибридную прямую секретность `X25519MLKEM768` против пассивного перехвата HNDL.",
-        "Внешняя граница 2 — подписи EVM-кошелька оплаты/газа `secp256k1` в сети Arbitrum One: используются исключительно горячим кошельком шлюза для оплаты сетевых комиссий хранения Autonomi — никогда не хранят и не шифруют данные клиентов.",
-        "Внешняя граница 3 — выбор алгоритма при клиентском шифровании (BYO-CSE) через CLI: внешние пользователи S3 CLI/SDK, выбирающие классический `X25519`-вариант `age1...`, классический PGP или слабые парольные фразы вместо `age-keygen -pq` (`age1pq1...`) или 256-битных ключей AEAD, сохраняют для таких объектов классический уровень стойкости.",
-    ],
+    security_faq_before_link: "Подробности о постквантовой криптографии (`X25519 + ML-KEM-768`, `age-keygen -pq` и `s3nomi-cli audit-web`) см. в ",
+    security_faq_link_label: "разделе FAQ",
+    security_faq_after_link: ".",
     questions_before_email: "Есть вопросы или неясности? Напишите на ",
     questions_mid_terms: " или посмотрите контакты на ",
     terms_link_label: "странице Условий",
@@ -665,7 +664,8 @@ const HI: DocsCopy = DocsCopy {
     toc_coords: "चार निर्देशांक",
     toc_sources: "इन्हें कहाँ से प्राप्त करें",
     toc_read: "ऑब्जेक्ट पढ़ना",
-    toc_shares: "शून्य-ईग्रेस शेयर कैप्सूल और खाता सूचनाएँ",
+    toc_shares: "शून्य-ईग्रेस शेयर कैप्सूल",
+    toc_notices: "खाता सूचनाएँ",
     toc_notes: "ध्यान देने योग्य बातें",
     toc_security: "सुरक्षा",
 
@@ -710,13 +710,15 @@ const HI: DocsCopy = DocsCopy {
     read_range_body: "किसी बड़े स्टैंडअलोन ऑब्जेक्ट या कंटेनर के भीतर बाइट रेंज के लिए, `batch-offset` पर `checked_add` से रेंज ऑफ़सेट सत्यापित करें और या तो कैश किए गए कंटेनर को स्लाइस करें या केवल ओवरलैप होने वाले 4 MiB चंक रिकॉर्ड लाने के लिए `client.data_download_range(&map, range_start, range_len).await?` कॉल करें (हमेशा `bytes.len() == range_len` जाँचें, क्योंकि `data_download_range` कंटेनर के अंत पर क्लैंप कर देता है)।",
     code_read_aria: "Rust उदाहरण: नेटवर्क से ऑब्जेक्ट पढ़ना",
 
-    shares_h2: "शून्य-ईग्रेस शेयर कैप्सूल और खाता सूचनाएँ",
+    shares_h2: "शून्य-ईग्रेस शेयर कैप्सूल",
     shares_standalone_and_s3s_body: "स्टैंडअलोन 1-ऑब्जेक्ट आइसोलेशन (`x-s3nomi-standalone: true`): चूँकि एक Autonomi DataMap अपने कंटेनर के प्रत्येक बाइट तक पहुँच प्रदान करता है, इसलिए कभी भी बहु-ऑब्जेक्ट बैच कंटेनर (`standalone: false`) से DataMap साझा न करें। साझा करने योग्य ऑब्जेक्ट को `x-s3nomi-standalone: true` (या `x-amz-meta-s3nomi-standalone: true`, जिस पर 12 MiB स्टैंडअलोन न्यूनतम बिल योग्य कोटा फ़्लोर लागू होता है) के साथ अपलोड करें ताकि गेटवे ऑब्जेक्ट को एक समर्पित 1-ऑब्जेक्ट कंटेनर (`batch-offset: 0`, `standalone: true`) में अलग रखे। ऑब्जेक्ट-अंध क्षमता-प्रमाणित `S3S\\x01` शेयर कैप्सूल (`/_s3nomi/shares`): स्टैंडअलोन DataMap और डिक्रिप्शन सामग्री को क्लाइंट-एन्क्रिप्टेड `S3S\\x01` कैप्सूल के भीतर लपेटें और इसे `POST /_s3nomi/shares` के ज़रिए प्रकाशित करें, जो `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` स्वीकार करता है और सर्वर पर शून्य `bucket` या `key` सहेजता है (`0` `share_id -> (bucket, key)` मैपिंग; प्रत्येक रिकॉर्ड में केवल एक निश्चित-आकार `1,200`-बाइट `sealed_issuer_box` एम्बेड होता है जो वैधानिक `HTTP 451` टेकडाउन के लिए `s3nomi LLC` की `100%` ऑफ़लाइन कोल्ड कुंजी पर `X25519 + ML-KEM-768` `seal_box_hybrid_pq` के ज़रिए एन्क्रिप्टेड होता है)। `POST /_s3nomi/shares/status` से बैच क्षमता स्थिति जाँचें और क्षमता हेडर `X-S3nomi-Share-Revoke-Token` के साथ `DELETE /_s3nomi/shares/{share_id}` द्वारा कैप्सूल रद्द करें। शेयर लिंक समर्पित eTLD+1 शेयर-ड्रॉप डोमेन `https://s3nomi.link/s/<share_id>#<capsule_key>` पर होस्ट किए जाते हैं (जो विशेष रूप से Flutter-रहित `s3nomi_oob_wasm` WebRTC Direct व्यूअर और बिना प्रमाणीकरण एकल-कैप्सूल `GET /_s3nomi/shares/{share_id}` परोसता है, जबकि Web Vault और `s3nomi.net` को तृतीय-पक्ष URL ब्लॉकलिस्ट से अलग रखने के लिए `app.s3nomi.net` पर `/s/*` अक्षम है), और `#<capsule_key>` सख़्ती से URL फ़्रैगमेंट में रहता है तथा कभी गेटवे तक नहीं पहुँचता। वैधानिक DMCA `17 U.S.C. § 512(c)` टेकडाउन के बाद अक्षम किए गए शेयर लिंक `HTTP 451 Unavailable For Legal Reasons` लौटाते हैं।",
     shares_notices_before_link: "शून्य-ईमेल सूचना खोज (`x-s3nomi-pending-notices` और `/_s3nomi/notices`): शून्य-ईमेल खातों में फ़ाइल पर कोई ईमेल पता नहीं होता, इसलिए गेटवे इन-बैंड `x-s3nomi-pending-notices` प्रतिक्रिया हेडर के माध्यम से लंबित बिलिंग, समाप्ति और वैधानिक सूचनाओं का संकेत देता है तथा प्रमाणित `GET /_s3nomi/notices` पर पूर्ण सूचना पेलोड प्रदान करता है (जिसे आप संवादात्मक रूप से यहाँ भी देख सकते हैं: ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ")।",
     shares_opsec_body: "CLI उपभोग और Tor / VPN P2P OpSec: शून्य गेटवे ईग्रेस पर `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`, `s3nomi_app`, या `s3nomi.link` पर समर्पित `s3nomi_oob_wasm` व्यूअर के ज़रिए आउट-ऑफ़-बैंड शेयर लिंक खोलें (`app.s3nomi.net` पर `/s/*` अक्षम है)। जब भी नेटवर्क-लेयर IP गुमनामी आवश्यक हो, तो `s3nomi.link` पर `/_s3nomi/shares/{share_id}` / `/s/<share_id>` HTTPS कैप्सूल फ़ेच और प्रत्यक्ष Autonomi P2P रीड्स (`QUIC` / `WebRTC Direct`) दोनों को Tor या विश्वसनीय नो-लॉग VPN के ज़रिए रूट करें ताकि पीयर नोड और गेटवे आपका IP पता न देख सकें।",
     code_shares_aria: "curl और CLI उदाहरण: स्टैंडअलोन शेयर कैप्सूल और खाता सूचनाएँ",
+
+    notices_h2: "खाता सूचनाएँ",
 
     notes_h2: "ध्यान देने योग्य बातें",
     gotchas: [
@@ -730,7 +732,7 @@ const HI: DocsCopy = DocsCopy {
         ),
         (
             "सिफ़रटेक्स्ट अंदर, सिफ़रटेक्स्ट बाहर — साथ ही क्लाइंट-साइड SIV फ़ाइल नाम गोपनीयता।",
-            "आप जो वापस लाते हैं वह ठीक वही है जो आपने अपलोड किया था: क्लाइंट-साइड पर पहले से एन्क्रिप्टेड (और पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी और `150+` / `151`-नोड फ़ॉर्मेट निरीक्षण द्वारा प्रत्येक `64 KiB` ब्लॉक पर सत्यापित)। `s3nomi_app` और साझा-कोर `s3nomi-cli` (`open-share`, `audit-web`) दोनों शून्य GUI/CLI पथ टकराव के साथ प्रीफ़िक्स-संरक्षण SIV पथ एन्क्रिप्शन से फ़ाइल नाम एन्क्रिप्ट करते हैं। तृतीय-पक्ष S3 टूल के लिए `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` जोड़ें ताकि संवेदनशील फ़ाइल नाम अपारदर्शी रहें। अपनी कुंजियाँ सुरक्षित रखें, क्योंकि कोई और इसे डिक्रिप्ट नहीं कर सकता।",
+            "आप जो वापस लाते हैं वह ठीक वही है जो आपने अपलोड किया था: क्लाइंट-साइड पर पहले से एन्क्रिप्टेड (और पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी और `151` नोड निरीक्षण द्वारा प्रत्येक `64 KiB` ब्लॉक पर सत्यापित)। `s3nomi_app` और साझा-कोर `s3nomi-cli` (`open-share`, `audit-web`) दोनों शून्य GUI/CLI पथ टकराव के साथ प्रीफ़िक्स-संरक्षण SIV पथ एन्क्रिप्शन से फ़ाइल नाम एन्क्रिप्ट करते हैं। तृतीय-पक्ष S3 टूल के लिए `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` जोड़ें ताकि संवेदनशील फ़ाइल नाम अपारदर्शी रहें। अपनी कुंजियाँ सुरक्षित रखें, क्योंकि कोई और इसे डिक्रिप्ट नहीं कर सकता।",
         ),
         (
             "ओवरराइट, वर्ज़निंग और कोटा।",
@@ -748,13 +750,9 @@ const HI: DocsCopy = DocsCopy {
 
     security_h2: "सुरक्षा",
     security_datamap_body: "DataMap को एक गुप्त क्षमता (secret capability) मानें। इसे रखने वाला कोई भी व्यक्ति संग्रहीत चंक्स को खोज और डाउनलोड कर सकता है, इसलिए इसे लॉग न करें, URL में न रखें या अविश्वसनीय पक्षों को न भेजें। अपलोड से पहले आपका पेलोड आपकी अपनी कुंजियों से एन्क्रिप्ट होता है, इसलिए अकेले लीक हुआ DataMap सादा पाठ उजागर नहीं करता, फिर भी आपको इसे निजी रखना चाहिए।",
-    security_pq_dr_body: "हाइब्रिड पोस्ट-क्वांटम आपदा पुनर्प्राप्ति: गेटवे आपदा-पुनर्प्राप्ति मेटाडेटा कमिट्स हाइब्रिड पोस्ट-क्वांटम `X25519 + ML-KEM-768` (`FIPS 203`) सील्ड बॉक्स का उपयोग करते हैं जो `ML-DSA-65` (`FIPS 204`)-हस्ताक्षरित Autonomi `Pointer` से एंकर होते हैं, जिनका 32-बाइट रिकवरी डिक्रिप्शन सीड हार्वेस्ट-नाउ, डिक्रिप्ट-लेटर (HNDL) विरोधियों के विरुद्ध 100% ऑफ़लाइन रखा जाता है।",
-    security_grover_body: "पोस्ट-क्वांटम CLI एन्क्रिप्शन और ग्रोवर पासफ़्रेज़ सीमा: बाहरी S3 CLI/SDK अपलोड के लिए हाइब्रिड पोस्ट-क्वांटम `age-keygen -pq` (`age1pq1...`, जैसे `age -r age1pq1... -o backup.tar.enc backup.tar`) या 256-बिट AEAD कुंजियों को प्राथमिकता दें। ग्रोवर के क्वांटम खोज एल्गोरिथ्म (`2^(n/2)`) के अंतर्गत, 256-बिट कुंजियाँ (`ChaCha20-Poly1305`, 256-बिट पासवर्ड-रहित `Vault Key` / 24-शब्द BIP-39 रिकवरी किट, और `age1pq1...` प्राप्तकर्ता) 128-बिट पोस्ट-क्वांटम सुरक्षा बनाए रखती हैं, जबकि मास्टर पासफ़्रेज़ मोड या `age -p` में प्रयुक्त पासफ़्रेज़ में समतुल्य पोस्ट-क्वांटम HNDL प्रतिरोध के लिए ≥ 256 बिट एन्ट्रॉपी (≥ 20 यादृच्छिक Diceware/EFF शब्द) होनी चाहिए।",
-    security_ext_boundaries: [
-        "बाहरी सीमा 1 — सार्वजनिक WebPKI ACME X.509 प्रमाणपत्र हस्ताक्षर: सार्वजनिक ब्राउज़र CA क्लासिकल `ECDSA`/`RSA` से TLS लीफ़ प्रमाणपत्रों पर हस्ताक्षर करते हैं, भले ही TLS 1.3 कुंजी विनिमय निष्क्रिय HNDL कैप्चर के विरुद्ध हाइब्रिड `X25519MLKEM768` फ़ॉरवर्ड सीक्रेसी का उपयोग करता हो।",
-        "बाहरी सीमा 2 — Arbitrum One `secp256k1` EVM गैस/भुगतान वॉलेट हस्ताक्षर: इनका उपयोग केवल गेटवे के हॉट वॉलेट द्वारा ऑन-चेन Autonomi स्टोरेज शुल्क का भुगतान करने के लिए किया जाता है—ये कभी ग्राहक डेटा नहीं रखते या एन्क्रिप्ट नहीं करते।",
-        "बाहरी सीमा 3 — स्वयं-का-क्लाइंट-साइड एन्क्रिप्शन (BYO-CSE) CLI सिफ़र चयन: बाहरी S3 CLI/SDK कॉलर जो `age-keygen -pq` (`age1pq1...`) या 256-बिट AEAD कुंजियों के बजाय केवल-क्लासिकल `X25519` `age1...`, क्लासिकल PGP, या कम-एन्ट्रॉपी पासफ़्रेज़ चुनते हैं, वे उन ऑब्जेक्ट के लिए क्लासिकल सुरक्षा ही बनाए रखते हैं।",
-    ],
+    security_faq_before_link: "पोस्ट-क्वांटम क्रिप्टोग्राफी विवरण (`X25519 + ML-KEM-768`, `age-keygen -pq`, और `s3nomi-cli audit-web`) के लिए देखें ",
+    security_faq_link_label: "FAQ",
+    security_faq_after_link: "।",
     questions_before_email: "कोई प्रश्न या कुछ अस्पष्ट है? ईमेल करें ",
     questions_mid_terms: " या संपर्क विवरण देखें ",
     terms_link_label: "नियम पृष्ठ",
@@ -770,28 +768,5 @@ pub const fn docs_copy(locale: SiteLocale) -> &'static DocsCopy {
         SiteLocale::Zh => &ZH,
         SiteLocale::Ru => &RU,
         SiteLocale::Hi => &HI,
-    }
-}
-
-pub fn format_docs_web_vault_boundary(locale: SiteLocale, web_url: &str) -> String {
-    match locale {
-        SiteLocale::En => format!(
-            "Browser Web-Vault origin trust vs. native binary verification: Unlike native `s3nomi_app` and `s3nomi-cli` binaries (verified once offline against 2-of-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + the Autonomi `ML-DSA-65` `Pointer`), the browser Web Vault (`{web_url}`) inherently trusts the live HTTPS web origin on each load—audit it first with `s3nomi-cli audit-web {web_url}` or use verified native binaries."
-        ),
-        SiteLocale::Es => format!(
-            "Confianza en el origen de la Bóveda Web frente a verificación de binarios nativos: A diferencia de los binarios nativos `s3nomi_app` y `s3nomi-cli` (verificados una vez sin conexión frente a `release-manifest.v1.json` `Ed25519 + ML-DSA-65` 2 de 2 + el testigo `Pointer` `ML-DSA-65` de Autonomi), la Bóveda Web del navegador (`{web_url}`) confía inherentemente en el origen web HTTPS activo en cada carga: audítenlo primero con `s3nomi-cli audit-web {web_url}` o usen binarios nativos verificados."
-        ),
-        SiteLocale::Ar => format!(
-            "ثقة أصل خزنة الويب في المتصفح مقابل التحقق من الملفات التنفيذية الأصلية: على عكس الملفات التنفيذية الأصلية `s3nomi_app` و`s3nomi-cli` (التي يُتحقَّق منها مرة واحدة دون اتصال مقابل `release-manifest.v1.json` بتوقيع `Ed25519 + ML-DSA-65` 2 من 2 + شاهد `Pointer` `ML-DSA-65` على Autonomi)، فإن خزنة الويب في المتصفح (`{web_url}`) تثق بطبيعتها في أصل الويب HTTPS الحي عند كل تحميل — دقّقه أولًا عبر `s3nomi-cli audit-web {web_url}` أو استخدم الملفات التنفيذية الأصلية المُتحقَّق منها."
-        ),
-        SiteLocale::Zh => format!(
-            "浏览器 Web 保险库源站信任与原生二进制验证的差异：与原生 `s3nomi_app` 和 `s3nomi-cli` 二进制文件不同（它们只需离线验证一次 2-of-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + Autonomi `ML-DSA-65` `Pointer`），浏览器 Web 保险库（`{web_url}`）在每次加载时固有地信任实时 HTTPS 网页源站——请先使用 `s3nomi-cli audit-web {web_url}` 进行审计，或使用经过验证的原生二进制文件。"
-        ),
-        SiteLocale::Ru => format!(
-            "Доверие к источнику Веб-хранилища в браузере и проверка нативных бинарников: в отличие от нативных бинарных файлов `s3nomi_app` и `s3nomi-cli` (проверяемых один раз офлайн по 2-из-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + свидетелю Autonomi `ML-DSA-65` `Pointer`), браузерное Веб-хранилище (`{web_url}`) при каждой загрузке по своей природе доверяет живому HTTPS-источнику — сначала проведите его аудит командой `s3nomi-cli audit-web {web_url}` или используйте проверенные нативные бинарники."
-        ),
-        SiteLocale::Hi => format!(
-            "ब्राउज़र वेब-वॉल्ट मूल विश्वास बनाम नेटिव बाइनरी सत्यापन: नेटिव `s3nomi_app` और `s3nomi-cli` बाइनरी फ़ाइलों (जिन्हें 2-ऑफ़-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + Autonomi `ML-DSA-65` `Pointer` के विरुद्ध एक बार ऑफ़लाइन सत्यापित किया जाता है) के विपरीत, ब्राउज़र वेब वॉल्ट (`{web_url}`) प्रत्येक लोड पर स्वाभाविक रूप से लाइव HTTPS वेब मूल पर भरोसा करता है—पहले `s3nomi-cli audit-web {web_url}` से इसका ऑडिट करें या सत्यापित नेटिव बाइनरी का उपयोग करें।"
-        ),
     }
 }

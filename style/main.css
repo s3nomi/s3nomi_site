@@ -112,7 +112,7 @@ pre, code, .ltr-token, input[name="access_key_id"], input[name="secret_access_ke
 .nav-list a[aria-current="page"] { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 0.3em; text-decoration-color: var(--accent); }
 
 .site-footer { border-top: 1px solid var(--border); background: var(--surface-2); margin-top: 2rem; font-size: 1rem; color: var(--muted); }
-.site-footer p { margin: 0; }
+.site-footer p { margin: 0; max-width: none; flex: 1 1 100%; }
 
 /* Language switcher & i18n RTL/script typography */
 details.lang-menu { position: relative; background: transparent; border: 0; padding: 0; margin: 0; }
@@ -316,6 +316,10 @@ meter.status-meter {
 /* Price card */
 .price-card { background: var(--surface); border: 1px solid var(--border); border-radius: calc(var(--radius) * 1.4); box-shadow: var(--shadow); padding: 2rem; }
 .price-card.standalone { margin-block: 2rem; scroll-margin-top: 1.5rem; }
+.pricing-grid { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); margin-block: 1.5rem; align-items: start; scroll-margin-top: 1.5rem; }
+.pricing-grid-2 { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); margin-block: 1.5rem; align-items: start; }
+.pricing-grid .price-card.standalone, .pricing-grid-2 .price-card.standalone { margin-block: 0; padding: 1.5rem; }
+.pricing-shared-features { margin-block: 1.5rem; }
 .price { display: flex; align-items: baseline; gap: 0.15rem; margin: 0 0 1rem; line-height: 1; }
 .currency { font-size: 2rem; font-weight: 700; align-self: flex-start; margin-top: 0.4rem; }
 .amount { font-size: 5rem; font-weight: 800; letter-spacing: -0.04em; }
