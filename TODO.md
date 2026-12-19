@@ -1056,3 +1056,90 @@ Severity levels:
   - **Verification**:
     - Behavior-named unit and SSR tests verifying: (a) `PaymentRevoked` and `SuspendedAbuse` keys are rejected `403` on `POST /billing-portal` with `0` outbound Stripe API calls while active and `LapsedNaturalExpiry` `cus_...` keys succeed; (b) `POST /checkout/renew` errors focus and announce on `#renew-pass` across all 6 locales (and `LapsedNaturalExpiry` keys pass pre-Stripe validation alongside `../s3nomi` `17.3`); (c) zero `https://{bucket}.s3.s3nomi.net` hosted-endpoint claims remain on `/`, `/faq`, or `/docs` across all 6 locales; and (d) `fourteen_doc_suite_*` + dual-target `ssr` + `wasm32` `hydrate` `clippy -D warnings` + `cargo test --features ssr` pass `0` warnings.
 
+
+---
+
+### 6.G Second-Pass Production Landmines: Zero-JS CSRF, `tmpfs` Secret Loading & Post-Deploy Hydration Skew (`s3nomi_site` ↔ `../s3nomi` `18.1`, `18.5` ↔ `../s3nomi_app` `44.x`)
+
+- [x] **6.26 [P0 CRITICAL — CLAIM TICKET & ZERO-JS SECRET REVEAL BROKEN IN ALL BROWSERS] Accept Browser-Sent `Origin: null` When `Sec-Fetch-Site: same-origin` Proves Same-Origin, So HTML Forms on `Referrer-Policy: no-referrer` Pages (`POST /checkout/claim-ticket`, Zero-JS `POST /welcome/claim-secret`) Stop Failing `403 csrf_rejected` (`src/main.rs`)**
+  - **Location**: `src/main.rs` (`verify_same_origin_post_ext` `L5062-5169`, `insert_no_store_no_referrer_headers` `L4295-4312`, `is_sensitive_no_store_path` `L4357-4377`, claim-ticket form `L2201`, `checkout_claim_ticket` `L2780`, `claim_welcome_secret` `L7580-7600`, locale fallback `L2599`, `L7582`), `src/app.rs` (`/welcome` claim form `L7837-7905`), `SECURITY.md`, `SPECIFICATION.md`
+  - **Verified Failure**:
+    1. `/checkout*` and `/welcome*` responses carry `Referrer-Policy: no-referrer` (`is_sensitive_no_store_path` → `insert_no_store_no_referrer_headers`), and standalone pages also emit `<meta name="referrer" content="no-referrer">` (`L5639`).
+    2. Per the WHATWG Fetch "append a request `Origin` header" algorithm, a non-`cors`-mode, non-GET request (i.e. a plain HTML `<form method="post">` navigation) whose referrer policy is `no-referrer` serializes **`Origin: null`**, while the browser still sends `Sec-Fetch-Site: same-origin` and omits `Referer`.
+    3. `verify_same_origin_post_ext` accepts `Sec-Fetch-Site: same-origin` (`L5104-5107`) but then returns `false` for `Origin: null` (`L5118-5120`) **before** the `x-s3nomi-claim` proof is even considered (`L5154-5166`).
+    4. **Impact**: the zero-JS Pre-Checkout Claim Ticket page's **"Download claim ticket (.txt)"** form (`L2201` → `L2780`) fails `403` in every modern browser, and `/welcome`'s HTML-form secret reveal fails `403` for Tor/NoScript users, anyone who submits before the hydration WASM loads, and anyone whose hydration fails (see `6.28`). Because the `403` path runs before the form's hidden `lang` input is parsed and `Referer` is absent, the error page also always renders in English (`L2599`, `L7582`). Existing tests miss this because they set `Origin` synthetically. Note `L4753-4757` already switched `/pricing` feedback pages to `same-origin` for this same class of problem (`3.10.3`).
+  - **Required Updates**:
+    1. In `verify_same_origin_post_ext`, treat `Origin: null` as **neutral** (neither proof nor veto) *only* when exactly one `Sec-Fetch-Site: same-origin` header is present and no `Referer` contradicts it; keep rejecting `Origin: null` when `Sec-Fetch-Site` is absent or not `same-origin`, and keep all existing multi-header, cross-origin, and loopback rules. (`Sec-Fetch-Site` is a forbidden, browser-controlled header, and sandboxed/opaque-origin initiators send `cross-site`, not `same-origin`.)
+    2. For the claim-ticket and `/welcome` HTML forms, also resolve the locale from the request path prefix (`/es/…`) before the CSRF check so rejections render in the user's language.
+    3. Document the rule in `SECURITY.md` / `SPECIFICATION.md`.
+  - **Verification**:
+    - Behavior-named tests replaying exact browser header sets: (a) `Origin: null` + `Sec-Fetch-Site: same-origin` + no `Referer` succeeds on `POST /checkout/claim-ticket` and `POST /welcome/claim-secret`; (b) `Origin: null` without `Sec-Fetch-Site`, with `Sec-Fetch-Site: cross-site`, or with duplicate headers is rejected `403`; (c) a cross-origin `Origin` is still rejected; (d) the rejection page renders in the path locale. Pass dual-target `clippy -D warnings` + `cargo test --features ssr`.
+  - **Audit Note**: Completed `verify_same_origin_post_ext` (`Origin: null` neutral only with single `Sec-Fetch-Site: same-origin` and no contradicting `Referer`), localized `POST /{es,ar,zh,ru,hi}/{checkout/claim-ticket,welcome/claim-secret}` routes + form `action` URLs + `resolve_locale_from_uri_or_referer` + `is_sensitive_no_store_path` coverage for localized claim-ticket paths, `SECURITY.md` / `SPECIFICATION.md` contract docs, and `zero_js_csrf_accepts_origin_null_only_with_same_origin_fetch_site_and_localizes_rejections`.
+
+- [x] **6.27 [P0 CRITICAL — COMPANION TO `../s3nomi` `15.2` & `18.1`] Add `*_FILE` Loaders for Stripe & Admin Secrets and Document the `/run/s3nomi-secrets-site` Contract So `s3nomi_site` Can Run With Zero Plaintext Secrets in `/etc/s3nomi/s3nomi_site.env` (`src/stripe.rs`, `src/main.rs`, `src/orders.rs`)**
+  - **Location**: `src/stripe.rs` (`STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` loading `~L440`), `src/main.rs` (`S3NOMI_ADMIN_TOKEN` loading `~L345-355`, `ALL_RUNTIME_ENV_VARS`, startup validation `L585-620`), `src/orders.rs` (existing `S3NOMI_BLIND_INDEX_KEY_FILE` reader `L595-634` as the pattern), `README.md` §3, `SETUP.md`, `LAUNCH.md`, `tests/startup_validation.rs`
+  - **Verified Gap**: `s3nomi_site` implements `_FILE` loading only for `S3NOMI_BLIND_INDEX_KEY_FILE` (`orders.rs:682`) and `S3NOMI_BETA_INVITE_CODE_FILE` (`stripe.rs:825`). `../s3nomi` `15.2` removes `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and `S3NOMI_ADMIN_TOKEN` from the persistent env file, so without `_FILE` support the run script must export them as environment variables (readable via `/proc/<pid>/environ`), defeating the purpose. Today's bare-metal crash-loop from the blind key being unset in the run script is fixed on the `../s3nomi` side (`18.1` step 1).
+  - **Required Updates**:
+    1. Add `STRIPE_SECRET_KEY_FILE`, `STRIPE_WEBHOOK_SECRET_FILE`, and `S3NOMI_ADMIN_TOKEN_FILE` (and `S3NOMI_METRICS_TOKEN_FILE`, since `src/main.rs:350` falls back to `S3NOMI_METRICS_TOKEN`) using the same `O_NOFOLLOW` / regular-file / `<= 4 KiB` / `Zeroizing` reader as `read_blind_index_key_file_zeroizing`; the plain env var wins only if non-empty, and setting both to conflicting values is a startup error in `PROD`.
+    2. Register every new variable in `ALL_RUNTIME_ENV_VARS` and `README.md` §3 (keeping `fourteen_doc_suite_enforces_complete_runtime_env_var_parity` green), and document in `SETUP.md` / `LAUNCH.md` that bare-metal `PROD` reads all secrets from `/run/s3nomi-secrets-site/*.key` (`0400 s3nomi_site:s3nomi_site`).
+    3. Ensure startup validation error messages name the `_FILE` path (never the secret) when a file is missing or unreadable.
+  - **Verification**:
+    - Behavior-named unit and `tests/startup_validation.rs` cases verifying: (a) `PROD` starts with only `_FILE` variables set; (b) symlinked, oversized, or non-regular secret files are rejected; (c) conflicting env + file values fail closed in `PROD`; (d) env-var parity tests pass. Pass dual-target `clippy -D warnings` + `cargo test --features ssr` + `cargo test --release --test startup_validation --features ssr`.
+
+- [ ] **6.28 [P1 HIGH — POST-DEPLOY HYDRATION SKEW] Serve Content-Hashed `/pkg/*` Hydration Assets With Explicit Caching, So Returning Visitors Never Run Stale `s3nomi_site.js` / `.wasm` Against New SSR HTML After `./deploy.sh update` (`Cargo.toml`, `src/main.rs`, `src/app.rs` — Companion to `../s3nomi` `18.5`)**
+  - **Location**: `Cargo.toml` (`[package.metadata.leptos]` `L102-117`), `src/main.rs` (`load_leptos_options_with` `L9503-9523`, `/pkg` serving & `apply_outer_security_headers` `L4740-4780`, `serve_main_css` `L4952`), `src/app.rs` (`HydrationScripts`, `main_css_href`), `LAUNCH.md`, `SETUP.md`
+  - **Verified Gap**:
+    1. `[package.metadata.leptos]` omits `hash-files = true`, and no deploy script sets `LEPTOS_HASH_FILES`, so hydration assets are served at fixed URLs (`/pkg/s3nomi_site.js`, `/pkg/s3nomi_site.wasm`).
+    2. Only `/pkg/s3nomi_site.css` gets an explicit `Cache-Control` (`serve_main_css`, plus a `?v=` hash); `.js`/`.wasm` fall through to static file serving with `Last-Modified` and **no `Cache-Control`**, so browsers apply RFC 9111 §4.2.2 heuristic freshness (a fraction of the file's age) and may reuse stale bundles for hours after a deploy—breaking `wasm-bindgen` instantiation / Leptos hydration on pages like `/welcome` (and pushing users onto the HTML-form path fixed in `6.26`).
+    3. The current local `target/site/pkg/s3nomi_site.wasm` is `19,495,699` bytes; `../s3nomi/Caddyfile` does not compress `s3nomi.net` responses (`../s3nomi` `18.5`).
+  - **Required Updates**:
+    1. Set `hash-files = true` in `[package.metadata.leptos]` (with `../s3nomi` `18.5` propagating `LEPTOS_HASH_FILES=true`) so `HydrationScripts` emits hashed filenames.
+    2. Serve hashed `/pkg/*.{js,wasm}` with `Cache-Control: public, max-age=31536000, immutable` and any unhashed `/pkg/*` fallback with `Cache-Control: no-cache`; keep the CSS `?v=` mechanism consistent with the same policy.
+    3. Measure the `--release` (`wasm-release` profile) WASM size, record a budget in `LAUNCH.md`, and fail CI if it is exceeded.
+  - **Verification**:
+    - Behavior-named SSR/router tests verifying: (a) rendered HTML references hashed `.js`/`.wasm` names when hash files are enabled; (b) hashed assets return `immutable` caching and unhashed fallbacks return `no-cache`; (c) `/welcome` hydration still succeeds end-to-end. Pass dual-target `clippy -D warnings` + `cargo test --features ssr`.
+
+---
+
+## 7. UNCOMPAT: Remove Pre-Launch Backwards-Compatibility Shims, Legacy Sidecar Matchers & Aliases
+
+> **Goal:** Greenfield pre-launch cleanup (zero existing users). Strip dead legacy wrappers, bidirectional plaintext ↔ `pr1:` dual matching, redundant wire aliases, and free-text error fallbacks so `s3nomi_site` enforces one strict canonical contract with `../s3nomi` and `../s3nomi_app`.
+> **Cross-Repo Coordination:** Pair `7.1` with `../s3nomi` `20.4`; pair `7.2` with `../s3nomi` `20.1` and `../s3nomi_app` `45.3`.
+
+- [x] **7.1 [UNCOMPAT] Remove Dead `consume_provisioned_result_with_ttl` Wrapper and Bidirectional Plaintext ↔ `pr1:` Sidecar Dual Matching (`src/orders.rs`)**
+  - **Location**: `src/orders.rs` (`L930-957`, `L2150-2212`, `L2236-2296`, `L2298-2343`, `L2513-2537`, `L2813-2829`, `L3518-3550`, `L6307-6360`, `L10708`, `L10727`)
+  - **Cross-Repo**: Coordinate canonical `pr1:<64-hex>` preimage (`kind:id` vs `id`) with `../s3nomi` `20.4`.
+  - **Shims to Remove**:
+    1. Delete dead `consume_provisioned_result_with_ttl` (`L6307-6360`) — zero callers in `src/` or `tests/`.
+    2. Collapse `SessionMatchTokens::for_session` (`L930-957`), `CompletedMarkers::{insert_*,is_order_completed,expand_pinned_tokens}` (`L2150-2343`), `compact_results_locked` (`L2513-2537`), `compact_processed_and_failed_locked` (`L2813-2829`), and the order-writer `already_seen` check (`L3518-3550`) to one canonical `pr1:` blinded format and one preimage convention (remove plaintext Stripe ID branches and unprefixed-vs-`kind:` dual matching).
+    3. Replace the `"1.x/6.x compatibility"` dual-format fixture tests (`L10708`, `L10727`) with strict canonical tests.
+  - **Verification**: Dual-target `clippy -D warnings` (`ssr` + `wasm32` `hydrate`) && `cargo test --features ssr`.
+  - **Audit Note**: Deleted `consume_provisioned_result_with_ttl`, added `blind_kind_marker` enforcing canonical `pr1:` preimages (`"session:{id}"`, `"invoice:{id}"`, `"revocation:{id}"`, raw `event_id`), and collapsed `CompletedMarkers`, `record_seen_markers_from_json_line`, `compact_results_locked`, `compact_processed_and_failed_locked`, writer `already_seen`, `push_unique_blinded_ref`, `record_refunded_eea_excluded_at`, `record_secretless_topup_marker_at`, and `is_session_in_processed_files`. Intentionally kept `SessionMatchTokens::raw` alongside canonical `pr1_session` because `../s3nomi/src/provisioning/watcher.rs:1602` still writes plaintext `"session_id"` into fresh `.results.jsonl` entries (and `record_awaiting_async_order` writes plaintext to `.awaiting.jsonl`).
+
+- [x] **7.2 [UNCOMPAT] Remove `validate_key` JSON Field Aliases, Legacy Error-Text Fallbacks & `S3NOMI_METRICS_TOKEN` Fallback (`src/main.rs`)**
+  - **Location**: `src/main.rs` (`L343-357`, `L371-380`, `L413`, `L425`, `L1183-1228`, `L1341-1344`, `L1460-1476`, `L1542-1545`, `L1562-1565`, `L1572-1575`, `L11008-11053`, `L18870`, `L19108`, `L19485`)
+  - **Cross-Repo**: Pair `S3NOMI_ADMIN_TOKEN` / `S3NOMI_METRICS_TOKEN` with `../s3nomi` `20.1`, and notice field names with `../s3nomi_app` `45.3`.
+  - **Shims to Remove**:
+    1. In `parse_account_status_snapshot` (`L1542-1575`), drop `.or_else(...)` aliases: require canonical `total_egress_bytes` (drop `total_downloaded_bytes`), `pending_notices` (drop `notices`), and `notice_id` (drop `id`). Update tests at `L19108`, `L19485`.
+    2. In `classify_topup_validation_error` and `authenticate_account_against_s3nomi` (`L1183-1228`, `L1341-1344`, `L1460-1476`), match strictly on the canonical `error_code` values emitted by `../s3nomi`; drop synonym codes (`"deactivated_key"`, `"key_deactivated"`, `"subscription_expired"`, `"invalid_secret"`, `"not_found"`) and delete `is_inactive_account_error_msg` / free-text substring fallbacks. Update test at `L18870`.
+    3. Drop the `S3NOMI_ADMIN_TOKEN` → `S3NOMI_METRICS_TOKEN` fallback (`L343-357`, `L371-380`, `L413`, `L425`) and update `L11008-11053`.
+  - **Verification**: Dual-target `clippy -D warnings` (`ssr` + `wasm32` `hydrate`) && `cargo test --features ssr` && `cargo test --release --test startup_validation --features ssr`.
+
+- [x] **7.3 [UNCOMPAT] Remove Dead Zero-Email Stub, `"renew"` Synonym & Legacy Top-Up Metadata Heuristics (`src/stripe.rs`)**
+  - **Location**: `src/stripe.rs` (`L4224-4226`, `L4376-4379`, `L4386-4418`, `L4439-4455`, `L4466-4472`, `L4531`, `L4553`, `L5922`, `L6083-6085`, `L6102`, `L6111`, `L6150-6152`, `L6268-6270`, `L6409-6411`, `L6522-6524`, `L10210-10211`)
+  - **Shims to Remove**:
+    1. Delete dead `sanitize_extracted_email` (`L4466-4472`, always returns `None`), its literal-`None` call sites (`L4531`, `L5922`, `L6102`), `"email": null` writes (`L4553`, `L5922`, `L6111`), and unit assertions (`L10210-10211`). Verify `../s3nomi` does not require `"email"` in `orders.jsonl`.
+    2. Accept only canonical `order_type == "renewal"` — drop `"renew"` checks at `L4224-4226`, `L6083-6085`, `L6150-6152`, `L6268-6270`, `L6409-6411`, `L6522-6524`.
+    3. Remove `metadata["topup_quantity"]` → `metadata["quantity"]` fallback and the pre-scaled `quota_gb` guessing heuristic (`L4376-4455`); require the canonical keys written by `create_topup_checkout_session_*` (`unit_quota_gb`, `topup_quantity`, `quota_gb`).
+  - **Verification**: Dual-target `clippy -D warnings` (`ssr` + `wasm32` `hydrate`) && `cargo test --features ssr`.
+
+- [x] **7.4 [UNCOMPAT] Review & Tighten Borderline Aliases, Dual Transports & Legacy Stripe/Test Fallbacks (`src/orders.rs`, `src/main.rs`, `src/stripe.rs`, `src/app.rs`)**
+  - **Location**: `src/orders.rs` (`L4003-4014`), `src/main.rs` (`L8176-8233`, `L8755-8761`, `L8978-8989`, `L9088-9101`), `src/stripe.rs` (`L4265-4269`, `L4474-4489`, `L4520-4523`, `L5220-5222`, `L5830-5834`, `L5862-5866`), `src/app.rs` (`L2358-2383`)
+  - **Audit Each Item**:
+    1. `canonicalize_deactivation_reason` (`src/app.rs:2358-2383`): collapse 3-way casing/separator normalization to the single canonical wire string emitted by `../s3nomi` (`lapsed_natural_expiry`, `payment_revoked`, `suspended_abuse`), updating `src/main.rs:19123, 19155`.
+    2. Synthetic `akia...` / `s3nomi-akia...` bucket suppression (`src/orders.rs:4003-4014`): delete once confirmed `../s3nomi` no longer falls back on omitted top-up `"bucket"`.
+    3. `extract_consume_token_zeroizing` (`src/main.rs:8176-8233`, `L8755-8761`): check `../s3nomi_app` and collapse dual `Authorization: Bearer` + JSON body `consume_token` to one transport (prefer `Authorization: Bearer`).
+    4. `/app` and `/{locale}/app` redirects to `/download` (`src/main.rs:8978-8989`, `L9088-9101`): remove if nothing links to `/app`.
+    5. `metadata["access_key_id"]` → `client_reference_id` fallback (`src/stripe.rs:4265-4269`, `L4520-4523`), multi-type `extract_topup_secret_authenticated` (`L4474-4489` — keep `"1"`/`"0"` only), deprecated Stripe `line["plan"]` fallback (`L5830-5834`, `L5862-5866`), and `hydrate_checkout_session_payment_details_for_eea` `404 -> Ok(())` mock-test shim (`L5220-5222`).
+  - **Verification**: Dual-target `clippy -D warnings` (`ssr` + `wasm32` `hydrate`) && `cargo test --features ssr`.
+  - **Audit Note**: (1) `canonicalize_deactivation_reason` now matches strictly `"lapsed_natural_expiry"`, `"payment_revoked"`, and `"suspended_abuse"` (mapping to internal PascalCase display names; `src/app.rs:4743` and `src/main.rs:6858` no longer re-canonicalize already-canonicalized snapshots). (2) Removed synthetic `akia...`/`s3nomi-akia...` bucket suppression in `src/orders.rs`. (3) `extract_consume_token_zeroizing` strictly requires `Authorization: Bearer` and `PairConsumeRequest` dropped `consume_token` with `#[serde(deny_unknown_fields)]` (matching `../s3nomi_app/rust/src/claim_pairing/relay.rs`, which no longer sends `consume_token` in the JSON body). (4) Removed `/app`, `/app/`, `/{locale}/app`, and `/{locale}/app/` redirects. (5) Dropped `client_reference_id` fallback, restricted `extract_topup_secret_authenticated` to `"1"`/`"0"` only, dropped deprecated Stripe `line["plan"]`/`item["plan"]` fallbacks, and made `hydrate_checkout_session_payment_details_for_eea` fail closed on `404`.

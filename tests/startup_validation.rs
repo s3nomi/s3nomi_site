@@ -889,3 +889,226 @@ async fn startup_rejects_malformed_or_empty_beta_checkout_gate_in_prod_and_dev()
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn production_startup_accepts_file_only_secrets_and_rejects_bad_or_conflicting_secret_files() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("s3nomi_site_boot_secret_files_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+    let stripe_secret_val = "sk_live_file_only_secret_627_no_leak";
+    let webhook_secret_val = "whsec_file_only_secret_627_no_leak";
+    let admin_token_val = "live_admin_file_only_tok_627_no_leak";
+    let blind_key_hex = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    let stripe_key_file = tmp_dir.join("stripe_secret_key.key");
+    let webhook_key_file = tmp_dir.join("stripe_webhook_secret.key");
+    let admin_tok_file = tmp_dir.join("admin_token.key");
+    let blind_key_file = tmp_dir.join("blind_index.key");
+    std::fs::write(&stripe_key_file, format!("{stripe_secret_val}\n")).unwrap();
+    std::fs::write(&webhook_key_file, format!("{webhook_secret_val}\r\n")).unwrap();
+    std::fs::write(&admin_tok_file, format!("{admin_token_val}\n")).unwrap();
+    std::fs::write(&blind_key_file, format!("{blind_key_hex}\n")).unwrap();
+
+    let stripe_key_path = stripe_key_file.to_string_lossy().into_owned();
+    let webhook_key_path = webhook_key_file.to_string_lossy().into_owned();
+    let admin_tok_path = admin_tok_file.to_string_lossy().into_owned();
+    let blind_key_path = blind_key_file.to_string_lossy().into_owned();
+
+    // Pick a free loopback port for the PROD boot smoke check.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let site_addr = format!("127.0.0.1:{port}");
+
+    // (a) PROD starts cleanly and serves 200 OK on /healthz with ONLY *_FILE vars set!
+    let mut child = Command::new(bin_path())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LEPTOS_ENV", "PROD")
+        .env("LEPTOS_OUTPUT_NAME", "s3nomi_site")
+        .env("LEPTOS_SITE_ADDR", &site_addr)
+        .env("LEPTOS_SITE_ROOT", "target/site")
+        .env("LEPTOS_SITE_PKG_DIR", "pkg")
+        .env("SITE_URL", "https://s3nomi.net")
+        .env("STRIPE_SECRET_KEY_FILE", &stripe_key_path)
+        .env("STRIPE_WEBHOOK_SECRET_FILE", &webhook_key_path)
+        .env("S3NOMI_ADMIN_TOKEN_FILE", &admin_tok_path)
+        .env("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080")
+        .env("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_key_path)
+        .env(
+            "S3NOMI_SHA256_LINUX",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        )
+        .env(
+            "S3NOMI_SHA256_MACOS",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        )
+        .env(
+            "S3NOMI_SHA256_WINDOWS",
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        )
+        .env(
+            "S3NOMI_SHA256_ANDROID",
+            "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
+        )
+        .env("ORDERS_FILE", &orders_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn s3nomi_site with *_FILE secrets");
+
+    let mut healthy = false;
+    for _ in 0..50 {
+        if let Some(status) = child.try_wait().unwrap() {
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "s3nomi_site exited unexpectedly ({status}) with *_FILE-only PROD config:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        if let Ok(mut stream) = std::net::TcpStream::connect(&site_addr) {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.write_all(
+                b"GET /healthz HTTP/1.1\r\nHost: s3nomi.net\r\nConnection: close\r\n\r\n",
+            );
+            let mut resp = String::new();
+            let _ = stream.read_to_string(&mut resp);
+            if resp.starts_with("HTTP/1.1 200") {
+                healthy = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        healthy,
+        "PROD server with only *_FILE secrets must serve 200 /healthz"
+    );
+
+    let base_prod: Vec<(&str, &str)> = vec![
+        ("LEPTOS_ENV", "PROD"),
+        ("SITE_URL", "https://s3nomi.net"),
+        ("STRIPE_SECRET_KEY_FILE", &stripe_key_path),
+        ("STRIPE_WEBHOOK_SECRET_FILE", &webhook_key_path),
+        ("S3NOMI_ADMIN_TOKEN_FILE", &admin_tok_path),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_key_path),
+        (
+            "S3NOMI_SHA256_LINUX",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "S3NOMI_SHA256_MACOS",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
+        (
+            "S3NOMI_SHA256_WINDOWS",
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        ),
+        (
+            "S3NOMI_SHA256_ANDROID",
+            "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
+        ),
+        ("ORDERS_FILE", &orders_path),
+    ];
+
+    // (b) Symlinked, oversized (> 4096 bytes), non-regular (dir), and missing secret files are rejected.
+    let oversized_file = tmp_dir.join("oversized.key");
+    let oversized_val = format!("sk_live_{}", "A".repeat(4100));
+    std::fs::write(&oversized_file, &oversized_val).unwrap();
+    let oversized_path = oversized_file.to_string_lossy().into_owned();
+    let dir_path = tmp_dir.to_string_lossy().into_owned();
+    let missing_path = tmp_dir.join("missing.key").to_string_lossy().into_owned();
+
+    let mut bad_cases: Vec<(&str, &str, &str, &str)> = vec![
+        (
+            "STRIPE_SECRET_KEY_FILE",
+            &oversized_path,
+            "STRIPE_SECRET_KEY_FILE",
+            "AAAA",
+        ),
+        (
+            "STRIPE_WEBHOOK_SECRET_FILE",
+            &dir_path,
+            "STRIPE_WEBHOOK_SECRET_FILE",
+            webhook_secret_val,
+        ),
+        (
+            "S3NOMI_ADMIN_TOKEN_FILE",
+            &missing_path,
+            "S3NOMI_ADMIN_TOKEN_FILE",
+            admin_token_val,
+        ),
+    ];
+    #[cfg(unix)]
+    let symlink_path = {
+        let sym = tmp_dir.join("sym_admin.key");
+        std::os::unix::fs::symlink(&admin_tok_file, &sym).unwrap();
+        sym.to_string_lossy().into_owned()
+    };
+    #[cfg(unix)]
+    bad_cases.push((
+        "S3NOMI_ADMIN_TOKEN_FILE",
+        &symlink_path,
+        "S3NOMI_ADMIN_TOKEN_FILE",
+        admin_token_val,
+    ));
+
+    for (override_key, override_val, expected_label, must_not_leak) in bad_cases {
+        let mut envs: Vec<(&str, &str)> = base_prod
+            .iter()
+            .copied()
+            .filter(|(k, _)| *k != override_key)
+            .collect();
+        envs.push((override_key, override_val));
+        let (code, out) = run_expecting_startup_exit(&envs).await;
+        assert_eq!(code, Some(1), "override={override_key}\n{out}");
+        assert!(out.contains(expected_label), "override={override_key}\n{out}");
+        assert!(
+            !out.contains(must_not_leak),
+            "secret leaked for {override_key}:\n{out}"
+        );
+    }
+
+    // (c) Conflicting plain env + *_FILE values fail closed in PROD without leaking either secret.
+    for (plain_key, plain_val, file_key, file_secret) in [
+        (
+            "STRIPE_SECRET_KEY",
+            "sk_live_conflict_env_627_SECRET",
+            "STRIPE_SECRET_KEY_FILE",
+            stripe_secret_val,
+        ),
+        (
+            "STRIPE_WEBHOOK_SECRET",
+            "whsec_conflict_env_627_SECRET",
+            "STRIPE_WEBHOOK_SECRET_FILE",
+            webhook_secret_val,
+        ),
+        (
+            "S3NOMI_ADMIN_TOKEN",
+            "admin_conflict_env_627_SECRET",
+            "S3NOMI_ADMIN_TOKEN_FILE",
+            admin_token_val,
+        ),
+    ] {
+        let mut envs = base_prod.clone();
+        envs.push((plain_key, plain_val));
+        let (code, out) = run_expecting_startup_exit(&envs).await;
+        assert_eq!(code, Some(1), "conflict={plain_key}/{file_key}\n{out}");
+        assert!(out.contains(plain_key), "output:\n{out}");
+        assert!(out.contains(file_key), "output:\n{out}");
+        assert!(!out.contains(plain_val), "env secret leaked:\n{out}");
+        assert!(!out.contains(file_secret), "file secret leaked:\n{out}");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

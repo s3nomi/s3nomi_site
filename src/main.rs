@@ -324,12 +324,24 @@ mod server {
 
     impl AdminAuthConfig {
         pub(crate) fn from_env() -> Self {
-            Self::from_env_with(orders::read_utf8_env_zeroizing)
+            Self::from_env_and_file_with(
+                orders::read_utf8_env_zeroizing,
+                orders::read_secret_file_zeroizing,
+            )
         }
 
-        pub(crate) fn from_env_with<F>(mut lookup: F) -> Self
+        #[cfg(test)]
+        pub(crate) fn from_env_with<F>(lookup: F) -> Self
         where
             F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+        {
+            Self::from_env_and_file_with(lookup, orders::read_secret_file_zeroizing)
+        }
+
+        pub(crate) fn from_env_and_file_with<F, R>(mut lookup: F, mut read_file: R) -> Self
+        where
+            F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+            R: FnMut(&str, &str) -> Result<Zeroizing<Vec<u8>>, String>,
         {
             let admin_url = match lookup("S3NOMI_ADMIN_URL") {
                 Err(_) => INVALID_UTF8_SENTINEL.to_string(),
@@ -340,20 +352,16 @@ mod server {
                 }
             };
 
-            // Fail closed on non-UTF-8 `S3NOMI_ADMIN_TOKEN`: NEVER silently downgrade to
-            // `S3NOMI_METRICS_TOKEN`, matching `s3nomi::resolve_required_admin_token`.
-            let (admin_token, admin_token_error) = match lookup("S3NOMI_ADMIN_TOKEN") {
+            // Fail closed on missing, conflicting, unreadable, or non-UTF-8 `S3NOMI_ADMIN_TOKEN[_FILE]`.
+            let (admin_token, admin_token_error) = match orders::resolve_secret_env_or_file_with(
+                "S3NOMI_ADMIN_TOKEN",
+                "S3NOMI_ADMIN_TOKEN_FILE",
+                &mut lookup,
+                &mut read_file,
+            ) {
+                Ok(Some(tok)) => (Some(tok), None),
+                Ok(None) => (None, None),
                 Err(e) => (None, Some(e)),
-                Ok(Some(tok)) if !tok.trim().is_empty() => {
-                    (Some(Zeroizing::new(tok.trim().to_owned())), None)
-                }
-                Ok(_) => match lookup("S3NOMI_METRICS_TOKEN") {
-                    Err(e) => (None, Some(e)),
-                    Ok(Some(mtok)) if !mtok.trim().is_empty() => {
-                        (Some(Zeroizing::new(mtok.trim().to_owned())), None)
-                    }
-                    Ok(_) => (None, None),
-                },
             };
 
             Self {
@@ -363,20 +371,24 @@ mod server {
             }
         }
 
+        pub(crate) fn has_explicit_secret_error(&self) -> bool {
+            self.admin_token_error.is_some()
+        }
+
         pub(crate) fn validated_bearer_token(&self) -> Result<&str, String> {
             if let Some(ref err) = self.admin_token_error {
                 return Err(err.clone());
             }
             let Some(ref raw_tok) = self.admin_token else {
-                return Err("S3NOMI_ADMIN_TOKEN (or S3NOMI_METRICS_TOKEN) is not set".into());
+                return Err("S3NOMI_ADMIN_TOKEN is not set".into());
             };
             let trimmed = raw_tok.trim();
             if trimmed.is_empty() {
-                return Err("S3NOMI_ADMIN_TOKEN (or S3NOMI_METRICS_TOKEN) is not set".into());
+                return Err("S3NOMI_ADMIN_TOKEN is not set".into());
             }
             if !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
                 return Err(
-                    "S3NOMI_ADMIN_TOKEN / S3NOMI_METRICS_TOKEN must contain only visible ASCII characters without whitespace or control characters"
+                    "S3NOMI_ADMIN_TOKEN must contain only visible ASCII characters without whitespace or control characters"
                         .into(),
                 );
             }
@@ -410,7 +422,7 @@ mod server {
             if let Ok(tok) = self.validated_bearer_token() {
                 if tok == INSECURE_DEMO_ADMIN_TOKEN {
                     problems.push(
-                        "S3NOMI_ADMIN_TOKEN / S3NOMI_METRICS_TOKEN uses the hardcoded Void VM demo token in production"
+                        "S3NOMI_ADMIN_TOKEN uses the hardcoded Void VM demo token in production"
                             .into(),
                     );
                 } else if tok.chars().all(|c| c == '.')
@@ -422,7 +434,7 @@ mod server {
                     || tok.starts_with("REPLACE_WITH_")
                 {
                     problems.push(
-                        "S3NOMI_ADMIN_TOKEN / S3NOMI_METRICS_TOKEN uses a placeholder value in production"
+                        "S3NOMI_ADMIN_TOKEN uses a placeholder value in production"
                             .into(),
                     );
                 }
@@ -640,6 +652,9 @@ mod server {
             p.extend(legal_cfg.validate());
             p.extend(app_release_cfg.validate());
             p.extend(orders::validate_public_s3_endpoint_env(false));
+            if stripe_cfg.has_explicit_secret_error() || admin_cfg.has_explicit_secret_error() {
+                fatal_dev_error = true;
+            }
             if let Some(err) = blind_index_resolution.explicit_error {
                 p.push(err);
                 fatal_dev_error = true;
@@ -1180,51 +1195,14 @@ mod server {
         Ok(found)
     }
 
-    fn classify_topup_validation_error(
-        status: reqwest::StatusCode,
-        err_code: &str,
-        err_msg: &str,
-        has_secret: bool,
-    ) -> KeyValidationOutcome {
-        let code_lc = err_code.trim().to_ascii_lowercase();
-        let msg_lc = err_msg.trim().to_ascii_lowercase();
-
-        match code_lc.as_str() {
-            "key_revoked" | "deactivated_key" | "key_deactivated" => {
-                return KeyValidationOutcome::KeyDeactivated;
-            }
-            "expired_subscription" | "subscription_expired" => {
-                return KeyValidationOutcome::SubscriptionExpired;
-            }
-            "account_inactive" | "tenant_deactivated" | "payment_revoked" => {
-                return KeyValidationOutcome::AccountInactive;
-            }
-            "secret_mismatch" | "invalid_secret" => {
-                return KeyValidationOutcome::SecretMismatch;
-            }
-            "invalid_key" | "not_found" => {
-                return KeyValidationOutcome::InvalidKey;
-            }
-            _ => {}
+    fn classify_topup_validation_error(err_code: &str) -> KeyValidationOutcome {
+        match err_code.trim() {
+            "key_revoked" => KeyValidationOutcome::KeyDeactivated,
+            "expired_subscription" => KeyValidationOutcome::SubscriptionExpired,
+            "account_inactive" | "payment_revoked" => KeyValidationOutcome::AccountInactive,
+            "secret_mismatch" => KeyValidationOutcome::SecretMismatch,
+            _ => KeyValidationOutcome::InvalidKey,
         }
-
-        if msg_lc.contains("revoked") || msg_lc.contains("deleted api key") {
-            return KeyValidationOutcome::KeyDeactivated;
-        }
-        if msg_lc.contains("subscription has expired") && !msg_lc.contains("deactivated") {
-            return KeyValidationOutcome::SubscriptionExpired;
-        }
-        if status == reqwest::StatusCode::GONE || is_inactive_account_error_msg(&msg_lc) {
-            return KeyValidationOutcome::AccountInactive;
-        }
-        if has_secret
-            && (msg_lc.contains("secret_key does not match")
-                || msg_lc.contains("invalid credentials")
-                || msg_lc.contains("invalid secret"))
-        {
-            return KeyValidationOutcome::SecretMismatch;
-        }
-        KeyValidationOutcome::InvalidKey
     }
 
     /// Validates `access_key_id` (normalized to uppercase `AKIA...`) and optional `secret_access_key`
@@ -1328,19 +1306,13 @@ mod server {
         ) {
             let mut json = resp.json::<serde_json::Value>().await.unwrap_or_default();
             let err_code = json["error_code"].as_str().unwrap_or("").to_owned();
-            let err_msg = json["error"].as_str().unwrap_or("").to_owned();
             orders::zeroize_json_value(&mut json);
-            classify_topup_validation_error(status, &err_code, &err_msg, sk_trimmed.is_some())
+            classify_topup_validation_error(&err_code)
         } else {
             KeyValidationOutcome::ServiceUnavailable(format!(
                 "admin endpoint returned HTTP {status}"
             ))
         }
-    }
-
-    fn is_inactive_account_error_msg(err_msg: &str) -> bool {
-        let lower = err_msg.to_ascii_lowercase();
-        lower.contains("deactivated") || lower.contains("subscription has expired")
     }
 
     /// Authenticates a subscriber's `(access_key_id, secret_access_key)` pair against local `s3nomi`
@@ -1450,26 +1422,10 @@ mod server {
                 | reqwest::StatusCode::UNPROCESSABLE_ENTITY
         ) {
             let mut json = resp.json::<serde_json::Value>().await.unwrap_or_default();
-            let err_code = json["error_code"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            let err_msg = json["error"].as_str().unwrap_or("").to_owned();
+            let err_code = json["error_code"].as_str().unwrap_or("").trim().to_owned();
             orders::zeroize_json_value(&mut json);
             match err_code.as_str() {
-                "invalid_key" | "not_found" | "secret_mismatch" | "invalid_secret"
-                | "key_revoked" | "deactivated_key" | "key_deactivated" => {
-                    BillingAuthOutcome::InvalidCredentials
-                }
-                "expired_subscription"
-                | "subscription_expired"
-                | "payment_revoked"
-                | "account_inactive"
-                | "tenant_deactivated" => BillingAuthOutcome::AccountInactive,
-                _ if status == reqwest::StatusCode::GONE
-                    || is_inactive_account_error_msg(&err_msg) =>
-                {
+                "expired_subscription" | "payment_revoked" | "account_inactive" => {
                     BillingAuthOutcome::AccountInactive
                 }
                 _ => BillingAuthOutcome::InvalidCredentials,
@@ -1541,7 +1497,6 @@ mod server {
             .or_else(|| total_uploaded_bytes.and_then(|_| yearly_quota_bytes.checked_mul(3)));
         let total_egress_bytes = json
             .get("total_egress_bytes")
-            .or_else(|| json.get("total_downloaded_bytes"))
             .and_then(serde_json::Value::as_i64)
             .map(|v| v.max(0));
         let max_egress_bytes = json
@@ -1561,7 +1516,6 @@ mod server {
 
         let raw_notices = json
             .get("pending_notices")
-            .or_else(|| json.get("notices"))
             .and_then(serde_json::Value::as_array);
         let mut notices = Vec::new();
         if let Some(arr) = raw_notices {
@@ -1569,11 +1523,8 @@ mod server {
                 let created_at_ms = item["created_at_ms"].as_i64().unwrap_or(0);
                 let restore_eligible_after_ms = item["restore_eligible_after_ms"].as_i64();
                 notices.push(AccountNoticeView {
-                    notice_id: opt_sanitized_status_text(
-                        item["notice_id"].as_str().or_else(|| item["id"].as_str()),
-                        128,
-                    )
-                    .unwrap_or_default(),
+                    notice_id: opt_sanitized_status_text(item["notice_id"].as_str(), 128)
+                        .unwrap_or_default(),
                     created_at_ms,
                     created_at_utc: format_unix_ms_utc(created_at_ms),
                     kind: opt_sanitized_status_text(item["kind"].as_str(), 64)
@@ -1848,22 +1799,34 @@ mod server {
         } else if matches!(
             status,
             reqwest::StatusCode::BAD_REQUEST
+                | reqwest::StatusCode::FORBIDDEN
                 | reqwest::StatusCode::NOT_FOUND
                 | reqwest::StatusCode::GONE
                 | reqwest::StatusCode::UNPROCESSABLE_ENTITY
         ) {
             let mut json = resp.json::<serde_json::Value>().await.unwrap_or_default();
+            let err_code = json["error_code"].as_str().unwrap_or("").trim().to_owned();
             let err_msg = json["error"].as_str().unwrap_or("").to_owned();
             orders::zeroize_json_value(&mut json);
             if err_msg.contains("Invalid order_type") {
                 KeyRotationOutcome::UnsupportedByGateway(format!(
                     "unsupported order_type rejected (HTTP {status})"
                 ))
-            } else if status == reqwest::StatusCode::GONE || is_inactive_account_error_msg(&err_msg)
-            {
-                KeyRotationOutcome::AccountInactive
             } else {
-                KeyRotationOutcome::InvalidCredentials
+                match err_code.as_str() {
+                    "expired_subscription" | "payment_revoked" | "account_inactive" => {
+                        KeyRotationOutcome::AccountInactive
+                    }
+                    "invalid_key" | "secret_mismatch" | "key_revoked" => {
+                        KeyRotationOutcome::InvalidCredentials
+                    }
+                    _ if status == reqwest::StatusCode::FORBIDDEN => {
+                        KeyRotationOutcome::ServiceUnavailable(format!(
+                            "admin endpoint returned HTTP {status}"
+                        ))
+                    }
+                    _ => KeyRotationOutcome::InvalidCredentials,
+                }
             }
         } else {
             KeyRotationOutcome::ServiceUnavailable(format!("admin endpoint returned HTTP {status}"))
@@ -1944,6 +1907,18 @@ mod server {
             return SiteLocale::En;
         };
         s3nomi_site::i18n::resolve_locale_from_path_and_query(uri.path(), uri.query())
+    }
+
+    fn resolve_locale_from_uri_or_referer(
+        uri: &axum::http::Uri,
+        headers: &HeaderMap,
+    ) -> SiteLocale {
+        let path_loc =
+            s3nomi_site::i18n::resolve_locale_from_path_and_query(uri.path(), uri.query());
+        if path_loc != SiteLocale::En {
+            return path_loc;
+        }
+        resolve_locale_from_referer_header(headers)
     }
 
     fn resolve_locale_from_code_or_referer(
@@ -2191,6 +2166,7 @@ mod server {
             "<p class=\"fine\">{}</p>",
             escape_html_zeroizing(p.ticket_lead_standard).as_str()
         );
+        let claim_ticket_action = loc.localize_path("/checkout/claim-ticket");
         let inner = format!(
             "<h1>{}</h1>\
              {ticket_notice}\
@@ -2198,7 +2174,7 @@ mod server {
                  <p><strong>{}</strong></p>\
                  <p class=\"ticket-url\"><code dir=\"ltr\">{}</code></p>\
                  <div class=\"cta-row\">\
-                     <form method=\"post\" action=\"/checkout/claim-ticket\" class=\"inline-action-form\">\
+                     <form method=\"post\" action=\"{claim_ticket_action}\" class=\"inline-action-form\">\
                          <input type=\"hidden\" name=\"session_id\" value=\"{}\" />\
                          <input type=\"hidden\" name=\"lang\" value=\"{}\" />\
                          <button class=\"btn btn-ghost\" type=\"submit\">{}</button>\
@@ -2596,7 +2572,7 @@ mod server {
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| s.to_ascii_lowercase().contains("application/json"));
-        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let pre_loc = resolve_locale_from_uri_or_referer(req.uri(), req.headers());
         let pre_pricing_href = pre_loc.localize_path("/pricing");
         if !verify_same_origin_post(req.headers(), &st.stripe.site_url, st.is_production()) {
             let p = pricing_copy(pre_loc);
@@ -4357,7 +4333,10 @@ mod server {
     fn is_sensitive_no_store_path(path: &str) -> bool {
         let (base_path, loc_opt) = s3nomi_site::i18n::strip_locale_prefix(path);
         let base_trimmed = base_path.trim_end_matches('/');
-        if base_trimmed == "/welcome" || base_path.starts_with("/welcome/") {
+        if base_trimmed == "/welcome"
+            || base_path.starts_with("/welcome/")
+            || base_trimmed == "/checkout/claim-ticket"
+        {
             return true;
         }
         if loc_opt.is_some() {
@@ -4494,8 +4473,6 @@ mod server {
                 | "/pricing/"
                 | "/download"
                 | "/download/"
-                | "/app"
-                | "/app/"
                 | "/docs"
                 | "/docs/"
                 | "/mission"
@@ -5091,6 +5068,7 @@ mod server {
         };
 
         let mut positive_proof = false;
+        let mut sfs_is_same_origin = false;
 
         let sfs_vals: Vec<_> = headers.get_all("sec-fetch-site").iter().collect();
         if sfs_vals.len() > 1 {
@@ -5104,6 +5082,7 @@ mod server {
             if sfs.is_empty() || !sfs.eq_ignore_ascii_case("same-origin") {
                 return false;
             }
+            sfs_is_same_origin = true;
             positive_proof = true;
         }
 
@@ -5116,16 +5095,22 @@ mod server {
                 return false;
             };
             let trimmed = orig_str.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+            if trimmed.is_empty() {
                 return false;
             }
-            let Some(norm_orig) = normalize_origin_scheme_authority(trimmed) else {
-                return false;
-            };
-            if !is_allowed_origin(&norm_orig) {
-                return false;
+            if trimmed.eq_ignore_ascii_case("null") {
+                if !sfs_is_same_origin {
+                    return false;
+                }
+            } else {
+                let Some(norm_orig) = normalize_origin_scheme_authority(trimmed) else {
+                    return false;
+                };
+                if !is_allowed_origin(&norm_orig) {
+                    return false;
+                }
+                positive_proof = true;
             }
-            positive_proof = true;
         }
 
         let ref_vals: Vec<_> = headers
@@ -6831,14 +6816,11 @@ mod server {
                 .unwrap()
         } else {
             let p = pricing_copy(locale);
-            let canonical_reason = snapshot
-                .deactivation_reason
-                .as_deref()
-                .and_then(canonicalize_deactivation_reason);
+            let canonical_reason = snapshot.deactivation_reason.as_deref();
             let status_label_esc = escape_html_zeroizing(account_status_state_label(
                 locale,
                 snapshot.is_active,
-                canonical_reason.as_deref(),
+                canonical_reason,
             ));
             let ak_esc = escape_html_zeroizing(&snapshot.access_key);
             let tid_row = if snapshot.tenant_id.is_empty() {
@@ -6908,7 +6890,7 @@ mod server {
                     escape_html_zeroizing(p.rescue_fine_docs_link).as_str(),
                     format_backtick_html_escaped(p.rescue_fine_after),
                 )
-            } else if canonical_reason.as_deref() == Some("PaymentRevoked") {
+            } else if canonical_reason == Some("PaymentRevoked") {
                 format!(
                     "<p class=\"alert\" role=\"alert\">{}<a href=\"mailto:{}\">{}</a>{}</p>",
                     format_backtick_html_escaped(p.inactive_payment_revoked_before_email),
@@ -6916,7 +6898,7 @@ mod server {
                     contact_esc.as_str(),
                     format_backtick_html_escaped(p.inactive_payment_revoked_after_email),
                 )
-            } else if canonical_reason.as_deref() == Some("SuspendedAbuse") {
+            } else if canonical_reason == Some("SuspendedAbuse") {
                 format!(
                     "<p class=\"alert\" role=\"alert\">{}</p>",
                     format_backtick_html_escaped(p.inactive_suspended_abuse)
@@ -7579,7 +7561,7 @@ mod server {
             .contains("application/json");
         let prefers_json = prefers_json_response(req.headers());
         let pre_output_mode = if prefers_json { "json" } else { "html" };
-        let pre_loc = resolve_locale_from_referer_header(req.headers());
+        let pre_loc = resolve_locale_from_uri_or_referer(req.uri(), req.headers());
         let w_pre = welcome_copy(pre_loc);
 
         if !verify_same_origin_post_ext(
@@ -8152,55 +8134,30 @@ mod server {
         found
     }
 
-    fn extract_consume_token_zeroizing(
-        headers: &HeaderMap,
-        json_token: Option<&str>,
-    ) -> Result<Zeroizing<[u8; 32]>, StatusCode> {
+    fn extract_consume_token_zeroizing(headers: &HeaderMap) -> Result<Zeroizing<[u8; 32]>, StatusCode> {
         let auth_vals: Vec<_> = headers
             .get_all(axum::http::header::AUTHORIZATION)
             .iter()
             .collect();
-        if auth_vals.len() > 1 {
+        if auth_vals.len() != 1 {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        let header_tok_opt = if let Some(hv) = auth_vals.first() {
-            let Ok(raw) = hv.to_str() else {
-                return Err(StatusCode::UNAUTHORIZED);
-            };
-            let trimmed = raw.trim();
-            let Some((scheme, rest)) = trimmed.split_once(' ') else {
-                return Err(StatusCode::UNAUTHORIZED);
-            };
-            if !scheme.eq_ignore_ascii_case("bearer") {
-                return Err(StatusCode::UNAUTHORIZED);
-            }
-            let tok = rest.trim();
-            if tok.is_empty() {
-                return Err(StatusCode::UNAUTHORIZED);
-            }
-            Some(Zeroizing::new(tok.to_owned()))
-        } else {
-            None
+        let Ok(raw) = auth_vals[0].to_str() else {
+            return Err(StatusCode::UNAUTHORIZED);
         };
-
-        let body_tok_opt = json_token
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| Zeroizing::new(s.to_owned()));
-
-        let selected = match (header_tok_opt, body_tok_opt) {
-            (Some(h), Some(b)) => {
-                if !ct_eq_bytes(h.as_bytes(), b.as_bytes()) {
-                    return Err(StatusCode::UNAUTHORIZED);
-                }
-                h
-            }
-            (Some(h), None) => h,
-            (None, Some(b)) => b,
-            (None, None) => return Err(StatusCode::UNAUTHORIZED),
+        let trimmed = raw.trim();
+        let Some((scheme, rest)) = trimmed.split_once(' ') else {
+            return Err(StatusCode::UNAUTHORIZED);
         };
+        if !scheme.eq_ignore_ascii_case("bearer") {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let tok = rest.trim();
+        if tok.is_empty() {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
 
-        let Ok(decoded) = decode_base64url_nopad_bounded(selected.as_str(), 32) else {
+        let Ok(decoded) = decode_base64url_nopad_bounded(tok, 32) else {
             return Err(StatusCode::UNAUTHORIZED);
         };
         if decoded.len() != 32 {
@@ -8735,8 +8692,6 @@ mod server {
         #[serde(deny_unknown_fields)]
         struct PairConsumeRequest {
             slot_id: String,
-            #[serde(default)]
-            consume_token: Option<String>,
         }
 
         let Ok(parsed) = serde_json::from_slice::<PairConsumeRequest>(&body) else {
@@ -8754,10 +8709,7 @@ mod server {
             );
         };
 
-        let raw_tok = match extract_consume_token_zeroizing(
-            &parts.headers,
-            parsed.consume_token.as_deref(),
-        ) {
+        let raw_tok = match extract_consume_token_zeroizing(&parts.headers) {
             Ok(t) => t,
             Err(code) => {
                 return pair_json_response(
@@ -8955,18 +8907,6 @@ mod server {
                 }),
             )
             .route(
-                "/app",
-                get(|uri: axum::http::Uri| async move {
-                    redirect_canonical_trailing_slash("/download", false, uri)
-                }),
-            )
-            .route(
-                "/app/",
-                get(|uri: axum::http::Uri| async move {
-                    redirect_canonical_trailing_slash("/download", false, uri)
-                }),
-            )
-            .route(
                 "/docs/",
                 get(|uri: axum::http::Uri| async move {
                     redirect_canonical_trailing_slash("/docs", false, uri)
@@ -9036,6 +8976,15 @@ mod server {
                     redirect_canonical_trailing_slash(pfx, false, uri)
                 }),
             );
+            router = router
+                .route(
+                    &format!("{pfx}/checkout/claim-ticket"),
+                    post(checkout_claim_ticket),
+                )
+                .route(
+                    &format!("{pfx}/welcome/claim-secret"),
+                    post(claim_welcome_secret),
+                );
             let welcome_dst = format!("{pfx}/welcome");
             router = router.route(
                 &format!("{pfx}/welcome/"),
@@ -9045,30 +8994,13 @@ mod server {
                 }),
             );
             let dl_dst = format!("{pfx}/download");
-            let dl_dst_app = dl_dst.clone();
-            let dl_dst_app_slash = dl_dst.clone();
-            router = router
-                .route(
-                    &format!("{pfx}/download/"),
-                    get(move |uri: axum::http::Uri| {
-                        let dst = dl_dst.clone();
-                        async move { redirect_canonical_trailing_slash(&dst, false, uri) }
-                    }),
-                )
-                .route(
-                    &format!("{pfx}/app"),
-                    get(move |uri: axum::http::Uri| {
-                        let dst = dl_dst_app.clone();
-                        async move { redirect_canonical_trailing_slash(&dst, false, uri) }
-                    }),
-                )
-                .route(
-                    &format!("{pfx}/app/"),
-                    get(move |uri: axum::http::Uri| {
-                        let dst = dl_dst_app_slash.clone();
-                        async move { redirect_canonical_trailing_slash(&dst, false, uri) }
-                    }),
-                );
+            router = router.route(
+                &format!("{pfx}/download/"),
+                get(move |uri: axum::http::Uri| {
+                    let dst = dl_dst.clone();
+                    async move { redirect_canonical_trailing_slash(&dst, false, uri) }
+                }),
+            );
             for slug in [
                 "/pricing",
                 "/docs",
@@ -9676,7 +9608,9 @@ mod server {
                     .build(),
                 stripe: StripeConfig {
                     secret_key: None,
+                    secret_key_error: None,
                     webhook_secret: Some(stripe::shared_secret("whsec_test_secret_821")),
+                    webhook_secret_error: None,
                     site_url: "https://s3nomi.com".into(),
                     api_base: "https://api.stripe.com".into(),
                     price_id: None,
@@ -10209,7 +10143,7 @@ mod server {
                                         "status": "complete",
                                         "payment_status": "paid",
                                         "customer": { "id": "cus_minted_live_1" },
-                                        "subscription": { "id": "sub_minted_live_1" },
+                                        "subscription": { "id": "sub_minted_live_1", "object": "subscription" },
                                         "customer_email": "minted@example.com",
                                         "success_url": "https://s3nomi.com/welcome?session_id={CHECKOUT_SESSION_ID}",
                                         "metadata": {
@@ -10231,6 +10165,15 @@ mod server {
                                 )
                             }
                         }
+                    }),
+                )
+                .route(
+                    "/v1/subscriptions/{id}",
+                    get(|AxumPath(id): AxumPath<String>| async move {
+                        (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({ "id": id, "object": "subscription" })),
+                        )
                     }),
                 );
             let stripe_srv = tokio::spawn(async move {
@@ -10937,7 +10880,9 @@ mod server {
             // 1. Valid production configuration passes cleanly
             let valid_stripe = StripeConfig {
                 secret_key: Some(stripe::shared_secret("sk_live_prod_secret_123")),
+                secret_key_error: None,
                 webhook_secret: Some(stripe::shared_secret("whsec_prod_secret_123")),
+                webhook_secret_error: None,
                 site_url: "https://s3nomi.net".into(),
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
@@ -10975,9 +10920,8 @@ mod server {
             assert!(ok_report.warnings.is_empty());
             assert_eq!(ok_report.secret_ttl_secs, 900);
 
-            // 2. Regression test for 1.5.1: Missing `S3NOMI_ADMIN_TOKEN` / `S3NOMI_METRICS_TOKEN`
-            //    is flagged in both PROD (fatal) and DEV (warning), while `S3NOMI_METRICS_TOKEN`
-            //    fallback works ONLY when `S3NOMI_ADMIN_TOKEN` is unset/blank (NEVER on non-UTF-8 `S3NOMI_ADMIN_TOKEN`!)
+            // 2. Missing `S3NOMI_ADMIN_TOKEN` is flagged in both PROD (fatal) and DEV (warning),
+            //    with NO fallback to `S3NOMI_METRICS_TOKEN`.
             let missing_admin = AdminAuthConfig::from_env_with(|_| Ok(None));
             assert!(!missing_admin.can_talk_to_local_admin());
             let prod_missing = evaluate_startup_config(
@@ -11001,21 +10945,18 @@ mod server {
             assert_eq!(prod_missing.secret_ttl_secs, 60);
             assert_eq!(prod_missing.warnings.len(), 1);
 
-            let metrics_fallback = AdminAuthConfig::from_env_with(|k| match k {
+            let no_metrics_fallback = AdminAuthConfig::from_env_with(|k| match k {
                 "S3NOMI_ADMIN_TOKEN" => Ok(Some(Zeroizing::new("   ".into()))),
                 "S3NOMI_METRICS_TOKEN" => {
-                    Ok(Some(Zeroizing::new("metrics_tok_fallback_99".into())))
+                    Ok(Some(Zeroizing::new("metrics_tok_should_not_be_used".into())))
                 }
                 "S3NOMI_BIND" => Ok(Some(Zeroizing::new("[::]:9090".into()))),
                 _ => Ok(None),
             });
-            assert_eq!(metrics_fallback.admin_url, "http://[::1]:9090");
-            assert_eq!(
-                metrics_fallback.validated_bearer_token().unwrap(),
-                "metrics_tok_fallback_99"
-            );
+            assert_eq!(no_metrics_fallback.admin_url, "http://[::1]:9090");
+            assert!(no_metrics_fallback.validated_bearer_token().is_err());
 
-            // Regression test for 1.17.2: Non-UTF-8 `S3NOMI_ADMIN_TOKEN` MUST NOT silently downgrade to `S3NOMI_METRICS_TOKEN`!
+            // Non-UTF-8 `S3NOMI_ADMIN_TOKEN` fails closed and reports the encoding error.
             let non_utf8_admin = AdminAuthConfig::from_env_with(|k| match k {
                 "S3NOMI_ADMIN_TOKEN" => {
                     Err("S3NOMI_ADMIN_TOKEN contains invalid non-UTF-8 bytes".into())
@@ -11032,6 +10973,45 @@ mod server {
                     .iter()
                     .any(|m| m.contains("S3NOMI_ADMIN_TOKEN contains invalid non-UTF-8"))
             );
+
+            // File-backed `S3NOMI_ADMIN_TOKEN_FILE` loads cleanly and conflicts fail closed without leaking.
+            let file_admin = AdminAuthConfig::from_env_and_file_with(
+                |k| match k {
+                    "S3NOMI_ADMIN_TOKEN_FILE" => Ok(Some(Zeroizing::new(
+                        "/run/s3nomi-secrets-site/admin_token.key".into(),
+                    ))),
+                    _ => Ok(None),
+                },
+                |path, _var| {
+                    assert_eq!(path, "/run/s3nomi-secrets-site/admin_token.key");
+                    Ok(Zeroizing::new(b"live_admin_from_file_627\n".to_vec()))
+                },
+            );
+            assert!(file_admin.can_talk_to_local_admin());
+            assert!(!file_admin.has_explicit_secret_error());
+            assert_eq!(
+                file_admin.validated_bearer_token().ok(),
+                Some("live_admin_from_file_627")
+            );
+
+            let conflict_admin = AdminAuthConfig::from_env_and_file_with(
+                |k| match k {
+                    "S3NOMI_ADMIN_TOKEN" => {
+                        Ok(Some(Zeroizing::new("env_admin_DO_NOT_LEAK".into())))
+                    }
+                    "S3NOMI_ADMIN_TOKEN_FILE" => Ok(Some(Zeroizing::new(
+                        "/run/s3nomi-secrets-site/admin_token.key".into(),
+                    ))),
+                    _ => Ok(None),
+                },
+                |_path, _var| Ok(Zeroizing::new(b"file_admin_DO_NOT_LEAK\n".to_vec())),
+            );
+            assert!(conflict_admin.has_explicit_secret_error());
+            assert!(!conflict_admin.can_talk_to_local_admin());
+            let conflict_admin_probs = conflict_admin.validate_production().join(" | ");
+            assert!(conflict_admin_probs.contains("S3NOMI_ADMIN_TOKEN"));
+            assert!(conflict_admin_probs.contains("S3NOMI_ADMIN_TOKEN_FILE"));
+            assert!(!conflict_admin_probs.contains("DO_NOT_LEAK"));
 
             // 3. Regression test for 1.17.1: Rejects public domains, public IPs, `https://`, wildcard `0.0.0.0`/`[::]`,
             //    path suffixes, queries, fragments, userinfo, and header-invalid tokens both at startup AND before any HTTP send!
@@ -12710,7 +12690,9 @@ mod server {
             // `S3NOMI_ALLOW_DEV=1` MUST be rejected if paired with `LEPTOS_ENV=PROD`, a live key, or `S3NOMI_DEVNET=false`!
             let valid_prod_stripe = StripeConfig {
                 secret_key: Some(stripe::shared_secret("sk_live_prod_2_3")),
+                secret_key_error: None,
                 webhook_secret: Some(stripe::shared_secret("whsec_prod_2_3")),
+                webhook_secret_error: None,
                 site_url: "https://s3nomi.net".into(),
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
@@ -13214,8 +13196,6 @@ mod server {
                     "/pricing?topup_error=invalid_key",
                 ),
                 ("/download/", "/download"),
-                ("/app", "/download"),
-                ("/app/", "/download"),
                 ("/docs/", "/docs"),
                 ("/mission/", "/mission"),
                 ("/faq/", "/faq"),
@@ -13961,6 +13941,7 @@ mod server {
                                     return (
                                         StatusCode::BAD_REQUEST,
                                         axum::Json(serde_json::json!({
+                                            "error_code": "expired_subscription",
                                             "error": "Tenant account is deactivated or subscription has expired"
                                         })),
                                     );
@@ -14650,6 +14631,7 @@ mod server {
                                         return (
                                             StatusCode::BAD_REQUEST,
                                             axum::Json(serde_json::json!({
+                                                "error_code": "secret_mismatch",
                                                 "error": "Storage error: Invalid credentials: secret_key does not match access_key"
                                             })),
                                         );
@@ -14666,24 +14648,28 @@ mod server {
                                 "AKIAEXPIRED123456789" => (
                                     StatusCode::BAD_REQUEST,
                                     axum::Json(serde_json::json!({
+                                        "error_code": "expired_subscription",
                                         "error": "Annual subscription has expired"
                                     })),
                                 ),
                                 "AKIAREVOKED123456789" => (
                                     StatusCode::BAD_REQUEST,
                                     axum::Json(serde_json::json!({
+                                        "error_code": "key_revoked",
                                         "error": "API key has been revoked"
                                     })),
                                 ),
                                 "AKIAINACTIVE12345678" => (
                                     StatusCode::BAD_REQUEST,
                                     axum::Json(serde_json::json!({
+                                        "error_code": "account_inactive",
                                         "error": "Tenant account is deactivated or subscription has expired"
                                     })),
                                 ),
                                 _ => (
                                     StatusCode::BAD_REQUEST,
                                     axum::Json(serde_json::json!({
+                                        "error_code": "invalid_key",
                                         "error": "Tenant not found"
                                     })),
                                 ),
@@ -15111,7 +15097,6 @@ mod server {
                 "S3NOMI_ADMIN_URL",
                 "S3NOMI_BIND",
                 "S3NOMI_ADMIN_TOKEN",
-                "S3NOMI_METRICS_TOKEN",
                 "S3NOMI_PUBLIC_ENDPOINT",
                 "S3NOMI_WEB_APP_URL",
                 "S3NOMI_RELEASES_BASE_URL",
@@ -15651,7 +15636,9 @@ mod server {
                 "SERVER_FN_MOD_PATH",
                 "SITE_URL",
                 "STRIPE_SECRET_KEY",
+                "STRIPE_SECRET_KEY_FILE",
                 "STRIPE_WEBHOOK_SECRET",
+                "STRIPE_WEBHOOK_SECRET_FILE",
                 "STRIPE_API_BASE",
                 "STRIPE_PRICE_ID",
                 "STRIPE_TOPUP_PRICE_ID",
@@ -15660,7 +15647,7 @@ mod server {
                 "S3NOMI_ADMIN_URL",
                 "S3NOMI_BIND",
                 "S3NOMI_ADMIN_TOKEN",
-                "S3NOMI_METRICS_TOKEN",
+                "S3NOMI_ADMIN_TOKEN_FILE",
                 "S3NOMI_BLIND_INDEX_KEY",
                 "S3NOMI_BLIND_INDEX_KEY_FILE",
                 "S3NOMI_PUBLIC_ENDPOINT",
@@ -15685,7 +15672,7 @@ mod server {
                 "S3NOMI_BETA_INVITE_CODE_FILE",
                 "RUST_LOG",
             ];
-            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 52);
+            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 54);
 
             let doc = |target: &str| -> &'static str {
                 FOURTEEN_DOC_SUITE
@@ -15969,8 +15956,6 @@ mod server {
                 "/pricing/",
                 "/download",
                 "/download/",
-                "/app",
-                "/app/",
                 "/docs",
                 "/docs/",
                 "/mission",
@@ -16475,6 +16460,7 @@ mod server {
                                         StatusCode::BAD_REQUEST,
                                         HeaderMap::new(),
                                         axum::Json(serde_json::json!({
+                                            "error_code": "expired_subscription",
                                             "error": "Tenant account is deactivated or subscription has expired"
                                         })),
                                     );
@@ -17105,7 +17091,9 @@ mod server {
                     .build(),
                 stripe: StripeConfig {
                     secret_key: Some(stripe::shared_secret("sk_live_ticket_test_key")),
+                    secret_key_error: None,
                     webhook_secret: Some(stripe::shared_secret("whsec_ticket_test_secret")),
+                    webhook_secret_error: None,
                     site_url: "https://s3nomi.net".into(),
                     api_base: format!("http://{stripe_addr}"),
                     price_id: Some("price_ticket_annual".into()),
@@ -18774,7 +18762,9 @@ mod server {
             //    while keeping `S3NOMI_SHA256_CLI` optional.
             let valid_stripe = StripeConfig {
                 secret_key: Some(stripe::shared_secret("sk_live_prod_615_key")),
+                secret_key_error: None,
                 webhook_secret: Some(stripe::shared_secret("whsec_prod_615_secret")),
+                webhook_secret_error: None,
                 site_url: "https://s3nomi.net".into(),
                 api_base: "https://api.stripe.com".into(),
                 price_id: None,
@@ -18836,70 +18826,40 @@ mod server {
                 ok_prod_report.problems
             );
 
-            // 2. `5.16` `classify_topup_validation_error` maps all 6 structured `../s3nomi` `14.2`
-            //    `error_code`s 1-for-1 (and keeps legacy `error` message fallbacks when absent).
+            // 2. `classify_topup_validation_error` maps all 6 canonical `../s3nomi`
+            //    `ValidateKeyErrorCode`s 1-for-1 and rejects free-text/alias fallbacks.
             assert_eq!(
-                classify_topup_validation_error(
-                    reqwest::StatusCode::NOT_FOUND,
-                    "invalid_key",
-                    "Tenant account deactivated",
-                    true
-                ),
+                classify_topup_validation_error("invalid_key"),
                 KeyValidationOutcome::InvalidKey
             );
             assert_eq!(
-                classify_topup_validation_error(
-                    reqwest::StatusCode::BAD_REQUEST,
-                    "secret_mismatch",
-                    "deactivated or wrong secret",
-                    true
-                ),
+                classify_topup_validation_error("secret_mismatch"),
                 KeyValidationOutcome::SecretMismatch
             );
             assert_eq!(
-                classify_topup_validation_error(
-                    reqwest::StatusCode::GONE,
-                    "expired_subscription",
-                    "expired",
-                    true
-                ),
+                classify_topup_validation_error("expired_subscription"),
                 KeyValidationOutcome::SubscriptionExpired
             );
             assert_eq!(
-                classify_topup_validation_error(
-                    reqwest::StatusCode::BAD_REQUEST,
-                    "payment_revoked",
-                    "API key revoked due to payment dispute",
-                    true
-                ),
+                classify_topup_validation_error("payment_revoked"),
                 KeyValidationOutcome::AccountInactive
             );
             assert_eq!(
-                classify_topup_validation_error(
-                    reqwest::StatusCode::BAD_REQUEST,
-                    "key_revoked",
-                    "Tenant account is deactivated",
-                    true
-                ),
+                classify_topup_validation_error("key_revoked"),
                 KeyValidationOutcome::KeyDeactivated
             );
             assert_eq!(
-                classify_topup_validation_error(
-                    reqwest::StatusCode::GONE,
-                    "account_inactive",
-                    "suspended",
-                    true
-                ),
+                classify_topup_validation_error("account_inactive"),
                 KeyValidationOutcome::AccountInactive
             );
+            // Legacy synonym codes and empty error_code fail closed to InvalidKey.
             assert_eq!(
-                classify_topup_validation_error(
-                    reqwest::StatusCode::BAD_REQUEST,
-                    "",
-                    "API key has been revoked",
-                    false
-                ),
-                KeyValidationOutcome::KeyDeactivated
+                classify_topup_validation_error("deactivated_key"),
+                KeyValidationOutcome::InvalidKey
+            );
+            assert_eq!(
+                classify_topup_validation_error(""),
+                KeyValidationOutcome::InvalidKey
             );
 
             // 3. `5.16` `authenticate_account_against_s3nomi` inspects `error_code` BEFORE `error` text
@@ -18999,6 +18959,143 @@ mod server {
         }
 
         #[tokio::test]
+        async fn rotate_key_maps_canonical_error_codes_across_400_403_410() {
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(
+                        |axum::Json(req): axum::Json<serde_json::Value>| async move {
+                            let ak = req["access_key"].as_str().unwrap_or("");
+                            let (status, error_code, msg) = match ak {
+                                // Inactive/billing states must map to AccountInactive across 400/403/410.
+                                "AKIAROTEXP4000000001" => (
+                                    StatusCode::BAD_REQUEST,
+                                    Some("expired_subscription"),
+                                    "Subscription expired",
+                                ),
+                                "AKIAROTPAY4030000002" => (
+                                    StatusCode::FORBIDDEN,
+                                    Some("payment_revoked"),
+                                    "Payment revoked",
+                                ),
+                                "AKIAROTINA4100000003" => (
+                                    StatusCode::GONE,
+                                    Some("account_inactive"),
+                                    "Account inactive",
+                                ),
+                                "AKIAROTEXP4030000004" => (
+                                    StatusCode::FORBIDDEN,
+                                    Some("expired_subscription"),
+                                    "Subscription expired",
+                                ),
+                                "AKIAROTPAY4100000005" => (
+                                    StatusCode::GONE,
+                                    Some("payment_revoked"),
+                                    "Payment revoked",
+                                ),
+                                "AKIAROTINA4000000006" => (
+                                    StatusCode::BAD_REQUEST,
+                                    Some("account_inactive"),
+                                    "Account inactive",
+                                ),
+                                // Auth/key states must map to InvalidCredentials across 400/403/410
+                                // (even on 410 Gone with misleading "inactive"/"deactivated" text).
+                                "AKIAROTREV4100000007" => (
+                                    StatusCode::GONE,
+                                    Some("key_revoked"),
+                                    "Key deactivated or account inactive",
+                                ),
+                                "AKIAROTINV4000000008" => (
+                                    StatusCode::BAD_REQUEST,
+                                    Some("invalid_key"),
+                                    "Account inactive notice",
+                                ),
+                                "AKIAROTSEC4030000009" => (
+                                    StatusCode::FORBIDDEN,
+                                    Some("secret_mismatch"),
+                                    "Account inactive notice",
+                                ),
+                                "AKIAROTREV4030000010" => (
+                                    StatusCode::FORBIDDEN,
+                                    Some("key_revoked"),
+                                    "Key revoked",
+                                ),
+                                // Uncoded 403 must fail closed as ServiceUnavailable, not InvalidCredentials.
+                                "AKIAROTFOR4030000011" => {
+                                    (StatusCode::FORBIDDEN, None, "Forbidden")
+                                }
+                                _ => (StatusCode::BAD_REQUEST, None, "Unknown"),
+                            };
+                            let body = match error_code {
+                                Some(code) => serde_json::json!({
+                                    "error_code": code,
+                                    "error": msg,
+                                }),
+                                None => serde_json::json!({ "error": msg }),
+                            };
+                            (status, axum::Json(body))
+                        },
+                    ),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let cfg = AdminAuthConfig {
+                admin_url: format!("http://{admin_addr}"),
+                admin_token: Some(Zeroizing::new("tok_rotate_codes".into())),
+                admin_token_error: None,
+            };
+            let valid_sk = "VALID_TEST_SECRET_VALUE_0123456789ABCDEF";
+            let default_ep = "https://s3.s3nomi.net";
+
+            for ak in [
+                "AKIAROTEXP4000000001",
+                "AKIAROTPAY4030000002",
+                "AKIAROTINA4100000003",
+                "AKIAROTEXP4030000004",
+                "AKIAROTPAY4100000005",
+                "AKIAROTINA4000000006",
+            ] {
+                let outcome =
+                    rotate_key_against_s3nomi(&cfg, ak, valid_sk, default_ep).await;
+                assert!(
+                    matches!(outcome, KeyRotationOutcome::AccountInactive),
+                    "ak={ak} must map to AccountInactive, got {outcome:?}"
+                );
+            }
+
+            for ak in [
+                "AKIAROTREV4100000007",
+                "AKIAROTINV4000000008",
+                "AKIAROTSEC4030000009",
+                "AKIAROTREV4030000010",
+            ] {
+                let outcome =
+                    rotate_key_against_s3nomi(&cfg, ak, valid_sk, default_ep).await;
+                assert!(
+                    matches!(outcome, KeyRotationOutcome::InvalidCredentials),
+                    "ak={ak} must map to InvalidCredentials, got {outcome:?}"
+                );
+            }
+
+            let uncoded_403 = rotate_key_against_s3nomi(
+                &cfg,
+                "AKIAROTFOR4030000011",
+                valid_sk,
+                default_ep,
+            )
+            .await;
+            assert!(
+                matches!(uncoded_403, KeyRotationOutcome::ServiceUnavailable(_)),
+                "uncoded 403 must map to ServiceUnavailable, got {uncoded_403:?}"
+            );
+
+            admin_srv.abort();
+        }
+
+        #[tokio::test]
         async fn account_status_6_15_enforces_csrf_anti_oracle_no_store_meters_rescue_and_notices()
         {
             use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
@@ -19075,7 +19172,7 @@ mod server {
                                         "monthly_used_bytes": 2_147_483_648_i64,
                                         "yearly_used_bytes": 15_247_133_900_i64,
                                         "total_uploaded_bytes": 21_474_836_480_i64,
-                                        "total_downloaded_bytes": 32_212_254_720_i64,
+                                        "total_egress_bytes": 32_212_254_720_i64,
                                         "manifest_rescue_bytes_used": 1_048_576_i64,
                                         "pending_notices": []
                                     })),
@@ -19101,7 +19198,7 @@ mod server {
                                         "total_egress_bytes": 10_737_418_240_i64,
                                         "manifest_rescue_bytes_used": 2_097_152_i64,
                                         "manifest_rescue_reserve_bytes": 67_108_864_i64,
-                                        "notices": [{
+                                        "pending_notices": [{
                                             "notice_id": "ntc_<script>615</script>",
                                             "created_at_ms": 1_709_251_199_000_i64,
                                             "kind": "dmca_share_takedown",
@@ -19122,7 +19219,7 @@ mod server {
                                         "access_key": "AKIASTATUSREVOKED003",
                                         "bucket": "sn-payrev-615",
                                         "is_active": false,
-                                        "deactivation_reason": "PaymentRevoked",
+                                        "deactivation_reason": "payment_revoked",
                                         "monthly_quota_bytes": 9_019_431_321_i64,
                                         "yearly_quota_bytes": 107_374_182_400_i64,
                                     })),
@@ -19136,7 +19233,7 @@ mod server {
                                         "access_key": "AKIASTATUSSUSPEND004",
                                         "bucket": "sn-susp-615",
                                         "is_active": false,
-                                        "deactivation_reason": "SuspendedAbuse",
+                                        "deactivation_reason": "suspended_abuse",
                                         "monthly_quota_bytes": 9_019_431_321_i64,
                                         "yearly_quota_bytes": 107_374_182_400_i64,
                                     })),
@@ -19452,7 +19549,7 @@ mod server {
             st.rate_limiter
                 .record_account_mgmt_valid_credentials("198.51.100.69", "AKIASTATUSACTIVE0001");
 
-            // 4. Active account JSON mode: non-secret snapshot, computed 3x/10x limits, `total_downloaded_bytes` alias,
+            // 4. Active account JSON mode: non-secret snapshot, computed 3x/10x limits, canonical `total_egress_bytes`,
             //    zero `secret_access_key` echo!
             let active_sk = "ACTIVE_STATUS_SECRET_0123456789ABCDEFGHIJK";
             let active_json_resp = client
@@ -19632,6 +19729,18 @@ mod server {
                                 StatusCode::NOT_FOUND,
                                 axum::Json(serde_json::json!({ "error": { "message": "not found" } })),
                             )
+                        }),
+                    )
+                    .route(
+                        "/v1/invoices/{id}",
+                        get(|AxumPath(id): AxumPath<String>| async move {
+                            axum::Json(serde_json::json!({ "id": id, "object": "invoice" }))
+                        }),
+                    )
+                    .route(
+                        "/v1/subscriptions/{id}",
+                        get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                            axum::Json(serde_json::json!({ "id": id, "object": "subscription" }))
                         }),
                     )
                     .route(
@@ -20949,18 +21058,17 @@ mod server {
                     .unwrap();
                 assert_eq!(wrong_tok_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
 
-                // Mismatched Bearer vs JSON token returns 401
-                let mismatch_tok_resp = client
+                // Body-only consume_token without Authorization: Bearer is rejected with 400 under deny_unknown_fields
+                let body_only_tok_resp = client
                     .post(format!("http://{site_addr}/api/pair/consume"))
                     .header("host", "s3nomi.net")
                     .header("content-type", "application/json")
                     .header("x-s3nomi-claim", "1")
-                    .header("authorization", format!("Bearer {consume_tok}"))
                     .header("x-real-ip", &consume_ip)
                     .body(
                         serde_json::json!({
                             "slot_id": slot_str,
-                            "consume_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "consume_token": consume_tok,
                         })
                         .to_string(),
                     )
@@ -20968,8 +21076,8 @@ mod server {
                     .await
                     .unwrap();
                 assert_eq!(
-                    mismatch_tok_resp.status(),
-                    reqwest::StatusCode::UNAUTHORIZED
+                    body_only_tok_resp.status(),
+                    reqwest::StatusCode::BAD_REQUEST
                 );
 
                 // Duplicate Authorization header returns 401
@@ -20995,13 +21103,7 @@ mod server {
                     .header("x-s3nomi-claim", "1")
                     .header("authorization", format!("Bearer {consume_tok}"))
                     .header("x-real-ip", &consume_ip)
-                    .body(
-                        serde_json::json!({
-                            "slot_id": slot_str,
-                            "consume_token": consume_tok,
-                        })
-                        .to_string(),
-                    )
+                    .body(serde_json::json!({ "slot_id": slot_str }).to_string())
                     .send()
                     .await
                     .unwrap();
@@ -21483,11 +21585,14 @@ mod server {
                     .header("sec-fetch-site", "same-site")
                     .header("content-type", "application/json")
                     .header("x-s3nomi-claim", "1")
+                    .header(
+                        "authorization",
+                        "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    )
                     .header("x-real-ip", format!("2001:db8:8888:4::{i:x}"))
                     .body(
                         serde_json::json!({
                             "slot_id": "ZZZZ",
-                            "consume_token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                         })
                         .to_string(),
                     )
@@ -21571,26 +21676,33 @@ mod server {
             let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let stripe_addr = stripe_listener.local_addr().unwrap();
             let stripe_srv = tokio::spawn(async move {
-                let app = Router::new().route(
-                    "/v1/checkout/sessions",
-                    post(move |body: Bytes| {
-                        let cap = posted_bodies_srv.clone();
-                        let seq = session_seq.clone();
-                        async move {
-                            let s = String::from_utf8_lossy(&body).into_owned();
-                            cap.lock().unwrap().push(s);
-                            let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            let sid = format!("cs_test_zero_email_session_{n:04}");
-                            (
-                                StatusCode::OK,
-                                axum::Json(serde_json::json!({
-                                    "id": sid,
-                                    "url": format!("https://checkout.stripe.com/c/pay/{sid}"),
-                                })),
-                            )
-                        }
-                    }),
-                );
+                let app = Router::new()
+                    .route(
+                        "/v1/checkout/sessions",
+                        post(move |body: Bytes| {
+                            let cap = posted_bodies_srv.clone();
+                            let seq = session_seq.clone();
+                            async move {
+                                let s = String::from_utf8_lossy(&body).into_owned();
+                                cap.lock().unwrap().push(s);
+                                let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                let sid = format!("cs_test_zero_email_session_{n:04}");
+                                (
+                                    StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": sid,
+                                        "url": format!("https://checkout.stripe.com/c/pay/{sid}"),
+                                    })),
+                                )
+                            }
+                        }),
+                    )
+                    .route(
+                        "/v1/subscriptions/{id}",
+                        get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                            axum::Json(serde_json::json!({ "id": id, "object": "subscription" }))
+                        }),
+                    );
                 let _ = axum::serve(stripe_listener, app).await;
             });
 
@@ -21690,6 +21802,8 @@ mod server {
                             "metadata": {
                                 "order_type": "topup",
                                 "access_key_id": "AKIAZEROEMAILTEST001",
+                                "unit_quota_gb": "10",
+                                "topup_quantity": "2",
                                 "quota_gb": "20",
                                 "secret_authenticated": "1",
                                 "email": "bob.meta@example.com"
@@ -21813,8 +21927,8 @@ mod server {
             assert_eq!(parsed_orders.len(), webhook_events.len());
             for rec in &parsed_orders {
                 assert!(
-                    rec.get("email").is_some_and(serde_json::Value::is_null),
-                    "every orders.jsonl record must serialize `\"email\": null`: {rec}"
+                    rec.get("email").is_none(),
+                    "zero-email orders.jsonl records must omit `email`: {rec}"
                 );
             }
 
@@ -22402,6 +22516,316 @@ mod server {
             paused_srv.abort();
             stripe_srv.abort();
             admin_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn zero_js_csrf_accepts_origin_null_only_with_same_origin_fetch_site_and_localizes_rejections()
+        {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi_csrf_origin_null_6_26_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+            let blind_key = [0x62_u8; 32];
+
+            let lookup_guard = stripe::StripeLookupGuard::new();
+            let sid_ticket_en = "cs_live_origin_null_ticket_en01";
+            let sid_ticket_es = "cs_live_origin_null_ticket_es01";
+            let sid_claim_en = "cs_live_origin_null_claim_en001";
+            let sid_claim_ar = "cs_live_origin_null_claim_ar001";
+            lookup_guard.record_minted_session(sid_ticket_en);
+            lookup_guard.record_minted_session(sid_ticket_es);
+
+            let now_secs = orders::current_unix_secs();
+            {
+                use std::io::Write;
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&results_path)
+                    .unwrap();
+                for (idx, sid) in [sid_claim_en, sid_claim_ar].into_iter().enumerate() {
+                    let line = format!(
+                        "{}\n",
+                        serde_json::json!({
+                            "event_id": format!("evt_origin_null_6_26_{idx:02}"),
+                            "session_id": sid,
+                            "order_type": "subscription",
+                            "tenant_id": format!("cus_origin_null_{idx:02}"),
+                            "bucket": format!("sn-orig-null-626-{idx:02}"),
+                            "access_key": format!("AKIAORIGNULL6260000{idx}"),
+                            "secret_key": format!("SECRET_ORIG_NULL_626_{idx:02}_0123456789ABCDEF"),
+                            "endpoint_url": "https://s3.s3nomi.net",
+                            "quota_gb": 100,
+                            "provisioned_at_unix": now_secs,
+                        })
+                    );
+                    f.write_all(line.as_bytes()).unwrap();
+                }
+            }
+
+            let st = AppState {
+                leptos: LeptosOptions::builder()
+                    .output_name("s3nomi_site")
+                    .env(Env::PROD)
+                    .site_addr("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
+                    .build(),
+                stripe: StripeConfig {
+                    secret_key: Some(stripe::shared_secret("sk_live_origin_null_626_key")),
+                    secret_key_error: None,
+                    webhook_secret: Some(stripe::shared_secret("whsec_origin_null_626_sec")),
+                    webhook_secret_error: None,
+                    site_url: "https://s3nomi.net".into(),
+                    api_base: "http://127.0.0.1:9".into(),
+                    price_id: Some("price_origin_null_626".into()),
+                    pass_price_id: None,
+                    starter_pass_price_id: None,
+                    topup_price_id: None,
+                    portal_config_id: None,
+                    orders_path: orders_path.clone(),
+                },
+                stripe_lookup_guard: lookup_guard,
+                rate_limiter: stripe::EndpointRateLimiter::new(),
+                pairing_relay: PairingRelayStore::new(),
+                server_limits: HttpServerLimits::default(),
+                effective_production: true,
+                orders: OrderQueue::spawn_with_blind_key(&orders_path, blind_key)
+                    .await
+                    .unwrap(),
+                admin: AdminAuthConfig {
+                    admin_url: "http://100.64.0.10:8080".into(),
+                    admin_token: Some(Zeroizing::new("prod_tok_origin_null_626".into())),
+                    admin_token_error: None,
+                },
+                legal: LegalConfig::default(),
+                app_release: AppReleaseConfig::default(),
+                checkout_gate: stripe::BetaCheckoutGate::default(),
+            };
+
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let app = build_app_router(st);
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(
+                    site_listener,
+                    app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await;
+            });
+
+            let client = reqwest::Client::builder()
+                .use_preconfigured_tls(stripe::build_pq_rustls_client_config().unwrap())
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .build()
+                .unwrap();
+
+            // (a) Browser-exact header set on `Referrer-Policy: no-referrer` pages:
+            //     `Origin: null` + single `Sec-Fetch-Site: same-origin` + no `Referer` succeeds
+            //     on both root and localized claim-ticket and claim-secret POST routes.
+            for (idx, (path, sid, lang)) in [
+                ("/checkout/claim-ticket", sid_ticket_en, "en"),
+                ("/es/checkout/claim-ticket", sid_ticket_es, "es"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let resp = client
+                    .post(format!("http://{site_addr}{path}"))
+                    .header("x-real-ip", format!("198.51.100.{}", 10 + idx))
+                    .header("origin", "null")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(format!("session_id={sid}&lang={lang}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::OK,
+                    "Origin: null + Sec-Fetch-Site: same-origin must succeed on {path}"
+                );
+                assert!(
+                    resp.headers()
+                        .get("cache-control")
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .contains("no-store")
+                );
+                assert_eq!(resp.headers().get("referrer-policy").unwrap(), "no-referrer");
+                let body = resp.text().await.unwrap();
+                assert!(body.contains(sid));
+            }
+
+            for (idx, (path, sid, lang)) in [
+                ("/welcome/claim-secret", sid_claim_en, "en"),
+                ("/ar/welcome/claim-secret", sid_claim_ar, "ar"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let resp = client
+                    .post(format!("http://{site_addr}{path}"))
+                    .header("x-real-ip", format!("198.51.100.{}", 20 + idx))
+                    .header("origin", "null")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(format!("session_id={sid}&format=html&lang={lang}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::OK,
+                    "Origin: null + Sec-Fetch-Site: same-origin must succeed on {path}"
+                );
+                let body = resp.text().await.unwrap();
+                assert!(body.contains(&format!("SECRET_ORIG_NULL_626_{idx:02}_0123456789ABCDEF")));
+                if lang == "ar" {
+                    assert!(body.contains("lang=\"ar\""));
+                }
+            }
+
+            // (b) `Origin: null` without `Sec-Fetch-Site`, without `Sec-Fetch-Site` even with
+            //     `X-S3nomi-Claim: 1`, with `Sec-Fetch-Site: cross-site`/`same-site`, or with
+            //     duplicate `Origin`/`Sec-Fetch-Site` headers MUST be rejected 403.
+            let mut reject_cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+                ("null_no_sfs", vec![("origin", "null")]),
+                (
+                    "null_no_sfs_with_claim_hdr",
+                    vec![("origin", "null"), ("x-s3nomi-claim", "1")],
+                ),
+                (
+                    "null_sfs_cross_site",
+                    vec![("origin", "null"), ("sec-fetch-site", "cross-site")],
+                ),
+                (
+                    "null_sfs_same_site",
+                    vec![("origin", "null"), ("sec-fetch-site", "same-site")],
+                ),
+                (
+                    "dup_origin",
+                    vec![
+                        ("origin", "null"),
+                        ("origin", "https://s3nomi.net"),
+                        ("sec-fetch-site", "same-origin"),
+                    ],
+                ),
+                (
+                    "dup_sfs",
+                    vec![
+                        ("origin", "null"),
+                        ("sec-fetch-site", "same-origin"),
+                        ("sec-fetch-site", "same-origin"),
+                    ],
+                ),
+                // (c) Cross-origin `Origin` or cross-origin `Referer` must still be rejected.
+                (
+                    "cross_origin_with_same_origin_sfs",
+                    vec![
+                        ("origin", "https://evil.example"),
+                        ("sec-fetch-site", "same-origin"),
+                    ],
+                ),
+                (
+                    "null_with_cross_origin_referer",
+                    vec![
+                        ("origin", "null"),
+                        ("sec-fetch-site", "same-origin"),
+                        ("referer", "https://evil.example/checkout"),
+                    ],
+                ),
+            ];
+            let mut ip_n = 40_u8;
+            for (label, hdrs) in reject_cases.drain(..) {
+                let mut req = client
+                    .post(format!("http://{site_addr}/checkout/claim-ticket"))
+                    .header("x-real-ip", format!("198.51.100.{ip_n}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(format!("session_id={sid_ticket_en}"));
+                ip_n = ip_n.wrapping_add(1);
+                for (k, v) in &hdrs {
+                    req = req.header(*k, *v);
+                }
+                let resp = req.send().await.unwrap();
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::FORBIDDEN,
+                    "claim-ticket case {label} must fail closed with 403"
+                );
+
+                let mut claim_req = client
+                    .post(format!("http://{site_addr}/welcome/claim-secret"))
+                    .header("x-real-ip", format!("198.51.100.{ip_n}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(format!("session_id={sid_claim_en}&format=html"));
+                ip_n = ip_n.wrapping_add(1);
+                for (k, v) in &hdrs {
+                    claim_req = claim_req.header(*k, *v);
+                }
+                let claim_resp = claim_req.send().await.unwrap();
+                assert_eq!(
+                    claim_resp.status(),
+                    reqwest::StatusCode::FORBIDDEN,
+                    "claim-secret case {label} must fail closed with 403"
+                );
+            }
+
+            // (d) CSRF rejections on localized paths render in the path locale (with no Referer)
+            //     and carry `no-store` + `no-referrer` even on localized `/es/checkout/claim-ticket`.
+            let es_reject = client
+                .post(format!("http://{site_addr}/es/checkout/claim-ticket"))
+                .header("x-real-ip", "198.51.100.90")
+                .header("origin", "null")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(format!("session_id={sid_ticket_es}&lang=es"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(es_reject.status(), reqwest::StatusCode::FORBIDDEN);
+            assert!(
+                es_reject
+                    .headers()
+                    .get("cache-control")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            assert_eq!(es_reject.headers().get("referrer-policy").unwrap(), "no-referrer");
+            let es_reject_html = es_reject.text().await.unwrap();
+            let es_pricing = pricing_copy(SiteLocale::Es);
+            assert!(
+                es_reject_html.contains("lang=\"es\"")
+                    && es_reject_html.contains(es_pricing.guard_csrf_ticket_h1),
+                "localized /es/checkout/claim-ticket 403 must render in Spanish: {es_reject_html}"
+            );
+
+            let ar_reject = client
+                .post(format!("http://{site_addr}/ar/welcome/claim-secret"))
+                .header("x-real-ip", "198.51.100.91")
+                .header("origin", "null")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(format!("session_id={sid_claim_ar}&format=html&lang=ar"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ar_reject.status(), reqwest::StatusCode::FORBIDDEN);
+            assert_eq!(ar_reject.headers().get("referrer-policy").unwrap(), "no-referrer");
+            let ar_reject_html = ar_reject.text().await.unwrap();
+            let ar_welcome = welcome_copy(SiteLocale::Ar);
+            assert!(
+                ar_reject_html.contains("lang=\"ar\"")
+                    && ar_reject_html.contains(ar_welcome.claim_err_csrf_rejected_h1),
+                "localized /ar/welcome/claim-secret 403 must render in Arabic: {ar_reject_html}"
+            );
+
+            site_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }

@@ -900,7 +900,7 @@ fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
                     <code dir="ltr">{claim_url}</code>
                 </p>
                 <div class="cta-row">
-                    <form method="post" action="/checkout/claim-ticket" class="inline-action-form">
+                    <form method="post" action=loc.localize_path("/checkout/claim-ticket") class="inline-action-form">
                         <input type="hidden" name="session_id" value=sid />
                         <input type="hidden" name="lang" value=loc.code() />
                         <button class="btn btn-ghost" type="submit">{p.ticket_download_txt_btn}</button>
@@ -2353,36 +2353,14 @@ const WIRE_CLAIM_SEP: char = '\x1f';
 const WIRE_NOTICE_SEP: char = '\x1e';
 const WIRE_NOTICE_FIELD_SEP: char = '\x1d';
 
-/// Canonicalizes `../s3nomi` `DeactivationReason` variants (`LapsedNaturalExpiry`,
-/// `PaymentRevoked`, `SuspendedAbuse`) across both snake_case and PascalCase forms.
+/// Maps canonical `../s3nomi` `DeactivationReason` snake_case wire tokens
+/// (`lapsed_natural_expiry`, `payment_revoked`, `suspended_abuse`) to display variant names.
 pub fn canonicalize_deactivation_reason(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    match trimmed.to_ascii_lowercase().as_str() {
-        "lapsednaturalexpiry" | "lapsed_natural_expiry" | "lapsed-natural-expiry" => {
-            Some("LapsedNaturalExpiry".to_string())
-        }
-        "paymentrevoked" | "payment_revoked" | "payment-revoked" => {
-            Some("PaymentRevoked".to_string())
-        }
-        "suspendedabuse" | "suspended_abuse" | "suspended-abuse" => {
-            Some("SuspendedAbuse".to_string())
-        }
-        _ => {
-            let safe: String = trimmed
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(64)
-                .collect();
-            let s = safe.trim();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s.to_owned())
-            }
-        }
+    match raw.trim() {
+        "lapsed_natural_expiry" => Some("LapsedNaturalExpiry".to_string()),
+        "payment_revoked" => Some("PaymentRevoked".to_string()),
+        "suspended_abuse" => Some("SuspendedAbuse".to_string()),
+        _ => None,
     }
 }
 
@@ -4740,10 +4718,7 @@ pub fn parse_wire_account_status_response_for_locale(
                 access_key: ak.to_owned(),
                 bucket: opt_non_empty(parts.get(5).copied()),
                 is_active: parts.get(6).copied().is_some_and(|v| v.trim() == "1"),
-                deactivation_reason: parts
-                    .get(7)
-                    .copied()
-                    .and_then(canonicalize_deactivation_reason),
+                deactivation_reason: opt_non_empty(parts.get(7).copied()),
                 subscription_expires_at_ms: sub_ms,
                 subscription_expires_at_utc: sub_utc,
                 next_monthly_reset_at_ms: reset_ms,
@@ -7593,7 +7568,7 @@ fn Welcome() -> impl IntoView {
                                 }.into_any()
                             }
                         }
-                        Some(order) if order.status == "provisioned" && (order.order_type.eq_ignore_ascii_case("renewal") || order.order_type.eq_ignore_ascii_case("renew")) => {
+                        Some(order) if order.status == "provisioned" && order.order_type.eq_ignore_ascii_case("renewal") => {
                             let ak_copy = Zeroizing::new(order.access_key.clone());
                             let bkt_copy = Zeroizing::new(order.bucket.clone());
                             let tid_copy = Zeroizing::new(order.tenant_id.clone());
@@ -7837,7 +7812,7 @@ fn Welcome() -> impl IntoView {
                                     <form
                                         class="checkout"
                                         method="post"
-                                        action="/welcome/claim-secret"
+                                        action=move || active_locale().localize_path("/welcome/claim-secret")
                                         on:submit=on_claim_submit
                                     >
                                         <input type="hidden" name="session_id" value=sid.clone() />
@@ -10433,7 +10408,7 @@ mod tests {
             "AKIAWIRE615000000001",
             "sn-bkt615",
             "0",
-            "lapsed_natural_expiry",
+            "LapsedNaturalExpiry",
             "1709251199000",
             "",
             "1711843200000",

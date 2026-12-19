@@ -99,6 +99,23 @@ pub fn blind_index_payment_ref(blind_key: &[u8; 32], raw_ref: &str) -> Option<St
     Some(out)
 }
 
+/// Computes the canonical `pr1:<64-lowercase-hex>` blind-index token for a kind-prefixed
+/// cross-order marker (`"session:{id}"`, `"invoice:{id}"`, or `"revocation:{id}"`), returning
+/// already-blinded `pr1:` tokens idempotently without double-hashing.
+fn blind_kind_marker(blind_key: &[u8; 32], prefix: &str, raw_ref: &str) -> Option<String> {
+    if raw_ref.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let trimmed = raw_ref.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    if is_payment_ref_blind_index_token(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    blind_index_payment_ref(blind_key, &format!("{prefix}:{trimmed}"))
+}
+
 /// Crash-safe lease duration (30 seconds) held in `results.jsonl` while an async loopback
 /// secret-recovery request to `s3nomi` is in flight.
 const CLAIM_IN_FLIGHT_LEASE_SECS: u64 = 30;
@@ -592,45 +609,165 @@ pub fn parse_blind_index_key_hex(
     Ok(key)
 }
 
-/// Reads `S3NOMI_BLIND_INDEX_KEY_FILE` via `O_NOFOLLOW` non-symlink file I/O into `Zeroizing`.
-pub fn read_blind_index_key_file_zeroizing(path: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+/// Maximum byte size accepted for `*_FILE` secret files (`O_NOFOLLOW`, regular file).
+pub const SECRET_FILE_MAX_BYTES: u64 = 4096;
+
+/// Reads a secret file named by `env_var` via `O_NOFOLLOW | O_NONBLOCK`, verifying regular-file
+/// type via both `symlink_metadata` and `fstat` (`file.metadata()`), bounded to
+/// [`SECRET_FILE_MAX_BYTES`] (`4,096` bytes), into `Zeroizing<Vec<u8>>`.
+/// Never includes secret contents in returned error messages.
+pub fn read_secret_file_zeroizing(
+    path: &str,
+    env_var: &str,
+) -> Result<Zeroizing<Vec<u8>>, String> {
     use std::io::Read;
     if path.chars().any(|c| c.is_control()) {
-        return Err("S3NOMI_BLIND_INDEX_KEY_FILE contains invalid control characters".into());
+        return Err(format!("{env_var} contains invalid control characters"));
     }
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("S3NOMI_BLIND_INDEX_KEY_FILE path must not be empty".into());
+        return Err(format!("{env_var} path must not be empty"));
     }
     let meta = std::fs::symlink_metadata(trimmed)
-        .map_err(|e| format!("cannot stat S3NOMI_BLIND_INDEX_KEY_FILE: {e}"))?;
+        .map_err(|e| format!("cannot stat {env_var} ({trimmed}): {e}"))?;
     if meta.file_type().is_symlink() {
-        return Err("refusing to read symlinked S3NOMI_BLIND_INDEX_KEY_FILE".into());
+        return Err(format!("refusing to read symlinked {env_var} ({trimmed})"));
     }
     if !meta.file_type().is_file() {
-        return Err("S3NOMI_BLIND_INDEX_KEY_FILE must point to a regular file".into());
+        return Err(format!("{env_var} ({trimmed}) must point to a regular file"));
     }
-    if meta.len() > 4096 {
-        return Err("S3NOMI_BLIND_INDEX_KEY_FILE exceeds 4096 bytes".into());
+    if meta.len() > SECRET_FILE_MAX_BYTES {
+        return Err(format!(
+            "{env_var} ({trimmed}) exceeds {SECRET_FILE_MAX_BYTES} bytes"
+        ));
     }
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let file = opts
         .open(trimmed)
-        .map_err(|e| format!("cannot open S3NOMI_BLIND_INDEX_KEY_FILE: {e}"))?;
+        .map_err(|e| format!("cannot open {env_var} ({trimmed}): {e}"))?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| format!("cannot inspect {env_var} ({trimmed}) metadata: {e}"))?;
+    if !file_meta.file_type().is_file() {
+        return Err(format!("{env_var} ({trimmed}) must point to a regular file"));
+    }
+    if file_meta.len() > SECRET_FILE_MAX_BYTES {
+        return Err(format!(
+            "{env_var} ({trimmed}) exceeds {SECRET_FILE_MAX_BYTES} bytes"
+        ));
+    }
     let mut out = Zeroizing::new(Vec::with_capacity(128));
-    file.take(4097)
+    file.take(SECRET_FILE_MAX_BYTES + 1)
         .read_to_end(&mut out)
-        .map_err(|e| format!("cannot read S3NOMI_BLIND_INDEX_KEY_FILE: {e}"))?;
-    if out.len() > 4096 {
-        return Err("S3NOMI_BLIND_INDEX_KEY_FILE exceeds 4096 bytes".into());
+        .map_err(|e| format!("cannot read {env_var} ({trimmed}): {e}"))?;
+    if out.len() > SECRET_FILE_MAX_BYTES as usize {
+        return Err(format!(
+            "{env_var} ({trimmed}) exceeds {SECRET_FILE_MAX_BYTES} bytes"
+        ));
     }
     Ok(out)
+}
+
+/// Resolves a secret from `env_var` or `file_env_var` using `read_file`.
+///
+/// Rules:
+/// - Plain `env_var` wins when non-empty and `file_env_var` is unset or empty.
+/// - `file_env_var` alone reads, UTF-8-validates, and trims trailing newlines/whitespace.
+/// - Setting both `env_var` and `file_env_var` to conflicting values returns an error naming
+///   both env vars without ever exposing secret bytes.
+/// - Whitespace-only or control-character paths in `file_env_var`, empty files, and I/O errors
+///   fail closed with diagnostics naming `file_env_var`.
+pub fn resolve_secret_env_or_file_with<F, R>(
+    env_var: &str,
+    file_env_var: &str,
+    mut lookup_env: F,
+    mut read_file: R,
+) -> Result<Option<Zeroizing<String>>, String>
+where
+    F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+    R: FnMut(&str, &str) -> Result<Zeroizing<Vec<u8>>, String>,
+{
+    fn read_trimmed_secret_file<R>(
+        path: &str,
+        file_env_var: &str,
+        read_file: &mut R,
+    ) -> Result<Zeroizing<String>, String>
+    where
+        R: FnMut(&str, &str) -> Result<Zeroizing<Vec<u8>>, String>,
+    {
+        let mut bytes = read_file(path, file_env_var)?;
+        let raw_vec = std::mem::take(&mut *bytes);
+        let text = match String::from_utf8(raw_vec) {
+            Ok(s) => Zeroizing::new(s),
+            Err(err) => {
+                let mut bad = err.into_bytes();
+                bad.zeroize();
+                return Err(format!(
+                    "{file_env_var} ({path}) contains invalid non-UTF-8 bytes"
+                ));
+            }
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(format!("{file_env_var} ({path}) is empty"));
+        }
+        Ok(Zeroizing::new(trimmed.to_owned()))
+    }
+
+    let raw_env = lookup_env(env_var)?;
+    let raw_file = lookup_env(file_env_var)?;
+
+    let env_val = raw_env.and_then(|v| {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(Zeroizing::new(trimmed.to_owned()))
+        }
+    });
+
+    let file_path = match raw_file {
+        None => None,
+        Some(p) if p.is_empty() => None,
+        Some(p) => {
+            if p.chars().any(|c| c.is_control()) {
+                return Err(format!("{file_env_var} contains invalid control characters"));
+            }
+            if p.trim().is_empty() {
+                return Err(format!("{file_env_var} path must not be empty"));
+            }
+            Some(p)
+        }
+    };
+
+    match (env_val, file_path) {
+        (Some(env_secret), Some(path)) => {
+            let file_secret = read_trimmed_secret_file(path.trim(), file_env_var, &mut read_file)?;
+            if bool::from(env_secret.as_bytes().ct_eq(file_secret.as_bytes())) {
+                Ok(Some(env_secret))
+            } else {
+                Err(format!(
+                    "{env_var} and {file_env_var} are both set with conflicting values"
+                ))
+            }
+        }
+        (Some(env_secret), None) => Ok(Some(env_secret)),
+        (None, Some(path)) => {
+            read_trimmed_secret_file(path.trim(), file_env_var, &mut read_file).map(Some)
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+/// Reads `S3NOMI_BLIND_INDEX_KEY_FILE` via `O_NOFOLLOW` non-symlink file I/O into `Zeroizing`.
+pub fn read_blind_index_key_file_zeroizing(path: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    read_secret_file_zeroizing(path, "S3NOMI_BLIND_INDEX_KEY_FILE")
 }
 
 /// Resolution result for `S3NOMI_BLIND_INDEX_KEY` / `S3NOMI_BLIND_INDEX_KEY_FILE`.
@@ -930,30 +1067,20 @@ fn count_subslice(haystack: &[u8], needle: &[u8]) -> usize {
 #[derive(Clone, Debug)]
 struct SessionMatchTokens {
     raw: String,
-    pr1_raw: Option<String>,
     pr1_session: Option<String>,
 }
 
 impl SessionMatchTokens {
     fn for_session(blind_key: &[u8; 32], sid: &str) -> Self {
         let raw = sid.trim().to_owned();
-        let pr1_raw = blind_index_payment_ref(blind_key, &raw);
-        let pr1_session = blind_index_payment_ref(blind_key, &format!("session:{raw}"));
-        Self {
-            raw,
-            pr1_raw,
-            pr1_session,
-        }
+        let pr1_session = blind_kind_marker(blind_key, "session", &raw);
+        Self { raw, pr1_session }
     }
 
     fn candidate_keys(&self) -> impl Iterator<Item = &str> {
-        [
-            Some(self.raw.as_str()),
-            self.pr1_raw.as_deref(),
-            self.pr1_session.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
+        [Some(self.raw.as_str()), self.pr1_session.as_deref()]
+            .into_iter()
+            .flatten()
     }
 
     fn line_may_match(&self, clean: &[u8]) -> bool {
@@ -1272,7 +1399,7 @@ fn read_non_symlink_bytes_zeroizing(path: &str) -> std::io::Result<Zeroizing<Vec
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let cap = usize::try_from(meta.len())
         .unwrap_or(0)
@@ -1333,7 +1460,7 @@ fn best_effort_wipe_and_unlink_file(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     if let Ok(mut f) = opts.open(path) {
         let to_wipe = usize::try_from(meta.len())
@@ -2059,6 +2186,7 @@ fn extract_ids_from_json_val(
 
 #[allow(clippy::too_many_arguments)]
 fn record_seen_markers_from_json_line(
+    blind_key: &[u8; 32],
     line: &str,
     seen: &mut BoundedDedupSet,
     seen_sessions: &mut BoundedDedupSet,
@@ -2076,41 +2204,47 @@ fn record_seen_markers_from_json_line(
     if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(trimmed) {
         let (evt, sid, inv, rev) = extract_ids_from_json_val(&v);
         zeroize_json_value(&mut v);
-        if let Some(id) = evt {
-            seen.insert_with_pinned(id, pinned_events);
+        if let Some(tok) = evt.as_deref().and_then(|e| blind_index_payment_ref(blind_key, e)) {
+            seen.insert_with_pinned(tok, pinned_events);
         }
-        if let Some(s) = sid {
-            seen_sessions.insert_with_pinned(s, pinned_sessions);
+        if let Some(tok) = sid
+            .as_deref()
+            .and_then(|s| blind_kind_marker(blind_key, "session", s))
+        {
+            seen_sessions.insert_with_pinned(tok, pinned_sessions);
         }
-        if let Some(i) = inv {
-            seen_invoices.insert_with_pinned(i, pinned_invoices);
+        if let Some(tok) = inv
+            .as_deref()
+            .and_then(|i| blind_kind_marker(blind_key, "invoice", i))
+        {
+            seen_invoices.insert_with_pinned(tok, pinned_invoices);
         }
-        if let Some(r) = rev {
-            seen_revocations.insert_with_pinned(r, pinned_revocations);
+        if let Some(tok) = rev
+            .as_deref()
+            .and_then(|r| blind_kind_marker(blind_key, "revocation", r))
+        {
+            seen_revocations.insert_with_pinned(tok, pinned_revocations);
         }
     } else if !trimmed.starts_with('{') {
         if let Some(s) = trimmed.strip_prefix("session:") {
-            if !s.is_empty() {
-                seen_sessions.insert_with_pinned(s.to_owned(), pinned_sessions);
+            if let Some(tok) = blind_kind_marker(blind_key, "session", s) {
+                seen_sessions.insert_with_pinned(tok, pinned_sessions);
             }
-            seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
         } else if let Some(i) = trimmed.strip_prefix("invoice:") {
-            if !i.is_empty() {
-                seen_invoices.insert_with_pinned(i.to_owned(), pinned_invoices);
+            if let Some(tok) = blind_kind_marker(blind_key, "invoice", i) {
+                seen_invoices.insert_with_pinned(tok, pinned_invoices);
             }
-            seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
         } else if let Some(r) = trimmed.strip_prefix("revocation:") {
-            if !r.is_empty() {
-                seen_revocations.insert_with_pinned(r.to_owned(), pinned_revocations);
+            if let Some(tok) = blind_kind_marker(blind_key, "revocation", r) {
+                seen_revocations.insert_with_pinned(tok, pinned_revocations);
             }
-            seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
         } else if is_payment_ref_blind_index_token(trimmed) {
             seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
             seen_sessions.insert_with_pinned(trimmed.to_owned(), pinned_sessions);
             seen_invoices.insert_with_pinned(trimmed.to_owned(), pinned_invoices);
             seen_revocations.insert_with_pinned(trimmed.to_owned(), pinned_revocations);
-        } else {
-            seen.insert_with_pinned(trimmed.to_owned(), pinned_events);
+        } else if let Some(tok) = blind_index_payment_ref(blind_key, trimmed) {
+            seen.insert_with_pinned(tok, pinned_events);
         }
     }
 }
@@ -2149,66 +2283,27 @@ struct CompletedMarkers {
 
 impl CompletedMarkers {
     fn insert_event(&mut self, blind_key: &[u8; 32], evt: String) {
-        if evt.is_empty() {
-            return;
+        if let Some(p) = blind_index_payment_ref(blind_key, &evt) {
+            self.events.insert(p);
         }
-        if is_payment_ref_blind_index_token(&evt) {
-            self.blind_tokens.insert(evt.clone());
-        } else if let Some(p) = blind_index_payment_ref(blind_key, &evt) {
-            self.blind_tokens.insert(p);
-        }
-        self.events.insert(evt);
     }
 
     fn insert_session(&mut self, blind_key: &[u8; 32], sid: String) {
-        if sid.is_empty() {
-            return;
+        if let Some(p) = blind_kind_marker(blind_key, "session", &sid) {
+            self.sessions.insert(p);
         }
-        if is_payment_ref_blind_index_token(&sid) {
-            self.blind_tokens.insert(sid.clone());
-        } else {
-            if let Some(p) = blind_index_payment_ref(blind_key, &sid) {
-                self.blind_tokens.insert(p);
-            }
-            if let Some(p) = blind_index_payment_ref(blind_key, &format!("session:{sid}")) {
-                self.blind_tokens.insert(p);
-            }
-        }
-        self.sessions.insert(sid);
     }
 
     fn insert_invoice(&mut self, blind_key: &[u8; 32], inv: String) {
-        if inv.is_empty() {
-            return;
+        if let Some(p) = blind_kind_marker(blind_key, "invoice", &inv) {
+            self.invoices.insert(p);
         }
-        if is_payment_ref_blind_index_token(&inv) {
-            self.blind_tokens.insert(inv.clone());
-        } else {
-            if let Some(p) = blind_index_payment_ref(blind_key, &inv) {
-                self.blind_tokens.insert(p);
-            }
-            if let Some(p) = blind_index_payment_ref(blind_key, &format!("invoice:{inv}")) {
-                self.blind_tokens.insert(p);
-            }
-        }
-        self.invoices.insert(inv);
     }
 
     fn insert_revocation(&mut self, blind_key: &[u8; 32], rev: String) {
-        if rev.is_empty() {
-            return;
+        if let Some(p) = blind_kind_marker(blind_key, "revocation", &rev) {
+            self.revocations.insert(p);
         }
-        if is_payment_ref_blind_index_token(&rev) {
-            self.blind_tokens.insert(rev.clone());
-        } else {
-            if let Some(p) = blind_index_payment_ref(blind_key, &rev) {
-                self.blind_tokens.insert(p);
-            }
-            if let Some(p) = blind_index_payment_ref(blind_key, &format!("revocation:{rev}")) {
-                self.blind_tokens.insert(p);
-            }
-        }
-        self.revocations.insert(rev);
     }
 
     fn insert_ids(
@@ -2242,103 +2337,31 @@ impl CompletedMarkers {
         rev: Option<&str>,
     ) -> bool {
         let evt_hit = evt.is_some_and(|e| {
-            self.events.contains(e)
-                || self.blind_tokens.contains(e)
-                || blind_index_payment_ref(blind_key, e)
-                    .is_some_and(|p| self.events.contains(&p) || self.blind_tokens.contains(&p))
+            blind_index_payment_ref(blind_key, e)
+                .is_some_and(|p| self.events.contains(&p) || self.blind_tokens.contains(&p))
         });
         let sid_hit = sid.is_some_and(|s| {
-            self.sessions.contains(s)
-                || self.events.contains(&format!("session:{s}"))
-                || self.blind_tokens.contains(s)
-                || blind_index_payment_ref(blind_key, s).is_some_and(|p| {
-                    self.sessions.contains(&p)
-                        || self.events.contains(&p)
-                        || self.blind_tokens.contains(&p)
-                })
-                || blind_index_payment_ref(blind_key, &format!("session:{s}")).is_some_and(|p| {
-                    self.sessions.contains(&p)
-                        || self.events.contains(&p)
-                        || self.blind_tokens.contains(&p)
-                })
+            blind_kind_marker(blind_key, "session", s)
+                .is_some_and(|p| self.sessions.contains(&p) || self.blind_tokens.contains(&p))
         });
         let inv_hit = inv.is_some_and(|i| {
-            self.invoices.contains(i)
-                || self.events.contains(&format!("invoice:{i}"))
-                || self.blind_tokens.contains(i)
-                || blind_index_payment_ref(blind_key, i).is_some_and(|p| {
-                    self.invoices.contains(&p)
-                        || self.events.contains(&p)
-                        || self.blind_tokens.contains(&p)
-                })
-                || blind_index_payment_ref(blind_key, &format!("invoice:{i}")).is_some_and(|p| {
-                    self.invoices.contains(&p)
-                        || self.events.contains(&p)
-                        || self.blind_tokens.contains(&p)
-                })
+            blind_kind_marker(blind_key, "invoice", i)
+                .is_some_and(|p| self.invoices.contains(&p) || self.blind_tokens.contains(&p))
         });
         let rev_hit = rev.is_some_and(|r| {
-            self.revocations.contains(r)
-                || self.events.contains(&format!("revocation:{r}"))
-                || self.blind_tokens.contains(r)
-                || blind_index_payment_ref(blind_key, r).is_some_and(|p| {
-                    self.revocations.contains(&p)
-                        || self.events.contains(&p)
-                        || self.blind_tokens.contains(&p)
-                })
-                || blind_index_payment_ref(blind_key, &format!("revocation:{r}")).is_some_and(|p| {
-                    self.revocations.contains(&p)
-                        || self.events.contains(&p)
-                        || self.blind_tokens.contains(&p)
-                })
+            blind_kind_marker(blind_key, "revocation", r)
+                .is_some_and(|p| self.revocations.contains(&p) || self.blind_tokens.contains(&p))
         });
         evt_hit || sid_hit || inv_hit || rev_hit
     }
 
-    fn expand_pinned_tokens(&self, blind_key: &[u8; 32]) -> HashSet<String> {
+    fn expand_pinned_tokens(&self) -> HashSet<String> {
         let mut out = HashSet::new();
-        for e in &self.events {
-            out.insert(e.clone());
-            if let Some(p) = blind_index_payment_ref(blind_key, e) {
-                out.insert(p);
-            }
-        }
-        for s in &self.sessions {
-            out.insert(s.clone());
-            let pref = format!("session:{s}");
-            out.insert(pref.clone());
-            if let Some(p) = blind_index_payment_ref(blind_key, s) {
-                out.insert(p);
-            }
-            if let Some(p) = blind_index_payment_ref(blind_key, &pref) {
-                out.insert(p);
-            }
-        }
-        for i in &self.invoices {
-            out.insert(i.clone());
-            let pref = format!("invoice:{i}");
-            out.insert(pref.clone());
-            if let Some(p) = blind_index_payment_ref(blind_key, i) {
-                out.insert(p);
-            }
-            if let Some(p) = blind_index_payment_ref(blind_key, &pref) {
-                out.insert(p);
-            }
-        }
-        for r in &self.revocations {
-            out.insert(r.clone());
-            let pref = format!("revocation:{r}");
-            out.insert(pref.clone());
-            if let Some(p) = blind_index_payment_ref(blind_key, r) {
-                out.insert(p);
-            }
-            if let Some(p) = blind_index_payment_ref(blind_key, &pref) {
-                out.insert(p);
-            }
-        }
-        for t in &self.blind_tokens {
-            out.insert(t.clone());
-        }
+        out.extend(self.events.iter().cloned());
+        out.extend(self.sessions.iter().cloned());
+        out.extend(self.invoices.iter().cloned());
+        out.extend(self.revocations.iter().cloned());
+        out.extend(self.blind_tokens.iter().cloned());
         out
     }
 }
@@ -2374,20 +2397,11 @@ fn load_completed_markers_from_aux_files(orders_path: &str) -> CompletedMarkers 
                 }
             } else if !trimmed.is_empty() {
                 if let Some(s) = trimmed.strip_prefix("session:") {
-                    if !s.is_empty() {
-                        done.insert_session(&blind_key, s.to_owned());
-                    }
-                    done.insert_event(&blind_key, trimmed.to_owned());
+                    done.insert_session(&blind_key, s.to_owned());
                 } else if let Some(i) = trimmed.strip_prefix("invoice:") {
-                    if !i.is_empty() {
-                        done.insert_invoice(&blind_key, i.to_owned());
-                    }
-                    done.insert_event(&blind_key, trimmed.to_owned());
+                    done.insert_invoice(&blind_key, i.to_owned());
                 } else if let Some(r) = trimmed.strip_prefix("revocation:") {
-                    if !r.is_empty() {
-                        done.insert_revocation(&blind_key, r.to_owned());
-                    }
-                    done.insert_event(&blind_key, trimmed.to_owned());
+                    done.insert_revocation(&blind_key, r.to_owned());
                 } else if is_payment_ref_blind_index_token(trimmed) {
                     done.blind_tokens.insert(trimmed.to_owned());
                 } else {
@@ -2512,28 +2526,23 @@ fn compact_results_jsonl_locked(
 
         let (evt, sid, inv, rev) = extract_ids_from_json_val(&val);
         let dedup_key = sid
-            .as_ref()
-            .map(|s| {
-                let norm = blind_index_payment_ref(&blind_key, s).unwrap_or_else(|| s.clone());
-                format!("s:{norm}")
+            .as_deref()
+            .and_then(|s| blind_kind_marker(&blind_key, "session", s))
+            .map(|norm| format!("s:{norm}"))
+            .or_else(|| {
+                inv.as_deref()
+                    .and_then(|i| blind_kind_marker(&blind_key, "invoice", i))
+                    .map(|norm| format!("i:{norm}"))
             })
             .or_else(|| {
-                inv.as_ref().map(|i| {
-                    let norm = blind_index_payment_ref(&blind_key, i).unwrap_or_else(|| i.clone());
-                    format!("i:{norm}")
-                })
+                rev.as_deref()
+                    .and_then(|r| blind_kind_marker(&blind_key, "revocation", r))
+                    .map(|norm| format!("r:{norm}"))
             })
             .or_else(|| {
-                rev.as_ref().map(|r| {
-                    let norm = blind_index_payment_ref(&blind_key, r).unwrap_or_else(|| r.clone());
-                    format!("r:{norm}")
-                })
-            })
-            .or_else(|| {
-                evt.as_ref().map(|e| {
-                    let norm = blind_index_payment_ref(&blind_key, e).unwrap_or_else(|| e.clone());
-                    format!("e:{norm}")
-                })
+                evt.as_deref()
+                    .and_then(|e| blind_index_payment_ref(&blind_key, e))
+                    .map(|norm| format!("e:{norm}"))
             });
 
         let prov_at = match val
@@ -2765,7 +2774,7 @@ fn compact_processed_and_failed_locked(
                 }
             }
             unique_rev.reverse();
-            let pinned_tokens = active_orders.expand_pinned_tokens(&blind_key);
+            let pinned_tokens = active_orders.expand_pinned_tokens();
             let keep_tail_start = unique_rev.len().saturating_sub(policy.keep_processed_lines);
             let mut out = Vec::new();
             for (idx, id) in unique_rev.iter().enumerate() {
@@ -2811,21 +2820,18 @@ fn compact_processed_and_failed_locked(
                     rev.as_deref(),
                 );
                 let dk = sid
-                    .map(|x| {
-                        let norm = blind_index_payment_ref(&blind_key, &x).unwrap_or(x);
-                        format!("s:{norm}")
+                    .as_deref()
+                    .and_then(|x| blind_kind_marker(&blind_key, "session", x))
+                    .map(|norm| format!("s:{norm}"))
+                    .or_else(|| {
+                        rev.as_deref()
+                            .and_then(|x| blind_kind_marker(&blind_key, "revocation", x))
+                            .map(|norm| format!("r:{norm}"))
                     })
                     .or_else(|| {
-                        rev.map(|x| {
-                            let norm = blind_index_payment_ref(&blind_key, &x).unwrap_or(x);
-                            format!("r:{norm}")
-                        })
-                    })
-                    .or_else(|| {
-                        evt.map(|x| {
-                            let norm = blind_index_payment_ref(&blind_key, &x).unwrap_or(x);
-                            format!("e:{norm}")
-                        })
+                        evt.as_deref()
+                            .and_then(|x| blind_index_payment_ref(&blind_key, x))
+                            .map(|norm| format!("e:{norm}"))
                     });
                 let idx = parsed.len();
                 if let Some(ref k) = dk {
@@ -3413,6 +3419,7 @@ impl OrderQueue {
                 }
             }
 
+            let init_blind_key = blind_index_key_for_path(&path_for_open);
             let mut seen = BoundedDedupSet::new(policy.max_seen_ids);
             let mut seen_sessions = BoundedDedupSet::new(policy.max_seen_ids);
             let mut seen_invoices = BoundedDedupSet::new(policy.max_seen_ids);
@@ -3444,6 +3451,7 @@ impl OrderQueue {
                             && let Ok(line_str) = std::str::from_utf8(clean)
                         {
                             record_seen_markers_from_json_line(
+                                &init_blind_key,
                                 line_str,
                                 &mut seen,
                                 &mut seen_sessions,
@@ -3515,39 +3523,26 @@ impl OrderQueue {
                         if !line.ends_with('\n') {
                             line.push('\n');
                         }
-                        let already_seen = seen.contains(&event_id)
-                            || blind_index_payment_ref(&writer_blind_key, &event_id)
-                                .is_some_and(|p| seen.contains(&p))
-                            || session_id.as_deref().is_some_and(|sid| {
-                                seen_sessions.contains(sid)
-                                    || blind_index_payment_ref(&writer_blind_key, sid)
-                                        .is_some_and(|p| seen_sessions.contains(&p))
-                                    || blind_index_payment_ref(
-                                        &writer_blind_key,
-                                        &format!("session:{sid}"),
-                                    )
-                                    .is_some_and(|p| seen_sessions.contains(&p))
-                            })
-                            || invoice_id.as_deref().is_some_and(|inv| {
-                                seen_invoices.contains(inv)
-                                    || blind_index_payment_ref(&writer_blind_key, inv)
-                                        .is_some_and(|p| seen_invoices.contains(&p))
-                                    || blind_index_payment_ref(
-                                        &writer_blind_key,
-                                        &format!("invoice:{inv}"),
-                                    )
-                                    .is_some_and(|p| seen_invoices.contains(&p))
-                            })
-                            || revocation_id.as_deref().is_some_and(|rev| {
-                                seen_revocations.contains(rev)
-                                    || blind_index_payment_ref(&writer_blind_key, rev)
-                                        .is_some_and(|p| seen_revocations.contains(&p))
-                                    || blind_index_payment_ref(
-                                        &writer_blind_key,
-                                        &format!("revocation:{rev}"),
-                                    )
-                                    .is_some_and(|p| seen_revocations.contains(&p))
-                            });
+                        let evt_tok = blind_index_payment_ref(&writer_blind_key, &event_id);
+                        let sid_tok = session_id
+                            .as_deref()
+                            .and_then(|sid| blind_kind_marker(&writer_blind_key, "session", sid));
+                        let inv_tok = invoice_id
+                            .as_deref()
+                            .and_then(|inv| blind_kind_marker(&writer_blind_key, "invoice", inv));
+                        let rev_tok = revocation_id.as_deref().and_then(|rev| {
+                            blind_kind_marker(&writer_blind_key, "revocation", rev)
+                        });
+                        let already_seen = evt_tok.as_deref().is_some_and(|p| seen.contains(p))
+                            || sid_tok
+                                .as_deref()
+                                .is_some_and(|p| seen_sessions.contains(p))
+                            || inv_tok
+                                .as_deref()
+                                .is_some_and(|p| seen_invoices.contains(p))
+                            || rev_tok
+                                .as_deref()
+                                .is_some_and(|p| seen_revocations.contains(p));
                         let mut should_check_compact = false;
                         let result = if already_seen {
                             Ok(())
@@ -3596,29 +3591,31 @@ impl OrderQueue {
                                 Ok(()) => match file.sync_data().await {
                                     Ok(()) => {
                                         last_synced_len += line.len() as u64;
-                                        pending_pins.events.insert(event_id.clone());
-                                        seen.insert_with_pinned(
-                                            event_id,
-                                            Some(&pending_pins.events),
-                                        );
-                                        if let Some(sid) = session_id {
-                                            pending_pins.sessions.insert(sid.clone());
+                                        if let Some(tok) = evt_tok {
+                                            pending_pins.events.insert(tok.clone());
+                                            seen.insert_with_pinned(
+                                                tok,
+                                                Some(&pending_pins.events),
+                                            );
+                                        }
+                                        if let Some(tok) = sid_tok {
+                                            pending_pins.sessions.insert(tok.clone());
                                             seen_sessions.insert_with_pinned(
-                                                sid,
+                                                tok,
                                                 Some(&pending_pins.sessions),
                                             );
                                         }
-                                        if let Some(inv) = invoice_id {
-                                            pending_pins.invoices.insert(inv.clone());
+                                        if let Some(tok) = inv_tok {
+                                            pending_pins.invoices.insert(tok.clone());
                                             seen_invoices.insert_with_pinned(
-                                                inv,
+                                                tok,
                                                 Some(&pending_pins.invoices),
                                             );
                                         }
-                                        if let Some(rev) = revocation_id {
-                                            pending_pins.revocations.insert(rev.clone());
+                                        if let Some(tok) = rev_tok {
+                                            pending_pins.revocations.insert(tok.clone());
                                             seen_revocations.insert_with_pinned(
-                                                rev,
+                                                tok,
                                                 Some(&pending_pins.revocations),
                                             );
                                         }
@@ -3999,19 +3996,11 @@ fn extract_metadata_from_disk_val(
             raw_access_key.to_string()
         }
     };
-    let raw_bucket = disk_val["bucket"].as_str().map(str::trim).unwrap_or("");
-    // Defense-in-depth (`5.16`): `s3nomi`'s `admin_onboard_handler` (`is_topup`) previously omitted `"bucket"`,
-    // causing `s3nomi-onboard` to fall back to `sanitize_default_bucket_name(&access_key)` (`"akia..."` or
-    // `"s3nomi-akia..."`). Suppress both synthetic pseudo-buckets so `/api/order-status` never reports an access key as a bucket name.
-    let bucket = if order_type.eq_ignore_ascii_case("topup")
-        && !access_key.is_empty()
-        && (raw_bucket.eq_ignore_ascii_case(&access_key)
-            || raw_bucket.eq_ignore_ascii_case(&format!("s3nomi-{access_key}")))
-    {
-        String::new()
-    } else {
-        raw_bucket.to_string()
-    };
+    let bucket = disk_val["bucket"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
 
     let secret_authenticated = disk_val
         .get("secret_authenticated")
@@ -6304,61 +6293,6 @@ pub fn record_rotated_key_in_results(
     })
 }
 
-/// Legacy test/helper wrapper: atomically claims and returns the raw JSON result once.
-pub fn consume_provisioned_result_with_ttl(
-    orders_path: &str,
-    session_id: &str,
-    ttl_secs: u64,
-    now_secs: u64,
-) -> Option<serde_json::Value> {
-    match attempt_claim_provisioned_secret_with_ttl(
-        orders_path,
-        session_id,
-        ttl_secs,
-        now_secs,
-        false,
-    ) {
-        SecretClaimAttempt::Claimed(creds) => Some(serde_json::json!({
-            "event_id": creds.metadata.event_id,
-            "session_id": creds.metadata.session_id,
-            "invoice_id": creds.metadata.invoice_id,
-            "order_type": creds.metadata.order_type,
-            "tenant_id": creds.metadata.tenant_id,
-            "bucket": creds.metadata.bucket,
-            "access_key": creds.metadata.access_key,
-            "secret_key": creds.secret_key.as_str(),
-            "secret_key_burned": false,
-            "secret_key_claimed": true,
-            "endpoint_url": creds.metadata.endpoint_url,
-            "quota_gb": creds.metadata.quota_gb,
-            "monthly_quota_bytes": creds.metadata.monthly_quota_bytes,
-            "yearly_quota_bytes": creds.metadata.yearly_quota_bytes,
-        })),
-        SecretClaimAttempt::AlreadyClaimed(meta) | SecretClaimAttempt::Expired(meta) => {
-            Some(serde_json::json!({
-                "event_id": meta.event_id,
-                "session_id": meta.session_id,
-                "invoice_id": meta.invoice_id,
-                "order_type": meta.order_type,
-                "tenant_id": meta.tenant_id,
-                "bucket": meta.bucket,
-                "access_key": meta.access_key,
-                "secret_key": serde_json::Value::Null,
-                "secret_key_burned": true,
-                "secret_key_claimed": meta.secret_key_claimed,
-                "endpoint_url": meta.endpoint_url,
-                "quota_gb": meta.quota_gb,
-                "monthly_quota_bytes": meta.monthly_quota_bytes,
-                "yearly_quota_bytes": meta.yearly_quota_bytes,
-            }))
-        }
-        SecretClaimAttempt::NeedsAdminRecovery { .. }
-        | SecretClaimAttempt::ClaimInProgress
-        | SecretClaimAttempt::StorageError(_)
-        | SecretClaimAttempt::NotFound => None,
-    }
-}
-
 /// Records an asynchronous-payment checkout session state (`"awaiting_payment"` or `"failed"`)
 /// in `<orders_path>.awaiting.jsonl` (mode `0600`, `O_NOFOLLOW`), deduplicating existing entries
 /// for `session_id` and bounding file growth.
@@ -6538,13 +6472,12 @@ fn push_unique_blinded_ref(blind_key: &[u8; 32], out: &mut Vec<String>, raw_ref:
     if trimmed.is_empty() {
         return;
     }
-    if let Some(tok) = blind_index_payment_ref(blind_key, trimmed)
-        && !out.iter().any(|existing| existing == &tok)
-    {
-        out.push(tok);
-    }
-    if trimmed.starts_with("cs_")
-        && let Some(tok) = blind_index_payment_ref(blind_key, &format!("session:{trimmed}"))
+    let tok_opt = if trimmed.starts_with("cs_") {
+        blind_kind_marker(blind_key, "session", trimmed)
+    } else {
+        blind_index_payment_ref(blind_key, trimmed)
+    };
+    if let Some(tok) = tok_opt
         && !out.iter().any(|existing| existing == &tok)
     {
         out.push(tok);
@@ -6565,7 +6498,7 @@ fn record_refunded_eea_excluded_at(
     }
     let policy = policy_for_path(orders_path);
     let blind_key = blind_index_key_for_path(orders_path);
-    let Some(blinded_sid) = blind_index_payment_ref(&blind_key, sid) else {
+    let Some(blinded_sid) = blind_kind_marker(&blind_key, "session", sid) else {
         return Ok(());
     };
     let tokens = SessionMatchTokens::for_session(&blind_key, sid);
@@ -6696,7 +6629,7 @@ fn record_secretless_topup_marker_at(
     }
     let policy = policy_for_path(orders_path);
     let blind_key = blind_index_key_for_path(orders_path);
-    let Some(blinded_sid) = blind_index_payment_ref(&blind_key, sid) else {
+    let Some(blinded_sid) = blind_kind_marker(&blind_key, "session", sid) else {
         return Ok(());
     };
     let tokens = SessionMatchTokens::for_session(&blind_key, sid);
@@ -7102,13 +7035,8 @@ pub fn try_is_session_marked_processed(
     }
 
     let sync_evt = format!("evt_sync_{sid}");
-    let session_prefixed = format!("session:{sid}");
     let candidates: Vec<String> = [
-        Some(sid.to_owned()),
-        Some(session_prefixed.clone()),
-        Some(sync_evt.clone()),
-        blind_index_payment_ref(&blind_key, sid),
-        blind_index_payment_ref(&blind_key, &session_prefixed),
+        blind_kind_marker(&blind_key, "session", sid),
         blind_index_payment_ref(&blind_key, &sync_evt),
     ]
     .into_iter()
@@ -8142,7 +8070,9 @@ mod tests {
 
         let cfg = StripeConfig {
             secret_key: Some(stripe::shared_secret("sk_live_mock_key")),
+            secret_key_error: None,
             webhook_secret: Some(stripe::shared_secret("whsec_mock")),
+            webhook_secret_error: None,
             site_url: "https://s3nomi.com".into(),
             api_base: format!("http://{addr}"),
             price_id: None,
@@ -8837,7 +8767,9 @@ mod tests {
 
         let cfg = StripeConfig {
             secret_key: None,
+            secret_key_error: None,
             webhook_secret: None,
+            webhook_secret_error: None,
             site_url: "https://s3nomi.com".into(),
             api_base: "https://api.stripe.com".into(),
             price_id: None,
@@ -9520,7 +9452,9 @@ mod tests {
 
         let stripe_cfg = StripeConfig {
             secret_key: None,
+            secret_key_error: None,
             webhook_secret: None,
+            webhook_secret_error: None,
             site_url: "https://s3nomi.com".into(),
             api_base: "https://api.stripe.com".into(),
             price_id: None,
@@ -9730,10 +9664,9 @@ mod tests {
         });
         let meta = extract_metadata_from_disk_val(&topup_with_fake_bucket, false, true, false);
         assert_eq!(meta.access_key, "AKIA1234567890ABCDEF");
-        assert_eq!(
-            meta.bucket, "",
-            "synthetic akia... fallback bucket must be suppressed on topup"
-        );
+        // Synthetic akia... pseudo-bucket suppression was removed (UNCOMPAT 7.4): `s3nomi` omits
+        // default bucket synthesis on top-ups, so `bucket` passes through verbatim.
+        assert_eq!(meta.bucket, "akia1234567890abcdef");
         assert_eq!(meta.quota_gb, 30);
 
         let topup_with_real_bucket = serde_json::json!({
@@ -9863,7 +9796,9 @@ mod tests {
 
         let cfg = StripeConfig {
             secret_key: Some(stripe::shared_secret("sk_live_mock_rot")),
+            secret_key_error: None,
             webhook_secret: Some(stripe::shared_secret("whsec_mock_rot")),
+            webhook_secret_error: None,
             site_url: "https://s3nomi.net".into(),
             api_base: format!("http://{addr}"),
             price_id: None,
@@ -10038,11 +9973,14 @@ mod tests {
         }
         write_mode_0600_atomic(&results_path, results_seed.as_bytes()).unwrap();
 
-        // Seed `.processed` with 5 lines (> `max_processed_lines = 3`), placing `active_done_evt` FIRST!
+        // Seed `.processed` with 5 lines (> `max_processed_lines = 3`), placing canonical `pr1:` for `active_done_evt` FIRST!
+        let active_done_pr1 =
+            blind_index_payment_ref(&blind_index_key_for_path(&orders_path), active_done_evt)
+                .unwrap();
         write_mode_0600_atomic(
             &processed_path,
             format!(
-                "{active_done_evt}\nevt_old_proc_1\nevt_old_proc_2\nevt_old_proc_3\nevt_old_proc_4\n"
+                "{active_done_pr1}\nevt_old_proc_1\nevt_old_proc_2\nevt_old_proc_3\nevt_old_proc_4\n"
             )
             .as_bytes(),
         )
@@ -10078,8 +10016,8 @@ mod tests {
         );
         let processed_after = std::fs::read_to_string(&processed_path).unwrap();
         assert!(
-            processed_after.lines().any(|l| l.trim() == active_done_evt),
-            "startup compaction must never evict a .processed marker still referenced in orders.jsonl"
+            processed_after.lines().any(|l| l.trim() == active_done_pr1),
+            "startup compaction must never evict a canonical pr1: .processed marker still referenced in orders.jsonl"
         );
 
         // 2. Push 10 new already-completed/churned events or verify the 3 pending orders stayed pinned
@@ -10383,7 +10321,7 @@ mod tests {
         let sid_backup = "cs_live_backup_pr1_0001";
         let pr1_backup = blind_index_payment_ref(&key, &format!("session:{sid_backup}")).unwrap();
         let sid_rev = "cs_live_rev_pr1_0001";
-        let pr1_rev = blind_index_payment_ref(&key, sid_rev).unwrap();
+        let pr1_rev = blind_kind_marker(&key, "session", sid_rev).unwrap();
         let res_bak_path = format!("{orders_path}.results.jsonl.1");
         let rec_bak = serde_json::json!({
             "event_id": blind_index_payment_ref(&key, "evt_bak_1").unwrap(),
@@ -10578,7 +10516,9 @@ mod tests {
 
         let stripe_cfg = StripeConfig {
             secret_key: Some(crate::stripe::shared_secret("sk_live_test_compacted_1")),
+            secret_key_error: None,
             webhook_secret: None,
+            webhook_secret_error: None,
             site_url: "https://s3nomi.net".into(),
             api_base: format!("http://{saddr}"),
             price_id: None,
@@ -10700,32 +10640,31 @@ mod tests {
         let inv_plain = "in_pinned_plain_001";
         let rev_plain = "rev_pinned_plain_001";
 
-        let pr1_sid = blind_index_payment_ref(&blind_key, sid_plain).unwrap();
-        let pr1_session_marker =
-            blind_index_payment_ref(&blind_key, &format!("session:{sid_plain}")).unwrap();
+        let pr1_sid = blind_kind_marker(&blind_key, "session", sid_plain).unwrap();
+        let pr1_session_marker = pr1_sid.clone();
         let pr1_evt = blind_index_payment_ref(&blind_key, evt_plain).unwrap();
 
-        // Plaintext active order in `orders.jsonl` (1.x/6.x compatibility)
+        // Canonical `pr1:`-blinded active orders in `orders.jsonl` (using `session:`, `invoice:`, `revocation:` preimages).
         let orders_content = format!(
             "{}\n{}\n",
             serde_json::json!({
-                "event_id": evt_plain,
-                "session_id": sid_plain,
-                "invoice_id": inv_plain,
-                "revocation_id": rev_plain,
+                "event_id": pr1_evt,
+                "session_id": pr1_sid,
+                "invoice_id": blind_kind_marker(&blind_key, "invoice", inv_plain).unwrap(),
+                "revocation_id": blind_kind_marker(&blind_key, "revocation", rev_plain).unwrap(),
                 "order_type": "subscription"
             }),
-            // Also include an order whose IDs are already pr1:-blinded to test reverse direction pinning
             serde_json::json!({
                 "event_id": blind_index_payment_ref(&blind_key, "evt_rev_dir_002").unwrap(),
-                "session_id": blind_index_payment_ref(&blind_key, "cs_live_rev_dir_002").unwrap(),
+                "session_id": blind_kind_marker(&blind_key, "session", "cs_live_rev_dir_002").unwrap(),
                 "order_type": "subscription"
             })
         );
         write_mode_0600_atomic(&orders_path, orders_content.as_bytes()).unwrap();
 
-        // `.results.jsonl`: puts the pr1:-blinded tombstone first + plaintext tombstone for reverse test + unpinned old tombstones
+        // `.results.jsonl`: canonical pr1:-blinded tombstones + unpinned old tombstones
         let results_path = format!("{orders_path}.results.jsonl");
+        let pr1_sid_002 = blind_kind_marker(&blind_key, "session", "cs_live_rev_dir_002").unwrap();
         let results_lines = [
             serde_json::json!({
                 "event_id": pr1_evt,
@@ -10737,8 +10676,8 @@ mod tests {
                 "provisioned_at": very_old
             }),
             serde_json::json!({
-                "event_id": "evt_rev_dir_002",
-                "session_id": "cs_live_rev_dir_002",
+                "event_id": blind_index_payment_ref(&blind_key, "evt_rev_dir_002").unwrap(),
+                "session_id": pr1_sid_002,
                 "order_type": "subscription",
                 "secret_key_burned": true,
                 "secret_key_claimed": true,
@@ -10780,11 +10719,14 @@ mod tests {
         }
         write_mode_0600_atomic(&results_path, results_buf.as_bytes()).unwrap();
 
-        // `.failed`: put the pr1:-blinded failure at line 0 (and reverse plaintext at line 1), followed by 3 unpinned filler failures
+        // `.failed`: canonical pr1:-blinded failures followed by 3 unpinned filler failures
         let failed_path = format!("{orders_path}.failed");
         let failed_lines = [
             serde_json::json!({ "event_id": pr1_evt, "session_id": pr1_sid }),
-            serde_json::json!({ "event_id": "evt_rev_dir_002", "session_id": "cs_live_rev_dir_002" }),
+            serde_json::json!({
+                "event_id": blind_index_payment_ref(&blind_key, "evt_rev_dir_002").unwrap(),
+                "session_id": pr1_sid_002
+            }),
             serde_json::json!({ "event_id": "evt_fail_unpinned_1", "session_id": "cs_live_fail_u1" }),
             serde_json::json!({ "event_id": "evt_fail_unpinned_2", "session_id": "cs_live_fail_u2" }),
             serde_json::json!({ "event_id": "evt_fail_unpinned_3", "session_id": "cs_live_fail_u3" }),
@@ -10810,21 +10752,21 @@ mod tests {
         let compacted_results = std::fs::read_to_string(&results_path).unwrap();
         assert!(
             compacted_results.contains(&pr1_sid),
-            "pr1:-blinded results tombstone matching plaintext orders.jsonl must stay pinned across forced compaction: {compacted_results}"
+            "canonical pr1:-blinded results tombstone must stay pinned across forced compaction: {compacted_results}"
         );
         assert!(
-            compacted_results.contains("cs_live_rev_dir_002"),
-            "plaintext results tombstone matching pr1:-blinded orders.jsonl must stay pinned across forced compaction: {compacted_results}"
+            compacted_results.contains(&pr1_sid_002),
+            "canonical pr1:-blinded results tombstone 002 must stay pinned across forced compaction: {compacted_results}"
         );
 
         let compacted_failed = std::fs::read_to_string(&failed_path).unwrap();
         assert!(
             compacted_failed.contains(&pr1_sid),
-            "pr1:-blinded .failed row matching plaintext orders.jsonl must stay pinned in .failed: {compacted_failed}"
+            "canonical pr1:-blinded .failed row must stay pinned in .failed: {compacted_failed}"
         );
         assert!(
-            compacted_failed.contains("cs_live_rev_dir_002"),
-            "plaintext .failed row matching pr1:-blinded orders.jsonl must stay pinned in .failed: {compacted_failed}"
+            compacted_failed.contains(&pr1_sid_002),
+            "canonical pr1:-blinded .failed row 002 must stay pinned in .failed: {compacted_failed}"
         );
         assert!(
             !compacted_failed.contains("cs_live_fail_u1"),
@@ -10834,7 +10776,7 @@ mod tests {
         let compacted_processed = std::fs::read_to_string(&processed_path).unwrap();
         assert!(
             compacted_processed.contains(&pr1_session_marker),
-            "pr1:-blinded .processed marker matching plaintext orders.jsonl must stay pinned: {compacted_processed}"
+            "canonical pr1:-blinded .processed marker must stay pinned: {compacted_processed}"
         );
 
         drop(q);
@@ -11327,7 +11269,9 @@ mod tests {
 
         let cfg = StripeConfig {
             secret_key: Some(stripe::shared_secret("sk_live_orders_eea_test")),
+            secret_key_error: None,
             webhook_secret: None,
+            webhook_secret_error: None,
             site_url: "https://s3nomi.net".into(),
             api_base: format!("http://{addr}"),
             price_id: None,
@@ -11648,21 +11592,21 @@ mod tests {
         assert_eq!(direct_redacted.monthly_quota_bytes, 0);
         assert_eq!(direct_redacted.yearly_quota_bytes, 0);
 
-        // 5. `5.16` suppresses both `"akia..."` and `"s3nomi-akia..."` synthetic pseudo-buckets on `"topup"` records
-        //    while preserving real `"sn-..."` / `"s3nomi-cus-..."` bucket names.
-        for pseudo in [
+        // 5. Synthetic akia... pseudo-bucket suppression was removed (UNCOMPAT 7.4): `s3nomi` never
+        //    synthesizes pseudo-buckets on top-up, so `bucket` values pass through verbatim.
+        for bkt in [
             "akia516pseudo1234567",
             "s3nomi-akia516pseudo1234567",
-            "S3NOMI-AKIA516PSEUDO1234567",
+            "sn-realbucket516",
         ] {
-            let suppressed = extract_metadata_from_disk_val(
+            let meta_bkt = extract_metadata_from_disk_val(
                 &serde_json::json!({
-                    "event_id": "evt_5_16_pseudo",
-                    "session_id": "cs_live_5_16_pseudo_0001",
+                    "event_id": "evt_5_16_bkt",
+                    "session_id": "cs_live_5_16_bkt_0001",
                     "order_type": "topup",
                     "secret_authenticated": true,
                     "tenant_id": "cus_516",
-                    "bucket": pseudo,
+                    "bucket": bkt,
                     "access_key": "AKIA516PSEUDO1234567",
                     "quota_gb": 10,
                 }),
@@ -11670,10 +11614,7 @@ mod tests {
                 true,
                 false,
             );
-            assert_eq!(
-                suppressed.bucket, "",
-                "pseudo-bucket {pseudo:?} must be suppressed on topup"
-            );
+            assert_eq!(meta_bkt.bucket, bkt);
         }
         let real_bkt = extract_metadata_from_disk_val(
             &serde_json::json!({
@@ -11691,6 +11632,172 @@ mod tests {
             false,
         );
         assert_eq!(real_bkt.bucket, "sn-realbucket516");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_secret_file_loader_enforces_size_type_conflicts_and_zero_leak_errors() {
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_secret_loader_6_27_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let valid_secret = "sk_live_super_secret_value_627";
+        let secret_file = dir.join("stripe_secret.key");
+        std::fs::write(&secret_file, format!("{valid_secret}\r\n")).unwrap();
+        let secret_path = secret_file.to_string_lossy().into_owned();
+
+        // File-only read trims trailing CRLF cleanly.
+        let loaded = resolve_secret_env_or_file_with(
+            "STRIPE_SECRET_KEY",
+            "STRIPE_SECRET_KEY_FILE",
+            |k| match k {
+                "STRIPE_SECRET_KEY_FILE" => Ok(Some(Zeroizing::new(secret_path.clone()))),
+                _ => Ok(None),
+            },
+            read_secret_file_zeroizing,
+        )
+        .expect("valid file should load");
+        assert_eq!(loaded.as_deref().map(String::as_str), Some(valid_secret));
+
+        // Plain env wins when _FILE is unset or empty.
+        let env_only = resolve_secret_env_or_file_with(
+            "STRIPE_SECRET_KEY",
+            "STRIPE_SECRET_KEY_FILE",
+            |k| match k {
+                "STRIPE_SECRET_KEY" => Ok(Some(Zeroizing::new(valid_secret.into()))),
+                "STRIPE_SECRET_KEY_FILE" => Ok(Some(Zeroizing::new(String::new()))),
+                _ => Ok(None),
+            },
+            read_secret_file_zeroizing,
+        )
+        .expect("plain env should win");
+        assert_eq!(env_only.as_deref().map(String::as_str), Some(valid_secret));
+
+        // Identical env + _FILE is accepted without error.
+        let matching = resolve_secret_env_or_file_with(
+            "STRIPE_SECRET_KEY",
+            "STRIPE_SECRET_KEY_FILE",
+            |k| match k {
+                "STRIPE_SECRET_KEY" => Ok(Some(Zeroizing::new(valid_secret.into()))),
+                "STRIPE_SECRET_KEY_FILE" => Ok(Some(Zeroizing::new(secret_path.clone()))),
+                _ => Ok(None),
+            },
+            read_secret_file_zeroizing,
+        )
+        .expect("matching env and file should succeed");
+        assert_eq!(matching.as_deref().map(String::as_str), Some(valid_secret));
+
+        // Conflicting env + _FILE fails closed without leaking either secret.
+        let other_secret = "sk_live_conflicting_secret_999";
+        let conflict_err = resolve_secret_env_or_file_with(
+            "STRIPE_SECRET_KEY",
+            "STRIPE_SECRET_KEY_FILE",
+            |k| match k {
+                "STRIPE_SECRET_KEY" => Ok(Some(Zeroizing::new(other_secret.into()))),
+                "STRIPE_SECRET_KEY_FILE" => Ok(Some(Zeroizing::new(secret_path.clone()))),
+                _ => Ok(None),
+            },
+            read_secret_file_zeroizing,
+        )
+        .unwrap_err();
+        assert!(conflict_err.contains("STRIPE_SECRET_KEY"));
+        assert!(conflict_err.contains("STRIPE_SECRET_KEY_FILE"));
+        assert!(!conflict_err.contains(valid_secret));
+        assert!(!conflict_err.contains(other_secret));
+
+        // Oversized (> 4096 bytes), directory (non-regular), empty, whitespace-only path,
+        // control-char path, missing, non-UTF-8, and symlinked files are rejected naming the var.
+        let oversized = dir.join("oversized.key");
+        let oversized_body = "x".repeat(SECRET_FILE_MAX_BYTES as usize + 1);
+        std::fs::write(&oversized, &oversized_body).unwrap();
+        let oversized_err = read_secret_file_zeroizing(
+            oversized.to_str().unwrap(),
+            "STRIPE_WEBHOOK_SECRET_FILE",
+        )
+        .unwrap_err();
+        assert!(oversized_err.contains("STRIPE_WEBHOOK_SECRET_FILE"));
+        assert!(oversized_err.contains("4096"));
+        assert!(!oversized_err.contains(&oversized_body));
+
+        let dir_err =
+            read_secret_file_zeroizing(dir.to_str().unwrap(), "S3NOMI_ADMIN_TOKEN_FILE")
+                .unwrap_err();
+        assert!(dir_err.contains("S3NOMI_ADMIN_TOKEN_FILE"));
+        assert!(dir_err.contains("regular file"));
+
+        let missing = dir.join("does_not_exist.key");
+        let missing_err =
+            read_secret_file_zeroizing(missing.to_str().unwrap(), "STRIPE_SECRET_KEY_FILE")
+                .unwrap_err();
+        assert!(missing_err.contains("STRIPE_SECRET_KEY_FILE"));
+        assert!(missing_err.contains("does_not_exist.key"));
+
+        let ws_err = read_secret_file_zeroizing("   ", "S3NOMI_ADMIN_TOKEN_FILE").unwrap_err();
+        assert!(ws_err.contains("S3NOMI_ADMIN_TOKEN_FILE"));
+
+        let ctrl_err =
+            read_secret_file_zeroizing("/tmp/bad\npath.key", "STRIPE_SECRET_KEY_FILE").unwrap_err();
+        assert!(ctrl_err.contains("STRIPE_SECRET_KEY_FILE"));
+
+        let empty_file = dir.join("empty.key");
+        std::fs::write(&empty_file, "\n  \r\n").unwrap();
+        let empty_err = resolve_secret_env_or_file_with(
+            "S3NOMI_ADMIN_TOKEN",
+            "S3NOMI_ADMIN_TOKEN_FILE",
+            |k| match k {
+                "S3NOMI_ADMIN_TOKEN_FILE" => Ok(Some(Zeroizing::new(
+                    empty_file.to_string_lossy().into_owned(),
+                ))),
+                _ => Ok(None),
+            },
+            read_secret_file_zeroizing,
+        )
+        .unwrap_err();
+        assert!(empty_err.contains("S3NOMI_ADMIN_TOKEN_FILE"));
+        assert!(empty_err.contains("empty"));
+
+        let bad_utf8 = dir.join("bad_utf8.key");
+        std::fs::write(&bad_utf8, b"\xff\xfeSECRET_BYTES\n").unwrap();
+        let utf8_err = resolve_secret_env_or_file_with(
+            "STRIPE_WEBHOOK_SECRET",
+            "STRIPE_WEBHOOK_SECRET_FILE",
+            |k| match k {
+                "STRIPE_WEBHOOK_SECRET_FILE" => {
+                    Ok(Some(Zeroizing::new(bad_utf8.to_string_lossy().into_owned())))
+                }
+                _ => Ok(None),
+            },
+            read_secret_file_zeroizing,
+        )
+        .unwrap_err();
+        assert!(utf8_err.contains("STRIPE_WEBHOOK_SECRET_FILE"));
+        assert!(!utf8_err.contains("SECRET_BYTES"));
+
+        #[cfg(unix)]
+        {
+            let sym = dir.join("sym.key");
+            std::os::unix::fs::symlink(&secret_file, &sym).unwrap();
+            let sym_err =
+                read_secret_file_zeroizing(sym.to_str().unwrap(), "STRIPE_SECRET_KEY_FILE")
+                    .unwrap_err();
+            assert!(sym_err.contains("STRIPE_SECRET_KEY_FILE"));
+            assert!(sym_err.contains("symlink"));
+            assert!(!sym_err.contains(valid_secret));
+
+            let fifo = dir.join("pipe.key");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo should run on unix");
+            assert!(status.success(), "mkfifo failed for {:?}", fifo);
+            let fifo_err =
+                read_secret_file_zeroizing(fifo.to_str().unwrap(), "STRIPE_SECRET_KEY_FILE")
+                    .unwrap_err();
+            assert!(fifo_err.contains("STRIPE_SECRET_KEY_FILE"));
+            assert!(fifo_err.contains("regular file"));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

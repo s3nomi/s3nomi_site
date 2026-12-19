@@ -71,8 +71,10 @@ S3NOMI_SHA256_ANDROID="<64-hex>"
 # S3NOMI_SHA256_CLI="<64-hex>"
 # S3NOMI_IOS_APP_URL="https://apps.apple.com/..."
 
-STRIPE_SECRET_KEY="rk_live_REPLACE_WITH_LIVE_KEY"
-STRIPE_WEBHOOK_SECRET="whsec_REPLACE_WITH_LIVE_WEBHOOK_SECRET"
+# Bare-metal PROD reads secrets from /run/s3nomi-secrets-site/*.key (0400 s3nomi_site:s3nomi_site)
+# so zero plaintext secrets live in /etc/s3nomi/s3nomi_site.env or /proc/<pid>/environ:
+STRIPE_SECRET_KEY_FILE="/run/s3nomi-secrets-site/stripe_secret_key.key"
+STRIPE_WEBHOOK_SECRET_FILE="/run/s3nomi-secrets-site/stripe_webhook_secret.key"
 STRIPE_PRICE_ID="price_REPLACE_ANNUAL_100_USD"
 STRIPE_TOPUP_PRICE_ID="price_REPLACE_TOPUP_10_USD"
 # Optional Billing Portal config & custom portal CSP origin allowlist:
@@ -80,9 +82,9 @@ STRIPE_TOPUP_PRICE_ID="price_REPLACE_TOPUP_10_USD"
 # STRIPE_PORTAL_LOGIN_URL="https://billing.stripe.com/p/login/..."
 
 S3NOMI_ADMIN_URL="http://127.0.0.1:8080"
-S3NOMI_ADMIN_TOKEN="REPLACE_WITH_SHARED_32B_HEX_ADMIN_TOKEN"
+S3NOMI_ADMIN_TOKEN_FILE="/run/s3nomi-secrets-site/admin_token.key"
 # Mandatory non-default 32-byte (64-hex) blind-index key in PROD (via file or env):
-S3NOMI_BLIND_INDEX_KEY_FILE="/etc/s3nomi/blind_index.key"
+S3NOMI_BLIND_INDEX_KEY_FILE="/run/s3nomi-secrets-site/blind_index.key"
 ORDERS_FILE="/var/lib/s3nomi_site/orders.jsonl"
 S3NOMI_SECRET_TTL_SECS="900"
 # Optional closed-beta gate controls (leave unset/commented for general availability):
@@ -96,6 +98,8 @@ LEGAL_GOVERNING_STATE="the State of Washington"
 LEGAL_CONTACT_EMAIL="info@s3nomi.net"
 RUST_LOG="warn,s3nomi_site=info"
 ```
+
+> **Bare-Metal `tmpfs` Secret Files (`/run/s3nomi-secrets-site/*.key`):** Production reads `STRIPE_SECRET_KEY_FILE`, `STRIPE_WEBHOOK_SECRET_FILE`, `S3NOMI_ADMIN_TOKEN_FILE`, and `S3NOMI_BLIND_INDEX_KEY_FILE` (plus optional `S3NOMI_BETA_INVITE_CODE_FILE`) from regular non-symlink files (`O_NOFOLLOW`, `<= 4 KiB`, mode `0400 s3nomi_site:s3nomi_site`). Plain env vars (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `S3NOMI_ADMIN_TOKEN`, `S3NOMI_BLIND_INDEX_KEY`) remain accepted only as dev/migration fallbacks; setting both a plain env var and its `*_FILE` counterpart to conflicting values fails startup closed without logging secret bytes.
 
 > **Blind-Index Key Sharing (`S3NOMI_BLIND_INDEX_KEY_FILE`):** Production startup (`validate_production`) requires a non-zero, non-default 64-hex `S3NOMI_BLIND_INDEX_KEY` or `S3NOMI_BLIND_INDEX_KEY_FILE` (`0400` or `0440` regular non-symlink file readable by `s3nomi_site` and `s3nomi_provisioner`) matching `s3nomi` so `pr1:<64-hex>` payment-reference blind-indexed sidecar markers and `QueueRetentionPolicy` compactions (`> 2,048` completed orders, `24h` claimed `.results.jsonl` pruning, `30d` unclaimed stubs) remain 100% aligned while storing `"email": null` on `100%` of `orders.jsonl` records and `0` subscriber emails or email hashes on disk.
 

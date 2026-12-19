@@ -194,7 +194,9 @@ pub fn shared_secret(secret: impl Into<String>) -> SharedZeroizedSecret {
 #[derive(Clone)]
 pub struct StripeConfig {
     pub secret_key: Option<SharedZeroizedSecret>,
+    pub secret_key_error: Option<String>,
     pub webhook_secret: Option<SharedZeroizedSecret>,
+    pub webhook_secret_error: Option<String>,
     pub site_url: String,
     /// Base URL for Stripe's REST API (`https://api.stripe.com` in production; overridable in tests).
     pub api_base: String,
@@ -218,10 +220,12 @@ impl std::fmt::Debug for StripeConfig {
                 "secret_key",
                 &self.secret_key.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("secret_key_error", &self.secret_key_error)
             .field(
                 "webhook_secret",
                 &self.webhook_secret.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("webhook_secret_error", &self.webhook_secret_error)
             .field("site_url", &self.site_url)
             .field("api_base", &self.api_base)
             .field("price_id", &self.price_id)
@@ -395,28 +399,43 @@ fn site_url_points_to_local_or_private(site_url: &str) -> bool {
 
 impl StripeConfig {
     pub fn from_env() -> Self {
-        Self::from_env_with(crate::orders::read_utf8_env_zeroizing)
+        Self::from_env_and_file_with(
+            crate::orders::read_utf8_env_zeroizing,
+            crate::orders::read_secret_file_zeroizing,
+        )
     }
 
-    pub fn from_env_with<F>(mut lookup: F) -> Self
+    pub fn from_env_with<F>(lookup: F) -> Self
     where
         F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
     {
-        fn get_secret<F>(lookup: &mut F, k: &str) -> Option<SharedZeroizedSecret>
+        Self::from_env_and_file_with(lookup, crate::orders::read_secret_file_zeroizing)
+    }
+
+    pub fn from_env_and_file_with<F, R>(mut lookup: F, mut read_file: R) -> Self
+    where
+        F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+        R: FnMut(&str, &str) -> Result<Zeroizing<Vec<u8>>, String>,
+    {
+        fn get_secret<F, R>(
+            lookup: &mut F,
+            read_file: &mut R,
+            env_var: &str,
+            file_env_var: &str,
+        ) -> (Option<SharedZeroizedSecret>, Option<String>)
         where
             F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
+            R: FnMut(&str, &str) -> Result<Zeroizing<Vec<u8>>, String>,
         {
-            match lookup(k) {
-                Err(_) => Some(shared_secret(INVALID_UTF8_SENTINEL)),
-                Ok(None) => None,
-                Ok(Some(v)) => {
-                    let trimmed = v.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(Arc::new(Zeroizing::new(trimmed.to_owned())))
-                    }
-                }
+            match crate::orders::resolve_secret_env_or_file_with(
+                env_var,
+                file_env_var,
+                &mut *lookup,
+                &mut *read_file,
+            ) {
+                Ok(Some(z)) => (Some(Arc::new(z)), None),
+                Ok(None) => (None, None),
+                Err(err) => (None, Some(err)),
             }
         }
         fn get_plain<F>(lookup: &mut F, k: &str) -> Option<String>
@@ -436,9 +455,23 @@ impl StripeConfig {
                 }
             }
         }
+        let (secret_key, secret_key_error) = get_secret(
+            &mut lookup,
+            &mut read_file,
+            "STRIPE_SECRET_KEY",
+            "STRIPE_SECRET_KEY_FILE",
+        );
+        let (webhook_secret, webhook_secret_error) = get_secret(
+            &mut lookup,
+            &mut read_file,
+            "STRIPE_WEBHOOK_SECRET",
+            "STRIPE_WEBHOOK_SECRET_FILE",
+        );
         Self {
-            secret_key: get_secret(&mut lookup, "STRIPE_SECRET_KEY"),
-            webhook_secret: get_secret(&mut lookup, "STRIPE_WEBHOOK_SECRET"),
+            secret_key,
+            secret_key_error,
+            webhook_secret,
+            webhook_secret_error,
             site_url: get_plain(&mut lookup, "SITE_URL")
                 .map(|s| trim_origin_trailing_slashes(&s))
                 .unwrap_or_else(|| "http://127.0.0.1:3000".into()),
@@ -463,11 +496,18 @@ impl StripeConfig {
         self.webhook_secret.as_deref().map(|z| z.as_str())
     }
 
+    /// Returns `true` when loading `STRIPE_SECRET_KEY[_FILE]` or `STRIPE_WEBHOOK_SECRET[_FILE]`
+    /// encountered an explicit error (missing/unreadable/symlink/oversized/non-regular/conflict/non-UTF-8).
+    pub fn has_explicit_secret_error(&self) -> bool {
+        self.secret_key_error.is_some() || self.webhook_secret_error.is_some()
+    }
+
     /// Returns a shallow clone with `webhook_secret` cleared so Leptos SSR route contexts
     /// never carry `STRIPE_WEBHOOK_SECRET` outside `POST /stripe/webhook`.
     pub fn without_webhook_secret(&self) -> Self {
         let mut cloned = self.clone();
         cloned.webhook_secret = None;
+        cloned.webhook_secret_error = None;
         cloned
     }
 
@@ -494,51 +534,60 @@ impl StripeConfig {
     /// as warnings for the caller to log.
     pub fn validate(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        match self.secret_key_str() {
-            None => problems.push("STRIPE_SECRET_KEY is not set".into()),
-            Some(k) if k == INVALID_UTF8_SENTINEL => {
-                problems.push("STRIPE_SECRET_KEY contains invalid non-UTF-8 bytes".into())
-            }
-            Some(k) if !is_visible_ascii_token(k) => problems.push(
-                "STRIPE_SECRET_KEY must contain only visible ASCII characters without whitespace"
-                    .into(),
-            ),
-            Some(k) if !(k.starts_with("sk_") || k.starts_with("rk_")) => {
-                problems.push("STRIPE_SECRET_KEY must start with sk_ or rk_".into())
-            }
-            Some(k) => {
-                let body = k
-                    .strip_prefix("sk_live_")
-                    .or_else(|| k.strip_prefix("rk_live_"))
-                    .or_else(|| k.strip_prefix("sk_test_"))
-                    .or_else(|| k.strip_prefix("rk_test_"))
-                    .or_else(|| k.strip_prefix("sk_"))
-                    .or_else(|| k.strip_prefix("rk_"))
-                    .unwrap_or("");
-                if is_placeholder_token_body(body) {
-                    problems
-                        .push("STRIPE_SECRET_KEY is incomplete or uses a placeholder value".into());
+        if let Some(ref err) = self.secret_key_error {
+            problems.push(err.clone());
+        } else {
+            match self.secret_key_str() {
+                None => problems.push("STRIPE_SECRET_KEY is not set".into()),
+                Some(k) if k == INVALID_UTF8_SENTINEL => {
+                    problems.push("STRIPE_SECRET_KEY contains invalid non-UTF-8 bytes".into())
+                }
+                Some(k) if !is_visible_ascii_token(k) => problems.push(
+                    "STRIPE_SECRET_KEY must contain only visible ASCII characters without whitespace"
+                        .into(),
+                ),
+                Some(k) if !(k.starts_with("sk_") || k.starts_with("rk_")) => {
+                    problems.push("STRIPE_SECRET_KEY must start with sk_ or rk_".into())
+                }
+                Some(k) => {
+                    let body = k
+                        .strip_prefix("sk_live_")
+                        .or_else(|| k.strip_prefix("rk_live_"))
+                        .or_else(|| k.strip_prefix("sk_test_"))
+                        .or_else(|| k.strip_prefix("rk_test_"))
+                        .or_else(|| k.strip_prefix("sk_"))
+                        .or_else(|| k.strip_prefix("rk_"))
+                        .unwrap_or("");
+                    if is_placeholder_token_body(body) {
+                        problems.push(
+                            "STRIPE_SECRET_KEY is incomplete or uses a placeholder value".into(),
+                        );
+                    }
                 }
             }
         }
-        match self.webhook_secret_str() {
-            None => problems.push("STRIPE_WEBHOOK_SECRET is not set".into()),
-            Some(k) if k == INVALID_UTF8_SENTINEL => {
-                problems.push("STRIPE_WEBHOOK_SECRET contains invalid non-UTF-8 bytes".into())
-            }
-            Some(k) if !is_visible_ascii_token(k) => problems.push(
-                "STRIPE_WEBHOOK_SECRET must contain only visible ASCII characters without whitespace"
-                    .into(),
-            ),
-            Some(k) if !k.starts_with("whsec_") => {
-                problems.push("STRIPE_WEBHOOK_SECRET must start with whsec_".into())
-            }
-            Some(k) => {
-                let body = k.strip_prefix("whsec_").unwrap_or("");
-                if is_placeholder_token_body(body) {
-                    problems.push(
-                        "STRIPE_WEBHOOK_SECRET is incomplete or uses a placeholder value".into(),
-                    );
+        if let Some(ref err) = self.webhook_secret_error {
+            problems.push(err.clone());
+        } else {
+            match self.webhook_secret_str() {
+                None => problems.push("STRIPE_WEBHOOK_SECRET is not set".into()),
+                Some(k) if k == INVALID_UTF8_SENTINEL => {
+                    problems.push("STRIPE_WEBHOOK_SECRET contains invalid non-UTF-8 bytes".into())
+                }
+                Some(k) if !is_visible_ascii_token(k) => problems.push(
+                    "STRIPE_WEBHOOK_SECRET must contain only visible ASCII characters without whitespace"
+                        .into(),
+                ),
+                Some(k) if !k.starts_with("whsec_") => {
+                    problems.push("STRIPE_WEBHOOK_SECRET must start with whsec_".into())
+                }
+                Some(k) => {
+                    let body = k.strip_prefix("whsec_").unwrap_or("");
+                    if is_placeholder_token_body(body) {
+                        problems.push(
+                            "STRIPE_WEBHOOK_SECRET is incomplete or uses a placeholder value".into(),
+                        );
+                    }
                 }
             }
         }
@@ -650,57 +699,11 @@ impl StripeConfig {
 }
 
 const BETA_INVITE_CODE_MAX_BYTES: usize = 256;
-const BETA_INVITE_FILE_MAX_BYTES: u64 = 4096;
 
 /// Reads `S3NOMI_BETA_INVITE_CODE_FILE` via `O_NOFOLLOW` non-symlink regular-file I/O
 /// bounded to `4,096` bytes into `Zeroizing<Vec<u8>>`.
 fn read_beta_invite_file_zeroizing(path: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    use std::io::Read;
-    if path.chars().any(|c| c.is_control()) {
-        return Err("S3NOMI_BETA_INVITE_CODE_FILE contains invalid control characters".into());
-    }
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("S3NOMI_BETA_INVITE_CODE_FILE path must not be empty".into());
-    }
-    let meta = std::fs::symlink_metadata(trimmed)
-        .map_err(|e| format!("cannot stat S3NOMI_BETA_INVITE_CODE_FILE: {e}"))?;
-    if meta.file_type().is_symlink() {
-        return Err("refusing to read symlinked S3NOMI_BETA_INVITE_CODE_FILE".into());
-    }
-    if !meta.file_type().is_file() {
-        return Err("S3NOMI_BETA_INVITE_CODE_FILE must point to a regular file".into());
-    }
-    if meta.len() > BETA_INVITE_FILE_MAX_BYTES {
-        return Err("S3NOMI_BETA_INVITE_CODE_FILE exceeds 4096 bytes".into());
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = opts
-        .open(trimmed)
-        .map_err(|e| format!("cannot open S3NOMI_BETA_INVITE_CODE_FILE: {e}"))?;
-    let file_meta = file
-        .metadata()
-        .map_err(|e| format!("cannot inspect S3NOMI_BETA_INVITE_CODE_FILE metadata: {e}"))?;
-    if !file_meta.file_type().is_file() {
-        return Err("S3NOMI_BETA_INVITE_CODE_FILE must point to a regular file".into());
-    }
-    if file_meta.len() > BETA_INVITE_FILE_MAX_BYTES {
-        return Err("S3NOMI_BETA_INVITE_CODE_FILE exceeds 4096 bytes".into());
-    }
-    let mut out = Zeroizing::new(Vec::with_capacity(128));
-    file.take(BETA_INVITE_FILE_MAX_BYTES + 1)
-        .read_to_end(&mut out)
-        .map_err(|e| format!("cannot read S3NOMI_BETA_INVITE_CODE_FILE: {e}"))?;
-    if out.len() > BETA_INVITE_FILE_MAX_BYTES as usize {
-        return Err("S3NOMI_BETA_INVITE_CODE_FILE exceeds 4096 bytes".into());
-    }
-    Ok(out)
+    crate::orders::read_secret_file_zeroizing(path, "S3NOMI_BETA_INVITE_CODE_FILE")
 }
 
 #[derive(Clone)]
@@ -4221,9 +4224,7 @@ pub fn classify_s3nomi_session_ownership(
         "subscription"
     } else if raw_order_type.eq_ignore_ascii_case("topup") {
         "topup"
-    } else if raw_order_type.eq_ignore_ascii_case("renewal")
-        || raw_order_type.eq_ignore_ascii_case("renew")
-    {
+    } else if raw_order_type.eq_ignore_ascii_case("renewal") {
         "renewal"
     } else {
         return if s.get("success_url").is_some() {
@@ -4264,7 +4265,6 @@ pub fn classify_s3nomi_session_ownership(
     if order_type == "topup" || order_type == "renewal" {
         let Some(raw_ak) = s["metadata"]["access_key_id"]
             .as_str()
-            .or_else(|| s["client_reference_id"].as_str())
             .map(str::trim)
             .filter(|v| !v.is_empty())
         else {
@@ -4360,9 +4360,8 @@ fn parse_positive_u64_json(val: &serde_json::Value) -> Result<Option<u64>, &'sta
     }
 }
 
-/// Resolves the total `quota_gb` for a top-up Checkout Session (`3.4.4`, `3.10.2`), combining
-/// `line_items.data[0].quantity`, `metadata.unit_quota_gb`, `metadata.topup_quantity` / `metadata.quantity`,
-/// and `metadata.quota_gb` without double-multiplying pre-scaled metadata or overflowing `u64`.
+/// Resolves the total `quota_gb` for a top-up Checkout Session from the canonical keys
+/// (`unit_quota_gb`, `topup_quantity`, `quota_gb`, and optional expanded `line_items.data[0].quantity`).
 fn resolve_topup_session_quota_gb(
     s: &serde_json::Value,
 ) -> Result<serde_json::Value, &'static str> {
@@ -4373,56 +4372,20 @@ fn resolve_topup_session_quota_gb(
         _ => None,
     };
     let meta = &s["metadata"];
-    let meta_qty = match parse_positive_u64_json(&meta["topup_quantity"])? {
-        Some(q) => Some(q),
-        None => parse_positive_u64_json(&meta["quantity"])?,
-    };
+    let meta_qty = parse_positive_u64_json(&meta["topup_quantity"])?;
     let meta_unit_gb = parse_positive_u64_json(&meta["unit_quota_gb"])?;
     let meta_quota_gb = parse_positive_u64_json(&meta["quota_gb"])?;
 
-    let resolved = if let Some(lq) = line_qty {
-        let unit_gb = if let Some(u) = meta_unit_gb {
-            u
-        } else if let (Some(mq), Some(q)) = (meta_quota_gb, meta_qty) {
-            if mq % q == 0 {
-                mq / q
-            } else if lq == q {
-                return if mq <= MAX_SANE_TOPUP_QUOTA_GB {
-                    Ok(serde_json::Value::String(mq.to_string()))
-                } else {
-                    Err("topup quota_gb exceeds sanity bound")
-                };
-            } else {
-                u64::from(TOPUP_QUOTA_GB)
-            }
-        } else if let Some(mq) = meta_quota_gb {
-            mq
-        } else {
-            u64::from(TOPUP_QUOTA_GB)
-        };
-        unit_gb
-            .checked_mul(lq)
+    let resolved = if let (Some(lq), Some(u)) = (line_qty, meta_unit_gb) {
+        u.checked_mul(lq)
+            .ok_or("topup quota_gb multiplication overflow")?
+    } else if let (Some(u), Some(q)) = (meta_unit_gb, meta_qty) {
+        u.checked_mul(q)
             .ok_or("topup quota_gb multiplication overflow")?
     } else if let Some(mq) = meta_quota_gb {
-        if let (Some(u), Some(q)) = (meta_unit_gb, meta_qty) {
-            u.checked_mul(q)
-                .ok_or("topup quota_gb multiplication overflow")?
-        } else if let Some(q) = meta_qty
-            && q > 1
-            && mq == u64::from(TOPUP_QUOTA_GB)
-        {
-            mq.checked_mul(q)
-                .ok_or("topup quota_gb multiplication overflow")?
-        } else {
-            mq
-        }
-    } else if let Some(q) = meta_qty {
-        meta_unit_gb
-            .unwrap_or(u64::from(TOPUP_QUOTA_GB))
-            .checked_mul(q)
-            .ok_or("topup quota_gb multiplication overflow")?
+        mq
     } else {
-        meta_unit_gb.unwrap_or(u64::from(TOPUP_QUOTA_GB))
+        return Err("topup checkout session missing canonical quota_gb metadata");
     };
 
     if resolved == 0 || resolved > MAX_SANE_TOPUP_QUOTA_GB {
@@ -4437,51 +4400,25 @@ fn resolve_topup_metadata_quota_gb(meta_sources: &[&serde_json::Value]) -> serde
     let meta_unit_gb = non_empty_field(meta_sources, "unit_quota_gb")
         .and_then(|v| parse_positive_u64_json(v).ok().flatten());
     let meta_qty = non_empty_field(meta_sources, "topup_quantity")
-        .or_else(|| non_empty_field(meta_sources, "quantity"))
         .and_then(|v| parse_positive_u64_json(v).ok().flatten());
     let meta_quota_gb = non_empty_field(meta_sources, "quota_gb")
         .and_then(|v| parse_positive_u64_json(v).ok().flatten());
 
-    let resolved = if let Some(mq) = meta_quota_gb {
-        if let (Some(u), Some(q)) = (meta_unit_gb, meta_qty) {
-            u.checked_mul(q).unwrap_or(mq)
-        } else if let Some(q) = meta_qty
-            && q > 1
-            && mq == u64::from(TOPUP_QUOTA_GB)
-        {
-            mq.checked_mul(q).unwrap_or(mq)
-        } else {
-            mq
-        }
-    } else if let Some(q) = meta_qty {
-        meta_unit_gb
-            .unwrap_or(u64::from(TOPUP_QUOTA_GB))
-            .saturating_mul(q)
+    let resolved = if let (Some(u), Some(q)) = (meta_unit_gb, meta_qty) {
+        u.saturating_mul(q)
+    } else if let Some(mq) = meta_quota_gb {
+        mq
     } else {
-        meta_unit_gb.unwrap_or(u64::from(TOPUP_QUOTA_GB))
+        u64::from(TOPUP_QUOTA_GB)
     };
     serde_json::Value::String(resolved.clamp(1, MAX_SANE_TOPUP_QUOTA_GB).to_string())
 }
 
-/// Unconditionally discards customer email addresses across all Stripe checkout and webhook
-/// normalizers (`100%` zero-email infrastructure: checkout disables email collection and
-/// `s3nomi_site` never extracts, retains, hashes, or persists any email string).
-#[inline]
-fn sanitize_extracted_email(_raw_email: Option<&str>) -> Option<&'static str> {
-    None
-}
-
 fn extract_topup_secret_authenticated(meta_sources: &[&serde_json::Value]) -> Option<bool> {
     for meta in meta_sources {
-        match meta.get("secret_authenticated") {
-            Some(serde_json::Value::Bool(b)) => return Some(*b),
-            Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" => return Some(true),
-                "0" | "false" => return Some(false),
-                _ => {}
-            },
-            Some(serde_json::Value::Number(n)) if n.as_u64() == Some(1) => return Some(true),
-            Some(serde_json::Value::Number(n)) if n.as_u64() == Some(0) => return Some(false),
+        match meta.get("secret_authenticated").and_then(serde_json::Value::as_str) {
+            Some("1") => return Some(true),
+            Some("0") => return Some(false),
             _ => {}
         }
     }
@@ -4519,7 +4456,6 @@ pub fn normalize_checkout_session_order_record_with_cfg(
         .ok_or("checkout session missing valid cs_ session_id")?;
     let access_key_id = s["metadata"]["access_key_id"]
         .as_str()
-        .or_else(|| s["client_reference_id"].as_str())
         .map(normalize_access_key_id)
         .filter(|v| !v.is_empty() && !v.contains('@'));
     let session_meta_sources = [
@@ -4528,7 +4464,6 @@ pub fn normalize_checkout_session_order_record_with_cfg(
         &s["subscription"]["metadata"],
         &s["payment_intent"]["metadata"],
     ];
-    let email = sanitize_extracted_email(None);
     let customer = str_or_obj_id(&s["customer"]).filter(|c| !c.contains('@'));
     let subscription = str_or_obj_id(&s["subscription"]);
     let quota_gb = if order_type == "topup" {
@@ -4550,7 +4485,6 @@ pub fn normalize_checkout_session_order_record_with_cfg(
         "session_id": session_id,
         "order_type": order_type,
         "access_key_id": access_key_id,
-        "email": email,
         "customer": customer,
         "subscription": subscription,
         "quota_gb": quota_gb,
@@ -5115,9 +5049,6 @@ async fn stripe_get_json_or_404(
             )
         })?;
     let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
     if !status.is_success() {
         return Err(format!("stripe hydration GET returned HTTP {status}"));
     }
@@ -5217,10 +5148,8 @@ async fn hydrate_payment_intent_tree(
 /// or EEA-only payment rails (`ideal`, `bancontact`, `sepa_debit`, etc.) are always detected, and
 /// EEA-excluded subscriptions always resolve their underlying `pi_...`/`ch_...` for refunding.
 ///
-/// Treats `404 Not Found` on unmounted mock endpoints cleanly as `Ok(())` so existing mock Stripe
-/// unit tests that omit `/v1/payment_intents` or `/v1/subscriptions` continue working, while
-/// failing closed (`Err(...)`) on transient `5xx`/`429`/network/auth errors so EEA checks cannot be
-/// bypassed during transient Stripe outages.
+/// Fails closed (`Err(...)`) on non-2xx responses (including `404`, `5xx`, `429`, network, and auth
+/// errors) so EEA checks cannot be bypassed during outages or missing-object responses.
 pub async fn hydrate_checkout_session_payment_details_for_eea(
     cfg: &StripeConfig,
     session: &mut serde_json::Value,
@@ -5830,7 +5759,6 @@ fn resolve_renewal_invoice_quotas(
         let price_meta_sources = [
             &line["price"]["metadata"],
             &line["pricing"]["price_details"]["metadata"],
-            &line["plan"]["metadata"],
         ];
         if non_empty_field(&price_meta_sources, "quota_gb").is_some()
             || non_empty_field(&price_meta_sources, "monthly_quota_gb").is_some()
@@ -5862,7 +5790,6 @@ fn resolve_renewal_invoice_quotas(
     let line_price_id = primary_line.and_then(|l| {
         str_or_obj_id(&l["price"])
             .or_else(|| str_or_obj_id(&l["pricing"]["price_details"]["price"]))
-            .or_else(|| str_or_obj_id(&l["plan"]))
     });
     let price_upgraded_away_from_default = cfg
         .and_then(|c| c.price_id.as_deref())
@@ -5919,7 +5846,6 @@ fn build_revocation_order_record(
         "reason": reason,
         "deactivation_reason": deactivation_reason,
         "access_key_id": access_key_id,
-        "email": sanitize_extracted_email(None),
         "customer": customer,
         "subscription": subscription,
         "quota_gb": quota_gb,
@@ -6082,7 +6008,6 @@ pub fn extract_webhook_order_record_with_cfg(
                 .filter(|s| !s.is_empty())
                 && !raw_ot.eq_ignore_ascii_case("subscription")
                 && !raw_ot.eq_ignore_ascii_case("renewal")
-                && !raw_ot.eq_ignore_ascii_case("renew")
             {
                 return Ok(None);
             }
@@ -6099,7 +6024,6 @@ pub fn extract_webhook_order_record_with_cfg(
                     "renewal invoice missing non-email tenant identifier (customer or access_key_id)",
                 );
             }
-            let email = sanitize_extracted_email(None);
             let (quota_gb, monthly_quota_gb) =
                 resolve_renewal_invoice_quotas(inv, primary_line, cfg);
 
@@ -6108,7 +6032,6 @@ pub fn extract_webhook_order_record_with_cfg(
                 "invoice_id": invoice_id,
                 "order_type": "renewal",
                 "access_key_id": access_key_id,
-                "email": email,
                 "customer": customer,
                 "subscription": subscription,
                 "quota_gb": quota_gb,
@@ -6148,8 +6071,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 Some(ot) if ot.eq_ignore_ascii_case("topup") => true,
                 Some(ot)
                     if ot.eq_ignore_ascii_case("subscription")
-                        || ot.eq_ignore_ascii_case("renewal")
-                        || ot.eq_ignore_ascii_case("renew") =>
+                        || ot.eq_ignore_ascii_case("renewal") =>
                 {
                     false
                 }
@@ -6266,8 +6188,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 Some(ot) if ot.eq_ignore_ascii_case("topup") => true,
                 Some(ot)
                     if ot.eq_ignore_ascii_case("subscription")
-                        || ot.eq_ignore_ascii_case("renewal")
-                        || ot.eq_ignore_ascii_case("renew") =>
+                        || ot.eq_ignore_ascii_case("renewal") =>
                 {
                     false
                 }
@@ -6407,8 +6328,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 Some(ot) if ot.eq_ignore_ascii_case("topup") => true,
                 Some(ot)
                     if ot.eq_ignore_ascii_case("subscription")
-                        || ot.eq_ignore_ascii_case("renewal")
-                        || ot.eq_ignore_ascii_case("renew") =>
+                        || ot.eq_ignore_ascii_case("renewal") =>
                 {
                     false
                 }
@@ -6521,7 +6441,6 @@ pub fn extract_webhook_order_record_with_cfg(
             if let Some(ot) = raw_ot
                 && !ot.eq_ignore_ascii_case("subscription")
                 && !ot.eq_ignore_ascii_case("renewal")
-                && !ot.eq_ignore_ascii_case("renew")
             {
                 return Ok(None);
             }
@@ -6529,9 +6448,9 @@ pub fn extract_webhook_order_record_with_cfg(
                 && let Some(c) = cfg
                 && let Some(expected_pid) = c.price_id.as_deref()
             {
-                let item_pid = sub["items"]["data"].get(0).and_then(|item| {
-                    str_or_obj_id(&item["price"]).or_else(|| str_or_obj_id(&item["plan"]))
-                });
+                let item_pid = sub["items"]["data"]
+                    .get(0)
+                    .and_then(|item| str_or_obj_id(&item["price"]));
                 if let Some(actual_pid) = item_pid
                     && expected_pid != actual_pid.trim()
                 {
@@ -6626,7 +6545,6 @@ pub fn extract_webhook_order_record_with_cfg(
                 .filter(|s| !s.is_empty())
                 && !raw_ot.eq_ignore_ascii_case("subscription")
                 && !raw_ot.eq_ignore_ascii_case("renewal")
-                && !raw_ot.eq_ignore_ascii_case("renew")
             {
                 return Ok(None);
             }
@@ -6907,7 +6825,9 @@ mod tests {
     fn cfg() -> StripeConfig {
         StripeConfig {
             secret_key: Some(shared_secret("sk_live_x")),
+            secret_key_error: None,
             webhook_secret: Some(shared_secret("whsec_x")),
+            webhook_secret_error: None,
             site_url: "https://s3nomi.net".into(),
             api_base: "https://api.stripe.com".into(),
             price_id: None,
@@ -7227,6 +7147,71 @@ mod tests {
                 .iter()
                 .any(|m| m.contains("STRIPE_PRICE_ID contains invalid non-UTF-8"))
         );
+
+        // 1b. File-backed STRIPE_SECRET_KEY_FILE & STRIPE_WEBHOOK_SECRET_FILE load cleanly,
+        //     and conflicts or file errors fail closed without leaking secrets.
+        let file_cfg = StripeConfig::from_env_and_file_with(
+            |k| match k {
+                "STRIPE_SECRET_KEY_FILE" => Ok(Some(zeroize::Zeroizing::new(
+                    "/run/s3nomi-secrets-site/stripe_secret_key.key".into(),
+                ))),
+                "STRIPE_WEBHOOK_SECRET_FILE" => Ok(Some(zeroize::Zeroizing::new(
+                    "/run/s3nomi-secrets-site/stripe_webhook_secret.key".into(),
+                ))),
+                "SITE_URL" => Ok(Some(zeroize::Zeroizing::new("https://s3nomi.net".into()))),
+                _ => Ok(None),
+            },
+            |path, _var| match path {
+                "/run/s3nomi-secrets-site/stripe_secret_key.key" => Ok(zeroize::Zeroizing::new(
+                    b"sk_live_from_file_secret_627\n".to_vec(),
+                )),
+                "/run/s3nomi-secrets-site/stripe_webhook_secret.key" => Ok(zeroize::Zeroizing::new(
+                    b"whsec_from_file_secret_627\n".to_vec(),
+                )),
+                other => Err(format!("unexpected path {other}")),
+            },
+        );
+        assert!(file_cfg.is_live_key());
+        assert!(!file_cfg.has_explicit_secret_error());
+        assert!(file_cfg.validate_production().is_empty());
+        assert_eq!(file_cfg.secret_key_str(), Some("sk_live_from_file_secret_627"));
+        assert_eq!(
+            file_cfg.webhook_secret_str(),
+            Some("whsec_from_file_secret_627")
+        );
+
+        let conflict_cfg = StripeConfig::from_env_and_file_with(
+            |k| match k {
+                "STRIPE_SECRET_KEY" => Ok(Some(zeroize::Zeroizing::new(
+                    "sk_live_env_secret_DO_NOT_LEAK".into(),
+                ))),
+                "STRIPE_SECRET_KEY_FILE" => Ok(Some(zeroize::Zeroizing::new(
+                    "/run/s3nomi-secrets-site/stripe_secret_key.key".into(),
+                ))),
+                "STRIPE_WEBHOOK_SECRET" => Ok(Some(zeroize::Zeroizing::new(
+                    "whsec_env_secret_DO_NOT_LEAK".into(),
+                ))),
+                "STRIPE_WEBHOOK_SECRET_FILE" => Ok(Some(zeroize::Zeroizing::new(
+                    "/run/s3nomi-secrets-site/stripe_webhook_secret.key".into(),
+                ))),
+                "SITE_URL" => Ok(Some(zeroize::Zeroizing::new("https://s3nomi.net".into()))),
+                _ => Ok(None),
+            },
+            |path, _var| match path {
+                "/run/s3nomi-secrets-site/stripe_secret_key.key" => Ok(zeroize::Zeroizing::new(
+                    b"sk_live_file_secret_DO_NOT_LEAK\n".to_vec(),
+                )),
+                "/run/s3nomi-secrets-site/stripe_webhook_secret.key" => Ok(zeroize::Zeroizing::new(
+                    b"whsec_file_secret_DO_NOT_LEAK\n".to_vec(),
+                )),
+                other => Err(format!("unexpected path {other}")),
+            },
+        );
+        assert!(conflict_cfg.has_explicit_secret_error());
+        let conflict_probs = conflict_cfg.validate_production().join(" | ");
+        assert!(conflict_probs.contains("STRIPE_SECRET_KEY_FILE"));
+        assert!(conflict_probs.contains("STRIPE_WEBHOOK_SECRET_FILE"));
+        assert!(!conflict_probs.contains("DO_NOT_LEAK"));
 
         // 2. Rejects git-committed Void VM staging webhook secret (`whsec_staging_void_vm_secret_key_0123456789`) in production!
         let mut staging_wh = cfg();
@@ -8118,7 +8103,9 @@ mod tests {
         //    and redacts secrets in `Debug` output!
         let c1 = StripeConfig {
             secret_key: Some(shared_secret("sk_live_TOP_SECRET_DO_NOT_LOG")),
+            secret_key_error: None,
             webhook_secret: Some(shared_secret("whsec_TOP_SECRET_DO_NOT_LOG")),
+            webhook_secret_error: None,
             site_url: "https://s3nomi.net".into(),
             api_base: "https://api.stripe.com".into(),
             price_id: None,
@@ -8566,6 +8553,8 @@ mod tests {
                     "metadata": {
                         "order_type": "topup",
                         "access_key_id": "AKIA1234567890ABCDEF",
+                        "unit_quota_gb": "10",
+                        "topup_quantity": "1",
                         "quota_gb": "10",
                         "price_id": "price_topup_10gb"
                     },
@@ -9766,16 +9755,17 @@ mod tests {
                 .is_err()
         );
 
-        // 404 on unmounted mock endpoint stays `Ok` without breaking unrelated mocks!
+        // 404 on missing payment_intent fails closed so EEA checks cannot be bypassed!
         let mut missing_pi = serde_json::json!({
             "id": "cs_live_404_pi_1",
             "customer_details": { "address": { "country": "US" } },
             "payment_intent": "pi_unmounted_404"
         });
-        hydrate_checkout_session_payment_details_for_eea(&test_cfg, &mut missing_pi)
-            .await
-            .unwrap();
-        assert!(!inspect_checkout_session_eea_details(&missing_pi).eea_excluded);
+        assert!(
+            hydrate_checkout_session_payment_details_for_eea(&test_cfg, &mut missing_pi)
+                .await
+                .is_err()
+        );
 
         // Subscription delete idempotency + 503 failure
         cancel_stripe_subscription_for_eea(&test_cfg, "sub_eea_1")
@@ -10207,9 +10197,6 @@ mod tests {
 
     #[test]
     fn discards_customer_emails_across_all_checkout_and_webhook_normalizers() {
-        assert!(sanitize_extracted_email(Some("alice@example.com")).is_none());
-        assert!(sanitize_extracted_email(Some("bob@example.org")).is_none());
-
         let mut live_cfg = cfg();
         live_cfg.price_id = Some("price_annual_live".into());
         live_cfg.topup_price_id = Some("price_topup_live".into());

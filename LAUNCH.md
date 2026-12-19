@@ -55,7 +55,7 @@ Confirm `cargo audit --deny warnings` reports zero advisories (verifying `rustls
 
 ## 3. Release Artifact, Blind-Index & Legal Metadata Pinning
 
-Verify `/etc/s3nomi/s3nomi_site.env` (`0600`) and `/etc/s3nomi/blind_index.key` (`0400`/`0440`) on the target host:
+Verify `/etc/s3nomi/s3nomi_site.env` (`0600`, zero plaintext secrets) and `/run/s3nomi-secrets-site/*.key` (`0400 s3nomi_site:s3nomi_site`, regular non-symlink files, `O_NOFOLLOW`, `<= 4 KiB`) on the target host:
 1. **Canonical `s3nomi.net` Origins & Mandatory Release SHA-256 Digests:**
    - `LEPTOS_ENV="PROD"`
    - `SITE_URL="https://s3nomi.net"`
@@ -64,8 +64,9 @@ Verify `/etc/s3nomi/s3nomi_site.env` (`0600`) and `/etc/s3nomi/blind_index.key` 
    - `S3NOMI_RELEASES_BASE_URL="https://releases.s3nomi.net/v<MAJOR.MINOR.PATCH>"`
    - `S3NOMI_APP_VERSION="<MAJOR.MINOR.PATCH>"`
    - **Mandatory in `PROD`:** `S3NOMI_SHA256_LINUX`, `S3NOMI_SHA256_MACOS`, `S3NOMI_SHA256_WINDOWS`, and `S3NOMI_SHA256_ANDROID` (plus optional `S3NOMI_SHA256_CLI`), matching `SHA256SUMS` and the 2-of-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + Autonomi `ML-DSA-65` `Pointer` served on `releases.s3nomi.net`.
-2. **Sidecar & Blind-Index Alignment:**
-   - `S3NOMI_ADMIN_URL` (`http://127.0.0.1:8080` or WireGuard `http://100.64.0.2:8080`), `S3NOMI_ADMIN_TOKEN`, and `S3NOMI_BLIND_INDEX_KEY_FILE="/etc/s3nomi/blind_index.key"` (mandatory non-default 64-hex key in `PROD`) match `s3nomi` and `s3nomi_provisioner`.
+2. **Sidecar, `tmpfs` Secret Files & Blind-Index Alignment:**
+   - Bare-metal `PROD` loads all secrets via `*_FILE` paths in `/run/s3nomi-secrets-site/*.key` (`0400 s3nomi_site:s3nomi_site`): `STRIPE_SECRET_KEY_FILE`, `STRIPE_WEBHOOK_SECRET_FILE`, `S3NOMI_ADMIN_TOKEN_FILE`, and `S3NOMI_BLIND_INDEX_KEY_FILE` (mandatory non-default 64-hex key matching `s3nomi` and `s3nomi_provisioner`). Conflicting plain env (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `S3NOMI_ADMIN_TOKEN`) and `*_FILE` values fail startup closed.
+   - `S3NOMI_ADMIN_URL` (`http://127.0.0.1:8080` or WireGuard `http://100.64.0.2:8080`) matches `s3nomi`.
    - `S3NOMI_ALLOW_DEV` and `LEPTOS_WATCH` are completely unset.
 3. **Legal Entity, Dedicated `s3nomi.link` Share DNS & `§ 512(c)(2)` Agent Configuration:**
    - `LEGAL_COMPANY_NAME="s3nomi LLC"`, `LEGAL_COMPANY_ADDRESS="Bremerton, WA"`, `LEGAL_GOVERNING_STATE="the State of Washington"`, `LEGAL_CONTACT_EMAIL="info@s3nomi.net"`.
