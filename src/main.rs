@@ -15091,6 +15091,8 @@ mod server {
                 "STRIPE_WEBHOOK_SECRET",
                 "STRIPE_API_BASE",
                 "STRIPE_PRICE_ID",
+                "STRIPE_PASS_PRICE_ID",
+                "STRIPE_STARTER_PASS_PRICE_ID",
                 "STRIPE_TOPUP_PRICE_ID",
                 "STRIPE_PORTAL_CONFIG_ID",
                 "STRIPE_PORTAL_LOGIN_URL",
@@ -15641,6 +15643,8 @@ mod server {
                 "STRIPE_WEBHOOK_SECRET_FILE",
                 "STRIPE_API_BASE",
                 "STRIPE_PRICE_ID",
+                "STRIPE_PASS_PRICE_ID",
+                "STRIPE_STARTER_PASS_PRICE_ID",
                 "STRIPE_TOPUP_PRICE_ID",
                 "STRIPE_PORTAL_CONFIG_ID",
                 "STRIPE_PORTAL_LOGIN_URL",
@@ -15672,7 +15676,7 @@ mod server {
                 "S3NOMI_BETA_INVITE_CODE_FILE",
                 "RUST_LOG",
             ];
-            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 54);
+            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 56);
 
             let doc = |target: &str| -> &'static str {
                 FOURTEEN_DOC_SUITE
