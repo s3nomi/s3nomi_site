@@ -12,6 +12,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Disable incremental caches and unpacked .dwo split-debuginfo in CI to keep the
+  # full SSR + release + wasm-release pipeline within ubuntu-latest disk budgets.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_SPLIT_DEBUGINFO: "off"
+  CARGO_PROFILE_TEST_SPLIT_DEBUGINFO: "off"
 
 jobs:
   check-and-test:
@@ -20,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
