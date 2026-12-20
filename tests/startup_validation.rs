@@ -542,13 +542,44 @@ async fn prod_startup_succeeds_with_s3nomi_net_defaults_and_serves_populated_leg
     assert!(terms_html.contains("mailto:info@s3nomi.net"));
     assert!(!terms_html.contains("[Company Legal Name]"));
     assert!(!terms_html.contains("s3nomi.io"));
-    // Verify `<HydrationScripts>` uses `/pkg/s3nomi_site.js` & `/pkg/s3nomi_site_bg.wasm` (never `/pkg/.js`!) even without `LEPTOS_OUTPUT_NAME` (`2.10.1`)
+    // Verify `<HydrationScripts>` emits valid non-empty `s3nomi_site` JS/WASM URLs (hashed when
+    // `hash.txt` sits beside the binary per `6.28`, unhashed fallback otherwise — never `/pkg/.js`!).
+    let hash_file_path = std::path::Path::new(bin_path())
+        .parent()
+        .unwrap()
+        .join("hash.txt");
+    let (expected_js, expected_wasm) = if let Ok(raw) = std::fs::read_to_string(&hash_file_path) {
+        let mut js_hash = String::new();
+        let mut wasm_hash = String::new();
+        for line in raw.lines() {
+            if let Some((k, v)) = line.trim().split_once(':') {
+                match k.trim() {
+                    "js" => js_hash = v.trim().to_owned(),
+                    "wasm" => wasm_hash = v.trim().to_owned(),
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            !js_hash.is_empty() && !wasm_hash.is_empty(),
+            "malformed hash.txt: {raw}"
+        );
+        (
+            format!("/pkg/s3nomi_site.{js_hash}.js"),
+            format!("/pkg/s3nomi_site.{wasm_hash}.wasm"),
+        )
+    } else {
+        (
+            "/pkg/s3nomi_site.js".to_owned(),
+            "/pkg/s3nomi_site_bg.wasm".to_owned(),
+        )
+    };
     assert!(
-        terms_html.contains("/pkg/s3nomi_site.js")
-            && terms_html.contains("/pkg/s3nomi_site_bg.wasm")
+        terms_html.contains(&expected_js)
+            && terms_html.contains(&expected_wasm)
             && !terms_html.contains("/pkg/.js")
             && !terms_html.contains("/pkg/_bg.wasm"),
-        "missing or empty output_name in HydrationScripts:\n{terms_html}"
+        "expected {expected_js} and {expected_wasm} in HydrationScripts:\n{terms_html}"
     );
 
     let privacy_html = client
@@ -799,6 +830,14 @@ async fn startup_rejects_malformed_or_empty_beta_checkout_gate_in_prod_and_dev()
     std::fs::write(&empty_invite_file, " , \n").unwrap();
     let real_invite_file = tmp_dir.join("real_invite.key");
     std::fs::write(&real_invite_file, "BETA-SECRET-2026\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&empty_invite_file, std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        std::fs::set_permissions(&real_invite_file, std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+    }
     let symlink_invite_file = tmp_dir.join("symlink_invite.key");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&real_invite_file, &symlink_invite_file).unwrap();
@@ -891,12 +930,15 @@ async fn startup_rejects_malformed_or_empty_beta_checkout_gate_in_prod_and_dev()
 }
 
 #[tokio::test]
-async fn production_startup_accepts_file_only_secrets_and_rejects_bad_or_conflicting_secret_files() {
+async fn production_startup_accepts_file_only_secrets_and_rejects_bad_or_conflicting_secret_files()
+{
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let tmp_dir =
-        std::env::temp_dir().join(format!("s3nomi_site_boot_secret_files_{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "s3nomi_site_boot_secret_files_{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
@@ -914,6 +956,18 @@ async fn production_startup_accepts_file_only_secrets_and_rejects_bad_or_conflic
     std::fs::write(&webhook_key_file, format!("{webhook_secret_val}\r\n")).unwrap();
     std::fs::write(&admin_tok_file, format!("{admin_token_val}\n")).unwrap();
     std::fs::write(&blind_key_file, format!("{blind_key_hex}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for f in [
+            &stripe_key_file,
+            &webhook_key_file,
+            &admin_tok_file,
+            &blind_key_file,
+        ] {
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
 
     let stripe_key_path = stripe_key_file.to_string_lossy().into_owned();
     let webhook_key_path = webhook_key_file.to_string_lossy().into_owned();
@@ -1072,7 +1126,10 @@ async fn production_startup_accepts_file_only_secrets_and_rejects_bad_or_conflic
         envs.push((override_key, override_val));
         let (code, out) = run_expecting_startup_exit(&envs).await;
         assert_eq!(code, Some(1), "override={override_key}\n{out}");
-        assert!(out.contains(expected_label), "override={override_key}\n{out}");
+        assert!(
+            out.contains(expected_label),
+            "override={override_key}\n{out}"
+        );
         assert!(
             !out.contains(must_not_leak),
             "secret leaked for {override_key}:\n{out}"

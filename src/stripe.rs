@@ -210,6 +210,10 @@ pub struct StripeConfig {
     pub topup_price_id: Option<String>,
     /// Optional Stripe Billing Portal Configuration ID (`bpc_...`) passed to `POST /v1/billing_portal/sessions`.
     pub portal_config_id: Option<String>,
+    /// When `true` (`STRIPE_AUTOMATIC_TAX=true`), Checkout Sessions send `automatic_tax[enabled]=true`
+    /// and send `customer_update[address]=auto` iff `customer` is bound.
+    pub automatic_tax: bool,
+    pub automatic_tax_error: Option<String>,
     pub orders_path: String,
 }
 
@@ -233,6 +237,8 @@ impl std::fmt::Debug for StripeConfig {
             .field("starter_pass_price_id", &self.starter_pass_price_id)
             .field("topup_price_id", &self.topup_price_id)
             .field("portal_config_id", &self.portal_config_id)
+            .field("automatic_tax", &self.automatic_tax)
+            .field("automatic_tax_error", &self.automatic_tax_error)
             .field("orders_path", &self.orders_path)
             .finish()
     }
@@ -467,6 +473,11 @@ impl StripeConfig {
             "STRIPE_WEBHOOK_SECRET",
             "STRIPE_WEBHOOK_SECRET_FILE",
         );
+        let (automatic_tax, automatic_tax_error) =
+            match parse_bool_env_flag(lookup("STRIPE_AUTOMATIC_TAX"), "STRIPE_AUTOMATIC_TAX") {
+                Ok(v) => (v, None),
+                Err(err) => (false, Some(err)),
+            };
         Self {
             secret_key,
             secret_key_error,
@@ -483,6 +494,8 @@ impl StripeConfig {
             starter_pass_price_id: get_plain(&mut lookup, "STRIPE_STARTER_PASS_PRICE_ID"),
             topup_price_id: get_plain(&mut lookup, "STRIPE_TOPUP_PRICE_ID"),
             portal_config_id: get_plain(&mut lookup, "STRIPE_PORTAL_CONFIG_ID"),
+            automatic_tax,
+            automatic_tax_error,
             orders_path: get_plain(&mut lookup, "ORDERS_FILE")
                 .unwrap_or_else(|| "data/orders.jsonl".into()),
         }
@@ -643,6 +656,9 @@ impl StripeConfig {
             "bpc_",
             &mut problems,
         );
+        if let Some(ref err) = self.automatic_tax_error {
+            problems.push(err.clone());
+        }
         if self.site_url == INVALID_UTF8_SENTINEL {
             problems.push("SITE_URL contains invalid non-UTF-8 bytes".into());
         } else if !(self.site_url.starts_with("http://") || self.site_url.starts_with("https://")) {
@@ -748,8 +764,9 @@ fn compile_invite_verifier(raw_csv: &str) -> Result<Option<Arc<BetaInviteVerifie
     Ok(Some(Arc::new(BetaInviteVerifier { hash_key, digests })))
 }
 
-fn parse_checkout_paused_flag(
+fn parse_bool_env_flag(
     lookup_res: Result<Option<Zeroizing<String>>, String>,
+    env_name: &str,
 ) -> Result<bool, String> {
     match lookup_res {
         Ok(None) => Ok(false),
@@ -760,11 +777,17 @@ fn parse_checkout_paused_flag(
             } else if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
                 Ok(true)
             } else {
-                Err("S3NOMI_CHECKOUT_PAUSED must be 1/true or 0/false".into())
+                Err(format!("{env_name} must be 1/true or 0/false"))
             }
         }
-        Err(_) => Err("S3NOMI_CHECKOUT_PAUSED contains invalid non-UTF-8 bytes".into()),
+        Err(_) => Err(format!("{env_name} contains invalid non-UTF-8 bytes")),
     }
+}
+
+fn parse_checkout_paused_flag(
+    lookup_res: Result<Option<Zeroizing<String>>, String>,
+) -> Result<bool, String> {
+    parse_bool_env_flag(lookup_res, "S3NOMI_CHECKOUT_PAUSED")
 }
 
 fn push_gate_error(slot: &mut Option<String>, msg: String) {
@@ -1215,21 +1238,140 @@ pub fn normalize_canonical_client_ip(ip: IpAddr) -> CanonicalClientIp {
     CanonicalClientIp::from_ip(ip)
 }
 
-/// Extracts a spoof-resistant canonical client IP: `X-Real-IP` / `X-Forwarded-For` are trusted
-/// **only** when the TCP peer is loopback (e.g. local Caddy reverse proxy with `trusted_proxies_strict`)
-/// or absent in unit tests. Direct non-loopback peers always use their socket IP.
+/// Parsed IPv4 or IPv6 CIDR range allowed to supply `X-Real-IP` / rightmost `X-Forwarded-For`
+/// client IP headers (`S3NOMI_TRUSTED_PROXY_CIDRS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustedProxyCidr {
+    V4 { net: u32, mask: u32 },
+    V6 { net: u128, mask: u128 },
+}
+
+impl TrustedProxyCidr {
+    /// Parses a single CIDR (`100.64.0.0/10`, `2001:db8::/32`) or bare IP (`100.64.0.1`).
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let s = raw.trim();
+        if s.is_empty() {
+            return Err("empty CIDR entry".into());
+        }
+        let (addr_str, prefix_opt) = match s.split_once('/') {
+            Some((a, p)) => (a.trim(), Some(p.trim())),
+            None => (s, None),
+        };
+        let ip: IpAddr = addr_str.parse().map_err(|e| {
+            format!("invalid IP address '{addr_str}' in S3NOMI_TRUSTED_PROXY_CIDRS: {e}")
+        })?;
+        match ip.to_canonical() {
+            IpAddr::V4(v4) => {
+                let prefix = match prefix_opt {
+                    None => 32u8,
+                    Some(p) => p
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|&n| (1..=32).contains(&n))
+                        .ok_or_else(|| {
+                            format!(
+                                "invalid IPv4 prefix '/{p}' in S3NOMI_TRUSTED_PROXY_CIDRS (expected /1..=/32)"
+                            )
+                        })?,
+                };
+                let mask = u32::MAX << (32 - prefix);
+                Ok(Self::V4 {
+                    net: u32::from(v4) & mask,
+                    mask,
+                })
+            }
+            IpAddr::V6(v6) => {
+                let prefix = match prefix_opt {
+                    None => 128u8,
+                    Some(p) => p
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|&n| (1..=128).contains(&n))
+                        .ok_or_else(|| {
+                            format!(
+                                "invalid IPv6 prefix '/{p}' in S3NOMI_TRUSTED_PROXY_CIDRS (expected /1..=/128)"
+                            )
+                        })?,
+                };
+                let mask = u128::MAX << (128 - prefix);
+                Ok(Self::V6 {
+                    net: u128::from(v6) & mask,
+                    mask,
+                })
+            }
+        }
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self, ip.to_canonical()) {
+            (Self::V4 { net, mask }, IpAddr::V4(v4)) => (u32::from(v4) & *mask) == *net,
+            (Self::V6 { net, mask }, IpAddr::V6(v6)) => (u128::from(v6) & *mask) == *net,
+            _ => false,
+        }
+    }
+}
+
+/// Parses a comma-separated `S3NOMI_TRUSTED_PROXY_CIDRS` value into validated CIDR entries.
+/// An empty/unset value yields an empty slice (loopback-only proxy trust).
+pub fn parse_trusted_proxy_cidrs(raw: &str) -> Result<Vec<TrustedProxyCidr>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        let item = part.trim();
+        if item.is_empty() {
+            continue;
+        }
+        out.push(TrustedProxyCidr::parse(item)?);
+    }
+    Ok(out)
+}
+
+/// Reads and validates `S3NOMI_TRUSTED_PROXY_CIDRS` from the process environment.
+/// Returns an error message on malformed CIDR syntax so startup validation fails closed.
+pub fn validate_trusted_proxy_cidrs_from_env() -> Result<(), String> {
+    match crate::orders::read_utf8_env_zeroizing("S3NOMI_TRUSTED_PROXY_CIDRS") {
+        Ok(None) => Ok(()),
+        Ok(Some(raw)) => parse_trusted_proxy_cidrs(&raw).map(|_| ()),
+        Err(_) => Err("S3NOMI_TRUSTED_PROXY_CIDRS contains invalid non-UTF-8 bytes".into()),
+    }
+}
+
+fn configured_trusted_proxy_cidrs() -> &'static [TrustedProxyCidr] {
+    static CIDRS: std::sync::OnceLock<Vec<TrustedProxyCidr>> = std::sync::OnceLock::new();
+    CIDRS
+        .get_or_init(|| {
+            let Ok(Some(raw)) =
+                crate::orders::read_utf8_env_zeroizing("S3NOMI_TRUSTED_PROXY_CIDRS")
+            else {
+                return Vec::new();
+            };
+            parse_trusted_proxy_cidrs(&raw).unwrap_or_default()
+        })
+        .as_slice()
+}
+
+/// Extracts a spoof-resistant canonical client IP using an explicit slice of additional
+/// `trusted_proxy_cidrs` (loopback peers are always trusted). Direct untrusted peers always
+/// use their socket IP.
 ///
 /// Defends against HTTP multi-header rate-limit bypass (`HeaderMap::get` reading an attacker-injected
 /// first header ahead of a proxy-appended second header) by inspecting only the **last** header
 /// instance and strictly parsing only the immediate rightmost `X-Forwarded-For` hop.
-pub fn extract_canonical_client_ip(
+pub fn extract_canonical_client_ip_with_trusted_proxies(
     headers: &HeaderMap,
     peer_addr: Option<SocketAddr>,
+    trusted_proxy_cidrs: &[TrustedProxyCidr],
 ) -> CanonicalClientIp {
-    if let Some(peer) = peer_addr
-        && !peer.ip().to_canonical().is_loopback()
-    {
-        return CanonicalClientIp::from_ip(peer.ip());
+    if let Some(peer) = peer_addr {
+        let peer_ip = peer.ip().to_canonical();
+        let is_trusted_proxy =
+            peer_ip.is_loopback() || trusted_proxy_cidrs.iter().any(|c| c.contains(peer_ip));
+        if !is_trusted_proxy {
+            return CanonicalClientIp::from_ip(peer.ip());
+        }
     }
     if let Some(last_real_ip) = headers.get_all("x-real-ip").iter().next_back()
         && let Ok(raw) = last_real_ip.to_str()
@@ -1252,6 +1394,21 @@ pub fn extract_canonical_client_ip(
     peer_addr
         .map(|a| CanonicalClientIp::from_ip(a.ip()))
         .unwrap_or_else(CanonicalClientIp::loopback)
+}
+
+/// Extracts a spoof-resistant canonical client IP: `X-Real-IP` / `X-Forwarded-For` are trusted
+/// **only** when the TCP peer is loopback (e.g. local Caddy reverse proxy with `trusted_proxies_strict`),
+/// matches an opt-in CIDR in `S3NOMI_TRUSTED_PROXY_CIDRS` (e.g. split-host WireGuard `100.64.0.0/10`),
+/// or is absent in unit tests. Direct untrusted peers always use their socket IP.
+pub fn extract_canonical_client_ip(
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+) -> CanonicalClientIp {
+    extract_canonical_client_ip_with_trusted_proxies(
+        headers,
+        peer_addr,
+        configured_trusted_proxy_cidrs(),
+    )
 }
 
 fn generate_ephemeral_ip_key() -> Zeroizing<[u8; 32]> {
@@ -1829,15 +1986,15 @@ impl Default for EndpointRateLimits {
             // Pre-permit SSR GET/HEAD & scanner-404 rate cap: burst 60, sustained 2.0 req/s per IP (/32 IPv4, /64 IPv6)
             ssr_get_per_ip_burst: 60.0,
             ssr_get_per_ip_refill_per_sec: 2.0,
-            // Pairing relay limits (`6.8`): 5/min init, 10/min lookup, 5/min seal, 30/min consume per /64 IP
+            // Pairing relay limits (`6.8`, `6.24`): 5/min init, 10/min lookup, 5/min seal, 120/min (burst 90) consume per /64 IP
             pair_init_per_ip_burst: 5.0,
             pair_init_per_ip_refill_per_sec: 5.0 / 60.0,
             pair_lookup_per_ip_burst: 10.0,
             pair_lookup_per_ip_refill_per_sec: 10.0 / 60.0,
             pair_seal_per_ip_burst: 5.0,
             pair_seal_per_ip_refill_per_sec: 5.0 / 60.0,
-            pair_consume_per_ip_burst: 30.0,
-            pair_consume_per_ip_refill_per_sec: 30.0 / 60.0,
+            pair_consume_per_ip_burst: 90.0,
+            pair_consume_per_ip_refill_per_sec: 2.0,
             // Exponential backoff on `InvalidKey`: 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, 300s max
             invalid_key_base_backoff: Duration::from_secs(2),
             invalid_key_max_backoff: Duration::from_secs(300),
@@ -3169,11 +3326,22 @@ pub async fn create_checkout_session_with_locale_tracked(
         }
     }
 
+    append_automatic_tax_params(cfg, &mut form);
     let res = send_checkout_form(cfg, key, &form, guard).await;
     for (_, val) in &mut form {
         val.zeroize();
     }
     res
+}
+
+fn append_automatic_tax_params(cfg: &StripeConfig, form: &mut Vec<(String, String)>) {
+    if !cfg.automatic_tax {
+        return;
+    }
+    form.push(("automatic_tax[enabled]".into(), "true".into()));
+    if form.iter().any(|(k, _)| k == "customer") {
+        form.push(("customer_update[address]".into(), "auto".into()));
+    }
 }
 
 /// Prepaid one-time pass tiers (`mode: "payment"`, `auto_renew=false`) compatible with
@@ -3289,7 +3457,8 @@ fn append_pass_plan_line_item(
 
 /// Creates a one-time zero-email Prepaid Pass Checkout Session (`mode: "payment"`, `auto_renew: "false"`)
 /// for either the 1-Year Prepaid Pass (`$100 / 100 GiB`) or 6-Month Starter Pass (`$40 / 40 GiB`),
-/// omitting `customer` and `customer_email` so non-reloadable retail gift cards work without MIT flags.
+/// passing `customer_creation: "always"` (while still ingesting `0` customer emails per `6.19`) so
+/// every Prepaid Pass gets a real `cus_...` identifier for EFW/dispute/refund webhooks and receipts.
 pub async fn create_pass_checkout_session_with_locale_tracked(
     cfg: &StripeConfig,
     plan: CheckoutPassPlan,
@@ -3305,6 +3474,7 @@ pub async fn create_pass_checkout_session_with_locale_tracked(
 
     let mut form: Vec<(String, String)> = vec![
         ("mode".into(), "payment".into()),
+        ("customer_creation".into(), "always".into()),
         ("locale".into(), locale.stripe_locale().into()),
         (
             "success_url".into(),
@@ -3345,6 +3515,7 @@ pub async fn create_pass_checkout_session_with_locale_tracked(
         ),
     ];
     append_pass_plan_line_item(cfg, plan, &mut form);
+    append_automatic_tax_params(cfg, &mut form);
 
     let res = send_checkout_form(cfg, key, &form, guard).await;
     for (_, val) in &mut form {
@@ -3375,11 +3546,7 @@ pub async fn create_renew_checkout_session_with_auth_plan_and_locale_tracked(
     let quota_str = plan.quota_gb().to_string();
     let monthly_str = plan.monthly_quota_gb().to_string();
     let duration_str = plan.duration_days().to_string();
-    let auth_flag = if secret_authenticated {
-        "true"
-    } else {
-        "false"
-    };
+    let auth_flag = if secret_authenticated { "1" } else { "0" };
 
     let mut form: Vec<(String, String)> = vec![
         ("mode".into(), "payment".into()),
@@ -3434,6 +3601,7 @@ pub async fn create_renew_checkout_session_with_auth_plan_and_locale_tracked(
         form.push(("customer".into(), cid.to_owned()));
     }
     append_pass_plan_line_item(cfg, plan, &mut form);
+    append_automatic_tax_params(cfg, &mut form);
 
     let res = match send_checkout_form(cfg, key, &form, guard).await {
         Ok(ok) => Ok(ok),
@@ -3444,7 +3612,7 @@ pub async fn create_renew_checkout_session_with_auth_plan_and_locale_tracked(
                     .is_some_and(is_valid_stripe_customer_id)
                 && err.contains("resource_missing") =>
         {
-            form.retain(|(k, _)| k != "customer");
+            form.retain(|(k, _)| k != "customer" && k != "customer_update[address]");
             send_checkout_form(cfg, key, &form, guard).await
         }
         Err(err) => Err(err),
@@ -3708,6 +3876,7 @@ pub async fn create_topup_checkout_session_with_auth_quantity_and_locale_tracked
     {
         let mut with_customer = base_form.clone();
         with_customer.push(("customer".into(), cid.to_owned()));
+        append_automatic_tax_params(cfg, &mut with_customer);
         match send_checkout_form_inner(cfg, key, &with_customer, guard).await {
             Ok(pair) => return Ok(pair),
             Err(CheckoutFormSubmitError::MissingStripeCustomer) => {
@@ -3719,6 +3888,7 @@ pub async fn create_topup_checkout_session_with_auth_quantity_and_locale_tracked
         }
     }
 
+    append_automatic_tax_params(cfg, &mut base_form);
     send_checkout_form(cfg, key, &base_form, guard).await
 }
 
@@ -4416,7 +4586,10 @@ fn resolve_topup_metadata_quota_gb(meta_sources: &[&serde_json::Value]) -> serde
 
 fn extract_topup_secret_authenticated(meta_sources: &[&serde_json::Value]) -> Option<bool> {
     for meta in meta_sources {
-        match meta.get("secret_authenticated").and_then(serde_json::Value::as_str) {
+        match meta
+            .get("secret_authenticated")
+            .and_then(serde_json::Value::as_str)
+        {
             Some("1") => return Some(true),
             Some("0") => return Some(false),
             _ => {}
@@ -4491,14 +4664,9 @@ pub fn normalize_checkout_session_order_record_with_cfg(
         "monthly_quota_gb": monthly_quota_gb,
         "status": "pending_provisioning",
     });
-    if order_type == "topup" {
+    if order_type == "topup" || order_type == "renewal" {
         let secret_authenticated =
             extract_topup_secret_authenticated(&session_meta_sources).unwrap_or(false);
-        rec["secret_authenticated"] = serde_json::Value::Bool(secret_authenticated);
-    } else if order_type == "renewal"
-        && let Some(secret_authenticated) =
-            extract_topup_secret_authenticated(&session_meta_sources)
-    {
         rec["secret_authenticated"] = serde_json::Value::Bool(secret_authenticated);
     }
     let is_no_autorenew = match &s["metadata"]["auto_renew"] {
@@ -4509,8 +4677,23 @@ pub fn normalize_checkout_session_order_record_with_cfg(
     if is_no_autorenew {
         rec["auto_renew"] = serde_json::Value::Bool(false);
     }
-    if let Some(dur) = non_empty_field(&[&s["metadata"]], "duration_days") {
-        rec["duration_days"] = dur.clone();
+    if let Some(dur) = non_empty_field(
+        &[&s["metadata"], &s["payment_intent"]["metadata"]],
+        "duration_days",
+    ) {
+        let parsed = match dur {
+            serde_json::Value::Number(n) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
+            serde_json::Value::String(text)
+                if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                text.parse::<u32>().ok()
+            }
+            _ => None,
+        };
+        let Some(days) = parsed.filter(|&d| (1..=3650).contains(&d)) else {
+            return Err("checkout session has invalid duration_days");
+        };
+        rec["duration_days"] = serde_json::json!(days);
     }
     Ok(rec)
 }
@@ -4595,26 +4778,45 @@ fn event_needs_charge_hydration(
         return false;
     }
     let d = &event["data"]["object"];
-    let Some(ch_id) = d.get("charge").and_then(serde_json::Value::as_str) else {
-        return false;
-    };
-    if !is_valid_stripe_charge_id(ch_id) {
-        return false;
-    }
+    let charge_is_unexpanded_id = d
+        .get("charge")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(is_valid_stripe_charge_id);
+    let pi_id = str_or_obj_id(&d["payment_intent"])
+        .or_else(|| str_or_obj_id(&d["charge"]["payment_intent"]));
     let has_inline_tenant = str_or_obj_id(&d["customer"]).is_some()
+        || str_or_obj_id(&d["charge"]["customer"]).is_some()
         || str_or_obj_id(&d["payment_intent"]["customer"]).is_some()
+        || str_or_obj_id(&d["charge"]["invoice"]["customer"]).is_some()
         || non_empty_field(
-            &[&d["metadata"], &d["payment_intent"]["metadata"]],
+            &[
+                &d["metadata"],
+                &d["charge"]["metadata"],
+                &d["payment_intent"]["metadata"],
+                &d["charge"]["payment_intent"]["metadata"],
+            ],
             "access_key_id",
         )
+        .is_some()
+        || non_empty_field(
+            &[
+                &d["metadata"],
+                &d["charge"]["metadata"],
+                &d["payment_intent"]["metadata"],
+                &d["charge"]["payment_intent"]["metadata"],
+            ],
+            "session_id",
+        )
         .is_some();
-    !has_inline_tenant
+    if has_inline_tenant {
+        return false;
+    }
+    charge_is_unexpanded_id || pi_id.is_some_and(is_valid_stripe_payment_intent_id)
 }
 
 /// Returns `true` when `event` is a `charge.dispute.created` webhook carrying an unexpanded
-/// `charge: "ch_..."` ID without inline tenant identifiers (`customer` / `access_key_id`),
-/// and `cfg` has a configured `STRIPE_SECRET_KEY` (with no live/test `livemode` mismatch) so
-/// `POST /stripe/webhook` can hydrate `event["data"]["object"]["charge"]` from Stripe's REST API.
+/// `charge: "ch_..."` ID or missing tenant identifiers (so `POST /stripe/webhook` can hydrate
+/// the charge and resolve a guest `customer: null` Checkout Session via `payment_intent`).
 pub fn dispute_event_needs_charge_hydration(
     event: &serde_json::Value,
     cfg: Option<&StripeConfig>,
@@ -4623,7 +4825,7 @@ pub fn dispute_event_needs_charge_hydration(
 }
 
 /// Returns `true` when `event` is a `radar.early_fraud_warning.created` webhook carrying an
-/// unexpanded `charge: "ch_..."` ID without inline tenant identifiers.
+/// unexpanded `charge: "ch_..."` ID or missing tenant identifiers.
 pub fn efw_event_needs_charge_hydration(
     event: &serde_json::Value,
     cfg: Option<&StripeConfig>,
@@ -4631,20 +4833,208 @@ pub fn efw_event_needs_charge_hydration(
     event_needs_charge_hydration(event, cfg, "radar.early_fraud_warning.created")
 }
 
-/// Hydrates `event["data"]["object"]["charge"]` via `GET {api_base}/v1/charges/{charge_id}?expand[]=invoice`
-/// for `charge.dispute.created` and `radar.early_fraud_warning.created` webhooks.
+/// Returns `true` when `event` is a `charge.refunded` webhook missing inline tenant identifiers
+/// (`customer`, `access_key_id`, and `metadata.session_id`) while carrying a valid `payment_intent`
+/// that can be expanded / resolved back to a Checkout Session (`cs_...`).
+pub fn refund_event_needs_charge_hydration(
+    event: &serde_json::Value,
+    cfg: Option<&StripeConfig>,
+) -> bool {
+    let Some(c) = cfg else {
+        return false;
+    };
+    if c.secret_key_str()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .is_none()
+    {
+        return false;
+    }
+    if let Some(live) = event.get("livemode").and_then(serde_json::Value::as_bool) {
+        if c.is_live_key() && !live {
+            return false;
+        }
+        if c.is_test_key() && live {
+            return false;
+        }
+    }
+    if event["type"].as_str() != Some("charge.refunded") {
+        return false;
+    }
+    let ch = &event["data"]["object"];
+    // Skip partial courtesy refunds before issuing outbound Stripe lookups.
+    if ch.get("refunded") == Some(&serde_json::Value::Bool(false)) {
+        return false;
+    }
+    if let (Some(a), Some(r)) = (
+        ch.get("amount").and_then(serde_json::Value::as_i64),
+        ch.get("amount_refunded")
+            .and_then(serde_json::Value::as_i64),
+    ) && (a <= 0 || r < a)
+    {
+        return false;
+    }
+    let meta_sources = [
+        &ch["metadata"],
+        &ch["payment_intent"]["metadata"],
+        &ch["invoice"]["subscription_details"]["metadata"],
+        &ch["invoice"]["parent"]["subscription_details"]["metadata"],
+        &ch["invoice"]["metadata"],
+    ];
+    let has_tenant = str_or_obj_id(&ch["customer"]).is_some()
+        || str_or_obj_id(&ch["payment_intent"]["customer"]).is_some()
+        || str_or_obj_id(&ch["invoice"]["customer"]).is_some()
+        || non_empty_field(&meta_sources, "access_key_id").is_some()
+        || non_empty_field(&meta_sources, "session_id").is_some();
+    if has_tenant {
+        return false;
+    }
+    str_or_obj_id(&ch["payment_intent"]).is_some_and(is_valid_stripe_payment_intent_id)
+}
+
+async fn resolve_checkout_session_by_payment_intent(
+    cfg: &StripeConfig,
+    key: &str,
+    pi_id: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    if !is_valid_stripe_payment_intent_id(pi_id) {
+        return Ok(None);
+    }
+    let url = format!(
+        "{}/v1/checkout/sessions?payment_intent={pi_id}&limit=10",
+        cfg.api_base.trim_end_matches('/')
+    );
+    let resp = http_client()?
+        .get(&url)
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "stripe checkout session lookup by payment_intent failed: {}",
+                format_reqwest_error_without_url(e)
+            )
+        })?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "stripe checkout session lookup by payment_intent returned HTTP {status}"
+        ));
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| {
+        format!(
+            "bad stripe checkout session list response: {}",
+            format_reqwest_error_without_url(e)
+        )
+    })?;
+    let matched = body["data"].as_array().and_then(|arr| {
+        arr.iter()
+            .find(|s| {
+                matches!(
+                    classify_s3nomi_session_ownership(s, Some(cfg)),
+                    SessionOwnership::S3nomi(_)
+                )
+            })
+            .cloned()
+    });
+    Ok(matched)
+}
+
+fn backfill_charge_metadata_from_session(
+    charge_obj: &mut serde_json::Value,
+    session: &serde_json::Value,
+) {
+    let Some(sid) = str_or_obj_id(session).filter(|id| is_valid_checkout_session_id(id)) else {
+        return;
+    };
+    if !charge_obj.is_object() {
+        return;
+    }
+    let Some(ch_map) = charge_obj.as_object_mut() else {
+        return;
+    };
+    if ch_map.get("customer").and_then(str_or_obj_id).is_none()
+        && let Some(cid) = str_or_obj_id(&session["customer"]).filter(|c| !c.contains('@'))
+    {
+        ch_map.insert(
+            "customer".to_string(),
+            serde_json::Value::String(cid.to_owned()),
+        );
+    }
+    let meta = ch_map
+        .entry("metadata".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(meta_map) = meta.as_object_mut() {
+        let needs_sid = meta_map
+            .get("session_id")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|s| s.trim().is_empty());
+        if needs_sid {
+            meta_map.insert(
+                "session_id".to_string(),
+                serde_json::Value::String(sid.to_owned()),
+            );
+        }
+        for field in [
+            "order_type",
+            "access_key_id",
+            "price_id",
+            "quota_gb",
+            "monthly_quota_gb",
+            "auto_renew",
+        ] {
+            let is_missing_or_blank = meta_map
+                .get(field)
+                .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
+            if is_missing_or_blank
+                && let Some(val) = non_empty_field(&[&session["metadata"]], field)
+            {
+                meta_map.insert(field.to_string(), val.clone());
+            }
+        }
+    }
+}
+
+/// Returns `true` strictly when an `extract_webhook_order_record_with_cfg` error on a
+/// `radar.early_fraud_warning.created` event represents an unlinked S3nomi charge (matching
+/// `livemode` and verified `order_type` / `price_id` ownership, failing *only* because tenant
+/// identifiers were absent). Prevents pre-abort auto-refunds from ever touching foreign or
+/// `livemode`-mismatched charges.
+pub fn is_safe_preabort_efw_refund(
+    event: &serde_json::Value,
+    cfg: &StripeConfig,
+    extract_error: &str,
+) -> bool {
+    if event["type"].as_str() != Some("radar.early_fraud_warning.created") {
+        return false;
+    }
+    if let Some(live) = event.get("livemode").and_then(serde_json::Value::as_bool) {
+        if cfg.is_live_key() && !live {
+            return false;
+        }
+        if cfg.is_test_key() && live {
+            return false;
+        }
+    }
+    matches!(
+        extract_error,
+        "early fraud warning webhook missing non-email tenant identifier (customer, access_key_id, or target_session_id)"
+            | "early fraud warning topup charge missing access_key_id and customer"
+    )
+}
+
+/// Hydrates `event["data"]["object"]["charge"]` via `GET {api_base}/v1/charges/{charge_id}?expand[]=invoice&expand[]=payment_intent`
+/// for `charge.dispute.created` and `radar.early_fraud_warning.created` webhooks, or hydrates
+/// `event["data"]["object"]` for `charge.refunded`. When `customer`, `access_key_id`, and
+/// `metadata.session_id` remain absent on a `payment_intent`-backed guest Prepaid Pass charge,
+/// resolves `target_session_id = "cs_..."` via `GET /v1/checkout/sessions?payment_intent={pi_id}&limit=10`.
 pub async fn hydrate_dispute_webhook_charge(
     cfg: &StripeConfig,
     event: &mut serde_json::Value,
 ) -> Result<(), String> {
-    let Some(ch_id) = event["data"]["object"]["charge"]
-        .as_str()
-        .map(str::trim)
-        .filter(|id| is_valid_stripe_charge_id(id))
-        .map(ToOwned::to_owned)
-    else {
-        return Ok(());
-    };
     let Some(key) = cfg
         .secret_key_str()
         .map(str::trim)
@@ -4655,37 +5045,220 @@ pub async fn hydrate_dispute_webhook_charge(
     if !is_visible_ascii_token(key) {
         return Err("STRIPE_SECRET_KEY contains invalid characters".into());
     }
-    let url = format!(
-        "{}/v1/charges/{ch_id}?expand[]=invoice",
-        cfg.api_base.trim_end_matches('/')
-    );
-    let resp = http_client()?
-        .get(&url)
-        .bearer_auth(key)
-        .send()
-        .await
-        .map_err(|e| {
+    let is_refund_event = event["type"].as_str() == Some("charge.refunded");
+    if is_refund_event {
+        let mut ch_obj = event["data"]["object"].clone();
+        if let Some(pi_id) = ch_obj
+            .get("payment_intent")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|id| is_valid_stripe_payment_intent_id(id))
+            .map(ToOwned::to_owned)
+        {
+            let url = format!(
+                "{}/v1/payment_intents/{pi_id}",
+                cfg.api_base.trim_end_matches('/')
+            );
+            let resp = http_client()?
+                .get(&url)
+                .bearer_auth(key)
+                .send()
+                .await
+                .map_err(|e| {
+                    format!(
+                        "stripe payment_intent fetch failed: {}",
+                        format_reqwest_error_without_url(e)
+                    )
+                })?;
+            let status = resp.status();
+            if status == reqwest::StatusCode::NOT_FOUND {
+                tracing::warn!("payment_intent lookup returned 404 Not Found from Stripe");
+            } else if !status.is_success() {
+                return Err(format!(
+                    "stripe payment_intent fetch returned HTTP {status}"
+                ));
+            } else {
+                let pi_body: serde_json::Value = resp.json().await.map_err(|e| {
+                    format!(
+                        "bad stripe payment_intent response: {}",
+                        format_reqwest_error_without_url(e)
+                    )
+                })?;
+                if let Some(map) = ch_obj.as_object_mut() {
+                    map.insert("payment_intent".to_string(), pi_body);
+                }
+            }
+        }
+        let still_missing_tenant = {
+            let meta_sources = [
+                &ch_obj["metadata"],
+                &ch_obj["payment_intent"]["metadata"],
+                &ch_obj["invoice"]["subscription_details"]["metadata"],
+                &ch_obj["invoice"]["parent"]["subscription_details"]["metadata"],
+                &ch_obj["invoice"]["metadata"],
+            ];
+            str_or_obj_id(&ch_obj["customer"]).is_none()
+                && str_or_obj_id(&ch_obj["payment_intent"]["customer"]).is_none()
+                && str_or_obj_id(&ch_obj["invoice"]["customer"]).is_none()
+                && non_empty_field(&meta_sources, "access_key_id").is_none()
+                && non_empty_field(&meta_sources, "session_id").is_none()
+        };
+        if still_missing_tenant
+            && let Some(pi_id) = str_or_obj_id(&ch_obj["payment_intent"]).map(ToOwned::to_owned)
+            && let Some(session) =
+                resolve_checkout_session_by_payment_intent(cfg, key, &pi_id).await?
+            && matches!(
+                classify_s3nomi_session_ownership(&session, Some(cfg)),
+                SessionOwnership::S3nomi(_)
+            )
+        {
+            backfill_charge_metadata_from_session(&mut ch_obj, &session);
+        }
+        if let Some(data) = event["data"].as_object_mut() {
+            data.insert("object".to_string(), ch_obj);
+        }
+        return Ok(());
+    }
+
+    let mut charge_body: Option<serde_json::Value> =
+        if event["data"]["object"]["charge"].is_object() {
+            Some(event["data"]["object"]["charge"].clone())
+        } else {
+            None
+        };
+    if charge_body.is_none()
+        && let Some(ch_id) = event["data"]["object"]["charge"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| is_valid_stripe_charge_id(id))
+            .map(ToOwned::to_owned)
+    {
+        let url = format!(
+            "{}/v1/charges/{ch_id}?expand[]=invoice&expand[]=payment_intent",
+            cfg.api_base.trim_end_matches('/')
+        );
+        let resp = http_client()?
+            .get(&url)
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|e| {
+                format!(
+                    "stripe charge fetch failed: {}",
+                    format_reqwest_error_without_url(e)
+                )
+            })?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            tracing::warn!("charge lookup returned 404 Not Found from Stripe");
+            return Ok(());
+        }
+        if !status.is_success() {
+            return Err(format!("stripe charge fetch returned HTTP {status}"));
+        }
+        let body: serde_json::Value = resp.json().await.map_err(|e| {
             format!(
-                "stripe charge fetch failed: {}",
+                "bad stripe charge response: {}",
                 format_reqwest_error_without_url(e)
             )
         })?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND {
-        tracing::warn!("charge lookup returned 404 Not Found from Stripe");
-        return Ok(());
+        charge_body = Some(body);
     }
-    if !status.is_success() {
-        return Err(format!("stripe charge fetch returned HTTP {status}"));
+
+    // If `charge` arrived already expanded as an object whose `payment_intent` is an unexpanded
+    // string ID, fetch `/v1/payment_intents/{pi_id}` so `payment_intent.metadata` is preserved.
+    if let Some(ref mut ch_obj) = charge_body
+        && let Some(pi_id) = ch_obj
+            .get("payment_intent")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|id| is_valid_stripe_payment_intent_id(id))
+            .map(ToOwned::to_owned)
+    {
+        let url = format!(
+            "{}/v1/payment_intents/{pi_id}",
+            cfg.api_base.trim_end_matches('/')
+        );
+        let resp = http_client()?
+            .get(&url)
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|e| {
+                format!(
+                    "stripe payment_intent fetch failed: {}",
+                    format_reqwest_error_without_url(e)
+                )
+            })?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            tracing::warn!("payment_intent lookup returned 404 Not Found from Stripe");
+        } else if !status.is_success() {
+            return Err(format!(
+                "stripe payment_intent fetch returned HTTP {status}"
+            ));
+        } else {
+            let pi_body: serde_json::Value = resp.json().await.map_err(|e| {
+                format!(
+                    "bad stripe payment_intent response: {}",
+                    format_reqwest_error_without_url(e)
+                )
+            })?;
+            if let Some(map) = ch_obj.as_object_mut() {
+                map.insert("payment_intent".to_string(), pi_body);
+            }
+        }
     }
-    let charge_body: serde_json::Value = resp.json().await.map_err(|e| {
-        format!(
-            "bad stripe charge response: {}",
-            format_reqwest_error_without_url(e)
+
+    let d = &event["data"]["object"];
+    let pi_id = charge_body
+        .as_ref()
+        .and_then(|c| str_or_obj_id(&c["payment_intent"]))
+        .or_else(|| str_or_obj_id(&d["payment_intent"]))
+        .map(ToOwned::to_owned);
+    let still_missing_tenant = {
+        let ch_ref = charge_body.as_ref().unwrap_or(&serde_json::Value::Null);
+        let meta_sources = [
+            &ch_ref["metadata"],
+            &ch_ref["payment_intent"]["metadata"],
+            &ch_ref["invoice"]["subscription_details"]["metadata"],
+            &ch_ref["invoice"]["parent"]["subscription_details"]["metadata"],
+            &ch_ref["invoice"]["metadata"],
+            &d["payment_intent"]["metadata"],
+            &d["metadata"],
+        ];
+        str_or_obj_id(&d["customer"]).is_none()
+            && str_or_obj_id(&ch_ref["customer"]).is_none()
+            && str_or_obj_id(&d["payment_intent"]["customer"]).is_none()
+            && str_or_obj_id(&ch_ref["payment_intent"]["customer"]).is_none()
+            && str_or_obj_id(&ch_ref["invoice"]["customer"]).is_none()
+            && non_empty_field(&meta_sources, "access_key_id").is_none()
+            && non_empty_field(&meta_sources, "session_id").is_none()
+    };
+    if still_missing_tenant
+        && let Some(pi) = pi_id.as_deref()
+        && let Some(session) = resolve_checkout_session_by_payment_intent(cfg, key, pi).await?
+        && matches!(
+            classify_s3nomi_session_ownership(&session, Some(cfg)),
+            SessionOwnership::S3nomi(_)
         )
-    })?;
-    if let Some(obj) = event["data"]["object"].as_object_mut() {
-        obj.insert("charge".to_string(), charge_body);
+    {
+        let mut target_ch = charge_body.unwrap_or_else(|| {
+            let mut m = serde_json::json!({});
+            if let Some(cid) = d["charge"].as_str() {
+                m["id"] = serde_json::Value::String(cid.to_owned());
+            }
+            m["payment_intent"] = serde_json::Value::String(pi.to_owned());
+            m
+        });
+        backfill_charge_metadata_from_session(&mut target_ch, &session);
+        charge_body = Some(target_ch);
+    }
+
+    if let Some(body) = charge_body
+        && let Some(obj) = event["data"]["object"].as_object_mut()
+    {
+        obj.insert("charge".to_string(), body);
     }
     Ok(())
 }
@@ -5830,7 +6403,7 @@ fn build_revocation_order_record(
 ) -> serde_json::Value {
     let deactivation_reason = if order_type == "deactivate" {
         match reason {
-            "dispute_created" | "charge_refunded" => Some("PaymentRevoked"),
+            "dispute_created" | "charge_refunded" | "early_fraud_warning" => Some("PaymentRevoked"),
             "subscription_deleted" | "invoice_payment_failed" => Some("LapsedNaturalExpiry"),
             _ => None,
         }
@@ -6316,6 +6889,7 @@ pub fn extract_webhook_order_record_with_cfg(
             }
             let meta_sources = [
                 &ch["metadata"],
+                &ch["payment_intent"]["metadata"],
                 &ch_inv["subscription_details"]["metadata"],
                 &ch_inv["parent"]["subscription_details"]["metadata"],
                 &ch_inv["metadata"],
@@ -6369,6 +6943,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 return Err("refunded topup charge has invalid access_key_id");
             }
             let customer = str_or_obj_id(&ch["customer"])
+                .or_else(|| str_or_obj_id(&ch["payment_intent"]["customer"]))
                 .or_else(|| str_or_obj_id(&ch_inv["customer"]))
                 .filter(|c| !c.contains('@'));
             let subscription = str_or_obj_id(&ch["subscription"])
@@ -6835,6 +7410,8 @@ mod tests {
             starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
             orders_path: "data/orders.jsonl".into(),
         }
     }
@@ -7165,16 +7742,19 @@ mod tests {
                 "/run/s3nomi-secrets-site/stripe_secret_key.key" => Ok(zeroize::Zeroizing::new(
                     b"sk_live_from_file_secret_627\n".to_vec(),
                 )),
-                "/run/s3nomi-secrets-site/stripe_webhook_secret.key" => Ok(zeroize::Zeroizing::new(
-                    b"whsec_from_file_secret_627\n".to_vec(),
-                )),
+                "/run/s3nomi-secrets-site/stripe_webhook_secret.key" => Ok(
+                    zeroize::Zeroizing::new(b"whsec_from_file_secret_627\n".to_vec()),
+                ),
                 other => Err(format!("unexpected path {other}")),
             },
         );
         assert!(file_cfg.is_live_key());
         assert!(!file_cfg.has_explicit_secret_error());
         assert!(file_cfg.validate_production().is_empty());
-        assert_eq!(file_cfg.secret_key_str(), Some("sk_live_from_file_secret_627"));
+        assert_eq!(
+            file_cfg.secret_key_str(),
+            Some("sk_live_from_file_secret_627")
+        );
         assert_eq!(
             file_cfg.webhook_secret_str(),
             Some("whsec_from_file_secret_627")
@@ -7201,9 +7781,9 @@ mod tests {
                 "/run/s3nomi-secrets-site/stripe_secret_key.key" => Ok(zeroize::Zeroizing::new(
                     b"sk_live_file_secret_DO_NOT_LEAK\n".to_vec(),
                 )),
-                "/run/s3nomi-secrets-site/stripe_webhook_secret.key" => Ok(zeroize::Zeroizing::new(
-                    b"whsec_file_secret_DO_NOT_LEAK\n".to_vec(),
-                )),
+                "/run/s3nomi-secrets-site/stripe_webhook_secret.key" => Ok(
+                    zeroize::Zeroizing::new(b"whsec_file_secret_DO_NOT_LEAK\n".to_vec()),
+                ),
                 other => Err(format!("unexpected path {other}")),
             },
         );
@@ -8113,6 +8693,8 @@ mod tests {
             starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: Some("bpc_live_portal_cfg_123".into()),
+            automatic_tax: false,
+            automatic_tax_error: None,
             orders_path: "data/orders.jsonl".into(),
         };
         let c2 = c1.clone();
@@ -10171,7 +10753,7 @@ mod tests {
         }
         assert!(limiter.check_pair_seal_at("203.0.113.50", t_pre).is_err());
 
-        for _ in 0..30 {
+        for _ in 0..90 {
             assert!(limiter.check_pair_consume_at("203.0.113.50", t_pre).is_ok());
         }
         assert!(
@@ -10820,6 +11402,11 @@ mod tests {
 
         let code_file = dir.join("beta_invite_code.key");
         std::fs::write(&code_file, "FILE-SECRET-1, FILE-SECRET-2\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&code_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let from_file = BetaCheckoutGate::from_env_with(|k| match k {
             "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(format!(
                 " {} ",
@@ -10853,6 +11440,12 @@ mod tests {
         for empty_contents in ["", " , \n"] {
             let empty_file = dir.join("empty.key");
             std::fs::write(&empty_file, empty_contents).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&empty_file, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
             let empty_from_file = BetaCheckoutGate::from_env_with(|k| match k {
                 "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
                     empty_file.to_string_lossy().into_owned(),
@@ -10885,6 +11478,12 @@ mod tests {
 
         let bad_utf8_file = dir.join("bad_utf8.key");
         std::fs::write(&bad_utf8_file, b"\xff\xfe\xfd\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bad_utf8_file, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
         let bad_utf8_gate = BetaCheckoutGate::from_env_with(|k| match k {
             "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
                 bad_utf8_file.to_string_lossy().into_owned(),
@@ -11117,7 +11716,11 @@ mod tests {
         assert_eq!(rec["quota_gb"], "40");
         assert_eq!(rec["monthly_quota_gb"], "6.7");
         assert_eq!(rec["auto_renew"], false);
-        assert_eq!(rec["duration_days"], "180");
+        assert_eq!(rec["duration_days"], 180);
+        assert!(
+            rec["duration_days"].is_u64(),
+            "duration_days must be a JSON integer"
+        );
         assert!(rec["email"].is_null(), "zero-email contract preserved");
 
         let bad_mode_payment = serde_json::json!({
@@ -11311,5 +11914,386 @@ mod tests {
             }
         });
         assert!(!is_prepaid_topup_over_cap(&credit_5_packs));
+    }
+
+    #[test]
+    fn early_fraud_warning_sets_payment_revoked_and_refund_reads_pi_metadata() {
+        let live_cfg = cfg();
+        let efw = serde_json::json!({
+            "id": "evt_efw_revoked",
+            "type": "radar.early_fraud_warning.created",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "issfr_rev_1",
+                    "charge": {
+                        "id": "ch_efw_rev_1",
+                        "customer": "cus_efw_rev_1",
+                        "payment_intent": "pi_efw_rev_1",
+                        "metadata": {
+                            "order_type": "subscription",
+                            "price_id": "price_live_100"
+                        }
+                    }
+                }
+            }
+        });
+        let (_, rec) = extract_webhook_order_record_with_cfg(&efw, Some(&live_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec["order_type"], "deactivate");
+        assert_eq!(rec["reason"], "early_fraud_warning");
+        assert_eq!(rec["deactivation_reason"], "PaymentRevoked");
+
+        let refund_with_pi_meta = serde_json::json!({
+            "id": "evt_ref_pi_meta",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_ref_pi_meta",
+                    "refunded": true,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
+                    "customer": null,
+                    "payment_intent": {
+                        "id": "pi_ref_pi_meta",
+                        "metadata": {
+                            "order_type": "subscription",
+                            "price_id": "price_live_100",
+                            "session_id": "cs_live_pass_guest_123456"
+                        }
+                    },
+                    "metadata": {}
+                }
+            }
+        });
+        let (_, ref_rec) =
+            extract_webhook_order_record_with_cfg(&refund_with_pi_meta, Some(&live_cfg))
+                .unwrap()
+                .unwrap();
+        assert_eq!(ref_rec["order_type"], "deactivate");
+        assert_eq!(ref_rec["deactivation_reason"], "PaymentRevoked");
+        assert_eq!(ref_rec["target_session_id"], "cs_live_pass_guest_123456");
+    }
+
+    #[test]
+    fn normalize_checkout_session_rejects_malformed_duration_days() {
+        let mut live_cfg = cfg();
+        live_cfg.starter_pass_price_id = Some("price_starter_6mo_live".into());
+        for bad in [
+            serde_json::json!("abc"),
+            serde_json::json!("0"),
+            serde_json::json!("9999"),
+            serde_json::json!("+180"),
+            serde_json::json!(" 180"),
+            serde_json::json!(180.0),
+        ] {
+            let sess = serde_json::json!({
+                "id": "cs_live_bad_dur_123456",
+                "object": "checkout.session",
+                "mode": "payment",
+                "payment_status": "paid",
+                "livemode": true,
+                "customer": "cus_dur_1",
+                "metadata": {
+                    "order_type": "subscription",
+                    "auto_renew": "false",
+                    "price_id": "price_starter_6mo_live",
+                    "duration_days": bad
+                }
+            });
+            assert!(
+                normalize_checkout_session_order_record_with_cfg(
+                    "evt_bad_dur",
+                    &sess,
+                    None,
+                    Some(&live_cfg)
+                )
+                .is_err(),
+                "invalid duration_days must fail closed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn prepaid_pass_sets_customer_creation_always_and_automatic_tax_rules() {
+        use axum::routing::post;
+        use std::sync::{Arc, Mutex};
+
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let cap_clone = Arc::clone(&captured);
+        let mock = axum::Router::new().route(
+            "/v1/checkout/sessions",
+            post(move |body: String| {
+                let cap = Arc::clone(&cap_clone);
+                async move {
+                    cap.lock().unwrap().push(body);
+                    axum::Json(serde_json::json!({
+                        "id": "cs_test_tax_session_123456",
+                        "url": "https://checkout.stripe.com/c/pay/cs_test_tax_session_123456"
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, mock).await.unwrap();
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.secret_key = Some(shared_secret("sk_test_tax_check_123456"));
+        test_cfg.api_base = format!("http://{addr}");
+        test_cfg.automatic_tax = true;
+
+        create_checkout_session_with_locale_tracked(&test_cfg, crate::i18n::SiteLocale::En, None)
+            .await
+            .unwrap();
+        create_pass_checkout_session_with_locale_tracked(
+            &test_cfg,
+            CheckoutPassPlan::Starter6Mo,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+        create_renew_checkout_session_with_auth_plan_and_locale_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            CheckoutPassPlan::Annual1Yr,
+            Some("cus_tax_renew_1"),
+            true,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+        create_topup_checkout_session_with_auth_quantity_and_locale_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            1,
+            Some("cus_tax_topup_1"),
+            false,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let bodies = captured.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 4);
+        assert!(bodies[0].contains("automatic_tax%5Benabled%5D=true"));
+        assert!(!bodies[0].contains("customer_update%5Baddress%5D=auto"));
+        assert!(bodies[1].contains("customer_creation=always"));
+        assert!(bodies[1].contains("automatic_tax%5Benabled%5D=true"));
+        assert!(!bodies[1].contains("customer_update%5Baddress%5D=auto"));
+        assert!(bodies[2].contains("customer=cus_tax_renew_1"));
+        assert!(bodies[2].contains("automatic_tax%5Benabled%5D=true"));
+        assert!(bodies[2].contains("customer_update%5Baddress%5D=auto"));
+        assert!(bodies[2].contains("metadata%5Bsecret_authenticated%5D=1"));
+        assert!(!bodies[3].contains("customer=cus_tax_topup_1"));
+        assert!(bodies[3].contains("automatic_tax%5Benabled%5D=true"));
+        assert!(!bodies[3].contains("customer_update%5Baddress%5D=auto"));
+        assert!(bodies[3].contains("metadata%5Bsecret_authenticated%5D=0"));
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn guest_pass_dispute_efw_and_refund_hydrate_target_session_id_via_payment_intent() {
+        use axum::routing::get;
+
+        let mock = axum::Router::new()
+            .route(
+                "/v1/charges/ch_guest_pass_1",
+                get(|| async {
+                    axum::Json(serde_json::json!({
+                        "id": "ch_guest_pass_1",
+                        "customer": null,
+                        "payment_intent": {
+                            "id": "pi_guest_pass_1",
+                            "metadata": {
+                                "order_type": "subscription",
+                                "auto_renew": "false"
+                            }
+                        },
+                        "metadata": {}
+                    }))
+                }),
+            )
+            .route(
+                "/v1/payment_intents/pi_guest_pass_1",
+                get(|| async {
+                    axum::Json(serde_json::json!({
+                        "id": "pi_guest_pass_1",
+                        "metadata": {
+                            "order_type": "subscription",
+                            "auto_renew": "false"
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/v1/checkout/sessions",
+                get(|| async {
+                    axum::Json(serde_json::json!({
+                        "data": [{
+                            "id": "cs_live_guest_pass_12345678",
+                            "object": "checkout.session",
+                            "mode": "payment",
+                            "payment_status": "paid",
+                            "livemode": true,
+                            "customer": null,
+                            "metadata": {
+                                "order_type": "subscription",
+                                "auto_renew": "false",
+                                "price_id": "price_live_100"
+                            }
+                        }]
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, mock).await.unwrap();
+        });
+
+        let mut live_cfg = cfg();
+        live_cfg.api_base = format!("http://{addr}");
+
+        for (evt_type, expected_reason) in [
+            ("charge.dispute.created", "dispute_created"),
+            ("radar.early_fraud_warning.created", "early_fraud_warning"),
+        ] {
+            let mut evt = serde_json::json!({
+                "id": "evt_guest_1",
+                "type": evt_type,
+                "livemode": true,
+                "data": { "object": { "id": "obj_1", "charge": "ch_guest_pass_1" } }
+            });
+            assert!(
+                dispute_event_needs_charge_hydration(&evt, Some(&live_cfg))
+                    || efw_event_needs_charge_hydration(&evt, Some(&live_cfg))
+            );
+            hydrate_dispute_webhook_charge(&live_cfg, &mut evt)
+                .await
+                .unwrap();
+            let (_, rec) = extract_webhook_order_record_with_cfg(&evt, Some(&live_cfg))
+                .unwrap()
+                .unwrap();
+            assert_eq!(rec["order_type"], "deactivate");
+            assert_eq!(rec["reason"], expected_reason);
+            assert_eq!(rec["deactivation_reason"], "PaymentRevoked");
+            assert_eq!(rec["target_session_id"], "cs_live_guest_pass_12345678");
+        }
+
+        let mut refund_evt = serde_json::json!({
+            "id": "evt_guest_ref_1",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_guest_pass_1",
+                    "refunded": true,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
+                    "customer": null,
+                    "payment_intent": "pi_guest_pass_1",
+                    "metadata": {}
+                }
+            }
+        });
+        assert!(refund_event_needs_charge_hydration(
+            &refund_evt,
+            Some(&live_cfg)
+        ));
+        let partial_refund_evt = serde_json::json!({
+            "id": "evt_guest_partial_ref_1",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_guest_pass_1",
+                    "refunded": false,
+                    "amount": 10000,
+                    "amount_refunded": 500,
+                    "customer": null,
+                    "payment_intent": "pi_guest_pass_1",
+                    "metadata": {}
+                }
+            }
+        });
+        assert!(!refund_event_needs_charge_hydration(
+            &partial_refund_evt,
+            Some(&live_cfg)
+        ));
+        hydrate_dispute_webhook_charge(&live_cfg, &mut refund_evt)
+            .await
+            .unwrap();
+        let (_, ref_rec) = extract_webhook_order_record_with_cfg(&refund_evt, Some(&live_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(ref_rec["order_type"], "deactivate");
+        assert_eq!(ref_rec["deactivation_reason"], "PaymentRevoked");
+        assert_eq!(ref_rec["target_session_id"], "cs_live_guest_pass_12345678");
+
+        srv.abort();
+    }
+
+    #[test]
+    fn trusted_proxy_cidrs_allow_forwarded_headers_only_from_loopback_or_configured_ranges() {
+        use axum::http::HeaderValue;
+
+        let cidrs = parse_trusted_proxy_cidrs("100.64.0.0/10, 2001:db8:ff::/48").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-real-ip", HeaderValue::from_static("198.51.100.77"));
+
+        let wg_peer: SocketAddr = "100.64.0.2:40000".parse().unwrap();
+        assert_eq!(
+            extract_canonical_client_ip_with_trusted_proxies(&headers, Some(wg_peer), &cidrs),
+            CanonicalClientIp::from("198.51.100.77")
+        );
+
+        let untrusted_peer: SocketAddr = "203.0.113.9:40000".parse().unwrap();
+        assert_eq!(
+            extract_canonical_client_ip_with_trusted_proxies(
+                &headers,
+                Some(untrusted_peer),
+                &cidrs
+            ),
+            CanonicalClientIp::from("203.0.113.9")
+        );
+
+        let loopback_peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        assert_eq!(
+            extract_canonical_client_ip_with_trusted_proxies(&headers, Some(loopback_peer), &[]),
+            CanonicalClientIp::from("198.51.100.77")
+        );
+
+        assert!(parse_trusted_proxy_cidrs("not-a-cidr").is_err());
+        assert!(parse_trusted_proxy_cidrs("0.0.0.0/0").is_err());
+        assert!(parse_trusted_proxy_cidrs("::/0").is_err());
+        assert!(parse_trusted_proxy_cidrs("100.64.0.0/33").is_err());
+        assert!(parse_trusted_proxy_cidrs("2001:db8::/129").is_err());
+    }
+
+    #[test]
+    fn pairing_consume_limiter_permits_two_household_devices_polling_every_two_seconds() {
+        let t0 = Instant::now();
+        let lim = EndpointRateLimiter::with_limits_at(EndpointRateLimits::default(), t0);
+        let nat_ip = "203.0.113.120";
+        for sec in (0..120).step_by(2) {
+            let now = t0 + Duration::from_secs(sec);
+            assert!(
+                lim.check_pair_consume_at(nat_ip, now).is_ok(),
+                "device 1 dropped at t={sec}s behind shared NAT"
+            );
+            assert!(
+                lim.check_pair_consume_at(nat_ip, now).is_ok(),
+                "device 2 dropped at t={sec}s behind shared NAT"
+            );
+        }
     }
 }

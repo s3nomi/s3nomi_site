@@ -41,7 +41,7 @@ cargo leptos build --release
 
 Generated artifacts staged by `../s3nomi/deploy.sh`:
 - Server binary: `target/release/s3nomi_site` -> `/usr/local/bin/s3nomi_site`
-- Static & WASM root: `target/site/` (`pkg/s3nomi_site.js`, `pkg/s3nomi_site_bg.wasm`, `pkg/s3nomi_site.css`, `favicon.svg`, `robots.txt`) -> `/var/www/s3nomi_site/target/site`
+- Static & WASM root: `target/site/` (`pkg/s3nomi_site.<hash>.js`, `pkg/s3nomi_site.<hash>.wasm`, `pkg/s3nomi_site.css`, `favicon.svg`, `robots.txt`) -> `/var/www/s3nomi_site/target/site`, plus `hash.txt` copied alongside `/usr/local/bin/s3nomi_site` (`hash-files = true` in `Cargo.toml`; hashed `/pkg/*.{js,wasm}` and matched CSS `?v=` serve `Cache-Control: public, max-age=31536000, immutable`, while unhashed fallbacks serve `no-cache`).
 
 ---
 
@@ -55,6 +55,7 @@ LEPTOS_OUTPUT_NAME="s3nomi_site"
 LEPTOS_SITE_ADDR="127.0.0.1:3000"
 LEPTOS_SITE_ROOT="/var/www/s3nomi_site/target/site"
 LEPTOS_SITE_PKG_DIR="pkg"
+LEPTOS_HASH_FILES="true"
 S3NOMI_DEVNET="false"
 
 SITE_URL="https://s3nomi.net"
@@ -77,6 +78,7 @@ STRIPE_SECRET_KEY_FILE="/run/s3nomi-secrets-site/stripe_secret_key.key"
 STRIPE_WEBHOOK_SECRET_FILE="/run/s3nomi-secrets-site/stripe_webhook_secret.key"
 STRIPE_PRICE_ID="price_REPLACE_ANNUAL_100_USD"
 STRIPE_TOPUP_PRICE_ID="price_REPLACE_TOPUP_10_USD"
+STRIPE_AUTOMATIC_TAX="true"
 # Optional Billing Portal config & custom portal CSP origin allowlist:
 # STRIPE_PORTAL_CONFIG_ID="bpc_..."
 # STRIPE_PORTAL_LOGIN_URL="https://billing.stripe.com/p/login/..."

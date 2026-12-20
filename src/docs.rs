@@ -592,8 +592,8 @@ mod tests {
         assert!(html.contains("data_download"));
         assert!(html.contains("data_download_range"));
         assert!(html.contains("force_path_style"));
-        assert!(html.contains("https://s3.s3nomi.net/{bucket}"));
-        assert!(html.contains("{bucket}.s3.s3nomi.net"));
+        assert!(html.contains("https://s3.s3nomi.net/{bucket}/{key}"));
+        assert!(!html.contains("https://{bucket}.s3.s3nomi.net"));
         assert!(html.contains("sn-&lt;16-char-base32&gt;") || html.contains("sn-<16-char-base32>"));
         assert!(html.contains("sn-a7k9m2p4q8r3t5v2"));
         assert!(!html.contains("s3nomi-cus-"));

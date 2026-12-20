@@ -40,10 +40,11 @@ pub const PAIR_XWING_SEAL_KDF_CONTEXT: &str = "s3nomi-pair-xwing-seal-v3";
 /// 5-byte AAD prefix (`b"S3P\x03:"`) followed by 4-byte ASCII `slot4`.
 pub const PAIR_AEAD_AAD_PREFIX: &[u8; 5] = b"S3P\x03:";
 
-/// Relay decoded AEAD ciphertext cap (`8,192` bytes, keeping `1,024` slots strictly `< 10 MiB`).
-pub const MAX_PAIR_SEALED_CIPHERTEXT_BYTES: usize = 8_192;
+/// Relay decoded AEAD ciphertext cap (`1,048,576` bytes / `1 MiB` for `S3G\x01` Guardian rescue bundles,
+/// bounded server-side by `PairingRelayStore`'s global `32 MiB` RAM cap).
+pub const MAX_PAIR_SEALED_CIPHERTEXT_BYTES: usize = 1_048_576;
 
-/// Bounded plaintext limit (`8,176` bytes) so sealed `ChaCha20Poly1305` ciphertext + 16B tag `<= 8,192` B.
+/// Bounded plaintext limit (`1,048,560` bytes) so sealed `ChaCha20Poly1305` ciphertext + 16B tag `<= 1,048,576` B.
 pub const MAX_PAIR_PLAINTEXT_BYTES: usize = MAX_PAIR_SEALED_CIPHERTEXT_BYTES - 16;
 
 /// Known Curve25519 small-order Montgomery `u`-coordinates (little-endian, bit 255 masked to 0).

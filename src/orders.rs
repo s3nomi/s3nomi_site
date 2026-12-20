@@ -616,10 +616,7 @@ pub const SECRET_FILE_MAX_BYTES: u64 = 4096;
 /// type via both `symlink_metadata` and `fstat` (`file.metadata()`), bounded to
 /// [`SECRET_FILE_MAX_BYTES`] (`4,096` bytes), into `Zeroizing<Vec<u8>>`.
 /// Never includes secret contents in returned error messages.
-pub fn read_secret_file_zeroizing(
-    path: &str,
-    env_var: &str,
-) -> Result<Zeroizing<Vec<u8>>, String> {
+pub fn read_secret_file_zeroizing(path: &str, env_var: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     use std::io::Read;
     if path.chars().any(|c| c.is_control()) {
         return Err(format!("{env_var} contains invalid control characters"));
@@ -634,7 +631,9 @@ pub fn read_secret_file_zeroizing(
         return Err(format!("refusing to read symlinked {env_var} ({trimmed})"));
     }
     if !meta.file_type().is_file() {
-        return Err(format!("{env_var} ({trimmed}) must point to a regular file"));
+        return Err(format!(
+            "{env_var} ({trimmed}) must point to a regular file"
+        ));
     }
     if meta.len() > SECRET_FILE_MAX_BYTES {
         return Err(format!(
@@ -655,14 +654,28 @@ pub fn read_secret_file_zeroizing(
         .metadata()
         .map_err(|e| format!("cannot inspect {env_var} ({trimmed}) metadata: {e}"))?;
     if !file_meta.file_type().is_file() {
-        return Err(format!("{env_var} ({trimmed}) must point to a regular file"));
+        return Err(format!(
+            "{env_var} ({trimmed}) must point to a regular file"
+        ));
     }
     if file_meta.len() > SECRET_FILE_MAX_BYTES {
         return Err(format!(
             "{env_var} ({trimmed}) exceeds {SECRET_FILE_MAX_BYTES} bytes"
         ));
     }
-    let mut out = Zeroizing::new(Vec::with_capacity(128));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file_meta.permissions().mode() & 0o777;
+        if (mode & 0o027) != 0 {
+            return Err(format!(
+                "{env_var} ({trimmed}) has insecure permissions (0o{mode:03o}); require no group-write or world access"
+            ));
+        }
+    }
+    let mut out = Zeroizing::new(Vec::with_capacity(
+        file_meta.len().min(SECRET_FILE_MAX_BYTES) as usize,
+    ));
     file.take(SECRET_FILE_MAX_BYTES + 1)
         .read_to_end(&mut out)
         .map_err(|e| format!("cannot read {env_var} ({trimmed}): {e}"))?;
@@ -737,7 +750,9 @@ where
         Some(p) if p.is_empty() => None,
         Some(p) => {
             if p.chars().any(|c| c.is_control()) {
-                return Err(format!("{file_env_var} contains invalid control characters"));
+                return Err(format!(
+                    "{file_env_var} contains invalid control characters"
+                ));
             }
             if p.trim().is_empty() {
                 return Err(format!("{file_env_var} path must not be empty"));
@@ -2204,7 +2219,10 @@ fn record_seen_markers_from_json_line(
     if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(trimmed) {
         let (evt, sid, inv, rev) = extract_ids_from_json_val(&v);
         zeroize_json_value(&mut v);
-        if let Some(tok) = evt.as_deref().and_then(|e| blind_index_payment_ref(blind_key, e)) {
+        if let Some(tok) = evt
+            .as_deref()
+            .and_then(|e| blind_index_payment_ref(blind_key, e))
+        {
             seen.insert_with_pinned(tok, pinned_events);
         }
         if let Some(tok) = sid
@@ -2980,7 +2998,7 @@ fn compact_awaiting_jsonl_locked(
             let ts = v["updated_at"].as_u64().unwrap_or(0);
             let st_str = v["status"].as_str().unwrap_or("");
             let is_eea = st_str == "refunded_eea_excluded";
-            let is_secretless = st_str == "secretless_topup";
+            let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
             zeroize_json_value(&mut v);
             sid_opt.map(|sid| (sid, ts, is_eea, is_secretless))
         }) else {
@@ -3790,6 +3808,9 @@ pub struct ProvisionedOrderMetadata {
     pub access_key: String,
     pub endpoint_url: String,
     pub quota_gb: u64,
+    pub monthly_quota_gb: String,
+    pub duration_days: Option<u32>,
+    pub auto_renew: Option<bool>,
     pub monthly_quota_bytes: i64,
     pub yearly_quota_bytes: i64,
     pub secret_claimable: bool,
@@ -3799,10 +3820,17 @@ pub struct ProvisionedOrderMetadata {
     pub revoked: bool,
 }
 
+/// Returns `true` for order types that accept an optional `secret_access_key` and must redact
+/// account-identifying metadata when purchased without secret verification (`6.14`, `6.23`).
+pub fn is_secretless_redactable_order_type(order_type: &str) -> bool {
+    order_type.trim().eq_ignore_ascii_case("topup")
+        || order_type.trim().eq_ignore_ascii_case("renewal")
+}
+
 impl ProvisionedOrderMetadata {
-    /// Redacts account-identifying and cumulative-quota metadata on secretless top-ups
-    /// (`order_type == "topup"` and `secret_authenticated == false`) so `/welcome` and
-    /// `/api/order-status` expose only the credited top-up pack delta (`+N GiB`).
+    /// Redacts account-identifying and cumulative-quota metadata on secretless top-ups or renewals
+    /// (`order_type` in `{"topup", "renewal"}` and `secret_authenticated == false`) so `/welcome`
+    /// and `/api/order-status` expose only the credited pack/renewal delta.
     pub fn redact_secretless_topup_metadata(&mut self) {
         self.secret_authenticated = false;
         self.tenant_id.clear();
@@ -3970,6 +3998,8 @@ fn extract_metadata_from_disk_val(
         .to_string();
     let default_q = if order_type.eq_ignore_ascii_case("topup") {
         10
+    } else if order_type.eq_ignore_ascii_case("renewal") {
+        0
     } else {
         100
     };
@@ -4006,6 +4036,29 @@ fn extract_metadata_from_disk_val(
         .get("secret_authenticated")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
+    let monthly_quota_gb = match disk_val.get("monthly_quota_gb") {
+        Some(serde_json::Value::String(s)) => s.trim().to_string(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    let duration_days = match disk_val.get("duration_days") {
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&d| (1..=3650).contains(&d)),
+        Some(serde_json::Value::String(s)) => s
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&d| (1..=3650).contains(&d)),
+        _ => None,
+    };
+    let auto_renew = match disk_val.get("auto_renew") {
+        Some(serde_json::Value::Bool(b)) => Some(*b),
+        Some(serde_json::Value::String(s)) if s.trim().eq_ignore_ascii_case("false") => Some(false),
+        Some(serde_json::Value::String(s)) if s.trim().eq_ignore_ascii_case("true") => Some(true),
+        _ => None,
+    };
     let mut meta = ProvisionedOrderMetadata {
         event_id: disk_val["event_id"]
             .as_str()
@@ -4032,6 +4085,9 @@ fn extract_metadata_from_disk_val(
         access_key,
         endpoint_url,
         quota_gb: parse_json_quota_gb(&disk_val["quota_gb"], default_q),
+        monthly_quota_gb,
+        duration_days,
+        auto_renew,
         monthly_quota_bytes: disk_val["monthly_quota_bytes"].as_i64().unwrap_or(0),
         yearly_quota_bytes: disk_val["yearly_quota_bytes"].as_i64().unwrap_or(0),
         secret_claimable,
@@ -4043,7 +4099,7 @@ fn extract_metadata_from_disk_val(
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
     };
-    if meta.order_type.eq_ignore_ascii_case("topup") && !meta.secret_authenticated {
+    if is_secretless_redactable_order_type(&meta.order_type) && !meta.secret_authenticated {
         meta.redact_secretless_topup_metadata();
     }
     meta
@@ -6375,7 +6431,7 @@ fn record_awaiting_async_order_at(
                     }
                     let st_str = v["status"].as_str().unwrap_or("");
                     let is_eea = st_str == "refunded_eea_excluded";
-                    let is_secretless = st_str == "secretless_topup";
+                    let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
                     let is_same = line_may_match_sid(clean, &tokens)
                         && (tokens.matches_json_session(&v)
                             || (is_eea
@@ -6548,7 +6604,7 @@ fn record_refunded_eea_excluded_at(
                 }
                 let st_str = v["status"].as_str().unwrap_or("");
                 let is_eea = st_str == "refunded_eea_excluded";
-                let is_secretless = st_str == "secretless_topup";
+                let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
                 if is_secretless {
                     zeroize_json_value(&mut v);
                     kept.push((true, Zeroizing::new(clean.to_vec())));
@@ -6609,17 +6665,24 @@ fn record_refunded_eea_excluded_at(
     })
 }
 
-/// Durably records a `pr1:`-blinded `"secretless_topup"` marker in `<orders_path>.awaiting.jsonl`
-/// (mode `0600`, `O_NOFOLLOW`, `sync_all`, parent-dir `fsync`) so `/welcome` and `/api/order-status`
-/// continue redacting `tenant_id`, `bucket`, and cumulative account quotas even after
-/// `s3nomi-onboard` writes `.results.jsonl` without `secret_authenticated` and `orders.jsonl` rotates.
+/// Durably records a `pr1:`-blinded `"secretless_topup"` or `"secretless_renewal"` marker in
+/// `<orders_path>.awaiting.jsonl` (mode `0600`, `O_NOFOLLOW`, `sync_all`, parent-dir `fsync`).
 pub fn record_secretless_topup_marker(orders_path: &str, session_id: &str) -> std::io::Result<()> {
-    record_secretless_topup_marker_at(orders_path, session_id, current_unix_secs())
+    record_secretless_order_marker_at(orders_path, session_id, "topup", current_unix_secs())
 }
 
-fn record_secretless_topup_marker_at(
+pub fn record_secretless_order_marker(
     orders_path: &str,
     session_id: &str,
+    order_type: &str,
+) -> std::io::Result<()> {
+    record_secretless_order_marker_at(orders_path, session_id, order_type, current_unix_secs())
+}
+
+fn record_secretless_order_marker_at(
+    orders_path: &str,
+    session_id: &str,
+    order_type: &str,
     updated_at: u64,
 ) -> std::io::Result<()> {
     use std::io::Write;
@@ -6627,6 +6690,11 @@ fn record_secretless_topup_marker_at(
     if !is_valid_checkout_session_id(sid) {
         return Ok(());
     }
+    let (norm_order_type, marker_status) = if order_type.trim().eq_ignore_ascii_case("renewal") {
+        ("renewal", "secretless_renewal")
+    } else {
+        ("topup", "secretless_topup")
+    };
     let policy = policy_for_path(orders_path);
     let blind_key = blind_index_key_for_path(orders_path);
     let Some(blinded_sid) = blind_kind_marker(&blind_key, "session", sid) else {
@@ -6649,8 +6717,8 @@ fn record_secretless_topup_marker_at(
         ensure_parent_dirs_synced(&awaiting_path)?;
         let new_line = serde_json::json!({
             "session_id": blinded_sid,
-            "order_type": "topup",
-            "status": "secretless_topup",
+            "order_type": norm_order_type,
+            "status": marker_status,
             "secret_authenticated": false,
             "updated_at": updated_at,
         });
@@ -6682,7 +6750,7 @@ fn record_secretless_topup_marker_at(
                     }
                     let st_str = v["status"].as_str().unwrap_or("");
                     let is_eea = st_str == "refunded_eea_excluded";
-                    let is_secretless = st_str == "secretless_topup";
+                    let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
                     let is_same_secretless = is_secretless
                         && line_may_match_sid(clean, &tokens)
                         && tokens.matches_json_session(&v);
@@ -6733,8 +6801,8 @@ fn record_secretless_topup_marker_at(
     })
 }
 
-/// Returns `true` when `session_id` is marked as a secretless top-up (`secret_authenticated == false`)
-/// via a `pr1:`-blinded `"secretless_topup"` marker in `<orders_path>.awaiting.jsonl` or via
+/// Returns `true` when `session_id` is marked as a secretless top-up or renewal (`secret_authenticated == false`)
+/// via a `pr1:`-blinded `"secretless_topup"` / `"secretless_renewal"` marker in `<orders_path>.awaiting.jsonl` or via
 /// `"secret_authenticated": false` in `orders.jsonl` (including `.1`, `.done`, `.archive.jsonl`, `.archive.1.jsonl`).
 pub fn try_is_secretless_topup_session(
     orders_path: &str,
@@ -6785,14 +6853,16 @@ pub fn try_is_secretless_topup_session(
                         continue;
                     };
                     let matched = tokens.matches_json_session(&val)
-                        && (val["status"].as_str() == Some("secretless_topup")
-                            || (val["order_type"]
-                                .as_str()
-                                .is_some_and(|ot| ot.trim().eq_ignore_ascii_case("topup"))
-                                && val
-                                    .get("secret_authenticated")
-                                    .and_then(serde_json::Value::as_bool)
-                                    == Some(false)));
+                        && (matches!(
+                            val["status"].as_str(),
+                            Some("secretless_topup" | "secretless_renewal")
+                        ) || (val["order_type"]
+                            .as_str()
+                            .is_some_and(is_secretless_redactable_order_type)
+                            && val
+                                .get("secret_authenticated")
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(false)));
                     zeroize_json_value(&mut val);
                     if matched {
                         return Ok(true);
@@ -6813,7 +6883,7 @@ pub fn try_is_secretless_topup_session(
             if let Some(mut val) = try_find_matching_session_in_jsonl(path, &tokens)? {
                 let is_secretless = val["order_type"]
                     .as_str()
-                    .is_some_and(|ot| ot.trim().eq_ignore_ascii_case("topup"))
+                    .is_some_and(is_secretless_redactable_order_type)
                     && val
                         .get("secret_authenticated")
                         .and_then(serde_json::Value::as_bool)
@@ -6940,7 +7010,7 @@ fn try_find_awaiting_async_order_details_with_refund_state(
                 .map(str::trim)
                 .unwrap_or("")
                 .to_owned();
-            if st == "secretless_topup" {
+            if matches!(st.as_str(), "secretless_topup" | "secretless_renewal") {
                 zeroize_json_value(&mut val);
                 continue;
             }
@@ -7329,7 +7399,7 @@ pub async fn resolve_order_status(
             if meta.revoked {
                 return Ok(LocalProbe::Resolved(OrderStatusResolution::Failed));
             }
-            if meta.order_type.eq_ignore_ascii_case("topup")
+            if is_secretless_redactable_order_type(&meta.order_type)
                 && (!meta.secret_authenticated
                     || try_is_secretless_topup_session(&orders_path_for_probe, &sid_owned)?)
             {
@@ -7474,18 +7544,20 @@ pub async fn resolve_order_status(
                     return OrderStatusResolution::NotFound;
                 }
             };
-            if record["order_type"].as_str() == Some("topup")
+            if let Some(ot) = record["order_type"].as_str()
+                && is_secretless_redactable_order_type(ot)
                 && record["secret_authenticated"].as_bool() == Some(false)
             {
                 let orders_path = stripe_cfg.orders_path.clone();
                 let orders_path_inner = orders_path.clone();
                 let sid_owned = sid.to_owned();
+                let ot_owned = ot.to_owned();
                 if let Err(e) = run_queue_blocking_io(&orders_path, move || {
-                    record_secretless_topup_marker(&orders_path_inner, &sid_owned)
+                    record_secretless_order_marker(&orders_path_inner, &sid_owned, &ot_owned)
                 })
                 .await
                 {
-                    tracing::error!("failed to persist secretless topup marker: {e}");
+                    tracing::error!("failed to persist secretless order marker: {e}");
                     return OrderStatusResolution::TemporaryError;
                 }
             }
@@ -7527,11 +7599,12 @@ pub async fn resolve_order_status(
                     }
                 };
             }
-            let is_secretless_topup = order_type.eq_ignore_ascii_case("topup")
+            let is_secretless_order = is_secretless_redactable_order_type(&order_type)
                 && !stripe::is_topup_checkout_session_secret_authenticated(&s);
             let orders_path = stripe_cfg.orders_path.clone();
             let orders_path_inner = orders_path.clone();
             let sid_owned = sid.to_owned();
+            let ot_for_marker = order_type.clone();
             if let Err(e) = run_queue_blocking_io(&orders_path, move || {
                 record_awaiting_async_order(
                     &orders_path_inner,
@@ -7539,8 +7612,8 @@ pub async fn resolve_order_status(
                     &order_type,
                     "awaiting_payment",
                 )?;
-                if is_secretless_topup {
-                    record_secretless_topup_marker(&orders_path_inner, &sid_owned)?;
+                if is_secretless_order {
+                    record_secretless_order_marker(&orders_path_inner, &sid_owned, &ot_for_marker)?;
                 }
                 Ok(())
             })
@@ -8080,6 +8153,8 @@ mod tests {
             starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
             orders_path: path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -8777,6 +8852,8 @@ mod tests {
             starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -9462,6 +9539,8 @@ mod tests {
             starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -9806,6 +9885,8 @@ mod tests {
             starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -10159,6 +10240,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let key_file = dir.join("blind.key");
         std::fs::write(&key_file, format!("{}\n", "cd".repeat(32))).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let file_ok = resolve_blind_index_key_from_env_with(
             |k| match k {
                 "S3NOMI_BLIND_INDEX_KEY_FILE" => Ok(Some(Zeroizing::new(
@@ -10174,6 +10260,12 @@ mod tests {
 
         let bad_utf8_file = dir.join("bad_utf8.key");
         std::fs::write(&bad_utf8_file, b"\xff\xfe\xfd\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bad_utf8_file, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
         let file_bad_utf8 = resolve_blind_index_key_from_env_with(
             |k| match k {
                 "S3NOMI_BLIND_INDEX_KEY_FILE" => Ok(Some(Zeroizing::new(
@@ -10526,6 +10618,8 @@ mod tests {
             starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -11279,6 +11373,8 @@ mod tests {
             starter_pass_price_id: None,
             topup_price_id: None,
             portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -11646,6 +11742,12 @@ mod tests {
         let valid_secret = "sk_live_super_secret_value_627";
         let secret_file = dir.join("stripe_secret.key");
         std::fs::write(&secret_file, format!("{valid_secret}\r\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&secret_file, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
         let secret_path = secret_file.to_string_lossy().into_owned();
 
         // File-only read trims trailing CRLF cleanly.
@@ -11712,18 +11814,33 @@ mod tests {
         let oversized = dir.join("oversized.key");
         let oversized_body = "x".repeat(SECRET_FILE_MAX_BYTES as usize + 1);
         std::fs::write(&oversized, &oversized_body).unwrap();
-        let oversized_err = read_secret_file_zeroizing(
-            oversized.to_str().unwrap(),
-            "STRIPE_WEBHOOK_SECRET_FILE",
-        )
-        .unwrap_err();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&oversized, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let world_readable = dir.join("world_readable.key");
+            std::fs::write(&world_readable, "sk_live_world_readable\n").unwrap();
+            std::fs::set_permissions(&world_readable, std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            let perm_err =
+                read_secret_file_zeroizing(world_readable.to_str().unwrap(), "STRIPE_SECRET_KEY_FILE")
+                    .unwrap_err();
+            assert!(perm_err.contains("insecure permissions"));
+            assert!(!perm_err.contains("sk_live_world_readable"));
+        }
+        let oversized_err =
+            read_secret_file_zeroizing(oversized.to_str().unwrap(), "STRIPE_WEBHOOK_SECRET_FILE")
+                .unwrap_err();
         assert!(oversized_err.contains("STRIPE_WEBHOOK_SECRET_FILE"));
         assert!(oversized_err.contains("4096"));
         assert!(!oversized_err.contains(&oversized_body));
 
-        let dir_err =
-            read_secret_file_zeroizing(dir.to_str().unwrap(), "S3NOMI_ADMIN_TOKEN_FILE")
-                .unwrap_err();
+        let dir_err = read_secret_file_zeroizing(dir.to_str().unwrap(), "S3NOMI_ADMIN_TOKEN_FILE")
+            .unwrap_err();
         assert!(dir_err.contains("S3NOMI_ADMIN_TOKEN_FILE"));
         assert!(dir_err.contains("regular file"));
 
@@ -11743,6 +11860,11 @@ mod tests {
 
         let empty_file = dir.join("empty.key");
         std::fs::write(&empty_file, "\n  \r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&empty_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let empty_err = resolve_secret_env_or_file_with(
             "S3NOMI_ADMIN_TOKEN",
             "S3NOMI_ADMIN_TOKEN_FILE",
@@ -11760,13 +11882,18 @@ mod tests {
 
         let bad_utf8 = dir.join("bad_utf8.key");
         std::fs::write(&bad_utf8, b"\xff\xfeSECRET_BYTES\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bad_utf8, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let utf8_err = resolve_secret_env_or_file_with(
             "STRIPE_WEBHOOK_SECRET",
             "STRIPE_WEBHOOK_SECRET_FILE",
             |k| match k {
-                "STRIPE_WEBHOOK_SECRET_FILE" => {
-                    Ok(Some(Zeroizing::new(bad_utf8.to_string_lossy().into_owned())))
-                }
+                "STRIPE_WEBHOOK_SECRET_FILE" => Ok(Some(Zeroizing::new(
+                    bad_utf8.to_string_lossy().into_owned(),
+                ))),
                 _ => Ok(None),
             },
             read_secret_file_zeroizing,

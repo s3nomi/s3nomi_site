@@ -73,7 +73,13 @@ mod server {
     const MAX_STRIPE_WEBHOOK_BYTES: usize = 256 * 1024;
     pub(crate) const MAX_ACTIVE_PAIR_SLOTS: usize = 1_024;
     pub(crate) const PAIR_SLOT_TTL: Duration = Duration::from_secs(120);
+    /// Control-plane body cap for `/api/pair/{init,lookup,consume}` (`16 KiB`).
     pub(crate) const MAX_PAIR_BODY_BYTES: usize = 16_384;
+    /// Data-plane body cap for `/api/pair/seal` (`1.5 MiB` to carry base64url-encoded `<= 1 MiB`
+    /// `S3G\x01` Family Guardian rescue bundles).
+    pub(crate) const MAX_PAIR_SEAL_BODY_BYTES: usize = 1_572_864;
+    /// Global RAM budget across all sealed payloads in `PairingRelayStore` (`32 MiB`).
+    pub(crate) const MAX_PAIR_REGISTRY_TOTAL_BYTES: usize = 33_554_432;
     pub(crate) const MAX_PAIR_SEALED_CIPHERTEXT_BYTES: usize =
         s3nomi_site::vault_kit::MAX_PAIR_SEALED_CIPHERTEXT_BYTES;
     const MAX_PAIR_TOMBSTONES: usize = 2_048;
@@ -433,10 +439,8 @@ mod server {
                     || tok.eq_ignore_ascii_case("replace_me")
                     || tok.starts_with("REPLACE_WITH_")
                 {
-                    problems.push(
-                        "S3NOMI_ADMIN_TOKEN uses a placeholder value in production"
-                            .into(),
-                    );
+                    problems
+                        .push("S3NOMI_ADMIN_TOKEN uses a placeholder value in production".into());
                 }
             }
             problems
@@ -624,6 +628,9 @@ mod server {
             if let Err(err) = checkout_gate.validate() {
                 p.push(err);
             }
+            if let Err(err) = stripe::validate_trusted_proxy_cidrs_from_env() {
+                p.push(err);
+            }
             if let Err(err) = allow_dev_res {
                 p.push(err);
             } else if allow_dev_enabled && forced_prod_by_env_or_keys {
@@ -663,6 +670,10 @@ mod server {
                 p.push(err);
                 fatal_dev_error = true;
             }
+            if let Err(err) = stripe::validate_trusted_proxy_cidrs_from_env() {
+                p.push(err);
+                fatal_dev_error = true;
+            }
             if let Err(err) = allow_dev_res {
                 p.push(err);
             }
@@ -688,6 +699,7 @@ mod server {
     pub(crate) struct HttpServerLimits {
         pub(crate) header_read_timeout: Duration,
         pub(crate) form_body_timeout: Duration,
+        pub(crate) pair_seal_body_timeout: Duration,
         pub(crate) webhook_body_timeout: Duration,
         pub(crate) request_timeout: Duration,
         pub(crate) concurrency_acquire_timeout: Duration,
@@ -703,6 +715,7 @@ mod server {
             Self {
                 header_read_timeout: Duration::from_secs(10),
                 form_body_timeout: Duration::from_secs(5),
+                pair_seal_body_timeout: Duration::from_secs(20),
                 webhook_body_timeout: Duration::from_secs(10),
                 request_timeout: Duration::from_secs(25),
                 concurrency_acquire_timeout: Duration::from_secs(2),
@@ -765,6 +778,7 @@ mod server {
     struct PairingRelayInner {
         slots: HashMap<[u8; 4], ActivePairSlot>,
         tombstones: HashMap<[u8; 4], Instant>,
+        total_sealed_bytes: usize,
     }
 
     impl PairingRelayInner {
@@ -794,7 +808,12 @@ mod server {
                 .map(|(k, _)| *k)
                 .collect();
             for k in expired {
-                let _dropped_and_zeroized = self.slots.remove(&k);
+                if let Some(removed) = self.slots.remove(&k)
+                    && let Some(ref s) = removed.sealed
+                {
+                    self.total_sealed_bytes =
+                        self.total_sealed_bytes.saturating_sub(s.ciphertext.len());
+                }
                 self.record_tombstone_at(k, now);
             }
             self.tombstones
@@ -822,6 +841,7 @@ mod server {
     pub(crate) enum PairSealOutcome {
         Sealed,
         AlreadySealed,
+        RelayFull,
         Gone,
         NotFound,
     }
@@ -851,6 +871,7 @@ mod server {
             let inner = Arc::new(Mutex::new(PairingRelayInner {
                 slots: HashMap::new(),
                 tombstones: HashMap::new(),
+                total_sealed_bytes: 0,
             }));
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let weak = Arc::downgrade(&inner);
@@ -950,15 +971,30 @@ mod server {
         ) -> PairSealOutcome {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.sweep_expired_at(now);
-            if let Some(slot) = g.slots.get_mut(slot4) {
+            if let Some(slot) = g.slots.get(slot4) {
                 if slot.sealed.is_some() {
                     return PairSealOutcome::AlreadySealed;
                 }
-                slot.sealed = Some(SealedSlotPayload {
-                    sender_x25519_pk,
-                    mlkem768_ct,
-                    ciphertext,
-                });
+                let ct_len = ciphertext.len();
+                let next_total = g.total_sealed_bytes.saturating_add(ct_len);
+                const PAIR_LARGE_SEAL_THRESHOLD_BYTES: usize = 8_192;
+                const PAIR_SMALL_SLOT_RESERVE_BYTES: usize = 1_048_576;
+                let cap = if ct_len > PAIR_LARGE_SEAL_THRESHOLD_BYTES {
+                    MAX_PAIR_REGISTRY_TOTAL_BYTES.saturating_sub(PAIR_SMALL_SLOT_RESERVE_BYTES)
+                } else {
+                    MAX_PAIR_REGISTRY_TOTAL_BYTES
+                };
+                if next_total > cap {
+                    return PairSealOutcome::RelayFull;
+                }
+                g.total_sealed_bytes = next_total;
+                if let Some(slot_mut) = g.slots.get_mut(slot4) {
+                    slot_mut.sealed = Some(SealedSlotPayload {
+                        sender_x25519_pk,
+                        mlkem768_ct,
+                        ciphertext,
+                    });
+                }
                 return PairSealOutcome::Sealed;
             }
             if g.tombstones.contains_key(slot4) {
@@ -1002,6 +1038,7 @@ mod server {
             let sender_x25519_pk = sealed.sender_x25519_pk;
             let mlkem768_ct = Box::new(Zeroizing::new(*sealed.mlkem768_ct));
             let ciphertext = Zeroizing::new(std::mem::take(&mut sealed.ciphertext));
+            g.total_sealed_bytes = g.total_sealed_bytes.saturating_sub(ciphertext.len());
             drop(removed);
 
             PairConsumeOutcome::Consumed {
@@ -1018,6 +1055,14 @@ mod server {
                 .unwrap_or_else(|e| e.into_inner())
                 .slots
                 .len()
+        }
+
+        #[cfg(test)]
+        pub(crate) fn total_sealed_bytes(&self) -> usize {
+            self.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .total_sealed_bytes
         }
     }
 
@@ -1392,6 +1437,11 @@ mod server {
             match resp.json::<serde_json::Value>().await {
                 Ok(mut json) => {
                     let is_ok = json["status"].as_str() == Some("ok");
+                    let is_active = json.get("is_active").and_then(serde_json::Value::as_bool);
+                    let deactivation_reason = json
+                        .get("deactivation_reason")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(s3nomi_site::app::canonicalize_deactivation_reason);
                     let tenant_id = json["tenant_id"]
                         .as_str()
                         .map(str::trim)
@@ -1399,6 +1449,23 @@ mod server {
                         .map(ToOwned::to_owned);
                     orders::zeroize_json_value(&mut json);
                     if is_ok {
+                        // On `allow_inactive: true` (`/billing-portal`), block `PaymentRevoked` and
+                        // `SuspendedAbuse` (or any inactive account lacking `LapsedNaturalExpiry`)
+                        // from minting hosted Stripe Billing Portal sessions (`6.25`).
+                        if allow_inactive {
+                            let is_revoked_or_abused = matches!(
+                                deactivation_reason.as_deref(),
+                                Some("PaymentRevoked" | "SuspendedAbuse")
+                            );
+                            let allowed_for_portal = !is_revoked_or_abused
+                                && (is_active == Some(true)
+                                    || (is_active == Some(false)
+                                        && deactivation_reason.as_deref()
+                                            == Some("LapsedNaturalExpiry")));
+                            if !allowed_for_portal {
+                                return BillingAuthOutcome::AccountInactive;
+                            }
+                        }
                         BillingAuthOutcome::Valid {
                             tenant_id,
                             access_key: ak,
@@ -2029,6 +2096,40 @@ mod server {
             loc.localize_path("/pricing"),
             query_parts.join("&")
         )
+    }
+
+    fn build_renew_error_redirect_url_for_locale(
+        loc: SiteLocale,
+        error_code: &str,
+        raw_ak: &str,
+        error_ref_opt: Option<&str>,
+    ) -> String {
+        let safe_ak = s3nomi_site::app::sanitize_prefill_access_key(raw_ak);
+        let mut query_parts = vec![format!("renew_error={error_code}")];
+        if let Some(r) = error_ref_opt.filter(|s| !s.is_empty()) {
+            query_parts.push(format!("ref={r}"));
+        }
+        if !safe_ak.is_empty() {
+            query_parts.push(format!("ak={safe_ak}"));
+        }
+        format!(
+            "{}?{}#renew-pass",
+            loc.localize_path("/pricing"),
+            query_parts.join("&")
+        )
+    }
+
+    fn build_renew_error_redirect_for_locale(
+        loc: SiteLocale,
+        error_code: &str,
+        raw_ak: &str,
+        error_ref_opt: Option<&str>,
+    ) -> Response {
+        let target =
+            build_renew_error_redirect_url_for_locale(loc, error_code, raw_ak, error_ref_opt);
+        let mut resp = Redirect::to(&target).into_response();
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
     }
 
     fn build_topup_error_redirect_for_locale(
@@ -3363,42 +3464,68 @@ mod server {
         match waiver_res {
             Ok(true) => {}
             Ok(false) | Err(_) => {
-                let p = pricing_copy(req_loc);
-                return render_checkout_guard_error_for_locale(
+                if prefers_json {
+                    let p = pricing_copy(req_loc);
+                    return render_checkout_guard_error_for_locale(
+                        req_loc,
+                        StatusCode::BAD_REQUEST,
+                        "waiver_required",
+                        None,
+                        p.guard_waiver_h1,
+                        &format_backtick_html_escaped(p.waiver_required_alert),
+                        true,
+                        &st.legal,
+                        &renew_href,
+                    );
+                }
+                let raw_ak_for_redirect = parsed_ak
+                    .as_ref()
+                    .ok()
+                    .and_then(|o| o.as_ref())
+                    .map(|z| stripe::normalize_access_key_id(z.as_str()))
+                    .unwrap_or_default();
+                return build_renew_error_redirect_for_locale(
                     req_loc,
-                    StatusCode::BAD_REQUEST,
                     "waiver_required",
+                    &raw_ak_for_redirect,
                     None,
-                    p.guard_waiver_h1,
-                    &format_backtick_html_escaped(p.waiver_required_alert),
-                    prefers_json,
-                    &st.legal,
-                    &renew_href,
                 );
             }
         }
+        let renew_error_resp = |status: StatusCode, code: &str, ak: &str, err_ref: Option<&str>| {
+            if prefers_json {
+                let mut payload = serde_json::json!({ "status": code });
+                if let Some(r) = err_ref.filter(|s| !s.is_empty()) {
+                    payload["error_ref"] = serde_json::json!(r);
+                }
+                let mut resp = (status, axum::Json(payload)).into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                resp
+            } else {
+                build_renew_error_redirect_for_locale(req_loc, code, ak, err_ref)
+            }
+        };
         let ak_raw = match parsed_ak {
             Ok(Some(v)) => v,
             Ok(None) | Err(_) => {
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
-                    "invalid_key",
-                    "",
-                    None,
-                    None,
-                );
+                return renew_error_resp(StatusCode::BAD_REQUEST, "invalid_key", "", None);
             }
         };
         let ak_norm = stripe::normalize_access_key_id(ak_raw.as_str());
         let sk_raw = match parsed_sk {
             Ok(opt) => opt,
             Err(_) => {
-                return build_topup_error_redirect_for_locale(
+                let p = pricing_copy(req_loc);
+                return render_checkout_guard_error_for_locale(
                     req_loc,
-                    "invalid_secret",
-                    &ak_norm,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
                     None,
-                    None,
+                    p.guard_invalid_checkout_h1,
+                    &format_backtick_html_escaped(p.guard_dup_form_msg),
+                    prefers_json,
+                    &st.legal,
+                    &renew_href,
                 );
             }
         };
@@ -3417,13 +3544,7 @@ mod server {
             let _ = st
                 .rate_limiter
                 .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-            return build_topup_error_redirect_for_locale(
-                req_loc,
-                "invalid_key",
-                &ak_norm,
-                None,
-                None,
-            );
+            return renew_error_resp(StatusCode::BAD_REQUEST, "invalid_key", &ak_norm, None);
         }
         if let Some(ref sk) = sk_trimmed
             && !stripe::is_valid_secret_access_key(sk.as_str())
@@ -3431,13 +3552,7 @@ mod server {
             let _ = st
                 .rate_limiter
                 .record_topup_invalid_key(&client_key, Some(&ak_norm));
-            return build_topup_error_redirect_for_locale(
-                req_loc,
-                "invalid_secret",
-                &ak_norm,
-                None,
-                None,
-            );
+            return renew_error_resp(StatusCode::UNAUTHORIZED, "secret_mismatch", &ak_norm, None);
         }
 
         if let Err(retry_secs) = st
@@ -3492,23 +3607,16 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
-                    "unknown_key",
-                    &ak_norm,
-                    None,
-                    None,
-                );
+                return renew_error_resp(StatusCode::NOT_FOUND, "invalid_key", &ak_norm, None);
             }
             KeyValidationOutcome::SecretMismatch => {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, Some(&ak_norm));
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
+                return renew_error_resp(
+                    StatusCode::UNAUTHORIZED,
                     "secret_mismatch",
                     &ak_norm,
-                    None,
                     None,
                 );
             }
@@ -3521,25 +3629,13 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
-                    "deactivated_key",
-                    &ak_norm,
-                    None,
-                    None,
-                );
+                return renew_error_resp(StatusCode::FORBIDDEN, "deactivated_key", &ak_norm, None);
             }
             KeyValidationOutcome::AccountInactive => {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
-                    "inactive_account",
-                    &ak_norm,
-                    None,
-                    None,
-                );
+                return renew_error_resp(StatusCode::FORBIDDEN, "inactive_account", &ak_norm, None);
             }
             KeyValidationOutcome::ServiceUnavailable(reason) => {
                 let reference = error_ref();
@@ -3547,11 +3643,10 @@ mod server {
                     error_ref = %reference,
                     "pass renewal key validation unavailable (failing closed): {reason}"
                 );
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
+                return renew_error_resp(
+                    StatusCode::SERVICE_UNAVAILABLE,
                     "unavailable",
                     &ak_norm,
-                    None,
                     Some(&reference),
                 );
             }
@@ -3601,16 +3696,36 @@ mod server {
                 Err(e) => {
                     let reference = error_ref();
                     tracing::error!(error_ref = %reference, "pass renewal checkout failed: {e}");
-                    return build_topup_error_redirect_for_locale(
-                        req_loc,
+                    return renew_error_resp(
+                        StatusCode::SERVICE_UNAVAILABLE,
                         "unavailable",
                         &ak_norm,
-                        None,
                         Some(&reference),
                     );
                 }
             };
-        let _ = minted_session_id;
+        if !secret_authenticated {
+            let orders_path = st.stripe.orders_path.clone();
+            let orders_path_inner = orders_path.clone();
+            let sid_owned = minted_session_id.clone();
+            if let Err(e) = orders::run_queue_blocking_io(&orders_path, move || {
+                orders::record_secretless_order_marker(&orders_path_inner, &sid_owned, "renewal")
+            })
+            .await
+            {
+                let reference = error_ref();
+                tracing::error!(
+                    error_ref = %reference,
+                    "cannot record secretless renewal marker before redirect: {e}"
+                );
+                return renew_error_resp(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "unavailable",
+                    &ak_norm,
+                    Some(&reference),
+                );
+            }
+        }
         let mut resp = Redirect::to(&checkout_url).into_response();
         insert_no_store_no_referrer_headers(resp.headers_mut());
         resp
@@ -4109,12 +4224,13 @@ mod server {
                 }
             };
         if let Some((sid, order_type, async_state)) = async_update {
-            let is_secretless_topup = order_type.eq_ignore_ascii_case("topup")
+            let is_secretless_order = orders::is_secretless_redactable_order_type(&order_type)
                 && !stripe::is_topup_checkout_session_secret_authenticated(
                     &event["data"]["object"],
                 );
             let orders_path = st.stripe.orders_path.clone();
             let orders_path_inner = orders_path.clone();
+            let ot_for_marker = order_type.clone();
             match orders::run_queue_blocking_io(&orders_path, move || {
                 orders::record_awaiting_async_order(
                     &orders_path_inner,
@@ -4122,8 +4238,12 @@ mod server {
                     &order_type,
                     async_state,
                 )?;
-                if is_secretless_topup {
-                    orders::record_secretless_topup_marker(&orders_path_inner, &sid)?;
+                if is_secretless_order {
+                    orders::record_secretless_order_marker(
+                        &orders_path_inner,
+                        &sid,
+                        &ot_for_marker,
+                    )?;
                 }
                 Ok(())
             })
@@ -4137,20 +4257,74 @@ mod server {
             }
         }
         if (stripe::dispute_event_needs_charge_hydration(&event, Some(&st.stripe))
-            || stripe::efw_event_needs_charge_hydration(&event, Some(&st.stripe)))
+            || stripe::efw_event_needs_charge_hydration(&event, Some(&st.stripe))
+            || stripe::refund_event_needs_charge_hydration(&event, Some(&st.stripe)))
             && let Err(e) = stripe::hydrate_dispute_webhook_charge(&st.stripe, &mut event).await
         {
             tracing::error!("cannot hydrate charge on Stripe webhook: {e}");
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
-        let extracted =
-            match stripe::extract_webhook_order_record_with_cfg(&event, Some(&st.stripe)) {
-                Ok(v) => v,
-                Err(reason) => {
-                    tracing::warn!("rejected malformed Stripe webhook payload: {reason}");
-                    return StatusCode::BAD_REQUEST;
+        let extracted = match stripe::extract_webhook_order_record_with_cfg(
+            &event,
+            Some(&st.stripe),
+        ) {
+            Ok(v) => v,
+            Err(reason) => {
+                if stripe::is_safe_preabort_efw_refund(&event, &st.stripe, reason) {
+                    let efw_obj = &event["data"]["object"];
+                    let raw_pi = efw_obj["payment_intent"]
+                        .as_str()
+                        .or_else(|| efw_obj["payment_intent"]["id"].as_str())
+                        .or_else(|| efw_obj["charge"]["payment_intent"].as_str())
+                        .or_else(|| efw_obj["charge"]["payment_intent"]["id"].as_str());
+                    let raw_ch = efw_obj["charge"]
+                        .as_str()
+                        .or_else(|| efw_obj["charge"]["id"].as_str());
+                    let mut eea_refs: Vec<String> = Vec::new();
+                    for r in [raw_pi, raw_ch].into_iter().flatten() {
+                        let t = r.trim();
+                        if !t.is_empty() {
+                            eea_refs.push(t.to_owned());
+                        }
+                    }
+                    let skip_for_eea = if eea_refs.is_empty() {
+                        false
+                    } else {
+                        let orders_path = st.stripe.orders_path.clone();
+                        let orders_path_inner = orders_path.clone();
+                        match orders::run_queue_blocking_io(&orders_path, move || {
+                            let slices: Vec<&str> = eea_refs.iter().map(String::as_str).collect();
+                            orders::try_is_refunded_eea_excluded_by_refs(
+                                &orders_path_inner,
+                                &slices,
+                            )
+                        })
+                        .await
+                        {
+                            Ok(v) => v,
+                            Err(e) => {
+                                tracing::error!(
+                                    "cannot check local EEA refund tombstones on EFW pre-abort: {e}"
+                                );
+                                return StatusCode::INTERNAL_SERVER_ERROR;
+                            }
+                        }
+                    };
+                    if !skip_for_eea
+                        && (raw_pi.is_some() || raw_ch.is_some())
+                        && let Err(refund_err) =
+                            stripe::create_fraud_warning_refund(&st.stripe, raw_pi, raw_ch).await
+                    {
+                        tracing::error!(
+                            "cannot auto-refund early fraud warning charge before extraction abort: {refund_err}"
+                        );
+                        return StatusCode::INTERNAL_SERVER_ERROR;
+                    }
                 }
-            };
+                tracing::warn!("rejected malformed Stripe webhook payload: {reason}");
+                return StatusCode::BAD_REQUEST;
+            }
+        };
         if let Some((event_id, record)) = extracted {
             if matches!(
                 record["order_type"].as_str(),
@@ -4199,20 +4373,8 @@ mod server {
                     }
                 }
             }
-            if is_efw_webhook
-                && let Err(e) = stripe::create_fraud_warning_refund(
-                    &st.stripe,
-                    record["payment_intent_id"].as_str(),
-                    record["charge_id"].as_str(),
-                )
-                .await
-            {
-                tracing::error!(
-                    "cannot auto-refund early fraud warning charge on Stripe webhook: {e}"
-                );
-                return StatusCode::INTERNAL_SERVER_ERROR;
-            }
-            if record["order_type"].as_str() == Some("topup")
+            if let Some(ot) = record["order_type"].as_str()
+                && orders::is_secretless_redactable_order_type(ot)
                 && record["secret_authenticated"].as_bool() == Some(false)
                 && let Some(sid) = record["session_id"]
                     .as_str()
@@ -4222,12 +4384,17 @@ mod server {
                 let orders_path = st.stripe.orders_path.clone();
                 let orders_path_inner = orders_path.clone();
                 let sid_owned = sid.to_owned();
+                let ot_owned = ot.to_owned();
                 if let Err(e) = orders::run_queue_blocking_io(&orders_path, move || {
-                    orders::record_secretless_topup_marker(&orders_path_inner, &sid_owned)
+                    orders::record_secretless_order_marker(
+                        &orders_path_inner,
+                        &sid_owned,
+                        &ot_owned,
+                    )
                 })
                 .await
                 {
-                    tracing::error!("cannot record secretless topup marker: {e}");
+                    tracing::error!("cannot record secretless order marker: {e}");
                     return StatusCode::INTERNAL_SERVER_ERROR;
                 }
             }
@@ -4257,6 +4424,21 @@ mod server {
                     );
                     return StatusCode::INTERNAL_SERVER_ERROR;
                 }
+            }
+            // Issue the preventive EFW refund AFTER durable local revocation so transient Stripe
+            // refund failures never leave a fraudulent account active (Stripe retries idempotently).
+            if is_efw_webhook
+                && let Err(e) = stripe::create_fraud_warning_refund(
+                    &st.stripe,
+                    record["payment_intent_id"].as_str(),
+                    record["charge_id"].as_str(),
+                )
+                .await
+            {
+                tracing::error!(
+                    "cannot auto-refund early fraud warning charge on Stripe webhook: {e}"
+                );
+                return StatusCode::INTERNAL_SERVER_ERROR;
             }
             if let Some(sid) = record["session_id"].as_str() {
                 st.stripe_lookup_guard.clear_session(sid);
@@ -4680,7 +4862,8 @@ mod server {
             &content_type,
         );
 
-        let is_rate_limited = resp.status() == StatusCode::TOO_MANY_REQUESTS;
+        let resp_status = resp.status();
+        let is_rate_limited = resp_status == StatusCode::TOO_MANY_REQUESTS;
         let headers = resp.headers_mut();
         headers
             .entry(HeaderName::from_static("content-security-policy"))
@@ -4753,6 +4936,22 @@ mod server {
                 .entry(axum::http::header::REFERRER_POLICY)
                 .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
         }
+        if (resp_status.is_success() || resp_status == StatusCode::NOT_MODIFIED)
+            && is_safe_pkg_asset_path(&path)
+            && (path.ends_with(".js") || path.ends_with(".wasm") || path.ends_with(".css"))
+        {
+            let cache_val = if is_hashed_pkg_asset_path(&path) {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            };
+            if path != "/pkg/s3nomi_site.css" {
+                headers.insert(
+                    axum::http::header::CACHE_CONTROL,
+                    HeaderValue::from_static(cache_val),
+                );
+            }
+        }
         resp
     }
 
@@ -4798,7 +4997,12 @@ mod server {
             )
             && !is_pair_or_rotate_options;
 
-        if is_pair_api_mutation && content_length_exceeds(req.headers(), MAX_PAIR_BODY_BYTES) {
+        let pair_body_cap = if trimmed_path == "/api/pair/seal" {
+            MAX_PAIR_SEAL_BODY_BYTES
+        } else {
+            MAX_PAIR_BODY_BYTES
+        };
+        if is_pair_api_mutation && content_length_exceeds(req.headers(), pair_body_cap) {
             let mut resp = StatusCode::PAYLOAD_TOO_LARGE.into_response();
             insert_no_store_no_referrer_headers(resp.headers_mut());
             return resp;
@@ -4926,9 +5130,40 @@ mod server {
             .unwrap()
     }
 
-    async fn serve_main_css(State(st): State<AppState>) -> Response {
-        let cache_ctl = if st.is_production() {
-            "public, max-age=3600"
+    fn is_hashed_pkg_asset_path(path: &str) -> bool {
+        if !is_safe_pkg_asset_path(path) {
+            return false;
+        }
+        let Some(asset) = path.strip_prefix("/pkg/") else {
+            return false;
+        };
+        let Some(stem) = asset
+            .strip_suffix(".js")
+            .or_else(|| asset.strip_suffix(".wasm"))
+            .or_else(|| asset.strip_suffix(".css"))
+        else {
+            return false;
+        };
+        let Some((base, hash)) = stem.rsplit_once('.') else {
+            return false;
+        };
+        base == DEFAULT_LEPTOS_OUTPUT_NAME
+            && hash.len() >= 12
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }
+
+    async fn serve_main_css(req: Request) -> Response {
+        let expected_v = s3nomi_site::app::main_css_href()
+            .split_once("?v=")
+            .map(|(_, v)| v);
+        let actual_v = req
+            .uri()
+            .query()
+            .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("v=")));
+        let cache_ctl = if expected_v.is_some() && actual_v == expected_v {
+            "public, max-age=31536000, immutable"
         } else {
             "no-cache"
         };
@@ -5469,6 +5704,15 @@ mod server {
         });
         if !meta.bucket.is_empty() {
             payload["bucket"] = serde_json::json!(meta.bucket);
+        }
+        if !meta.monthly_quota_gb.is_empty() {
+            payload["monthly_quota_gb"] = serde_json::json!(meta.monthly_quota_gb);
+        }
+        if let Some(days) = meta.duration_days {
+            payload["duration_days"] = serde_json::json!(days);
+        }
+        if let Some(auto_renew) = meta.auto_renew {
+            payload["auto_renew"] = serde_json::json!(auto_renew);
         }
         let client = admin_http_client().map_err(AdminRecoverFailure::Transient)?;
         let resp = client
@@ -7984,23 +8228,25 @@ mod server {
             ),
             OrderStatusResolution::Provisioned(meta) => {
                 let is_topup = meta.order_type.eq_ignore_ascii_case("topup");
-                let is_secretless_topup = is_topup && !meta.secret_authenticated;
+                let is_secretless_redactable =
+                    orders::is_secretless_redactable_order_type(&meta.order_type);
+                let is_secretless = is_secretless_redactable && !meta.secret_authenticated;
                 let mut out = serde_json::json!({
                     "status": "provisioned",
                     "order_type": meta.order_type,
-                    "tenant_id": if is_secretless_topup {
+                    "tenant_id": if is_secretless {
                         serde_json::Value::Null
                     } else {
                         serde_json::Value::String(meta.tenant_id)
                     },
-                    "bucket": if is_secretless_topup {
+                    "bucket": if is_secretless {
                         serde_json::Value::Null
                     } else {
                         serde_json::Value::String(meta.bucket)
                     },
                     "access_key": meta.access_key,
                     "secret_key": serde_json::Value::Null,
-                    "secret_claimable": if is_secretless_topup {
+                    "secret_claimable": if is_secretless {
                         false
                     } else {
                         meta.secret_claimable
@@ -8010,18 +8256,18 @@ mod server {
                     "secret_key_claimed": meta.secret_key_claimed,
                     "endpoint_url": meta.endpoint_url,
                     "quota_gb": meta.quota_gb,
-                    "monthly_quota_bytes": if is_secretless_topup {
+                    "monthly_quota_bytes": if is_secretless {
                         serde_json::Value::Null
                     } else {
                         serde_json::json!(meta.monthly_quota_bytes)
                     },
-                    "yearly_quota_bytes": if is_secretless_topup {
+                    "yearly_quota_bytes": if is_secretless {
                         serde_json::Value::Null
                     } else {
                         serde_json::json!(meta.yearly_quota_bytes)
                     },
                 });
-                if is_topup {
+                if is_topup || is_secretless_redactable {
                     out["secret_authenticated"] =
                         serde_json::Value::Bool(meta.secret_authenticated);
                 }
@@ -8134,7 +8380,9 @@ mod server {
         found
     }
 
-    fn extract_consume_token_zeroizing(headers: &HeaderMap) -> Result<Zeroizing<[u8; 32]>, StatusCode> {
+    fn extract_consume_token_zeroizing(
+        headers: &HeaderMap,
+    ) -> Result<Zeroizing<[u8; 32]>, StatusCode> {
         let auth_vals: Vec<_> = headers
             .get_all(axum::http::header::AUTHORIZATION)
             .iter()
@@ -8182,7 +8430,9 @@ mod server {
                 );
                 headers.insert(
                     axum::http::header::ACCESS_CONTROL_ALLOW_HEADERS,
-                    HeaderValue::from_static("content-type, authorization, x-s3nomi-claim"),
+                    HeaderValue::from_static(
+                        "content-type, authorization, cache-control, x-s3nomi-claim",
+                    ),
                 );
                 headers.insert(
                     axum::http::header::ACCESS_CONTROL_MAX_AGE,
@@ -8444,7 +8694,7 @@ mod server {
     }
 
     pub(crate) async fn pair_seal(State(st): State<AppState>, req: Request) -> Response {
-        if content_length_exceeds(req.headers(), MAX_PAIR_BODY_BYTES) {
+        if content_length_exceeds(req.headers(), MAX_PAIR_SEAL_BODY_BYTES) {
             return pair_json_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 serde_json::json!({ "status": "payload_too_large" }),
@@ -8478,8 +8728,8 @@ mod server {
 
         let body = match read_bounded_body_with_timeout(
             req.into_body(),
-            MAX_PAIR_BODY_BYTES,
-            st.server_limits.form_body_timeout,
+            MAX_PAIR_SEAL_BODY_BYTES,
+            st.server_limits.pair_seal_body_timeout,
         )
         .await
         {
@@ -8609,6 +8859,11 @@ mod server {
                 StatusCode::CONFLICT,
                 serde_json::json!({ "status": "already_sealed" }),
                 None,
+            ),
+            PairSealOutcome::RelayFull => pair_json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({ "status": "relay_busy", "retry_after_secs": 10 }),
+                Some(10),
             ),
             PairSealOutcome::Gone => pair_json_response(
                 StatusCode::GONE,
@@ -9432,8 +9687,15 @@ mod server {
             read_opt(&mut lookup, "LEPTOS_NOT_FOUND_PATH")?.unwrap_or_else(|| "/404".into());
         let hash_file =
             read_opt(&mut lookup, "LEPTOS_HASH_FILE_NAME")?.unwrap_or_else(|| "hash.txt".into());
+        let hash_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join(&hash_file)));
         let hash_files: bool = match read_opt(&mut lookup, "LEPTOS_HASH_FILES")? {
-            None => false,
+            // Default to hashed assets whenever `hash.txt` sits alongside the running binary
+            // (as produced by `cargo leptos build --release` with `hash-files = true`), avoiding
+            // `leptos-0.8.22`'s unconditional `expect("failed to read hash file")` panic when
+            // running dev/test binaries without a `hash.txt`.
+            None => hash_path.as_ref().is_some_and(|p| p.is_file()),
             Some(raw) => raw
                 .parse()
                 .map_err(|e| format!("LEPTOS_HASH_FILES '{raw}' must be true or false: {e}"))?,
@@ -9482,6 +9744,25 @@ mod server {
                 std::process::exit(1);
             }
         };
+        if leptos_options.hash_files {
+            let hash_path = std::env::current_exe().ok().and_then(|p| {
+                p.parent()
+                    .map(|d| d.join(leptos_options.hash_file.as_ref()))
+            });
+            if !hash_path.as_ref().is_some_and(|p| p.is_file()) {
+                let hash_path_display = hash_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| leptos_options.hash_file.to_string());
+                tracing::error!(
+                    "configuration error: LEPTOS_HASH_FILES=true requires hash file at {hash_path_display}"
+                );
+                eprintln!(
+                    "configuration error: LEPTOS_HASH_FILES=true requires hash file at {hash_path_display}"
+                );
+                std::process::exit(1);
+            }
+        }
         let addr = leptos_options.site_addr;
         let stripe_cfg = StripeConfig::from_env();
         let admin_cfg = AdminAuthConfig::from_env();
@@ -9618,6 +9899,8 @@ mod server {
                     starter_pass_price_id: None,
                     topup_price_id: None,
                     portal_config_id: None,
+                    automatic_tax: false,
+                    automatic_tax_error: None,
                     orders_path: orders_path.into(),
                 },
                 stripe_lookup_guard: stripe::StripeLookupGuard::new(),
@@ -10890,6 +11173,8 @@ mod server {
                 starter_pass_price_id: None,
                 topup_price_id: None,
                 portal_config_id: None,
+                automatic_tax: false,
+                automatic_tax_error: None,
                 orders_path: "data/orders.jsonl".into(),
             };
             let valid_legal = LegalConfig::default();
@@ -10947,9 +11232,9 @@ mod server {
 
             let no_metrics_fallback = AdminAuthConfig::from_env_with(|k| match k {
                 "S3NOMI_ADMIN_TOKEN" => Ok(Some(Zeroizing::new("   ".into()))),
-                "S3NOMI_METRICS_TOKEN" => {
-                    Ok(Some(Zeroizing::new("metrics_tok_should_not_be_used".into())))
-                }
+                "S3NOMI_METRICS_TOKEN" => Ok(Some(Zeroizing::new(
+                    "metrics_tok_should_not_be_used".into(),
+                ))),
                 "S3NOMI_BIND" => Ok(Some(Zeroizing::new("[::]:9090".into()))),
                 _ => Ok(None),
             });
@@ -11902,6 +12187,7 @@ mod server {
             let fast_limits = HttpServerLimits {
                 header_read_timeout: Duration::from_millis(180),
                 form_body_timeout: Duration::from_millis(180),
+                pair_seal_body_timeout: Duration::from_millis(180),
                 webhook_body_timeout: Duration::from_millis(180),
                 request_timeout: Duration::from_millis(320),
                 concurrency_acquire_timeout: Duration::from_millis(60),
@@ -12700,6 +12986,8 @@ mod server {
                 starter_pass_price_id: None,
                 topup_price_id: None,
                 portal_config_id: None,
+                automatic_tax: false,
+                automatic_tax_error: None,
                 orders_path: "data/orders.jsonl".into(),
             };
             let valid_prod_admin = AdminAuthConfig {
@@ -13410,6 +13698,9 @@ mod server {
                         access_key: "AKIACUSTOMVAULT61200".into(),
                         endpoint_url: "https://s3.s3nomi.net".into(),
                         quota_gb: 100,
+                        monthly_quota_gb: String::new(),
+                        duration_days: None,
+                        auto_renew: None,
                         monthly_quota_bytes: 9_019_431_321,
                         yearly_quota_bytes: 107_374_182_400,
                         secret_claimable: false,
@@ -13912,7 +14203,8 @@ mod server {
                                             axum::Json(serde_json::json!({
                                                 "status": "ok",
                                                 "order_type": "validate_key",
-                                                "tenant_id": "cus_active_sub_3_3"
+                                                "tenant_id": "cus_active_sub_3_3",
+                                                "is_active": true
                                             })),
                                         );
                                     }
@@ -13931,7 +14223,8 @@ mod server {
                                         axum::Json(serde_json::json!({
                                             "status": "ok",
                                             "order_type": "validate_key",
-                                            "tenant_id": "cus_active_sub_3_3"
+                                            "tenant_id": "cus_active_sub_3_3",
+                                            "is_active": true
                                         })),
                                     );
                                 }
@@ -13954,7 +14247,8 @@ mod server {
                                         axum::Json(serde_json::json!({
                                             "status": "ok",
                                             "order_type": "validate_key",
-                                            "tenant_id": "cli-manual-tenant-01"
+                                            "tenant_id": "cli-manual-tenant-01",
+                                            "is_active": true
                                         })),
                                     );
                                 }
@@ -13968,7 +14262,8 @@ mod server {
                                         axum::Json(serde_json::json!({
                                             "status": "ok",
                                             "order_type": "validate_key",
-                                            "tenant_id": "cus_sn_opaque_6_3"
+                                            "tenant_id": "cus_sn_opaque_6_3",
+                                            "is_active": true
                                         })),
                                     );
                                 }
@@ -15419,8 +15714,9 @@ mod server {
                     "S3P\\x03",
                     "guardian_share",
                     "S3G\\x01",
-                    "16,384",
-                    "8,192",
+                    "1,048,576",
+                    "32 MiB",
+                    "cache-control",
                 ] {
                     assert!(
                         body.contains(needle),
@@ -15648,12 +15944,14 @@ mod server {
                 "STRIPE_TOPUP_PRICE_ID",
                 "STRIPE_PORTAL_CONFIG_ID",
                 "STRIPE_PORTAL_LOGIN_URL",
+                "STRIPE_AUTOMATIC_TAX",
                 "S3NOMI_ADMIN_URL",
                 "S3NOMI_BIND",
                 "S3NOMI_ADMIN_TOKEN",
                 "S3NOMI_ADMIN_TOKEN_FILE",
                 "S3NOMI_BLIND_INDEX_KEY",
                 "S3NOMI_BLIND_INDEX_KEY_FILE",
+                "S3NOMI_TRUSTED_PROXY_CIDRS",
                 "S3NOMI_PUBLIC_ENDPOINT",
                 "S3NOMI_WEB_APP_URL",
                 "S3NOMI_RELEASES_BASE_URL",
@@ -15676,7 +15974,7 @@ mod server {
                 "S3NOMI_BETA_INVITE_CODE_FILE",
                 "RUST_LOG",
             ];
-            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 56);
+            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 58);
 
             let doc = |target: &str| -> &'static str {
                 FOURTEEN_DOC_SUITE
@@ -17105,6 +17403,8 @@ mod server {
                     starter_pass_price_id: None,
                     topup_price_id: Some("price_ticket_topup".into()),
                     portal_config_id: None,
+                    automatic_tax: false,
+                    automatic_tax_error: None,
                     orders_path: orders_path.clone(),
                 },
                 stripe_lookup_guard: stripe::StripeLookupGuard::new(),
@@ -18776,6 +19076,8 @@ mod server {
                 starter_pass_price_id: None,
                 topup_price_id: None,
                 portal_config_id: None,
+                automatic_tax: false,
+                automatic_tax_error: None,
                 orders_path: "data/orders.jsonl".into(),
             };
             let valid_admin = AdminAuthConfig {
@@ -18994,11 +19296,9 @@ mod server {
                                     Some("expired_subscription"),
                                     "Subscription expired",
                                 ),
-                                "AKIAROTPAY4100000005" => (
-                                    StatusCode::GONE,
-                                    Some("payment_revoked"),
-                                    "Payment revoked",
-                                ),
+                                "AKIAROTPAY4100000005" => {
+                                    (StatusCode::GONE, Some("payment_revoked"), "Payment revoked")
+                                }
                                 "AKIAROTINA4000000006" => (
                                     StatusCode::BAD_REQUEST,
                                     Some("account_inactive"),
@@ -19021,11 +19321,9 @@ mod server {
                                     Some("secret_mismatch"),
                                     "Account inactive notice",
                                 ),
-                                "AKIAROTREV4030000010" => (
-                                    StatusCode::FORBIDDEN,
-                                    Some("key_revoked"),
-                                    "Key revoked",
-                                ),
+                                "AKIAROTREV4030000010" => {
+                                    (StatusCode::FORBIDDEN, Some("key_revoked"), "Key revoked")
+                                }
                                 // Uncoded 403 must fail closed as ServiceUnavailable, not InvalidCredentials.
                                 "AKIAROTFOR4030000011" => {
                                     (StatusCode::FORBIDDEN, None, "Forbidden")
@@ -19062,8 +19360,7 @@ mod server {
                 "AKIAROTPAY4100000005",
                 "AKIAROTINA4000000006",
             ] {
-                let outcome =
-                    rotate_key_against_s3nomi(&cfg, ak, valid_sk, default_ep).await;
+                let outcome = rotate_key_against_s3nomi(&cfg, ak, valid_sk, default_ep).await;
                 assert!(
                     matches!(outcome, KeyRotationOutcome::AccountInactive),
                     "ak={ak} must map to AccountInactive, got {outcome:?}"
@@ -19076,21 +19373,15 @@ mod server {
                 "AKIAROTSEC4030000009",
                 "AKIAROTREV4030000010",
             ] {
-                let outcome =
-                    rotate_key_against_s3nomi(&cfg, ak, valid_sk, default_ep).await;
+                let outcome = rotate_key_against_s3nomi(&cfg, ak, valid_sk, default_ep).await;
                 assert!(
                     matches!(outcome, KeyRotationOutcome::InvalidCredentials),
                     "ak={ak} must map to InvalidCredentials, got {outcome:?}"
                 );
             }
 
-            let uncoded_403 = rotate_key_against_s3nomi(
-                &cfg,
-                "AKIAROTFOR4030000011",
-                valid_sk,
-                default_ep,
-            )
-            .await;
+            let uncoded_403 =
+                rotate_key_against_s3nomi(&cfg, "AKIAROTFOR4030000011", valid_sk, default_ep).await;
             assert!(
                 matches!(uncoded_403, KeyRotationOutcome::ServiceUnavailable(_)),
                 "uncoded 403 must map to ServiceUnavailable, got {uncoded_403:?}"
@@ -21268,8 +21559,8 @@ mod server {
                 .unwrap();
             assert_eq!(never_lookup.status(), reqwest::StatusCode::NOT_FOUND);
 
-            // 3. Body size (> 16 KiB -> 413) & decoded ciphertext (> 8,192 B -> 413) caps on /api/pair/seal
-            let big_body = "x".repeat(MAX_PAIR_BODY_BYTES + 1);
+            // 3. Body size (> 1.5 MiB -> 413) & decoded ciphertext (> 1 MiB -> 413) caps on /api/pair/seal
+            let big_body = "x".repeat(MAX_PAIR_SEAL_BODY_BYTES + 1);
             let too_big_http = client
                 .post(format!("http://{site_addr}/api/pair/seal"))
                 .header("origin", "https://s3nomi.net")
@@ -21582,7 +21873,7 @@ mod server {
                     .contains("no-store")
             );
 
-            for i in 0..30 {
+            for i in 0..90 {
                 let r = client
                     .post(format!("http://{site_addr}/api/pair/consume"))
                     .header("origin", "https://app.s3nomi.net")
@@ -21679,8 +21970,9 @@ mod server {
             let session_seq = Arc::new(std::sync::atomic::AtomicUsize::new(1));
             let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let stripe_addr = stripe_listener.local_addr().unwrap();
-            let stripe_srv = tokio::spawn(async move {
-                let app = Router::new()
+            let stripe_srv =
+                tokio::spawn(async move {
+                    let app = Router::new()
                     .route(
                         "/v1/checkout/sessions",
                         post(move |body: Bytes| {
@@ -21707,8 +21999,8 @@ mod server {
                             axum::Json(serde_json::json!({ "id": id, "object": "subscription" }))
                         }),
                     );
-                let _ = axum::serve(stripe_listener, app).await;
-            });
+                    let _ = axum::serve(stripe_listener, app).await;
+                });
 
             let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", None).await;
             st.stripe.api_base = format!("http://{stripe_addr}");
@@ -22097,6 +22389,12 @@ mod server {
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
             let invite_file = tmp_dir.join("beta_invite_code.key");
             std::fs::write(&invite_file, "BETA-ALPHA-2026, BETA-BRAVO-2026\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&invite_file, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
 
             let checkout_calls = Arc::new(AtomicUsize::new(0));
             let portal_calls = Arc::new(AtomicUsize::new(0));
@@ -22525,7 +22823,7 @@ mod server {
 
         #[tokio::test]
         async fn zero_js_csrf_accepts_origin_null_only_with_same_origin_fetch_site_and_localizes_rejections()
-        {
+         {
             let tmp_dir = std::env::temp_dir().join(format!(
                 "s3nomi_csrf_origin_null_6_26_{}",
                 std::process::id()
@@ -22590,6 +22888,8 @@ mod server {
                     starter_pass_price_id: None,
                     topup_price_id: None,
                     portal_config_id: None,
+                    automatic_tax: false,
+                    automatic_tax_error: None,
                     orders_path: orders_path.clone(),
                 },
                 stripe_lookup_guard: lookup_guard,
@@ -22661,7 +22961,10 @@ mod server {
                         .unwrap()
                         .contains("no-store")
                 );
-                assert_eq!(resp.headers().get("referrer-policy").unwrap(), "no-referrer");
+                assert_eq!(
+                    resp.headers().get("referrer-policy").unwrap(),
+                    "no-referrer"
+                );
                 let body = resp.text().await.unwrap();
                 assert!(body.contains(sid));
             }
@@ -22801,7 +23104,10 @@ mod server {
                     .unwrap()
                     .contains("no-store")
             );
-            assert_eq!(es_reject.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert_eq!(
+                es_reject.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
             let es_reject_html = es_reject.text().await.unwrap();
             let es_pricing = pricing_copy(SiteLocale::Es);
             assert!(
@@ -22820,7 +23126,10 @@ mod server {
                 .await
                 .unwrap();
             assert_eq!(ar_reject.status(), reqwest::StatusCode::FORBIDDEN);
-            assert_eq!(ar_reject.headers().get("referrer-policy").unwrap(), "no-referrer");
+            assert_eq!(
+                ar_reject.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
             let ar_reject_html = ar_reject.text().await.unwrap();
             let ar_welcome = welcome_copy(SiteLocale::Ar);
             assert!(
@@ -22830,6 +23139,698 @@ mod server {
             );
 
             site_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[test]
+        fn pairing_relay_supports_512kib_guardian_bundle_and_enforces_32mib_global_cap() {
+            let store = PairingRelayStore::new();
+            let now = Instant::now();
+            let pk = [0x11u8; X25519_KEY_LEN];
+            let ek = Box::new([0x01u8; MLKEM768_EK_LEN]);
+            let ct = Box::new([0x22u8; MLKEM768_CT_LEN]);
+            let tok_hash = [0x33u8; 32];
+
+            // 512 KiB guardian share round-trips and frees `total_sealed_bytes` on consume.
+            let (slot, tok_b64, _) = store.init_slot_at(pk, ek.clone(), now).unwrap();
+            let tok_raw = decode_base64url_nopad_bounded(&tok_b64, 64).unwrap();
+            let real_hash = *blake3::hash(&tok_raw).as_bytes();
+            assert!(matches!(
+                store.seal_slot_at(&slot, pk, ct.clone(), vec![0xAB; 512 * 1024], now),
+                PairSealOutcome::Sealed
+            ));
+            assert_eq!(store.total_sealed_bytes(), 512 * 1024);
+            assert!(matches!(
+                store.consume_slot_at(&slot, &real_hash, now),
+                PairConsumeOutcome::Consumed { .. }
+            ));
+            assert_eq!(store.total_sealed_bytes(), 0);
+
+            // Global 32 MiB cap with 1 MiB reserved for small (`<= 8 KiB`) pairings:
+            // 31 x 1 MiB large seals succeed; 32nd large seal fails closed with RelayFull,
+            // while a small 1 KiB claim pairing still succeeds out of the reserved 1 MiB!
+            let mut sealed_slots = Vec::new();
+            for _ in 0..31 {
+                let (s, _, _) = store.init_slot_at(pk, ek.clone(), now).unwrap();
+                assert!(matches!(
+                    store.seal_slot_at(&s, pk, ct.clone(), vec![0xCD; 1_048_576], now),
+                    PairSealOutcome::Sealed
+                ));
+                sealed_slots.push(s);
+            }
+            assert_eq!(store.total_sealed_bytes(), 31 * 1_048_576);
+            let (s32, _, _) = store.init_slot_at(pk, ek.clone(), now).unwrap();
+            assert!(matches!(
+                store.seal_slot_at(&s32, pk, ct.clone(), vec![0xEF; 1_048_576], now),
+                PairSealOutcome::RelayFull
+            ));
+            assert!(matches!(
+                store.seal_slot_at(&s32, pk, ct, vec![0x11; 1_024], now),
+                PairSealOutcome::Sealed
+            ));
+            assert_eq!(store.total_sealed_bytes(), 31 * 1_048_576 + 1_024);
+            // Consume fails silently for wrong hash without dropping bytes; expiry frees all RAM.
+            assert!(matches!(
+                store.consume_slot_at(&sealed_slots[0], &tok_hash, now),
+                PairConsumeOutcome::Unauthorized
+            ));
+            assert_eq!(store.total_sealed_bytes(), 31 * 1_048_576 + 1_024);
+            assert!(matches!(
+                store.lookup_slot_at(&sealed_slots[0], now + PAIR_SLOT_TTL),
+                PairLookupOutcome::Gone
+            ));
+            assert_eq!(store.total_sealed_bytes(), 0);
+        }
+
+        #[tokio::test]
+        async fn pkg_assets_and_pair_preflight_return_expected_cache_and_cors_headers() {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi_pkg_cors_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let pkg_dir = tmp_dir.join("pkg");
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            std::fs::write(
+                pkg_dir.join("s3nomi_site.abcdef123456.js"),
+                "export default {};",
+            )
+            .unwrap();
+            std::fs::write(
+                pkg_dir.join("s3nomi_site.abcdef123456.wasm"),
+                b"\0asm\x01\0\0\0",
+            )
+            .unwrap();
+            std::fs::write(pkg_dir.join("s3nomi_site.abcdef123456.css"), "body{}").unwrap();
+            std::fs::write(pkg_dir.join("my.component1234.js"), "export default {};").unwrap();
+            std::fs::write(pkg_dir.join("s3nomi_site.js"), "export default {};").unwrap();
+            std::fs::write(pkg_dir.join("s3nomi_site_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+
+            let leptos_options = LeptosOptions::builder()
+                .output_name("s3nomi_site")
+                .site_root(tmp_dir.to_string_lossy().into_owned())
+                .site_pkg_dir("pkg")
+                .env(Env::PROD)
+                .build();
+            let orders_path = tmp_dir.join("orders.jsonl");
+            let stripe_cfg = StripeConfig {
+                secret_key: None,
+                secret_key_error: None,
+                webhook_secret: None,
+                webhook_secret_error: None,
+                site_url: "https://s3nomi.net".into(),
+                api_base: "http://127.0.0.1:9".into(),
+                price_id: None,
+                pass_price_id: None,
+                starter_pass_price_id: None,
+                topup_price_id: None,
+                portal_config_id: None,
+                automatic_tax: false,
+                automatic_tax_error: None,
+                orders_path: orders_path.to_string_lossy().into_owned(),
+            };
+            let app_state = AppState {
+                leptos: leptos_options,
+                stripe: stripe_cfg,
+                stripe_lookup_guard: stripe::StripeLookupGuard::new(),
+                rate_limiter: stripe::EndpointRateLimiter::new(),
+                pairing_relay: PairingRelayStore::new(),
+                server_limits: HttpServerLimits::default(),
+                effective_production: true,
+                orders: orders::OrderQueue::spawn(&orders_path.to_string_lossy())
+                    .await
+                    .unwrap(),
+                admin: AdminAuthConfig {
+                    admin_url: "http://127.0.0.1:9".into(),
+                    admin_token: None,
+                    admin_token_error: None,
+                },
+                legal: LegalConfig::default(),
+                app_release: AppReleaseConfig::default(),
+                checkout_gate: stripe::BetaCheckoutGate::with_paused(false),
+            };
+            let router = build_app_router(app_state);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+                .unwrap();
+            });
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .use_preconfigured_tls(stripe::build_pq_rustls_client_config().unwrap())
+                .build()
+                .unwrap();
+
+            // Hashed JS/WASM return immutable; unhashed fallbacks return no-cache.
+            for hashed in [
+                "/pkg/s3nomi_site.abcdef123456.js",
+                "/pkg/s3nomi_site.abcdef123456.wasm",
+                "/pkg/s3nomi_site.abcdef123456.css",
+            ] {
+                let r = client
+                    .get(format!("http://{addr}{hashed}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::OK);
+                assert_eq!(
+                    r.headers().get("cache-control").unwrap(),
+                    "public, max-age=31536000, immutable"
+                );
+            }
+            for unhashed in [
+                "/pkg/s3nomi_site.js",
+                "/pkg/s3nomi_site_bg.wasm",
+                "/pkg/my.component1234.js",
+            ] {
+                let r = client
+                    .get(format!("http://{addr}{unhashed}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::OK);
+                assert_eq!(r.headers().get("cache-control").unwrap(), "no-cache");
+            }
+            let css_hashed = client
+                .get(format!(
+                    "http://{addr}{}",
+                    s3nomi_site::app::main_css_href()
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(css_hashed.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                css_hashed.headers().get("cache-control").unwrap(),
+                "public, max-age=31536000, immutable"
+            );
+            let css_unhashed = client
+                .get(format!("http://{addr}/pkg/s3nomi_site.css"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(css_unhashed.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                css_unhashed.headers().get("cache-control").unwrap(),
+                "no-cache"
+            );
+
+            // OPTIONS /api/pair/lookup allows `cache-control` from https://app.s3nomi.net.
+            let preflight = client
+                .request(
+                    reqwest::Method::OPTIONS,
+                    format!("http://{addr}/api/pair/lookup"),
+                )
+                .header("origin", "https://app.s3nomi.net")
+                .header("access-control-request-method", "GET")
+                .header(
+                    "access-control-request-headers",
+                    "cache-control, x-s3nomi-claim",
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(preflight.status(), reqwest::StatusCode::NO_CONTENT);
+            let allow_headers = preflight
+                .headers()
+                .get("access-control-allow-headers")
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(
+                allow_headers.contains("cache-control"),
+                "CORS Allow-Headers must include cache-control: {allow_headers}"
+            );
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn billing_portal_blocks_revoked_and_abused_accounts_but_allows_lapsed_expiry() {
+            use axum::routing::post;
+            let mock = axum::Router::new().route(
+                "/_s3nomi/admin/onboard",
+                post(
+                    |axum::Json(body): axum::Json<serde_json::Value>| async move {
+                        let ak = body["access_key"].as_str().unwrap_or("");
+                        match ak {
+                            "AKIAREVOKED123456789" => axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "tenant_id": "cus_revoked_1",
+                                "is_active": false,
+                                "deactivation_reason": "payment_revoked"
+                            })),
+                            "AKIAABUSE12345678901" => axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "tenant_id": "cus_abuse_1",
+                                "is_active": false,
+                                "deactivation_reason": "suspended_abuse"
+                            })),
+                            "AKIALAPSED1234567890" => axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "tenant_id": "cus_lapsed_1",
+                                "is_active": false,
+                                "deactivation_reason": "lapsed_natural_expiry"
+                            })),
+                            "AKIAUNKNOWNSTATE1234" => axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "tenant_id": "cus_unknown_1"
+                            })),
+                            _ => axum::Json(serde_json::json!({
+                                "status": "ok",
+                                "tenant_id": "cus_active_1",
+                                "is_active": true
+                            })),
+                        }
+                    },
+                ),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                axum::serve(listener, mock).await.unwrap();
+            });
+            let admin = AdminAuthConfig {
+                admin_url: format!("http://{addr}"),
+                admin_token: Some(Zeroizing::new("test_admin_tok_12345".into())),
+                admin_token_error: None,
+            };
+            let sk = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+            assert!(matches!(
+                authenticate_billing_against_s3nomi(&admin, "AKIAREVOKED123456789", sk).await,
+                BillingAuthOutcome::AccountInactive
+            ));
+            assert!(matches!(
+                authenticate_billing_against_s3nomi(&admin, "AKIAABUSE12345678901", sk).await,
+                BillingAuthOutcome::AccountInactive
+            ));
+            assert!(matches!(
+                authenticate_billing_against_s3nomi(&admin, "AKIALAPSED1234567890", sk).await,
+                BillingAuthOutcome::Valid { .. }
+            ));
+            assert!(matches!(
+                authenticate_billing_against_s3nomi(&admin, "AKIAACTIVE1234567890", sk).await,
+                BillingAuthOutcome::Valid { .. }
+            ));
+            assert!(matches!(
+                authenticate_billing_against_s3nomi(&admin, "AKIAUNKNOWNSTATE1234", sk).await,
+                BillingAuthOutcome::AccountInactive
+            ));
+            srv.abort();
+        }
+
+        #[tokio::test]
+        async fn checkout_renew_redirects_errors_to_renew_pass_and_redacts_secretless_welcome_and_status()
+         {
+            use axum::routing::post;
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi_renew_e2e_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl");
+            let mock_admin = axum::Router::new().route(
+                "/_s3nomi/admin/onboard",
+                post(
+                    |axum::Json(body): axum::Json<serde_json::Value>| async move {
+                        let ak = body["access_key"].as_str().unwrap_or("");
+                        match ak {
+                            "AKIABADKEY1234567890" => (
+                                StatusCode::NOT_FOUND,
+                                axum::Json(serde_json::json!({ "error_code": "invalid_key" })),
+                            ),
+                            "AKIAEXPIRED123456789" => (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(
+                                    serde_json::json!({ "error_code": "expired_subscription" }),
+                                ),
+                            ),
+                            _ => (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "status": "ok",
+                                    "tenant_id": "cus_renew_e2e_1",
+                                    "is_active": true
+                                })),
+                            ),
+                        }
+                    },
+                ),
+            );
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                axum::serve(admin_listener, mock_admin).await.unwrap();
+            });
+
+            let refund_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let refund_hits_clone = Arc::clone(&refund_hits);
+            let mock_stripe = axum::Router::new()
+                .route(
+                    "/v1/checkout/sessions",
+                    post(|| async {
+                        axum::Json(serde_json::json!({
+                            "id": "cs_test_secretless_renew_123456",
+                            "url": "https://checkout.stripe.com/c/pay/cs_test_secretless_renew_123456"
+                        }))
+                    })
+                    .get(|| async { axum::Json(serde_json::json!({ "data": [] })) }),
+                )
+                .route(
+                    "/v1/refunds",
+                    post(move || {
+                        let hits = Arc::clone(&refund_hits_clone);
+                        async move {
+                            hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            axum::Json(serde_json::json!({ "id": "re_efw_preabort_1" }))
+                        }
+                    }),
+                );
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                axum::serve(stripe_listener, mock_stripe).await.unwrap();
+            });
+
+            let app_state = AppState {
+                leptos: LeptosOptions::builder()
+                    .output_name("s3nomi_site")
+                    .site_root(tmp_dir.to_string_lossy().into_owned())
+                    .site_pkg_dir("pkg")
+                    .env(Env::DEV)
+                    .build(),
+                stripe: StripeConfig {
+                    secret_key: Some(stripe::shared_secret("sk_test_renew_e2e_123456")),
+                    secret_key_error: None,
+                    webhook_secret: Some(stripe::shared_secret("whsec_renew_e2e_123456")),
+                    webhook_secret_error: None,
+                    site_url: "https://s3nomi.net".into(),
+                    api_base: format!("http://{stripe_addr}"),
+                    price_id: Some("price_live_100".into()),
+                    pass_price_id: None,
+                    starter_pass_price_id: None,
+                    topup_price_id: None,
+                    portal_config_id: None,
+                    automatic_tax: false,
+                    automatic_tax_error: None,
+                    orders_path: orders_path.to_string_lossy().into_owned(),
+                },
+                stripe_lookup_guard: stripe::StripeLookupGuard::new(),
+                rate_limiter: stripe::EndpointRateLimiter::new(),
+                pairing_relay: PairingRelayStore::new(),
+                server_limits: HttpServerLimits::default(),
+                effective_production: false,
+                orders: orders::OrderQueue::spawn(&orders_path.to_string_lossy())
+                    .await
+                    .unwrap(),
+                admin: AdminAuthConfig {
+                    admin_url: format!("http://{admin_addr}"),
+                    admin_token: Some(Zeroizing::new("test_admin_tok_12345".into())),
+                    admin_token_error: None,
+                },
+                legal: LegalConfig::default(),
+                app_release: AppReleaseConfig::default(),
+                checkout_gate: stripe::BetaCheckoutGate::with_paused(false),
+            };
+            let router = build_app_router(app_state);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+                .unwrap();
+            });
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .use_preconfigured_tls(stripe::build_pq_rustls_client_config().unwrap())
+                .build()
+                .unwrap();
+
+            // 1. Unknown key redirects to #renew-pass with `renew_error=invalid_key` (never #topup).
+            let bad_resp = client
+                .post(format!("http://{site_addr}/checkout/renew"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.11")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("access_key_id=AKIABADKEY1234567890&plan=starter&confirm_immediate_provisioning=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_resp.status(), reqwest::StatusCode::SEE_OTHER);
+            let bad_loc = bad_resp
+                .headers()
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(
+                bad_loc.contains("renew_error=invalid_key") && bad_loc.ends_with("#renew-pass"),
+                "expected #renew-pass redirect, got {bad_loc}"
+            );
+
+            // 1b. Waiver missing preserves `ak` on redirect; JSON callers receive JSON (never 303).
+            let waiver_resp = client
+                .post(format!("http://{site_addr}/checkout/renew"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.13")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("access_key_id=AKIAEXPIRED123456789&plan=starter")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(waiver_resp.status(), reqwest::StatusCode::SEE_OTHER);
+            let waiver_loc = waiver_resp
+                .headers()
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(
+                waiver_loc.contains("renew_error=waiver_required")
+                    && waiver_loc.contains("ak=AKIAEXPIRED123456789")
+                    && waiver_loc.ends_with("#renew-pass"),
+                "expected waiver_required redirect preserving ak, got {waiver_loc}"
+            );
+            let json_bad_resp = client
+                .post(format!("http://{site_addr}/checkout/renew"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.14")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(r#"{"access_key_id":"AKIABADKEY1234567890","plan":"starter","confirm_immediate_provisioning":"1"}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(json_bad_resp.status(), reqwest::StatusCode::NOT_FOUND);
+            let json_bad_body: serde_json::Value = json_bad_resp.json().await.unwrap();
+            assert_eq!(json_bad_body["status"], "invalid_key");
+
+            // 2. LapsedNaturalExpiry secretless renewal succeeds and records secretless marker.
+            let ok_resp = client
+                .post(format!("http://{site_addr}/checkout/renew"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.12")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("access_key_id=AKIAEXPIRED123456789&plan=starter&confirm_immediate_provisioning=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ok_resp.status(), reqwest::StatusCode::SEE_OTHER);
+            assert!(
+                orders::try_is_secretless_topup_session(
+                    &orders_path.to_string_lossy(),
+                    "cs_test_secretless_renew_123456"
+                )
+                .unwrap()
+            );
+
+            // 3. Provisioned results.jsonl row for secretless renewal redacts tenant_id/bucket/quotas on both /api/order-status and /welcome.
+            let results_path = format!("{}.results.jsonl", orders_path.to_string_lossy());
+            std::fs::write(
+                &results_path,
+                format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "event_id": "evt_renew_res_1",
+                        "session_id": "cs_test_secretless_renew_123456",
+                        "order_type": "renewal",
+                        "tenant_id": "cus_secret_renew_tid_999",
+                        "bucket": "sn-secretbkt99999",
+                        "access_key": "AKIAEXPIRED123456789",
+                        "endpoint_url": "https://s3.s3nomi.net",
+                        "quota_gb": 40,
+                        "monthly_quota_bytes": 7194070220i64,
+                        "yearly_quota_bytes": 42949672960i64,
+                        "secret_key_burned": true,
+                        "secret_key_claimed": true
+                    })
+                ),
+            )
+            .unwrap();
+            let api_status = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id=cs_test_secretless_renew_123456"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(api_status.status(), reqwest::StatusCode::OK);
+            let status_json: serde_json::Value = api_status.json().await.unwrap();
+            assert_eq!(status_json["order_type"], "renewal");
+            assert_eq!(status_json["secret_authenticated"], false);
+            assert!(status_json["tenant_id"].is_null());
+            assert!(status_json["bucket"].is_null());
+            assert!(status_json["monthly_quota_bytes"].is_null());
+            assert!(status_json["yearly_quota_bytes"].is_null());
+
+            let welcome_html = client
+                .get(format!(
+                    "http://{site_addr}/welcome?session_id=cs_test_secretless_renew_123456"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(welcome_html.contains("Pass Renewal Credited"));
+            assert!(!welcome_html.contains("cus_secret_renew_tid_999"));
+            assert!(!welcome_html.contains("sn-secretbkt99999"));
+            assert!(!welcome_html.contains("7194070220"));
+            assert!(!welcome_html.contains("42949672960"));
+
+            // 4. Foreign `price_id` or `livemode`-mismatch EFW webhook must NOT trigger refund.
+            for bad_efw in [
+                serde_json::json!({
+                    "id": "evt_efw_foreign_price",
+                    "type": "radar.early_fraud_warning.created",
+                    "livemode": false,
+                    "data": {
+                        "object": {
+                            "id": "issfr_foreign_1",
+                            "charge": {
+                                "id": "ch_foreign_1",
+                                "payment_intent": "pi_foreign_1",
+                                "metadata": {
+                                    "order_type": "subscription",
+                                    "price_id": "price_foreign_other_product"
+                                }
+                            }
+                        }
+                    }
+                }),
+                serde_json::json!({
+                    "id": "evt_efw_live_mismatch",
+                    "type": "radar.early_fraud_warning.created",
+                    "livemode": true,
+                    "data": {
+                        "object": {
+                            "id": "issfr_mismatch_1",
+                            "charge": {
+                                "id": "ch_mismatch_1",
+                                "payment_intent": "pi_mismatch_1",
+                                "metadata": { "order_type": "subscription" }
+                            }
+                        }
+                    }
+                }),
+            ] {
+                let payload = bad_efw.to_string();
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let sig = {
+                    use hmac::{Hmac, Mac};
+                    let mut mac =
+                        Hmac::<sha2::Sha256>::new_from_slice(b"whsec_renew_e2e_123456").unwrap();
+                    mac.update(format!("{ts}.{payload}").as_bytes());
+                    format!("t={ts},v1={}", hex::encode(mac.finalize().into_bytes()))
+                };
+                let r = client
+                    .post(format!("http://{site_addr}/stripe/webhook"))
+                    .header("stripe-signature", sig)
+                    .header("content-type", "application/json")
+                    .body(payload)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), reqwest::StatusCode::BAD_REQUEST);
+            }
+            assert_eq!(
+                refund_hits.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "foreign/livemode-mismatched EFW must never be refunded"
+            );
+
+            // 5. EFW webhook lacking tenant identifiers on an owned charge triggers preventive refund before aborting 400.
+            let efw_payload = serde_json::json!({
+                "id": "evt_efw_unlinked_1",
+                "type": "radar.early_fraud_warning.created",
+                "livemode": false,
+                "data": {
+                    "object": {
+                        "id": "issfr_unlinked_1",
+                        "charge": {
+                            "id": "ch_unlinked_1",
+                            "payment_intent": "pi_unlinked_1",
+                            "metadata": { "order_type": "subscription" }
+                        }
+                    }
+                }
+            })
+            .to_string();
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let sig = {
+                use hmac::{Hmac, Mac};
+                let mut mac =
+                    Hmac::<sha2::Sha256>::new_from_slice(b"whsec_renew_e2e_123456").unwrap();
+                mac.update(format!("{ts}.{efw_payload}").as_bytes());
+                format!("t={ts},v1={}", hex::encode(mac.finalize().into_bytes()))
+            };
+            let efw_resp = client
+                .post(format!("http://{site_addr}/stripe/webhook"))
+                .header("stripe-signature", sig)
+                .header("content-type", "application/json")
+                .body(efw_payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(efw_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+            assert_eq!(
+                refund_hits.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "EFW webhook must issue preventive refund before aborting 400 on unlinked charge"
+            );
+
+            site_srv.abort();
+            admin_srv.abort();
+            stripe_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }

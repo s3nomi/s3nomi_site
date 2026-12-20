@@ -81,3 +81,18 @@ jobs:
 
       - name: Run Release-Mode Startup Validation Gate
         run: cargo test --release --test startup_validation --features ssr
+
+      - name: Verify wasm-release Hydration Bundle Size Budget
+        run: |
+          cargo build --lib --target wasm32-unknown-unknown --no-default-features --features hydrate --profile wasm-release
+          python3 - <<'PY'
+          import pathlib, sys
+          wasm = pathlib.Path("target/wasm32-unknown-unknown/wasm-release/s3nomi_site.wasm")
+          size = wasm.stat().st_size
+          # Pre-wasm-bindgen raw wasm-release size measured at 14,452,199 B (13.78 MiB);
+          # final wasm-bindgen + wasm-opt browser bundle measured at 3,651,332 B (3.48 MiB).
+          budget = 16_777_216  # 16 MiB raw pre-wasm-bindgen ceiling
+          print(f"wasm-release raw size: {size:,} bytes (budget: {budget:,} bytes)")
+          if size > budget:
+              sys.exit(f"WASM bundle exceeded raw size budget: {size} > {budget}")
+          PY

@@ -78,6 +78,11 @@ Verify `/etc/s3nomi/s3nomi_site.env` (`0600`, zero plaintext secrets) and `/run/
 
 ---
 
+- **Content-Hashed Hydration Bundles & WASM Size Budget (`hash-files = true`):**
+  - `Cargo.toml` sets `hash-files = true` (deploy scripts may also pass `LEPTOS_HASH_FILES=true`); stage `target/release/hash.txt` alongside `/usr/local/bin/s3nomi_site` so `HydrationScripts` emits hashed `/pkg/s3nomi_site.<hash>.{js,wasm}` URLs.
+  - Hashed `/pkg/*.{js,wasm}` and matching `/pkg/s3nomi_site.css?v=<hash>` serve `Cache-Control: public, max-age=31536000, immutable`; unhashed `/pkg/*` fallbacks serve `Cache-Control: no-cache`.
+  - Measured `cargo leptos build --release` (`wasm-release` profile) bundle sizes: `s3nomi_site.<hash>.wasm` **`3,651,332` B (`3.48 MiB`)** (raw pre-`wasm-bindgen` artifact: `14,452,199` B / `13.78 MiB`), `s3nomi_site.<hash>.js` **`28,808` B (`28.1 KiB`)**, `s3nomi_site.<hash>.css` **`18,284` B (`17.9 KiB`)**. CI enforces a **`16,777,216` B (`16 MiB`)** raw pre-`wasm-bindgen` ceiling on `wasm-release`.
+
 ## 4. Live Go-Live Smoke Drill
 
 1. **TLS 1.3 (`X25519MLKEM768`), Localized Routes, Health & Outermost Security Headers Probe:**

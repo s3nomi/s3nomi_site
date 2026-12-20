@@ -1484,3 +1484,72 @@ fn all_six_locales_cover_beta_checkout_gates_and_path_style_s3_cli_flags() {
         }
     }
 }
+
+#[test]
+fn all_six_locales_use_hosted_path_style_s3_urls_without_virtual_hosted_claims() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let h = home::home_copy(loc);
+        let f = faq::faq_copy(loc);
+        let d = docs::docs_copy(loc);
+        let p = pricing::pricing_copy(loc);
+        let w = welcome::welcome_copy(loc);
+
+        for (surface, val) in [
+            ("home.how_s3_body", h.how_s3_body),
+            ("faq.q2_tools_before_link", f.q2_tools_before_link),
+            ("docs.gotchas[0].0", d.gotchas[0].0),
+            ("docs.gotchas[0].1", d.gotchas[0].1),
+            (
+                "pricing.annual_ticks_before_app[3]",
+                p.annual_ticks_before_app[3],
+            ),
+        ] {
+            assert!(
+                !val.contains("https://{bucket}.s3.s3nomi.net"),
+                "[{code}] {surface} must not advertise hosted https://{{bucket}}.s3.s3nomi.net"
+            );
+        }
+
+        for (field, val) in [
+            ("renew_err_waiver_required", p.renew_err_waiver_required),
+            ("renew_err_invalid_key", p.renew_err_invalid_key),
+            (
+                "renew_err_secret_mismatch_prefix",
+                p.renew_err_secret_mismatch_prefix,
+            ),
+            (
+                "renew_err_secret_mismatch_suffix",
+                p.renew_err_secret_mismatch_suffix,
+            ),
+            ("renew_err_deactivated", p.renew_err_deactivated),
+            ("renew_err_inactive", p.renew_err_inactive),
+            ("renew_err_rate_limited", p.renew_err_rate_limited),
+            ("renew_err_unavailable", p.renew_err_unavailable),
+            ("billing_err_no_customer", p.billing_err_no_customer),
+            (
+                "billing_err_no_customer_status_link",
+                p.billing_err_no_customer_status_link,
+            ),
+            (
+                "billing_err_no_customer_renew_link",
+                p.billing_err_no_customer_renew_link,
+            ),
+            (
+                "billing_err_no_customer_topup_link",
+                p.billing_err_no_customer_topup_link,
+            ),
+        ] {
+            check_catalog_str("pricing_renew_and_portal", loc, field, val);
+        }
+
+        for (field, val) in [
+            ("renewal_h1_secretless", w.renewal_h1_secretless),
+            ("renewal_lead_secretless", w.renewal_lead_secretless),
+            ("renewal_h2_secretless", w.renewal_h2_secretless),
+            ("renewal_duration_label", w.renewal_duration_label),
+        ] {
+            check_catalog_str("welcome_secretless_renewal", loc, field, val);
+        }
+    }
+}

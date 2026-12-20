@@ -670,7 +670,7 @@ fn pairing_sas4_xwing_aead_roundtrip_claim_rotate_guardian_and_honeypot_abort_6_
         VaultKitErrorCode::PairingSasMismatch
     );
 
-    // Size caps: 0 bytes and 8,177 bytes rejected; 8,176 bytes accepted (8,192 B ciphertext)
+    // Size caps: 0 bytes and 1,048,561 bytes rejected; 1,048,560 bytes accepted (1 MiB ciphertext)
     assert_eq!(
         seal_pair_envelope_local(&app_pk, &ek_bytes, &slot4, &sas4, &pin4, b"")
             .unwrap_err()

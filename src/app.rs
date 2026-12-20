@@ -330,6 +330,7 @@ fn RouteHashSync() -> impl IntoView {
             let search = location.search.get();
             let has_post_redirect_error = [
                 "topup_error=",
+                "renew_error=",
                 "billing_error=",
                 "rotate_error=",
                 "status_error=",
@@ -1385,6 +1386,8 @@ fn TopupCheckoutForm(
             Some("invalid_key" | "deactivated_key" | "expired_subscription" | "inactive_account")
         )
     };
+    let sk_invalid = move || topup_err_code().as_deref() == Some("secret_mismatch");
+    let sk_revealed = RwSignal::new(false);
     let qty_invalid = move || topup_err_code().as_deref() == Some("invalid_quantity");
     let inline_waiver_err = RwSignal::new(false);
     let topup_waiver_checked = RwSignal::new(false);
@@ -1414,6 +1417,7 @@ fn TopupCheckoutForm(
                     | "deactivated_key"
                     | "expired_subscription"
                     | "inactive_account" => "topup-access-key-id",
+                    "secret_mismatch" => "topup-secret-access-key",
                     "invalid_quantity" => "topup-quantity",
                     "waiver_required" => "topup-waiver",
                     _ => "topup-error-alert",
@@ -1478,6 +1482,29 @@ fn TopupCheckoutForm(
                         topup_ak.set(normalize_topup_access_key_input(&event_target_value(&ev)));
                     }
                 />
+            </div>
+            <div class="field-group">
+                <label class="field-label" for="topup-secret-access-key">
+                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).sk_optional_label)}
+                </label>
+                <div class="secret-input-row">
+                    <input
+                        id="topup-secret-access-key"
+                        class="text-input"
+                        type=move || if sk_revealed.get() { "text" } else { "password" }
+                        name="secret_access_key"
+                        dir="ltr"
+                        autocomplete="off"
+                        spellcheck="false"
+                        aria-invalid=move || sk_invalid().then_some("true")
+                        aria-describedby=move || sk_invalid().then_some("topup-error-alert")
+                    />
+                    <SecretKeyToggleButton
+                        hydrated=hydrated
+                        revealed=sk_revealed
+                        controls_id="topup-secret-access-key"
+                    />
+                </div>
             </div>
             <div class="field-group">
                 <label class="field-label" for="topup-quantity">
@@ -1701,6 +1728,213 @@ fn Home() -> impl IntoView {
 }
 
 #[component]
+fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
+    let query = use_query_map();
+    let renew_err_code = move || {
+        query
+            .read()
+            .get("renew_error")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let ak_invalid = move || {
+        matches!(
+            renew_err_code().as_deref(),
+            Some("invalid_key" | "deactivated_key" | "inactive_account")
+        )
+    };
+    let sk_invalid = move || renew_err_code().as_deref() == Some("secret_mismatch");
+    let sk_revealed = RwSignal::new(false);
+    let inline_waiver_err = RwSignal::new(false);
+    let renew_waiver_checked = RwSignal::new(false);
+    let waiver_invalid = move || {
+        !renew_waiver_checked.get()
+            && (renew_err_code().as_deref() == Some("waiver_required") || inline_waiver_err.get())
+    };
+    let hydrated = RwSignal::new(false);
+    let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
+    let (submitting, dom_disabled, lock_on_submit) = use_redirect_submit_lock();
+    #[cfg(feature = "hydrate")]
+    let did_focus_query_err = StoredValue::new(false);
+    #[cfg(feature = "hydrate")]
+    {
+        Effect::new(move |_| {
+            hydrated.set(true);
+            if let Some(el) = waiver_input_ref.get() {
+                renew_waiver_checked.set(el.checked());
+            }
+            if !did_focus_query_err.with_value(|done| *done)
+                && let Some(code) = renew_err_code()
+            {
+                did_focus_query_err.set_value(true);
+                let target_id = match code.as_str() {
+                    "invalid_key" | "deactivated_key" | "inactive_account" => "renew-access-key-id",
+                    "secret_mismatch" => "renew-secret-access-key",
+                    "waiver_required" => "renew-waiver",
+                    _ => "renew-error-alert",
+                };
+                s3nomi_focus_element_by_id(target_id);
+            }
+        });
+    }
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            if let Some(el) = waiver_input_ref.get_untracked()
+                && !el.checked()
+            {
+                ev.prevent_default();
+                inline_waiver_err.set(true);
+                s3nomi_focus_element_by_id("renew-waiver");
+                return;
+            }
+            inline_waiver_err.set(false);
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (
+                &waiver_input_ref,
+                &inline_waiver_err,
+                &renew_waiver_checked,
+                &hydrated,
+            );
+        }
+        lock_on_submit(ev);
+    };
+    let renew_ak = RwSignal::new(sanitize_prefill_access_key(&initial_ak));
+
+    view! {
+        <form class="checkout topup-form" method="post" action="/checkout/renew" on:submit=on_submit>
+            <input type="hidden" name="lang" value=move || active_locale().code() />
+            <div class="field-group">
+                <label class="field-label" for="renew-access-key-id">
+                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).ak_label)}
+                </label>
+                <input
+                    id="renew-access-key-id"
+                    class="text-input"
+                    type="text"
+                    dir="ltr"
+                    name="access_key_id"
+                    required=true
+                    minlength="16"
+                    maxlength="36"
+                    pattern="[Aa][Kk][Ii][Aa][A-Za-z0-9]{12,32}"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="AKIA..."
+                    aria-invalid=move || ak_invalid().then_some("true")
+                    aria-describedby=move || ak_invalid().then_some("renew-error-alert")
+                    value=move || renew_ak.get()
+                    prop:value=move || renew_ak.get()
+                    on:input=move |ev| {
+                        renew_ak.set(normalize_topup_access_key_input(&event_target_value(&ev)));
+                    }
+                />
+            </div>
+            <div class="field-group">
+                <label class="field-label" for="renew-secret-access-key">
+                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).sk_optional_label)}
+                </label>
+                <div class="secret-input-row">
+                    <input
+                        id="renew-secret-access-key"
+                        class="text-input"
+                        type=move || if sk_revealed.get() { "text" } else { "password" }
+                        dir="ltr"
+                        name="secret_access_key"
+                        autocomplete="off"
+                        spellcheck="false"
+                        aria-invalid=move || sk_invalid().then_some("true")
+                        aria-describedby=move || sk_invalid().then_some("renew-error-alert")
+                    />
+                    <SecretKeyToggleButton
+                        hydrated=hydrated
+                        revealed=sk_revealed
+                        controls_id="renew-secret-access-key"
+                    />
+                </div>
+            </div>
+            <div class="field-group">
+                <label class="field-label" for="renew-plan-select">
+                    {move || pricing_copy(active_locale()).renew_plan_label}
+                </label>
+                <select id="renew-plan-select" class="text-input" name="plan">
+                    <option value="annual">{move || pricing_copy(active_locale()).renew_plan_annual_opt}</option>
+                    <option value="starter">{move || pricing_copy(active_locale()).renew_plan_starter_opt}</option>
+                </select>
+            </div>
+            <div class="checkout-waiver-box">
+                <label class="checkbox-row waiver-checkbox-row" for="renew-waiver">
+                    <input
+                        id="renew-waiver"
+                        node_ref=waiver_input_ref
+                        type="checkbox"
+                        name="confirm_immediate_provisioning"
+                        value="1"
+                        required=true
+                        aria-invalid=move || waiver_invalid().then_some("true")
+                        aria-describedby=move || {
+                            let q_err = !renew_waiver_checked.get()
+                                && renew_err_code().as_deref() == Some("waiver_required");
+                            let i_err = !renew_waiver_checked.get() && inline_waiver_err.get();
+                            match (q_err, i_err) {
+                                (true, true) => {
+                                    "renew-error-alert renew-inline-error-alert renew-waiver-hint"
+                                }
+                                (true, false) => "renew-error-alert renew-waiver-hint",
+                                (false, true) => "renew-inline-error-alert renew-waiver-hint",
+                                (false, false) => "renew-waiver-hint",
+                            }
+                        }
+                        on:change=move |ev| {
+                            let checked = event_target_checked(&ev);
+                            renew_waiver_checked.set(checked);
+                            if checked {
+                                inline_waiver_err.set(false);
+                            }
+                        }
+                    />
+                    <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
+                </label>
+                <p id="renew-waiver-hint" class="fine">
+                    {move || pricing_copy(active_locale()).waiver_required_hint}
+                </p>
+            </div>
+            <Show when=move || inline_waiver_err.get()>
+                <p
+                    id="renew-inline-error-alert"
+                    class="alert"
+                    role="alert"
+                    tabindex="-1"
+                >
+                    {move || pricing_copy(active_locale()).renew_err_waiver_required}
+                </p>
+            </Show>
+            <p class="fine checkout-clickwrap-summary">
+                {move || pricing_copy(active_locale()).clickwrap_summary}
+            </p>
+            <button
+                class="btn btn-primary btn-lg"
+                type="submit"
+                disabled=move || dom_disabled.get()
+                aria-disabled=move || if submitting.get() { "true" } else { "false" }
+                aria-busy=move || if submitting.get() { "true" } else { "false" }
+            >
+                {move || {
+                    let loc = active_locale();
+                    if submitting.get() {
+                        pricing_copy(loc).topup_submitting_label
+                    } else {
+                        pricing_copy(loc).renew_submit_label
+                    }
+                }}
+            </button>
+        </form>
+    }
+}
+
+#[component]
 fn Pricing() -> impl IntoView {
     let query = use_query_map();
     let failed = move || query.read().get("error").is_some();
@@ -1715,6 +1949,13 @@ fn Pricing() -> impl IntoView {
         query
             .read()
             .get("topup_error")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let renew_error = move || {
+        query
+            .read()
+            .get("renew_error")
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     };
@@ -1885,66 +2126,87 @@ fn Pricing() -> impl IntoView {
             <div class="price-card standalone" id="renew-pass">
                 <h2>{move || pricing_copy(active_locale()).renew_h2}</h2>
                 <p class="fine">{move || render_prose_with_ltr_code(pricing_copy(active_locale()).renew_lead)}</p>
-                <form class="checkout topup-form" method="post" action="/checkout/renew">
-                    <input type="hidden" name="lang" value=move || active_locale().code() />
-                    <div class="field-group">
-                        <label class="field-label" for="renew-access-key-id">
-                            {move || pricing_copy(active_locale()).ak_label}
-                        </label>
-                        <input
-                            id="renew-access-key-id"
-                            class="text-input"
-                            type="text"
-                            dir="ltr"
-                            name="access_key_id"
-                            required=true
-                            autocomplete="off"
-                            spellcheck="false"
-                            placeholder="AKIA..."
-                        />
-                    </div>
-                    <div class="field-group">
-                        <label class="field-label" for="renew-secret-access-key">
-                            {move || pricing_copy(active_locale()).sk_optional_label}
-                        </label>
-                        <input
-                            id="renew-secret-access-key"
-                            class="text-input"
-                            type="password"
-                            dir="ltr"
-                            name="secret_access_key"
-                            autocomplete="off"
-                            spellcheck="false"
-                        />
-                    </div>
-                    <div class="field-group">
-                        <label class="field-label" for="renew-plan-select">
-                            {move || pricing_copy(active_locale()).renew_plan_label}
-                        </label>
-                        <select id="renew-plan-select" class="text-input" name="plan">
-                            <option value="annual">{move || pricing_copy(active_locale()).renew_plan_annual_opt}</option>
-                            <option value="starter">{move || pricing_copy(active_locale()).renew_plan_starter_opt}</option>
-                        </select>
-                    </div>
-                    <div class="checkout-waiver-box">
-                        <label class="checkbox-row waiver-checkbox-row" for="renew-waiver">
-                            <input
-                                id="renew-waiver"
-                                type="checkbox"
-                                name="confirm_immediate_provisioning"
-                                value="1"
-                                required=true
-                            />
-                            <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
-                        </label>
-                    </div>
-                    <p class="fine checkout-clickwrap-summary">
-                        {move || pricing_copy(active_locale()).clickwrap_summary}
-                    </p>
-                    <button class="btn btn-primary btn-lg" type="submit">
-                        {move || pricing_copy(active_locale()).renew_submit_label}
-                    </button>
-                </form>
+                {
+                    move || {
+                    let loc = active_locale();
+                    let p = pricing_copy(loc);
+                    renew_error().map(|code| {
+                        let ref_opt = reference();
+                        match code.as_str() {
+                            "waiver_required" => view! {
+                                <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
+                                    {p.renew_err_waiver_required}
+                                </p>
+                            }
+                            .into_any(),
+                            "invalid_key" => view! {
+                                <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
+                                    {render_prose_with_ltr_code(p.renew_err_invalid_key)}
+                                </p>
+                            }
+                            .into_any(),
+                            "secret_mismatch" => {
+                                let ak_val = query
+                                    .read()
+                                    .get("ak")
+                                    .map(|s| sanitize_prefill_access_key(&s))
+                                    .unwrap_or_default();
+                                let ak_target = if ak_val.is_empty() {
+                                    p.topup_err_secret_mismatch_fallback_target.to_string()
+                                } else {
+                                    format!("`{ak_val}`")
+                                };
+                                view! {
+                                    <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
+                                        {render_prose_with_ltr_code(p.renew_err_secret_mismatch_prefix)}
+                                        {render_prose_with_ltr_code(&ak_target)}
+                                        {render_prose_with_ltr_code(p.renew_err_secret_mismatch_suffix)}
+                                    </p>
+                                }
+                                .into_any()
+                            }
+                            "deactivated_key" => view! {
+                                <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
+                                    {render_prose_with_ltr_code(p.renew_err_deactivated)}
+                                </p>
+                            }
+                            .into_any(),
+                            "inactive_account" => view! {
+                                <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
+                                    {render_prose_with_ltr_code(p.renew_err_inactive)}
+                                </p>
+                            }
+                            .into_any(),
+                            "rate_limited" => view! {
+                                <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
+                                    {p.renew_err_rate_limited}
+                                </p>
+                            }
+                            .into_any(),
+                            _ => view! {
+                                <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
+                                    {p.renew_err_unavailable}
+                                    {ref_opt.map(|r| {
+                                        let legal = crate::legal::active_legal_config();
+                                        let mailto_href = format!("mailto:{}", legal.contact_email);
+                                        let email_label = legal.contact_email;
+                                        view! {
+                                            <span>
+                                                {p.quote_ref_prefix}
+                                                <code dir="ltr">{r}</code>
+                                                {p.quote_ref_mid}
+                                                <a href=mailto_href>{email_label}</a>
+                                                {p.quote_ref_suffix}
+                                            </span>
+                                        }
+                                    })}
+                                </p>
+                            }
+                            .into_any(),
+                        }
+                    })
+                }}
+                <RenewPassForm initial_ak=prefill_ak.clone() />
             </div>
 
             <div class="price-card standalone" id="topup">
@@ -2675,7 +2937,7 @@ pub fn build_aws_cli_quickstart_zeroizing(
          export AWS_ENDPOINT_URL={}\n\
          export AWS_DEFAULT_REGION='us-east-1'\n\
          export S3NOMI_BUCKET={}\n\n\
-         # Provisioned buckets use opaque CSPRNG sn-<16-char-base32> identifiers (path-style & virtual-hosted S3).\n\
+         # Provisioned buckets use opaque CSPRNG sn-<16-char-base32> identifiers (hosted path-style https://s3.s3nomi.net/{{bucket}}/{{key}}).\n\
          # Configure explicit path-style addressing against https://s3.s3nomi.net so external CLIs/SDKs\n\
          # never hit <bucket>.s3.s3nomi.net TLS hostname errors:\n\
          # (rclone: force_path_style = true | restic: -o s3.bucket-lookup=path | s3nomi-cli: path-style by default)\n\
@@ -5770,9 +6032,6 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                 {move || {
                     let p = pricing_copy(active_locale());
                     billing_error().map(|code| {
-                        let legal = crate::legal::active_legal_config();
-                        let mailto_href = format!("mailto:{}", legal.contact_email);
-                        let email_label = legal.contact_email;
                         let ref_opt = error_ref_param();
                         match code.as_str() {
                             "invalid_credentials" => view! {
@@ -5789,9 +6048,13 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             .into_any(),
                             "no_stripe_customer" => view! {
                                 <p id="billing-error-alert" class="alert" role="alert" tabindex="-1">
-                                    {p.billing_err_no_customer_before_email}
-                                    <a href=mailto_href>{email_label}</a>
-                                    {render_prose_with_ltr_code(p.billing_err_no_customer_after_email)}
+                                    {p.billing_err_no_customer}
+                                    " "
+                                    <a href="#account-status">{p.billing_err_no_customer_status_link}</a>
+                                    " · "
+                                    <a href="#renew-pass">{p.billing_err_no_customer_renew_link}</a>
+                                    " · "
+                                    <a href="#topup">{p.billing_err_no_customer_topup_link}</a>
                                 </p>
                             }
                             .into_any(),
@@ -5802,14 +6065,19 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             _ => view! {
                                 <p id="billing-error-alert" class="alert" role="alert" tabindex="-1">
                                     {p.billing_err_unavailable}
-                                    {ref_opt.map(|r| view! {
-                                        <span>
-                                            {p.quote_ref_prefix}
-                                            <code>{r}</code>
-                                            {p.quote_ref_mid}
-                                            <a href=mailto_href>{email_label}</a>
-                                            {p.quote_ref_suffix}
-                                        </span>
+                                    {ref_opt.map(|r| {
+                                        let legal = crate::legal::active_legal_config();
+                                        let mailto_href = format!("mailto:{}", legal.contact_email);
+                                        let email_label = legal.contact_email;
+                                        view! {
+                                            <span>
+                                                {p.quote_ref_prefix}
+                                                <code>{r}</code>
+                                                {p.quote_ref_mid}
+                                                <a href=mailto_href>{email_label}</a>
+                                                {p.quote_ref_suffix}
+                                            </span>
+                                        }
                                     })}
                                 </p>
                             }
@@ -6363,23 +6631,24 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
             ..Default::default()
         },
         crate::orders::OrderStatusResolution::Provisioned(meta) => {
-            let is_secretless_topup =
-                meta.order_type.eq_ignore_ascii_case("topup") && !meta.secret_authenticated;
+            let is_secretless = (meta.order_type.eq_ignore_ascii_case("topup")
+                || meta.order_type.eq_ignore_ascii_case("renewal"))
+                && !meta.secret_authenticated;
             WelcomeOrderView {
                 status: "provisioned".into(),
                 order_type: meta.order_type,
-                tenant_id: if is_secretless_topup {
+                tenant_id: if is_secretless {
                     String::new()
                 } else {
                     meta.tenant_id
                 },
-                bucket: if is_secretless_topup {
+                bucket: if is_secretless {
                     String::new()
                 } else {
                     meta.bucket
                 },
                 access_key: meta.access_key,
-                secret_claimable: if is_secretless_topup {
+                secret_claimable: if is_secretless {
                     false
                 } else {
                     meta.secret_claimable
@@ -6387,12 +6656,12 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
                 secret_key_claimed: meta.secret_key_claimed,
                 endpoint_url: meta.endpoint_url,
                 quota_gb: meta.quota_gb,
-                monthly_quota_bytes: if is_secretless_topup {
+                monthly_quota_bytes: if is_secretless {
                     0
                 } else {
                     meta.monthly_quota_bytes
                 },
-                yearly_quota_bytes: if is_secretless_topup {
+                yearly_quota_bytes: if is_secretless {
                     0
                 } else {
                     meta.yearly_quota_bytes
@@ -7569,67 +7838,111 @@ fn Welcome() -> impl IntoView {
                             }
                         }
                         Some(order) if order.status == "provisioned" && order.order_type.eq_ignore_ascii_case("renewal") => {
+                            let is_redacted_secretless_renewal = order.tenant_id.is_empty()
+                                && order.bucket.is_empty()
+                                && order.monthly_quota_bytes <= 0
+                                && order.yearly_quota_bytes <= 0;
                             let ak_copy = Zeroizing::new(order.access_key.clone());
-                            let bkt_copy = Zeroizing::new(order.bucket.clone());
-                            let tid_copy = Zeroizing::new(order.tenant_id.clone());
-                            view! {
-                                <h1>{w.renewal_h1}</h1>
-                                <p class="lead">{w.renewal_lead}</p>
-                                <div class="creds-card">
-                                    <h2>{w.renewal_h2}</h2>
-                                    <dl class="creds-grid">
-                                        {(!order.access_key.is_empty()).then(|| view! {
-                                            <dt>{w.field_ak}</dt>
-                                            <dd>
-                                                <span class="cred-dd-row">
-                                                    <code dir="ltr">{order.access_key.clone()}</code>
-                                                    <CopyButton
-                                                        value=ak_copy
-                                                        aria_label=w.copy_ak_aria
-                                                        hydrated=hydrated
-                                                    />
-                                                </span>
-                                            </dd>
-                                        })}
-                                        {(!order.bucket.is_empty()).then(|| view! {
-                                            <dt>{w.field_bucket}</dt>
-                                            <dd>
-                                                <span class="cred-dd-row">
-                                                    <code dir="ltr">{order.bucket.clone()}</code>
-                                                    <CopyButton
-                                                        value=bkt_copy
-                                                        aria_label=w.copy_bucket_aria
-                                                        hydrated=hydrated
-                                                    />
-                                                </span>
-                                            </dd>
-                                        })}
-                                        <dt>{w.field_tid}</dt>
-                                        <dd>
-                                            <span class="cred-dd-row">
-                                                <code dir="ltr">{order.tenant_id.clone()}</code>
-                                                <CopyButton
-                                                    value=tid_copy
-                                                    aria_label=w.copy_tid_aria
-                                                    hydrated=hydrated
-                                                />
-                                            </span>
-                                        </dd>
-                                        <dt>{w.field_monthly_cap}</dt>
-                                        <dd>{format_gib_localized(loc, order.monthly_quota_bytes)}</dd>
-                                        <dt>{w.field_annual_cap}</dt>
-                                        <dd>{format_gib_localized(loc, order.yearly_quota_bytes)}</dd>
-                                    </dl>
-                                    <p class="fine">{w.renewal_fine}</p>
-                                </div>
-                                <p>
-                                    <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
-                                    " "
-                                    <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
-                                    " "
-                                    <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
-                                </p>
-                            }.into_any()
+                            if is_redacted_secretless_renewal {
+                                let credited_gb = order.quota_gb;
+                                view! {
+                                    <h1>{w.renewal_h1_secretless}</h1>
+                                    <p class="lead">{w.renewal_lead_secretless}</p>
+                                    <div class="creds-card">
+                                        <h2>{w.renewal_h2_secretless}</h2>
+                                        <dl class="creds-grid">
+                                            {(!order.access_key.is_empty()).then(|| view! {
+                                                <dt>{w.field_ak}</dt>
+                                                <dd>
+                                                    <span class="cred-dd-row">
+                                                        <code dir="ltr">{order.access_key.clone()}</code>
+                                                        <CopyButton
+                                                            value=ak_copy
+                                                            aria_label=w.copy_ak_aria
+                                                            hydrated=hydrated
+                                                        />
+                                                    </span>
+                                                </dd>
+                                            })}
+                                            {(credited_gb > 0).then(|| view! {
+                                                <dt>{w.renewal_duration_label}</dt>
+                                                <dd>{format_added_topup_value(loc, credited_gb)}</dd>
+                                            })}
+                                        </dl>
+                                        <p class="fine">{w.renewal_fine}</p>
+                                    </div>
+                                    <p>
+                                        <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
+                                        " "
+                                        <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
+                                        " "
+                                        <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
+                                    </p>
+                                }.into_any()
+                            } else {
+                                let bkt_copy = Zeroizing::new(order.bucket.clone());
+                                let tid_copy = Zeroizing::new(order.tenant_id.clone());
+                                view! {
+                                    <h1>{w.renewal_h1}</h1>
+                                    <p class="lead">{w.renewal_lead}</p>
+                                    <div class="creds-card">
+                                        <h2>{w.renewal_h2}</h2>
+                                        <dl class="creds-grid">
+                                            {(!order.access_key.is_empty()).then(|| view! {
+                                                <dt>{w.field_ak}</dt>
+                                                <dd>
+                                                    <span class="cred-dd-row">
+                                                        <code dir="ltr">{order.access_key.clone()}</code>
+                                                        <CopyButton
+                                                            value=ak_copy
+                                                            aria_label=w.copy_ak_aria
+                                                            hydrated=hydrated
+                                                        />
+                                                    </span>
+                                                </dd>
+                                            })}
+                                            {(!order.bucket.is_empty()).then(|| view! {
+                                                <dt>{w.field_bucket}</dt>
+                                                <dd>
+                                                    <span class="cred-dd-row">
+                                                        <code dir="ltr">{order.bucket.clone()}</code>
+                                                        <CopyButton
+                                                            value=bkt_copy
+                                                            aria_label=w.copy_bucket_aria
+                                                            hydrated=hydrated
+                                                        />
+                                                    </span>
+                                                </dd>
+                                            })}
+                                            {(!order.tenant_id.is_empty()).then(|| view! {
+                                                <dt>{w.field_tid}</dt>
+                                                <dd>
+                                                    <span class="cred-dd-row">
+                                                        <code dir="ltr">{order.tenant_id.clone()}</code>
+                                                        <CopyButton
+                                                            value=tid_copy
+                                                            aria_label=w.copy_tid_aria
+                                                            hydrated=hydrated
+                                                        />
+                                                    </span>
+                                                </dd>
+                                            })}
+                                            <dt>{w.field_monthly_cap}</dt>
+                                            <dd>{format_gib_localized(loc, order.monthly_quota_bytes)}</dd>
+                                            <dt>{w.field_annual_cap}</dt>
+                                            <dd>{format_gib_localized(loc, order.yearly_quota_bytes)}</dd>
+                                        </dl>
+                                        <p class="fine">{w.renewal_fine}</p>
+                                    </div>
+                                    <p>
+                                        <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
+                                        " "
+                                        <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
+                                        " "
+                                        <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
+                                    </p>
+                                }.into_any()
+                            }
                         }
                         Some(order) if order.status == "provisioned" && order.secret_claimable => {
                             let app_ep = order.endpoint_url.clone();
@@ -8669,8 +8982,8 @@ mod tests {
             home_html.contains("sn-&lt;16-char-base32&gt;")
                 || home_html.contains("sn-<16-char-base32>")
         );
-        assert!(home_html.contains("https://s3.s3nomi.net/{bucket}"));
-        assert!(home_html.contains("{bucket}.s3.s3nomi.net"));
+        assert!(home_html.contains("https://s3.s3nomi.net/{bucket}/{key}"));
+        assert!(!home_html.contains("https://{bucket}.s3.s3nomi.net"));
         assert!(home_html.contains("s3nomi-cli"));
         assert!(home_html.contains("open-share"));
         assert!(home_html.contains("audit-web"));
@@ -8702,7 +9015,7 @@ mod tests {
         assert!(pr_html.contains("action=\"/checkout/topup\""));
         assert!(!pr_html.contains("role=\"alert\""));
         assert!(pr_html.contains("MIT OR Apache-2.0"));
-        assert!(pr_html.contains("path-style &amp; virtual-hosted"));
+        assert!(pr_html.contains("path-style https://s3.s3nomi.net/{bucket}/{key}"));
         assert!(!pr_html.contains("s3nomi-cus-"));
         assert!(!pr_html.contains("Code Vault"));
         assert!(!pr_html.contains("DRM"));
@@ -8791,8 +9104,8 @@ mod tests {
         assert!(faq_html.contains("MIT OR Apache-2.0"));
         assert!(faq_html.contains("auditable for a fee under an NDA"));
         assert!(!faq_html.contains("s3nomi-cus-"));
-        assert!(faq_html.contains("https://s3.s3nomi.net/{bucket}"));
-        assert!(faq_html.contains("{bucket}.s3.s3nomi.net"));
+        assert!(faq_html.contains("https://s3.s3nomi.net/{bucket}/{key}"));
+        assert!(!faq_html.contains("https://{bucket}.s3.s3nomi.net"));
         assert!(
             faq_html.contains("sn-&lt;16-char-base32&gt;")
                 || faq_html.contains("sn-<16-char-base32>")
