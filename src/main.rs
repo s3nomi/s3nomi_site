@@ -4200,16 +4200,14 @@ mod server {
                 st.rate_limiter.mark_checkout_session_completed(sid);
             }
             if stripe::is_prepaid_topup_over_cap(&event["data"]["object"]) {
-                let s = &event["data"]["object"];
-                let pi = s["payment_intent"]["id"]
-                    .as_str()
-                    .or_else(|| s["payment_intent"].as_str());
-                let ch = s["payment_intent"]["latest_charge"]["id"]
-                    .as_str()
-                    .or_else(|| s["latest_charge"]["id"].as_str())
-                    .or_else(|| s["charge"]["id"].as_str());
-                if let Err(e) = stripe::create_prepaid_cap_refund(&st.stripe, pi, ch).await {
-                    tracing::error!("cannot refund over-cap prepaid top-up on Stripe webhook: {e}");
+                if let Err(e) = orders::enforce_prepaid_cap_exceeded_checkout_session(
+                    &st.stripe,
+                    Some(&st.stripe_lookup_guard),
+                    &event["data"]["object"],
+                )
+                .await
+                {
+                    tracing::error!("cannot enforce prepaid cap refund on Stripe webhook: {e}");
                     return StatusCode::INTERNAL_SERVER_ERROR;
                 }
                 return StatusCode::OK;
@@ -4294,10 +4292,14 @@ mod server {
                         let orders_path_inner = orders_path.clone();
                         match orders::run_queue_blocking_io(&orders_path, move || {
                             let slices: Vec<&str> = eea_refs.iter().map(String::as_str).collect();
-                            orders::try_is_refunded_eea_excluded_by_refs(
+                            Ok(orders::try_is_refunded_eea_excluded_by_refs(
                                 &orders_path_inner,
                                 &slices,
-                            )
+                            )? || orders::try_should_suppress_prepaid_cap_revocation(
+                                &orders_path_inner,
+                                &slices,
+                                None,
+                            )?)
                         })
                         .await
                         {
@@ -4356,9 +4358,21 @@ mod server {
                 if !eea_refs.is_empty() {
                     let orders_path = st.stripe.orders_path.clone();
                     let orders_path_inner = orders_path.clone();
+                    let target_sid = record["target_session_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
                     match orders::run_queue_blocking_io(&orders_path, move || {
                         let slices: Vec<&str> = eea_refs.iter().map(String::as_str).collect();
-                        orders::try_is_refunded_eea_excluded_by_refs(&orders_path_inner, &slices)
+                        Ok(orders::try_is_refunded_eea_excluded_by_refs(
+                            &orders_path_inner,
+                            &slices,
+                        )? || orders::try_should_suppress_prepaid_cap_revocation(
+                            &orders_path_inner,
+                            &slices,
+                            target_sid.as_deref(),
+                        )?)
                     })
                     .await
                     {
@@ -8298,6 +8312,11 @@ mod server {
                 StatusCode::OK,
                 headers,
                 axum::Json(serde_json::json!({ "status": "refunded_eea_excluded" })),
+            ),
+            OrderStatusResolution::RefundedPrepaidCapExceeded => (
+                StatusCode::OK,
+                headers,
+                axum::Json(serde_json::json!({ "status": "refunded_prepaid_cap_exceeded" })),
             ),
             OrderStatusResolution::Pending => (
                 StatusCode::OK,

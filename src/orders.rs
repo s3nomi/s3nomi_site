@@ -2997,10 +2997,10 @@ fn compact_awaiting_jsonl_locked(
                 .map(ToOwned::to_owned);
             let ts = v["updated_at"].as_u64().unwrap_or(0);
             let st_str = v["status"].as_str().unwrap_or("");
-            let is_eea = st_str == "refunded_eea_excluded";
+            let is_refund_tombstone = is_protected_refund_tombstone_status(st_str);
             let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
             zeroize_json_value(&mut v);
-            sid_opt.map(|sid| (sid, ts, is_eea, is_secretless))
+            sid_opt.map(|sid| (sid, ts, is_refund_tombstone, is_secretless))
         }) else {
             dirty = true;
             continue;
@@ -3877,6 +3877,7 @@ pub enum AsyncOrderState {
     AwaitingPayment,
     PaymentFailed,
     RefundedEeaExcluded,
+    RefundedPrepaidCapExceeded,
 }
 
 /// Unified non-destructive order status lookup result shared by `GET /api/order-status` and `GET /welcome`.
@@ -3888,11 +3889,19 @@ pub enum OrderStatusResolution {
     AlreadyClaimedAndCompacted,
     Failed,
     RefundedEeaExcluded,
+    RefundedPrepaidCapExceeded,
     Pending,
     AwaitingAsyncPayment,
     RateLimited { retry_after_secs: u64 },
     TemporaryError,
     NotFound,
+}
+
+const AWAITING_STATUS_REFUNDED_EEA: &str = "refunded_eea_excluded";
+const AWAITING_STATUS_REFUNDED_PREPAID_CAP: &str = "refunded_prepaid_cap_exceeded";
+
+fn is_protected_refund_tombstone_status(st: &str) -> bool {
+    st == AWAITING_STATUS_REFUNDED_EEA || st == AWAITING_STATUS_REFUNDED_PREPAID_CAP
 }
 
 /// Default public S3 gateway endpoint URL displayed on `/welcome`, `/api/order-status`, and
@@ -6430,11 +6439,11 @@ fn record_awaiting_async_order_at(
                         continue;
                     }
                     let st_str = v["status"].as_str().unwrap_or("");
-                    let is_eea = st_str == "refunded_eea_excluded";
+                    let is_refund_tombstone = is_protected_refund_tombstone_status(st_str);
                     let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
                     let is_same = line_may_match_sid(clean, &tokens)
                         && (tokens.matches_json_session(&v)
-                            || (is_eea
+                            || (is_refund_tombstone
                                 && v["payment_refs"].as_array().is_some_and(|arr| {
                                     arr.iter().any(|x| {
                                         x.as_str().is_some_and(|r| tokens.matches_token(r))
@@ -6442,9 +6451,9 @@ fn record_awaiting_async_order_at(
                                 })));
                     zeroize_json_value(&mut v);
                     if is_same {
-                        if is_eea {
-                            // Never downgrade an existing `"refunded_eea_excluded"` tombstone to
-                            // `"awaiting_payment"` or `"failed"`.
+                        if is_refund_tombstone {
+                            // Never downgrade an existing refund tombstone (`refunded_eea_excluded`
+                            // or `refunded_prepaid_cap_exceeded`) to `"awaiting_payment"` or `"failed"`.
                             existing_is_eea = true;
                             kept.push((true, clean));
                         } else if is_secretless {
@@ -6453,7 +6462,7 @@ fn record_awaiting_async_order_at(
                         }
                         continue;
                     }
-                    kept.push((is_eea || is_secretless, clean));
+                    kept.push((is_refund_tombstone || is_secretless, clean));
                 }
                 let max_prior = if existing_is_eea {
                     policy.max_awaiting_entries
@@ -6513,10 +6522,33 @@ pub fn record_refunded_eea_excluded(
     refs: &[&str],
     refund_state: &str,
 ) -> std::io::Result<()> {
-    record_refunded_eea_excluded_at(
+    record_refund_tombstone_at(
         orders_path,
         session_id,
         order_type,
+        AWAITING_STATUS_REFUNDED_EEA,
+        refs,
+        refund_state,
+        current_unix_secs(),
+    )
+}
+
+/// Durably appends or updates a `pr1:`-blinded `"refunded_prepaid_cap_exceeded"` tombstone in
+/// `<orders_path>.awaiting.jsonl` (mode `0600`, `O_NOFOLLOW`, `sync_all`, parent-dir `fsync`),
+/// blinding `session_id` and every correlated payment reference (`pi_...`, `ch_...`, `in_...`,
+/// `sub_...`) while never persisting plaintext Stripe IDs.
+pub fn record_refunded_prepaid_cap_exceeded(
+    orders_path: &str,
+    session_id: &str,
+    order_type: &str,
+    refs: &[&str],
+    refund_state: &str,
+) -> std::io::Result<()> {
+    record_refund_tombstone_at(
+        orders_path,
+        session_id,
+        order_type,
+        AWAITING_STATUS_REFUNDED_PREPAID_CAP,
         refs,
         refund_state,
         current_unix_secs(),
@@ -6540,10 +6572,11 @@ fn push_unique_blinded_ref(blind_key: &[u8; 32], out: &mut Vec<String>, raw_ref:
     }
 }
 
-fn record_refunded_eea_excluded_at(
+fn record_refund_tombstone_at(
     orders_path: &str,
     session_id: &str,
     order_type: &str,
+    tombstone_status: &str,
     refs: &[&str],
     refund_state: &str,
     updated_at: u64,
@@ -6603,7 +6636,8 @@ fn record_refunded_eea_excluded_at(
                     continue;
                 }
                 let st_str = v["status"].as_str().unwrap_or("");
-                let is_eea = st_str == "refunded_eea_excluded";
+                let is_refund_tombstone = is_protected_refund_tombstone_status(st_str);
+                let is_same_kind = st_str == tombstone_status;
                 let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
                 if is_secretless {
                     zeroize_json_value(&mut v);
@@ -6611,13 +6645,19 @@ fn record_refunded_eea_excluded_at(
                     continue;
                 }
                 let is_same = tokens.matches_json_session(&v)
-                    || (is_eea
+                    || (is_refund_tombstone
                         && v["payment_refs"].as_array().is_some_and(|arr| {
                             arr.iter()
                                 .any(|x| x.as_str().is_some_and(|r| tokens.matches_token(r)))
                         }));
                 if is_same {
-                    if is_eea {
+                    if is_refund_tombstone && !is_same_kind {
+                        // Never overwrite an EEA tombstone with a prepaid-cap tombstone (or vice versa).
+                        zeroize_json_value(&mut v);
+                        kept.push((true, Zeroizing::new(clean.to_vec())));
+                        continue;
+                    }
+                    if is_same_kind {
                         if let Some(arr) = v["payment_refs"].as_array() {
                             for item in arr {
                                 if let Some(tok) = item.as_str() {
@@ -6635,14 +6675,17 @@ fn record_refunded_eea_excluded_at(
                     continue;
                 }
                 zeroize_json_value(&mut v);
-                kept.push((is_eea || is_secretless, Zeroizing::new(clean.to_vec())));
+                kept.push((
+                    is_refund_tombstone || is_secretless,
+                    Zeroizing::new(clean.to_vec()),
+                ));
             }
         }
 
         let new_line = serde_json::json!({
             "session_id": blinded_sid,
             "order_type": order_type,
-            "status": "refunded_eea_excluded",
+            "status": tombstone_status,
             "refund_state": final_state,
             "payment_refs": merged_refs,
             "updated_at": updated_at,
@@ -6651,7 +6694,7 @@ fn record_refunded_eea_excluded_at(
 
         let refs_slice: Vec<(bool, &[u8])> = kept
             .iter()
-            .map(|(is_eea, buf)| (*is_eea, buf.as_slice()))
+            .map(|(is_protected, buf)| (*is_protected, buf.as_slice()))
             .collect();
         let max_prior = policy.max_awaiting_entries.saturating_sub(1);
         let (bounded, _) = bounded_awaiting_slices(&refs_slice, max_prior);
@@ -6749,7 +6792,7 @@ fn record_secretless_order_marker_at(
                         continue;
                     }
                     let st_str = v["status"].as_str().unwrap_or("");
-                    let is_eea = st_str == "refunded_eea_excluded";
+                    let is_refund_tombstone = is_protected_refund_tombstone_status(st_str);
                     let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
                     let is_same_secretless = is_secretless
                         && line_may_match_sid(clean, &tokens)
@@ -6758,7 +6801,7 @@ fn record_secretless_order_marker_at(
                     if is_same_secretless {
                         continue;
                     }
-                    kept.push((is_eea || is_secretless, clean));
+                    kept.push((is_refund_tombstone || is_secretless, clean));
                 }
                 let max_prior = policy.max_awaiting_entries.saturating_sub(1);
                 let (bounded, _) = bounded_awaiting_slices(&kept, max_prior);
@@ -6898,14 +6941,11 @@ pub fn try_is_secretless_topup_session(
     })
 }
 
-/// Returns `true` when `<orders_path>.awaiting.jsonl` contains a `"refunded_eea_excluded"`
-/// tombstone whose `pr1:`-blinded `session_id` or `payment_refs` matches any identifier in `refs`
-/// (`cs_...`, `pi_...`, `ch_...`, `in_...`, or `sub_...`). Used by `POST /stripe/webhook` to
-/// suppress `"revoke_topup"` / `"deactivate"` on refunds/cancellations triggered by EEA exclusion.
-pub fn try_is_refunded_eea_excluded_by_refs(
+fn try_find_refund_tombstone_session_token_by_refs(
     orders_path: &str,
     refs: &[&str],
-) -> std::io::Result<bool> {
+    tombstone_status: &str,
+) -> std::io::Result<Option<String>> {
     let blind_key = blind_index_key_for_path(orders_path);
     let mut candidates: Vec<String> = Vec::new();
     for &raw in refs {
@@ -6919,17 +6959,17 @@ pub fn try_is_refunded_eea_excluded_by_refs(
         push_unique_blinded_ref(&blind_key, &mut candidates, trimmed);
     }
     if candidates.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
     if reject_if_symlink(&awaiting_path, "read")?.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
 
     with_results_shared_lock(orders_path, |_| {
         let raw = match read_non_symlink_bytes_zeroizing(&awaiting_path) {
             Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
         for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
@@ -6943,27 +6983,301 @@ pub fn try_is_refunded_eea_excluded_by_refs(
             let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
                 continue;
             };
-            let mut matched = false;
-            if val["status"].as_str() == Some("refunded_eea_excluded") {
-                if let Some(sid_tok) = val["session_id"].as_str().map(str::trim)
-                    && candidates.iter().any(|c| c == sid_tok)
-                {
-                    matched = true;
-                } else if let Some(arr) = val["payment_refs"].as_array() {
-                    matched = arr.iter().any(|item| {
-                        item.as_str()
-                            .map(str::trim)
-                            .is_some_and(|tok| candidates.iter().any(|c| c == tok))
+            let mut matched_sid: Option<String> = None;
+            if val["status"].as_str() == Some(tombstone_status) {
+                let sid_tok = val["session_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let hit = sid_tok
+                    .as_deref()
+                    .is_some_and(|tok| candidates.iter().any(|c| c == tok))
+                    || val["payment_refs"].as_array().is_some_and(|arr| {
+                        arr.iter().any(|item| {
+                            item.as_str()
+                                .map(str::trim)
+                                .is_some_and(|tok| candidates.iter().any(|c| c == tok))
+                        })
                     });
+                if hit {
+                    matched_sid = sid_tok;
                 }
             }
             zeroize_json_value(&mut val);
-            if matched {
-                return Ok(true);
+            if let Some(sid) = matched_sid {
+                return Ok(Some(sid));
+            }
+        }
+        Ok(None)
+    })
+}
+
+/// Returns `true` when `<orders_path>.awaiting.jsonl` contains a `"refunded_eea_excluded"`
+/// tombstone whose `pr1:`-blinded `session_id` or `payment_refs` matches any identifier in `refs`
+/// (`cs_...`, `pi_...`, `ch_...`, `in_...`, or `sub_...`). Used by `POST /stripe/webhook` to
+/// suppress `"revoke_topup"` / `"deactivate"` on refunds/cancellations triggered by EEA exclusion.
+pub fn try_is_refunded_eea_excluded_by_refs(
+    orders_path: &str,
+    refs: &[&str],
+) -> std::io::Result<bool> {
+    Ok(try_find_refund_tombstone_session_token_by_refs(
+        orders_path,
+        refs,
+        AWAITING_STATUS_REFUNDED_EEA,
+    )?
+    .is_some())
+}
+
+/// Returns `true` when `<orders_path>.awaiting.jsonl` contains a `"refunded_prepaid_cap_exceeded"`
+/// tombstone matching any identifier in `refs`.
+pub fn try_is_refunded_prepaid_cap_by_refs(
+    orders_path: &str,
+    refs: &[&str],
+) -> std::io::Result<bool> {
+    Ok(try_find_refund_tombstone_session_token_by_refs(
+        orders_path,
+        refs,
+        AWAITING_STATUS_REFUNDED_PREPAID_CAP,
+    )?
+    .is_some())
+}
+
+fn session_field_matches_candidates(
+    blind_key: &[u8; 32],
+    row_sid: &str,
+    sid_candidates: &[String],
+) -> bool {
+    let trimmed = row_sid.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if sid_candidates.iter().any(|c| c == trimmed) {
+        return true;
+    }
+    if is_valid_checkout_session_id(trimmed) {
+        if let Some(m) = blind_kind_marker(blind_key, "session", trimmed)
+            && sid_candidates.iter().any(|c| c == &m)
+        {
+            return true;
+        }
+        if let Some(m) = blind_index_payment_ref(blind_key, trimmed)
+            && sid_candidates.iter().any(|c| c == &m)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn try_has_positive_order_for_session_candidates(
+    orders_path: &str,
+    blind_key: &[u8; 32],
+    sid_candidates: &[String],
+) -> std::io::Result<bool> {
+    if sid_candidates.is_empty() {
+        return Ok(false);
+    }
+    let ord_1 = format!("{orders_path}.1");
+    let ord_done = format!("{orders_path}.done");
+    let arch = format!("{orders_path}.archive.jsonl");
+    let arch_1 = format!("{orders_path}.archive.1.jsonl");
+    let res = format!("{orders_path}.results.jsonl");
+    let res_1 = format!("{res}.1");
+    let proc_file = format!("{orders_path}.processed");
+    let proc_1 = format!("{proc_file}.1");
+
+    let has_blind_candidate = sid_candidates
+        .iter()
+        .any(|c| is_payment_ref_blind_index_token(c));
+    let mut proc_candidates: Vec<String> = sid_candidates.to_vec();
+    for raw in sid_candidates {
+        if is_valid_checkout_session_id(raw) {
+            if let Some(m) = blind_kind_marker(blind_key, "session", raw)
+                && !proc_candidates.iter().any(|c| c == &m)
+            {
+                proc_candidates.push(m);
+            }
+            let sync_evt = format!("evt_sync_{raw}");
+            if let Some(m) = blind_index_payment_ref(blind_key, &sync_evt)
+                && !proc_candidates.iter().any(|c| c == &m)
+            {
+                proc_candidates.push(m);
+            }
+        }
+    }
+
+    with_results_shared_lock(orders_path, |_| {
+        for path in [
+            orders_path,
+            ord_1.as_str(),
+            ord_done.as_str(),
+            arch.as_str(),
+            arch_1.as_str(),
+        ] {
+            if reject_if_symlink(path, "read")?.is_none() {
+                continue;
+            }
+            let raw = match read_non_symlink_bytes_zeroizing(path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            for line in split_nonempty_byte_lines(&raw) {
+                let clean = trim_nul_and_ascii_ws_bytes(line);
+                if clean.is_empty() || clean.contains(&0) {
+                    continue;
+                }
+                if !has_blind_candidate
+                    && !sid_candidates
+                        .iter()
+                        .any(|tok| contains_bytes(clean, tok.as_bytes()))
+                {
+                    continue;
+                }
+                let Ok(line_str) = std::str::from_utf8(clean) else {
+                    continue;
+                };
+                let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
+                    continue;
+                };
+                let is_positive = !matches!(
+                    val["order_type"].as_str(),
+                    Some("deactivate" | "revoke_topup")
+                ) && val["session_id"].as_str().is_some_and(|s| {
+                    session_field_matches_candidates(blind_key, s, sid_candidates)
+                });
+                zeroize_json_value(&mut val);
+                if is_positive {
+                    return Ok(true);
+                }
+            }
+        }
+
+        for path in [res.as_str(), res_1.as_str()] {
+            if reject_if_symlink(path, "read")?.is_none() {
+                continue;
+            }
+            let raw = match read_non_symlink_bytes_zeroizing(path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            for line in split_nonempty_byte_lines(&raw) {
+                let clean = trim_nul_and_ascii_ws_bytes(line);
+                if clean.is_empty() || clean.contains(&0) {
+                    continue;
+                }
+                if !has_blind_candidate
+                    && !sid_candidates
+                        .iter()
+                        .any(|tok| contains_bytes(clean, tok.as_bytes()))
+                {
+                    continue;
+                }
+                let Ok(line_str) = std::str::from_utf8(clean) else {
+                    continue;
+                };
+                let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
+                    continue;
+                };
+                let matched = val["session_id"].as_str().is_some_and(|s| {
+                    session_field_matches_candidates(blind_key, s, sid_candidates)
+                });
+                zeroize_json_value(&mut val);
+                if matched {
+                    return Ok(true);
+                }
+            }
+        }
+
+        for path in [proc_file.as_str(), proc_1.as_str()] {
+            if reject_if_symlink(path, "read")?.is_none() {
+                continue;
+            }
+            let raw = match read_non_symlink_bytes_zeroizing(path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            for line in split_nonempty_byte_lines(&raw) {
+                let clean = trim_nul_and_ascii_ws_bytes(line);
+                if clean.is_empty() || clean.contains(&0) {
+                    continue;
+                }
+                let Ok(s) = std::str::from_utf8(clean) else {
+                    continue;
+                };
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.starts_with('{') {
+                    if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                        let (evt, s_val, _, _) = extract_ids_from_json_val(&v);
+                        zeroize_json_value(&mut v);
+                        if evt
+                            .as_deref()
+                            .is_some_and(|x| proc_candidates.iter().any(|c| c == x))
+                            || s_val.as_deref().is_some_and(|x| {
+                                session_field_matches_candidates(
+                                    blind_key,
+                                    x.strip_prefix("session:").unwrap_or(x),
+                                    &proc_candidates,
+                                )
+                            })
+                        {
+                            return Ok(true);
+                        }
+                    }
+                } else if session_field_matches_candidates(
+                    blind_key,
+                    trimmed.strip_prefix("session:").unwrap_or(trimmed),
+                    &proc_candidates,
+                ) {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
     })
+}
+
+/// Returns `true` when `refs` match a local `"refunded_prepaid_cap_exceeded"` tombstone AND no
+/// positive order for that session was ever queued/provisioned in `orders.jsonl*`,
+/// `.results.jsonl*`, or `.processed*`. If a positive order *was* written by a race, returns
+/// `false` so `revoke_topup` still runs to preserve anti-clawback safety.
+pub fn try_should_suppress_prepaid_cap_revocation(
+    orders_path: &str,
+    refs: &[&str],
+    target_session_id: Option<&str>,
+) -> std::io::Result<bool> {
+    let Some(tombstone_sid_tok) = try_find_refund_tombstone_session_token_by_refs(
+        orders_path,
+        refs,
+        AWAITING_STATUS_REFUNDED_PREPAID_CAP,
+    )?
+    else {
+        return Ok(false);
+    };
+    let blind_key = blind_index_key_for_path(orders_path);
+    let mut sid_candidates: Vec<String> = vec![tombstone_sid_tok];
+    if let Some(raw_sid) = target_session_id
+        .map(str::trim)
+        .filter(|s| is_valid_checkout_session_id(s))
+    {
+        if !sid_candidates.iter().any(|c| c == raw_sid) {
+            sid_candidates.push(raw_sid.to_owned());
+        }
+        if let Some(blinded) = blind_kind_marker(&blind_key, "session", raw_sid)
+            && !sid_candidates.iter().any(|c| c == &blinded)
+        {
+            sid_candidates.push(blinded);
+        }
+    }
+    let has_positive =
+        try_has_positive_order_for_session_candidates(orders_path, &blind_key, &sid_candidates)?;
+    Ok(!has_positive)
 }
 
 struct AwaitingAsyncOrderEntry {
@@ -7014,9 +7328,9 @@ fn try_find_awaiting_async_order_details_with_refund_state(
                 zeroize_json_value(&mut val);
                 continue;
             }
-            let is_eea = st == "refunded_eea_excluded";
+            let is_refund_tombstone = is_protected_refund_tombstone_status(st.as_str());
             let matched = tokens.matches_json_session(&val)
-                || (is_eea
+                || (is_refund_tombstone
                     && val["payment_refs"].as_array().is_some_and(|arr| {
                         arr.iter()
                             .any(|x| x.as_str().is_some_and(|r| tokens.matches_token(r)))
@@ -7036,8 +7350,14 @@ fn try_find_awaiting_async_order_details_with_refund_state(
             zeroize_json_value(&mut val);
             if matched {
                 return Ok(match st.as_str() {
-                    "refunded_eea_excluded" => Some(AwaitingAsyncOrderEntry {
+                    AWAITING_STATUS_REFUNDED_EEA => Some(AwaitingAsyncOrderEntry {
                         state: AsyncOrderState::RefundedEeaExcluded,
+                        updated_at: ts,
+                        order_type: ot,
+                        refund_state,
+                    }),
+                    AWAITING_STATUS_REFUNDED_PREPAID_CAP => Some(AwaitingAsyncOrderEntry {
+                        state: AsyncOrderState::RefundedPrepaidCapExceeded,
                         updated_at: ts,
                         order_type: ot,
                         refund_state,
@@ -7335,6 +7655,103 @@ pub async fn enforce_eea_excluded_checkout_session(
     Ok(())
 }
 
+/// Enforces the prepaid top-up cap (`> MAX_PREPAID_TOPUP_QUANTITY` packs on a `prepaid` card):
+/// 1. Durably writes a `pr1:`-blinded `"refunded_prepaid_cap_exceeded"` tombstone to
+///    `<orders_path>.awaiting.jsonl` first (`0600`, `O_NOFOLLOW`, `sync_all`, parent-dir `fsync`),
+/// 2. Issues `POST /v1/refunds` (`metadata[s3nomi_prepaid_cap_exceeded]="1"`) if not already
+///    refunded and `amount_total != Some(0)`,
+/// 3. Upgrades the tombstone's `refund_state` to `"completed"` + any newly discovered
+///    `charge`/`payment_intent` refs,
+/// 4. Never appends the over-cap top-up order to `orders.jsonl`.
+pub async fn enforce_prepaid_cap_exceeded_checkout_session(
+    stripe_cfg: &StripeConfig,
+    lookup_guard: Option<&StripeLookupGuard>,
+    session: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(sid) = session["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| is_valid_checkout_session_id(s))
+    else {
+        return Err("prepaid-cap-exceeded checkout session missing valid cs_ session_id".into());
+    };
+    let pi_id = session["payment_intent"]["id"]
+        .as_str()
+        .or_else(|| session["payment_intent"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let first_pi_charge = session["payment_intent"]["charges"]["data"]
+        .as_array()
+        .and_then(|a| a.first());
+    let ch_id = session["payment_intent"]["latest_charge"]["id"]
+        .as_str()
+        .or_else(|| session["payment_intent"]["latest_charge"].as_str())
+        .or_else(|| session["latest_charge"]["id"].as_str())
+        .or_else(|| session["latest_charge"].as_str())
+        .or_else(|| session["charge"]["id"].as_str())
+        .or_else(|| session["charge"].as_str())
+        .or_else(|| first_pi_charge.and_then(|c| c["id"].as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut refs: Vec<String> = Vec::new();
+    for r in [pi_id, ch_id].into_iter().flatten() {
+        refs.push(r.to_owned());
+    }
+
+    let orders_path = stripe_cfg.orders_path.clone();
+    let orders_path_tomb = orders_path.clone();
+    let sid_owned = sid.to_owned();
+    let initial_refs = refs.clone();
+    run_queue_blocking_io(&orders_path, move || {
+        let ref_slices: Vec<&str> = initial_refs.iter().map(String::as_str).collect();
+        record_refunded_prepaid_cap_exceeded(
+            &orders_path_tomb,
+            &sid_owned,
+            "topup",
+            &ref_slices,
+            "pending_refund",
+        )
+    })
+    .await
+    .map_err(|e| format!("failed to persist initial prepaid-cap refund tombstone: {e}"))?;
+    if let Some(guard) = lookup_guard {
+        guard.clear_session(sid);
+    }
+
+    let already_refunded = stripe::is_checkout_session_already_refunded(session);
+    let is_zero_amount = session["amount_total"].as_i64() == Some(0);
+    if !already_refunded && !is_zero_amount {
+        let outcome = stripe::create_prepaid_cap_refund(stripe_cfg, pi_id, ch_id).await?;
+        if let Some(ch) = outcome.charge_id {
+            refs.push(ch);
+        }
+        if let Some(pi) = outcome.payment_intent_id {
+            refs.push(pi);
+        }
+    }
+
+    let orders_path_fin = stripe_cfg.orders_path.clone();
+    let sid_fin = sid.to_owned();
+    run_queue_blocking_io(&orders_path, move || {
+        let ref_slices: Vec<&str> = refs.iter().map(String::as_str).collect();
+        record_refunded_prepaid_cap_exceeded(
+            &orders_path_fin,
+            &sid_fin,
+            "topup",
+            &ref_slices,
+            "completed",
+        )
+    })
+    .await
+    .map_err(|e| format!("failed to finalize prepaid-cap refund tombstone: {e}"))?;
+
+    if let Some(guard) = lookup_guard {
+        guard.clear_session(sid);
+    }
+    Ok(())
+}
+
 /// Resolves the current non-destructive status of `session_id` without blocking Tokio async worker
 /// threads on `std::fs`, `flock`, or `sync_data`, gating concurrent blocking probes behind a bounded
 /// per-queue `Semaphore`, propagating local storage/lock/symlink errors as `TemporaryError` (`503`)
@@ -7362,7 +7779,7 @@ pub async fn resolve_order_status(
     enum LocalProbe {
         Resolved(OrderStatusResolution),
         StaleAwaitingAsync { order_type: String },
-        PendingEeaRefund,
+        PendingRefund(AsyncOrderState),
         Absent,
     }
 
@@ -7377,17 +7794,26 @@ pub async fn resolve_order_status(
             &sid_owned,
         )?;
         if let Some(AwaitingAsyncOrderEntry {
-            state: AsyncOrderState::RefundedEeaExcluded,
+            state:
+                state @ (AsyncOrderState::RefundedEeaExcluded
+                | AsyncOrderState::RefundedPrepaidCapExceeded),
             ref refund_state,
             ..
         }) = awaiting_entry
         {
             if refund_state.as_deref() != Some("pending_refund") || !has_stripe_secret {
-                return Ok(LocalProbe::Resolved(
-                    OrderStatusResolution::RefundedEeaExcluded,
-                ));
+                let resolved = match state {
+                    AsyncOrderState::RefundedEeaExcluded => {
+                        OrderStatusResolution::RefundedEeaExcluded
+                    }
+                    AsyncOrderState::RefundedPrepaidCapExceeded => {
+                        OrderStatusResolution::RefundedPrepaidCapExceeded
+                    }
+                    _ => unreachable!(),
+                };
+                return Ok(LocalProbe::Resolved(resolved));
             }
-            return Ok(LocalProbe::PendingEeaRefund);
+            return Ok(LocalProbe::PendingRefund(state));
         }
         if let Some(mut meta) = try_peek_provisioned_result_with_ttl(
             &orders_path_for_probe,
@@ -7437,6 +7863,12 @@ pub async fn resolve_order_status(
                 OrderStatusResolution::RefundedEeaExcluded,
             )),
             Some(AwaitingAsyncOrderEntry {
+                state: AsyncOrderState::RefundedPrepaidCapExceeded,
+                ..
+            }) => Ok(LocalProbe::Resolved(
+                OrderStatusResolution::RefundedPrepaidCapExceeded,
+            )),
+            Some(AwaitingAsyncOrderEntry {
                 state: AsyncOrderState::PaymentFailed,
                 ..
             }) => Ok(LocalProbe::Resolved(OrderStatusResolution::Failed)),
@@ -7466,18 +7898,19 @@ pub async fn resolve_order_status(
         }
     };
 
-    let (stale_awaiting_order_type, pending_eea_refund) = match local_probe {
+    let (stale_awaiting_order_type, pending_refund_kind) = match local_probe {
         LocalProbe::Resolved(resolved) => return resolved,
-        LocalProbe::StaleAwaitingAsync { order_type } => (Some(order_type), false),
-        LocalProbe::PendingEeaRefund => (None, true),
-        LocalProbe::Absent => (None, false),
+        LocalProbe::StaleAwaitingAsync { order_type } => (Some(order_type), None),
+        LocalProbe::PendingRefund(kind) => (None, Some(kind)),
+        LocalProbe::Absent => (None, None),
     };
+    let pending_refund = pending_refund_kind.is_some();
     let had_stale_awaiting = stale_awaiting_order_type.is_some();
 
     if stripe_cfg.secret_key.is_none()
         || !stripe::is_valid_stripe_checkout_session_id(stripe_cfg, sid)
     {
-        return if pending_eea_refund {
+        return if pending_refund {
             OrderStatusResolution::TemporaryError
         } else if had_stale_awaiting {
             OrderStatusResolution::AwaitingAsyncPayment
@@ -7486,12 +7919,12 @@ pub async fn resolve_order_status(
         };
     }
 
-    if pending_eea_refund {
+    if pending_refund {
         lookup_guard.clear_session(sid);
     }
     match lookup_guard.check_before_stripe_lookup(sid, client_rate_key) {
         StripeLookupGate::CachedNotFound => {
-            return if pending_eea_refund {
+            return if pending_refund {
                 OrderStatusResolution::TemporaryError
             } else if had_stale_awaiting {
                 OrderStatusResolution::AwaitingAsyncPayment
@@ -7500,7 +7933,7 @@ pub async fn resolve_order_status(
             };
         }
         StripeLookupGate::RateLimited { retry_after_secs } => {
-            return if pending_eea_refund {
+            return if pending_refund {
                 OrderStatusResolution::TemporaryError
             } else if had_stale_awaiting {
                 OrderStatusResolution::AwaitingAsyncPayment
@@ -7514,7 +7947,8 @@ pub async fn resolve_order_status(
     match stripe::fetch_checkout_session_status(stripe_cfg, sid).await {
         Ok(CheckoutSessionLookup::Paid(s)) => {
             let eea = stripe::inspect_checkout_session_eea_details(&s);
-            if eea.eea_excluded {
+            if eea.eea_excluded || pending_refund_kind == Some(AsyncOrderState::RefundedEeaExcluded)
+            {
                 return match enforce_eea_excluded_checkout_session(
                     stripe_cfg,
                     Some(lookup_guard),
@@ -7528,6 +7962,29 @@ pub async fn resolve_order_status(
                         OrderStatusResolution::TemporaryError
                     }
                 };
+            }
+            if stripe::is_prepaid_topup_over_cap(&s)
+                || pending_refund_kind == Some(AsyncOrderState::RefundedPrepaidCapExceeded)
+            {
+                return match enforce_prepaid_cap_exceeded_checkout_session(
+                    stripe_cfg,
+                    Some(lookup_guard),
+                    &s,
+                )
+                .await
+                {
+                    Ok(()) => OrderStatusResolution::RefundedPrepaidCapExceeded,
+                    Err(e) => {
+                        tracing::error!(
+                            "prepaid top-up cap refund enforcement failed on /welcome lookup: {e}"
+                        );
+                        OrderStatusResolution::TemporaryError
+                    }
+                };
+            }
+            if stripe::is_checkout_session_already_refunded(&s) {
+                lookup_guard.clear_session(sid);
+                return OrderStatusResolution::Failed;
             }
             let evt_id = format!("evt_sync_{sid}");
             let record = match stripe::normalize_checkout_session_order_record_with_cfg(
@@ -7624,7 +8081,7 @@ pub async fn resolve_order_status(
             OrderStatusResolution::AwaitingAsyncPayment
         }
         Ok(CheckoutSessionLookup::Expired) => {
-            if pending_eea_refund {
+            if pending_refund {
                 OrderStatusResolution::TemporaryError
             } else if let Some(order_type) = stale_awaiting_order_type {
                 let orders_path = stripe_cfg.orders_path.clone();
@@ -7649,7 +8106,7 @@ pub async fn resolve_order_status(
             }
         }
         Ok(CheckoutSessionLookup::NonExistent) => {
-            if pending_eea_refund {
+            if pending_refund {
                 OrderStatusResolution::TemporaryError
             } else {
                 lookup_guard.record_negative_lookup(sid, stripe::NEGATIVE_NONEXISTENT_TTL);
@@ -7657,7 +8114,7 @@ pub async fn resolve_order_status(
             }
         }
         Ok(CheckoutSessionLookup::NotFound) => {
-            if pending_eea_refund {
+            if pending_refund {
                 OrderStatusResolution::TemporaryError
             } else {
                 lookup_guard.record_negative_lookup(sid, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
@@ -11745,8 +12202,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&secret_file, std::fs::Permissions::from_mode(0o600))
-                .unwrap();
+            std::fs::set_permissions(&secret_file, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let secret_path = secret_file.to_string_lossy().into_owned();
 
@@ -11826,9 +12282,11 @@ mod tests {
             std::fs::write(&world_readable, "sk_live_world_readable\n").unwrap();
             std::fs::set_permissions(&world_readable, std::fs::Permissions::from_mode(0o644))
                 .unwrap();
-            let perm_err =
-                read_secret_file_zeroizing(world_readable.to_str().unwrap(), "STRIPE_SECRET_KEY_FILE")
-                    .unwrap_err();
+            let perm_err = read_secret_file_zeroizing(
+                world_readable.to_str().unwrap(),
+                "STRIPE_SECRET_KEY_FILE",
+            )
+            .unwrap_err();
             assert!(perm_err.contains("insecure permissions"));
             assert!(!perm_err.contains("sk_live_world_readable"));
         }
@@ -11926,6 +12384,437 @@ mod tests {
             assert!(fifo_err.contains("regular file"));
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn prepaid_over_cap_webhook_refund_tombstone_blocks_welcome_fallback_from_queuing_order()
+    {
+        use axum::extract::Path as AxumPath;
+        use axum::routing::{get, post};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_orders_prepaid_tomb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+        let blind_key = [0x55u8; 32];
+        let q = OrderQueue::spawn_with_policy_and_blind_key(
+            &orders_path,
+            QueueRetentionPolicy::default(),
+            blind_key,
+        )
+        .await
+        .unwrap();
+
+        let sid = "cs_live_prepaid_tenpack_wh_12345";
+        let pi = "pi_prepaid_tenpack_wh_1";
+        let ch = "ch_prepaid_tenpack_wh_1";
+        let refund_posts = Arc::new(AtomicUsize::new(0));
+        let session_gets = Arc::new(AtomicUsize::new(0));
+        let rp = refund_posts.clone();
+        let sg = session_gets.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let app = axum::Router::new()
+                .route(
+                    "/v1/refunds",
+                    post(move || {
+                        let rp = rp.clone();
+                        async move {
+                            rp.fetch_add(1, Ordering::SeqCst);
+                            axum::Json(serde_json::json!({
+                                "id": "re_prepaid_wh_1",
+                                "charge": ch,
+                                "payment_intent": pi
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/checkout/sessions/{id}",
+                    get(move |AxumPath(id): AxumPath<String>| {
+                        let sg = sg.clone();
+                        async move {
+                            sg.fetch_add(1, Ordering::SeqCst);
+                            // Stripe leaves `payment_status: "paid"` even after `POST /v1/refunds`.
+                            axum::Json(serde_json::json!({
+                                "id": id,
+                                "object": "checkout.session",
+                                "livemode": true,
+                                "mode": "payment",
+                                "status": "complete",
+                                "payment_status": "paid",
+                                "amount_total": 10000,
+                                "metadata": {
+                                    "order_type": "topup",
+                                    "access_key_id": "AKIA1234567890ABCDEF",
+                                    "unit_quota_gb": "10",
+                                    "topup_quantity": "10"
+                                },
+                                "payment_intent": {
+                                    "id": pi,
+                                    "latest_charge": {
+                                        "id": ch,
+                                        "refunded": true,
+                                        "amount": 10000,
+                                        "amount_refunded": 10000,
+                                        "payment_method_details": {
+                                            "type": "card",
+                                            "card": { "country": "US", "funding": "prepaid" }
+                                        }
+                                    }
+                                }
+                            }))
+                        }
+                    }),
+                );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = StripeConfig {
+            secret_key: Some(stripe::shared_secret("sk_live_prepaid_wh_test")),
+            secret_key_error: None,
+            webhook_secret: None,
+            webhook_secret_error: None,
+            site_url: "https://s3nomi.net".into(),
+            api_base: format!("http://{addr}"),
+            price_id: None,
+            pass_price_id: None,
+            starter_pass_price_id: None,
+            topup_price_id: None,
+            portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
+            orders_path: orders_path.clone(),
+        };
+        let guard = StripeLookupGuard::new();
+
+        let webhook_session = serde_json::json!({
+            "id": sid,
+            "object": "checkout.session",
+            "livemode": true,
+            "mode": "payment",
+            "payment_status": "paid",
+            "amount_total": 10000,
+            "metadata": {
+                "order_type": "topup",
+                "access_key_id": "AKIA1234567890ABCDEF",
+                "unit_quota_gb": "10",
+                "topup_quantity": "10"
+            },
+            "payment_intent": {
+                "id": pi,
+                "latest_charge": {
+                    "id": ch,
+                    "refunded": false,
+                    "amount": 10000,
+                    "amount_refunded": 0,
+                    "payment_method_details": {
+                        "type": "card",
+                        "card": { "country": "US", "funding": "prepaid" }
+                    }
+                }
+            }
+        });
+        enforce_prepaid_cap_exceeded_checkout_session(&cfg, Some(&guard), &webhook_session)
+            .await
+            .unwrap();
+        assert_eq!(refund_posts.load(Ordering::SeqCst), 1);
+
+        // Tombstone must store only `pr1:`-blinded tokens (no plaintext Stripe IDs).
+        let raw_awaiting = std::fs::read_to_string(&awaiting_path).unwrap();
+        for plain in [sid, pi, ch] {
+            assert!(!raw_awaiting.contains(plain));
+        }
+
+        // `/welcome` fallback lookup must return `RefundedPrepaidCapExceeded` from local tombstone
+        // with zero outbound Stripe GETs and zero `orders.jsonl` rows.
+        assert_eq!(
+            resolve_order_status(&cfg, &q, &guard, false, sid, None).await,
+            OrderStatusResolution::RefundedPrepaidCapExceeded
+        );
+        assert_eq!(session_gets.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            std::fs::read_to_string(&orders_path)
+                .unwrap_or_default()
+                .lines()
+                .count(),
+            0
+        );
+
+        // Local tombstone suppresses `charge.refunded` -> `revoke_topup` when unprovisioned.
+        assert!(
+            try_should_suppress_prepaid_cap_revocation(&orders_path, &[ch, pi], Some(sid)).unwrap()
+        );
+        assert!(try_should_suppress_prepaid_cap_revocation(&orders_path, &[ch], None).unwrap());
+
+        // Attempting to overwrite with `"failed"` or `"awaiting_payment"` must not downgrade tombstone.
+        record_awaiting_async_order(&orders_path, sid, "topup", "failed").unwrap();
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, sid),
+            Some(AsyncOrderState::RefundedPrepaidCapExceeded)
+        );
+
+        // Anti-clawback safety: if a positive order WAS written by a race, revocation is NOT suppressed.
+        q.append(
+            "evt_race_pos_1".into(),
+            &serde_json::json!({
+                "event_id": "evt_race_pos_1",
+                "session_id": sid,
+                "order_type": "topup",
+                "access_key_id": "AKIA1234567890ABCDEF",
+                "quota_gb": "100"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !try_should_suppress_prepaid_cap_revocation(&orders_path, &[ch, pi], Some(sid))
+                .unwrap()
+        );
+        assert!(!try_should_suppress_prepaid_cap_revocation(&orders_path, &[ch], None).unwrap());
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn welcome_fallback_enforces_prepaid_over_cap_auto_refund_when_webhook_delayed() {
+        use axum::extract::Path as AxumPath;
+        use axum::routing::{get, post};
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_orders_prepaid_delayed_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+        let blind_key = [0x66u8; 32];
+        let q = OrderQueue::spawn_with_policy_and_blind_key(
+            &orders_path,
+            QueueRetentionPolicy::default(),
+            blind_key,
+        )
+        .await
+        .unwrap();
+
+        let sid_prepaid = "cs_live_prepaid_delayed_123456";
+        let sid_refunded_other = "cs_live_other_refunded_1234567";
+        let pi_prepaid = "pi_prepaid_delayed_1";
+        let ch_prepaid = "ch_prepaid_delayed_1";
+        let pi_other = "pi_other_refunded_1";
+        let ch_other = "ch_other_refunded_1";
+
+        let refund_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let fail_refund = Arc::new(AtomicBool::new(true));
+        let session_gets = Arc::new(AtomicUsize::new(0));
+        let rb = refund_bodies.clone();
+        let fr = fail_refund.clone();
+        let sg = session_gets.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let app = axum::Router::new()
+                .route(
+                    "/v1/checkout/sessions/{sid}",
+                    get(move |AxumPath(sid): AxumPath<String>| {
+                        let sg = sg.clone();
+                        async move {
+                            sg.fetch_add(1, Ordering::SeqCst);
+                            if sid == sid_refunded_other {
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "object": "checkout.session",
+                                    "livemode": true,
+                                    "mode": "payment",
+                                    "status": "complete",
+                                    "payment_status": "paid",
+                                    "amount_total": 3000,
+                                    "metadata": {
+                                        "order_type": "topup",
+                                        "access_key_id": "AKIA1234567890ABCDEF",
+                                        "unit_quota_gb": "10",
+                                        "topup_quantity": "3"
+                                    },
+                                    "payment_intent": pi_other
+                                }))
+                            } else {
+                                axum::Json(serde_json::json!({
+                                    "id": sid,
+                                    "object": "checkout.session",
+                                    "livemode": true,
+                                    "mode": "payment",
+                                    "status": "complete",
+                                    "payment_status": "paid",
+                                    "amount_total": 5000,
+                                    "metadata": {
+                                        "order_type": "topup",
+                                        "access_key_id": "AKIA1234567890ABCDEF",
+                                        "unit_quota_gb": "10",
+                                        "topup_quantity": "5"
+                                    },
+                                    "payment_intent": pi_prepaid
+                                }))
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/payment_intents/{id}",
+                    get(move |AxumPath(id): AxumPath<String>| async move {
+                        if id == pi_other {
+                            axum::Json(serde_json::json!({
+                                "id": id,
+                                "payment_method": {
+                                    "card": { "country": "US", "funding": "credit" }
+                                },
+                                "latest_charge": {
+                                    "id": ch_other,
+                                    "refunded": true,
+                                    "amount": 3000,
+                                    "amount_refunded": 3000,
+                                    "payment_method_details": {
+                                        "type": "card",
+                                        "card": { "country": "US", "funding": "credit" }
+                                    }
+                                }
+                            }))
+                        } else {
+                            axum::Json(serde_json::json!({
+                                "id": id,
+                                "payment_method": {
+                                    "card": { "country": "US", "funding": "prepaid" }
+                                },
+                                "latest_charge": {
+                                    "id": ch_prepaid,
+                                    "refunded": false,
+                                    "amount": 5000,
+                                    "amount_refunded": 0,
+                                    "payment_method_details": {
+                                        "type": "card",
+                                        "card": { "country": "US", "funding": "prepaid" }
+                                    }
+                                }
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/refunds",
+                    post(move |body: String| {
+                        let rb = rb.clone();
+                        let fr = fr.clone();
+                        async move {
+                            rb.lock().unwrap().push(body);
+                            if fr.load(Ordering::SeqCst) {
+                                (
+                                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                    axum::Json(
+                                        serde_json::json!({ "error": { "type": "api_error" } }),
+                                    ),
+                                )
+                            } else {
+                                (
+                                    axum::http::StatusCode::OK,
+                                    axum::Json(serde_json::json!({
+                                        "id": "re_prepaid_delayed_1",
+                                        "charge": ch_prepaid,
+                                        "payment_intent": pi_prepaid
+                                    })),
+                                )
+                            }
+                        }
+                    }),
+                );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = StripeConfig {
+            secret_key: Some(stripe::shared_secret("sk_live_prepaid_delayed_test")),
+            secret_key_error: None,
+            webhook_secret: None,
+            webhook_secret_error: None,
+            site_url: "https://s3nomi.net".into(),
+            api_base: format!("http://{addr}"),
+            price_id: None,
+            pass_price_id: None,
+            starter_pass_price_id: None,
+            topup_price_id: None,
+            portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
+            orders_path: orders_path.clone(),
+        };
+        let guard = StripeLookupGuard::new();
+
+        // 1. Transient refund 503 returns `TemporaryError` (never queues `evt_sync_<sid>`),
+        //    writes `pending_refund` tombstone, and retries when Stripe recovers.
+        assert_eq!(
+            resolve_order_status(&cfg, &q, &guard, false, sid_prepaid, None).await,
+            OrderStatusResolution::TemporaryError
+        );
+        assert_eq!(refund_bodies.lock().unwrap().len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&orders_path)
+                .unwrap_or_default()
+                .lines()
+                .count(),
+            0
+        );
+
+        fail_refund.store(false, Ordering::SeqCst);
+        guard.record_negative_lookup(sid_prepaid, stripe::NEGATIVE_UNPAID_OR_FOREIGN_TTL);
+        assert_eq!(
+            resolve_order_status(&cfg, &q, &guard, false, sid_prepaid, None).await,
+            OrderStatusResolution::RefundedPrepaidCapExceeded
+        );
+        let bodies = refund_bodies.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[1].contains("metadata%5Bs3nomi_prepaid_cap_exceeded%5D=1"));
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, sid_prepaid),
+            Some(AsyncOrderState::RefundedPrepaidCapExceeded)
+        );
+        let raw_awaiting = std::fs::read_to_string(&awaiting_path).unwrap();
+        assert!(!raw_awaiting.contains(sid_prepaid));
+        assert!(!raw_awaiting.contains(pi_prepaid));
+        assert!(!raw_awaiting.contains(ch_prepaid));
+
+        // 2. Subsequent polls return `RefundedPrepaidCapExceeded` purely from local tombstone.
+        let gets_after = session_gets.load(Ordering::SeqCst);
+        assert_eq!(
+            resolve_order_status(&cfg, &q, &guard, false, sid_prepaid, None).await,
+            OrderStatusResolution::RefundedPrepaidCapExceeded
+        );
+        assert_eq!(session_gets.load(Ordering::SeqCst), gets_after);
+
+        // 3. Even a non-prepaid already-refunded Checkout Session (`payment_status: "paid"`) must
+        //    never be fallback-provisioned as `evt_sync_<sid>`.
+        assert_eq!(
+            resolve_order_status(&cfg, &q, &guard, false, sid_refunded_other, None).await,
+            OrderStatusResolution::Failed
+        );
+        assert_eq!(
+            std::fs::read_to_string(&orders_path)
+                .unwrap_or_default()
+                .lines()
+                .count(),
+            0
+        );
+
+        srv.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -6684,6 +6684,10 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
             status: "refunded_eea_excluded".into(),
             ..Default::default()
         },
+        crate::orders::OrderStatusResolution::RefundedPrepaidCapExceeded => WelcomeOrderView {
+            status: "refunded_prepaid_cap_exceeded".into(),
+            ..Default::default()
+        },
         crate::orders::OrderStatusResolution::Pending => WelcomeOrderView {
             status: "pending".into(),
             ..Default::default()
@@ -7523,6 +7527,7 @@ fn Welcome() -> impl IntoView {
                 if (ord.status == "provisioned" && !ord.secret_claimable)
                     || ord.status == "failed"
                     || ord.status == "refunded_eea_excluded"
+                    || ord.status == "refunded_prepaid_cap_exceeded"
                 {
                     s3nomi_clear_pending_claim_session(&sid);
                     saved_pending_claim.set(None);
@@ -8370,6 +8375,27 @@ fn Welcome() -> impl IntoView {
                                 <h1>{w.eea_h1}</h1>
                                 <div class="card" role="region" aria-label=w.eea_region_aria>
                                     <p class="alert" role="alert">{w.eea_body}</p>
+                                    <p class="fine">
+                                        {w.eea_fine_before_sid}
+                                        <code dir="ltr">{sid}</code>
+                                        {w.eea_fine_before_email}
+                                        <a href=mailto_btn.clone()>{email_label}</a>"."
+                                    </p>
+                                    <div class="cta-row">
+                                        <A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{w.return_pricing_btn}</A>
+                                        <a class="btn btn-ghost" href=mailto_btn>{w.contact_support_btn}</a>
+                                    </div>
+                                </div>
+                            }.into_any()
+                        }
+                        Some(order) if order.status == "refunded_prepaid_cap_exceeded" => {
+                            let legal = crate::legal::active_legal_config();
+                            let mailto_btn = format!("mailto:{}", legal.contact_email);
+                            let email_label = legal.contact_email;
+                            view! {
+                                <h1>{w.prepaid_cap_h1}</h1>
+                                <div class="card" role="region" aria-label=w.prepaid_cap_region_aria>
+                                    <p class="alert" role="alert">{w.prepaid_cap_body}</p>
                                     <p class="fine">
                                         {w.eea_fine_before_sid}
                                         <code dir="ltr">{sid}</code>

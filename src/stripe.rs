@@ -34,6 +34,10 @@ pub const EEA_EXCLUDED_COUNTRIES: [&str; 30] = [
 /// `charge.refunded` / `charge.dispute.created` webhooks never trigger `"revoke_topup"` or `"deactivate"`.
 pub const EEA_EXCLUDED_REFUND_META_KEY: &str = "s3nomi_eea_excluded";
 
+/// Metadata flag stamped on automatic prepaid top-up cap refunds (`POST /v1/refunds`) so downstream
+/// `charge.refunded` / `charge.dispute.created` webhooks never trigger a bogus `"revoke_topup"`.
+pub const PREPAID_CAP_EXCEEDED_REFUND_META_KEY: &str = "s3nomi_prepaid_cap_exceeded";
+
 const EEA_ONLY_PAYMENT_METHOD_TYPES: [&str; 7] = [
     "bancontact",
     "ideal",
@@ -4210,7 +4214,13 @@ pub async fn fetch_paid_checkout_session(
     session_id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
     match fetch_checkout_session_status(cfg, session_id).await? {
-        CheckoutSessionLookup::Paid(body) => Ok(Some(body)),
+        CheckoutSessionLookup::Paid(body) => {
+            if is_checkout_session_already_refunded(&body) {
+                Ok(None)
+            } else {
+                Ok(Some(body))
+            }
+        }
         CheckoutSessionLookup::AwaitingAsyncPayment(_)
         | CheckoutSessionLookup::Expired
         | CheckoutSessionLookup::NonExistent
@@ -5640,6 +5650,7 @@ async fn hydrate_payment_intent_tree(
     pi_val: &mut serde_json::Value,
     need_pm_evidence: bool,
     need_charge_id: bool,
+    need_charge_refund_check: bool,
 ) -> Result<(), String> {
     let pi_id_opt = str_or_obj_id(pi_val)
         .filter(|id| is_valid_stripe_payment_intent_id(id))
@@ -5678,7 +5689,9 @@ async fn hydrate_payment_intent_tree(
         &mut local_ch,
     );
 
-    if (!local_pm && need_pm_evidence || need_charge_id && local_ch.is_none())
+    if (!local_pm && need_pm_evidence
+        || need_charge_id && local_ch.is_none()
+        || need_charge_refund_check && pi_val["latest_charge"].is_string())
         && let Some(ch_id) = pi_val["latest_charge"]
             .as_str()
             .map(str::trim)
@@ -5739,28 +5752,51 @@ pub async fn hydrate_checkout_session_payment_details_for_eea(
     }
 
     let mut details = inspect_checkout_session_eea_details(session);
-    let needs_refund_ids =
-        details.eea_excluded && details.payment_status == "paid" && details.amount_total != Some(0);
+    let is_paid_positive = details.payment_status == "paid" && details.amount_total != Some(0);
+    let mut is_prepaid_over_cap = is_prepaid_topup_over_cap(session);
+    let mut needs_refund_ids = (details.eea_excluded || is_prepaid_over_cap) && is_paid_positive;
     let mut need_pm_evidence = !details.eea_excluded && !details.has_payment_method_evidence;
     let mut need_refund_target =
         needs_refund_ids && details.payment_intent_id.is_none() && details.charge_id.is_none();
+    let mut need_charge_refund_check =
+        is_paid_positive && !is_checkout_session_already_refunded(session);
+    let pi_has_unexpanded_latest_charge = session["payment_intent"].is_object()
+        && session["payment_intent"]["latest_charge"].is_string();
 
-    if !need_pm_evidence && !need_refund_target {
+    if !need_pm_evidence
+        && !need_refund_target
+        && !(need_charge_refund_check && pi_has_unexpanded_latest_charge)
+    {
         return Ok(());
     }
 
     // 1. Hydrate direct `session.payment_intent` if present.
-    if (need_pm_evidence || need_refund_target) && !session["payment_intent"].is_null() {
+    if (need_pm_evidence
+        || need_refund_target
+        || (need_charge_refund_check && pi_has_unexpanded_latest_charge))
+        && !session["payment_intent"].is_null()
+    {
         let mut pi_val = session["payment_intent"].clone();
-        hydrate_payment_intent_tree(cfg, key, &mut pi_val, need_pm_evidence, need_refund_target)
-            .await?;
+        hydrate_payment_intent_tree(
+            cfg,
+            key,
+            &mut pi_val,
+            need_pm_evidence,
+            need_refund_target,
+            need_charge_refund_check,
+        )
+        .await?;
         if let Some(obj) = session.as_object_mut() {
             obj.insert("payment_intent".to_string(), pi_val);
         }
         details = inspect_checkout_session_eea_details(session);
+        is_prepaid_over_cap = is_prepaid_topup_over_cap(session);
+        needs_refund_ids = (details.eea_excluded || is_prepaid_over_cap) && is_paid_positive;
         need_pm_evidence = !details.eea_excluded && !details.has_payment_method_evidence;
         need_refund_target =
             needs_refund_ids && details.payment_intent_id.is_none() && details.charge_id.is_none();
+        need_charge_refund_check =
+            is_paid_positive && !is_checkout_session_already_refunded(session);
     }
 
     // 2. Hydrate direct `session.payment_method` if unexpanded string.
@@ -5812,6 +5848,7 @@ pub async fn hydrate_checkout_session_payment_details_for_eea(
                     &mut inv_pi,
                     need_pm_evidence,
                     need_refund_target,
+                    need_charge_refund_check,
                 )
                 .await?;
                 if let Some(inv_obj) = session["invoice"].as_object_mut() {
@@ -5875,6 +5912,7 @@ pub async fn hydrate_checkout_session_payment_details_for_eea(
                     &mut inv_pi,
                     need_pm_evidence,
                     need_refund_target,
+                    need_charge_refund_check,
                 )
                 .await?;
                 if let Some(inv_obj) = session["subscription"]["latest_invoice"].as_object_mut() {
@@ -6090,16 +6128,117 @@ pub async fn create_prepaid_cap_refund(
         payment_intent_id,
         charge_id,
         "requested_by_customer",
-        "s3nomi_prepaid_cap_exceeded",
+        PREPAID_CAP_EXCEEDED_REFUND_META_KEY,
         "1",
     )
     .await
 }
 
+/// Returns `true` when a Stripe Charge object reports a full refund (`refunded == true` or
+/// `amount_refunded >= amount > 0`).
+pub fn is_charge_value_fully_refunded(ch: &serde_json::Value) -> bool {
+    if !ch.is_object() {
+        return false;
+    }
+    if ch.get("refunded") == Some(&serde_json::Value::Bool(true)) {
+        return true;
+    }
+    if let (Some(a), Some(r)) = (
+        ch.get("amount").and_then(serde_json::Value::as_i64),
+        ch.get("amount_refunded")
+            .and_then(serde_json::Value::as_i64),
+    ) && a > 0
+        && r >= a
+    {
+        return true;
+    }
+    false
+}
+
+/// Returns `true` when any hydrated charge attached to a Stripe Checkout Session has already been
+/// fully refunded (`refunded == true` or `amount_refunded >= amount > 0`). Stripe leaves
+/// `checkout.session.payment_status == "paid"` even after `POST /v1/refunds`, so callers must check
+/// this before fallback-provisioning `evt_sync_<sid>`.
+pub fn is_checkout_session_already_refunded(s: &serde_json::Value) -> bool {
+    let pi_first_charge = s["payment_intent"]["charges"]["data"]
+        .as_array()
+        .and_then(|a| a.first())
+        .unwrap_or(&serde_json::Value::Null);
+    let inv_pi_first_charge = s["invoice"]["payment_intent"]["charges"]["data"]
+        .as_array()
+        .and_then(|a| a.first())
+        .unwrap_or(&serde_json::Value::Null);
+    let sub_inv_pi_first_charge = s["subscription"]["latest_invoice"]["payment_intent"]["charges"]
+        ["data"]
+        .as_array()
+        .and_then(|a| a.first())
+        .unwrap_or(&serde_json::Value::Null);
+    [
+        &s["payment_intent"]["latest_charge"],
+        &s["latest_charge"],
+        &s["charge"],
+        pi_first_charge,
+        &s["invoice"]["charge"],
+        &s["invoice"]["payment_intent"]["latest_charge"],
+        inv_pi_first_charge,
+        &s["subscription"]["latest_invoice"]["charge"],
+        &s["subscription"]["latest_invoice"]["payment_intent"]["latest_charge"],
+        sub_inv_pi_first_charge,
+    ]
+    .iter()
+    .any(|ch| is_charge_value_fully_refunded(ch))
+}
+
+fn has_prepaid_cap_exceeded_refund_marker(
+    meta_sources: &[&serde_json::Value],
+    charge_objs: &[&serde_json::Value],
+) -> bool {
+    if meta_sources
+        .iter()
+        .any(|m| is_truthy_json_flag(&m[PREPAID_CAP_EXCEEDED_REFUND_META_KEY]))
+    {
+        return true;
+    }
+    for ch in charge_objs {
+        if let Some(refunds) = ch["refunds"]["data"].as_array()
+            && refunds.iter().any(|rf| {
+                is_truthy_json_flag(&rf["metadata"][PREPAID_CAP_EXCEEDED_REFUND_META_KEY])
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Returns `true` when a hydrated top-up Checkout Session was paid with a `prepaid` card
-/// (`payment_method_details.card.funding == "prepaid"`) and requests more than
-/// `MAX_PREPAID_TOPUP_QUANTITY` (`2`) packs (`> 20 GiB`).
+/// (`card.funding == "prepaid"`) and requests more than `MAX_PREPAID_TOPUP_QUANTITY` (`2`) packs
+/// (`> 20 GiB`), or when `s3nomi_prepaid_cap_exceeded` is already stamped on its session,
+/// PaymentIntent, charge, or refund metadata.
 pub fn is_prepaid_topup_over_cap(s: &serde_json::Value) -> bool {
+    let pi_first_charge = s["payment_intent"]["charges"]["data"]
+        .as_array()
+        .and_then(|a| a.first())
+        .unwrap_or(&serde_json::Value::Null);
+    if has_prepaid_cap_exceeded_refund_marker(
+        &[
+            &s["metadata"],
+            &s["payment_intent"]["metadata"],
+            &s["payment_intent"]["latest_charge"]["metadata"],
+            &s["latest_charge"]["metadata"],
+            &s["charge"]["metadata"],
+            &pi_first_charge["metadata"],
+        ],
+        &[
+            s,
+            &s["payment_intent"]["latest_charge"],
+            &s["latest_charge"],
+            &s["charge"],
+            pi_first_charge,
+        ],
+    ) {
+        return true;
+    }
     let is_topup = s["metadata"]["order_type"]
         .as_str()
         .is_some_and(|ot| ot.trim().eq_ignore_ascii_case("topup"));
@@ -6110,6 +6249,9 @@ pub fn is_prepaid_topup_over_cap(s: &serde_json::Value) -> bool {
         &s["payment_intent"]["latest_charge"]["payment_method_details"]["card"]["funding"],
         &s["latest_charge"]["payment_method_details"]["card"]["funding"],
         &s["charge"]["payment_method_details"]["card"]["funding"],
+        &s["payment_intent"]["payment_method"]["card"]["funding"],
+        &s["payment_method"]["card"]["funding"],
+        &pi_first_charge["payment_method_details"]["card"]["funding"],
     ]
     .iter()
     .any(|v| {
@@ -6884,7 +7026,9 @@ pub fn extract_webhook_order_record_with_cfg(
                 &ch_inv["parent"]["subscription_details"]["metadata"],
                 &ch_inv["metadata"],
             ];
-            if has_eea_excluded_refund_marker(&eea_meta_sources, Some(ch)) {
+            if has_eea_excluded_refund_marker(&eea_meta_sources, Some(ch))
+                || has_prepaid_cap_exceeded_refund_marker(&eea_meta_sources, &[ch])
+            {
                 return Ok(None);
             }
             let meta_sources = [
@@ -11914,6 +12058,157 @@ mod tests {
             }
         });
         assert!(!is_prepaid_topup_over_cap(&credit_5_packs));
+
+        // Alternate hydrated `card.funding` locations + explicit metadata marker.
+        for alt in [
+            serde_json::json!({
+                "metadata": { "order_type": "topup", "unit_quota_gb": "10", "topup_quantity": "3" },
+                "latest_charge": { "payment_method_details": { "card": { "funding": "prepaid" } } }
+            }),
+            serde_json::json!({
+                "metadata": { "order_type": "topup", "unit_quota_gb": "10", "topup_quantity": "3" },
+                "charge": { "payment_method_details": { "card": { "funding": "prepaid" } } }
+            }),
+            serde_json::json!({
+                "metadata": { "order_type": "topup", "unit_quota_gb": "10", "topup_quantity": "3" },
+                "payment_intent": { "payment_method": { "card": { "funding": "prepaid" } } }
+            }),
+            serde_json::json!({
+                "metadata": { "order_type": "topup", "unit_quota_gb": "10", "topup_quantity": "3" },
+                "payment_method": { "card": { "funding": "prepaid" } }
+            }),
+            serde_json::json!({
+                "metadata": { "order_type": "topup", "unit_quota_gb": "10", "topup_quantity": "3" },
+                "payment_intent": {
+                    "charges": {
+                        "data": [{ "payment_method_details": { "card": { "funding": "prepaid" } } }]
+                    }
+                }
+            }),
+            serde_json::json!({
+                "metadata": { "order_type": "topup", "unit_quota_gb": "10", "topup_quantity": "1" },
+                "payment_intent": {
+                    "latest_charge": {
+                        "refunds": { "data": [{ "metadata": { "s3nomi_prepaid_cap_exceeded": "1" } }] }
+                    }
+                }
+            }),
+        ] {
+            assert!(
+                is_prepaid_topup_over_cap(&alt),
+                "expected over-cap for {alt}"
+            );
+        }
+
+        // Refunded-charge inspection detects both `refunded: true` and `amount_refunded >= amount`.
+        assert!(is_checkout_session_already_refunded(&serde_json::json!({
+            "payment_intent": {
+                "charges": { "data": [{ "amount": 5000, "amount_refunded": 5000 }] }
+            }
+        })));
+        assert!(!is_checkout_session_already_refunded(&serde_json::json!({
+            "payment_intent": {
+                "latest_charge": { "refunded": false, "amount": 5000, "amount_refunded": 500 }
+            }
+        })));
+    }
+
+    #[test]
+    fn prepaid_over_cap_charge_refunded_webhook_suppresses_unprovisioned_revoke_topup() {
+        let live_cfg = cfg();
+        let refund_via_refunds_data = serde_json::json!({
+            "id": "evt_prepaid_cap_refund_1",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_prepaid_cap_1",
+                    "refunded": true,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
+                    "customer": "cus_victim_1",
+                    "payment_intent": "pi_prepaid_cap_1",
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIA1234567890ABCDEF",
+                        "unit_quota_gb": "10",
+                        "topup_quantity": "10",
+                        "price_id": "price_live_topup_10"
+                    },
+                    "refunds": {
+                        "data": [{
+                            "id": "re_prepaid_cap_1",
+                            "metadata": {
+                                "s3nomi_prepaid_cap_exceeded": "1"
+                            }
+                        }]
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            extract_webhook_order_record_with_cfg(&refund_via_refunds_data, Some(&live_cfg))
+                .unwrap(),
+            None
+        );
+
+        let refund_via_charge_meta = serde_json::json!({
+            "id": "evt_prepaid_cap_refund_2",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_prepaid_cap_2",
+                    "refunded": true,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
+                    "customer": "cus_victim_1",
+                    "payment_intent": "pi_prepaid_cap_2",
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIA1234567890ABCDEF",
+                        "unit_quota_gb": "10",
+                        "topup_quantity": "10",
+                        "s3nomi_prepaid_cap_exceeded": "1",
+                        "price_id": "price_live_topup_10"
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            extract_webhook_order_record_with_cfg(&refund_via_charge_meta, Some(&live_cfg))
+                .unwrap(),
+            None
+        );
+
+        // Normal user-requested refund (without `s3nomi_prepaid_cap_exceeded`) still emits `revoke_topup`.
+        let normal_refund = serde_json::json!({
+            "id": "evt_normal_topup_refund_1",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_normal_topup_1",
+                    "refunded": true,
+                    "amount": 2000,
+                    "amount_refunded": 2000,
+                    "customer": "cus_legit_1",
+                    "payment_intent": "pi_normal_topup_1",
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIA1234567890ABCDEF",
+                        "unit_quota_gb": "10",
+                        "topup_quantity": "2",
+                        "price_id": "price_live_topup_10"
+                    }
+                }
+            }
+        });
+        let (_, rec) = extract_webhook_order_record_with_cfg(&normal_refund, Some(&live_cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec["order_type"], "revoke_topup");
+        assert_eq!(rec["quota_gb"], "20");
     }
 
     #[test]

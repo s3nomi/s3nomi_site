@@ -418,6 +418,7 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("verifying_h1", w.verifying_h1),
             ("awaiting_h1", w.awaiting_h1),
             ("eea_h1", w.eea_h1),
+            ("prepaid_cap_h1", w.prepaid_cap_h1),
             ("failed_h1", w.failed_h1),
             ("not_found_h1", w.not_found_h1),
             ("topup_confirmed_h1", w.topup_confirmed_h1),
