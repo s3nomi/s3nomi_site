@@ -23852,6 +23852,216 @@ mod server {
             stripe_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
         }
+
+        #[tokio::test]
+        async fn post_ttl_cold_dr_claim_forwards_starter_and_prepaid_pass_metadata_after_compaction()
+         {
+            let captured_payloads: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+                Arc::new(std::sync::Mutex::new(Vec::new()));
+            let cap_srv = captured_payloads.clone();
+
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                        let cap = cap_srv.clone();
+                        async move {
+                            let tid = body["tenant_id"].as_str().unwrap_or("").to_string();
+                            cap.lock().unwrap().push(body);
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "status": "ok",
+                                    "order_type": "subscription",
+                                    "tenant_id": tid,
+                                    "secret_key": "RECOVERED_PASS_SECRET_KEY_0123456789ABCD"
+                                })),
+                            )
+                        }
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi_site_pass_cold_dr_claim_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+
+            let now_ts = orders::current_unix_secs();
+            let starter_sid = "cs_live_starter_pass_cold_dr_001";
+            let prepaid_legacy_sid = "cs_live_prepaid_legacy_cold_dr_001";
+            let claimed_old_sid = "cs_live_claimed_old_cold_dr_001";
+
+            // Seed:
+            // - Unclaimed Starter Pass past 15m TTL with plaintext secret still present (must scrub in place),
+            // - Unclaimed legacy 1-Year Prepaid Pass past 15m TTL with monthly_quota_bytes only (must derive "8.4"),
+            // - Claimed record past 24h (must shrink to tombstone during compaction).
+            let starter_rec = serde_json::json!({
+                "event_id": "evt_starter_cold_dr",
+                "session_id": starter_sid,
+                "order_type": "subscription",
+                "tenant_id": "cus_starter_cold_dr",
+                "bucket": "sn-startercolddr01",
+                "access_key": "AKIASTARTERCOLDDR001",
+                "secret_key": "STALE_STARTER_SECRET_PAST_TTL_0123456789",
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 40,
+                "monthly_quota_gb": "6.7",
+                "duration_days": 180,
+                "auto_renew": false,
+                "monthly_quota_bytes": 7_194_070_220_i64,
+                "yearly_quota_bytes": 42_949_672_960_i64,
+                "provisioned_at": now_ts.saturating_sub(2 * 86_400)
+            });
+            let prepaid_legacy_rec = serde_json::json!({
+                "event_id": "evt_prepaid_legacy_cold_dr",
+                "session_id": prepaid_legacy_sid,
+                "order_type": "subscription",
+                "tenant_id": "cus_prepaid_legacy_cold_dr",
+                "bucket": "sn-prepaidlegacy01",
+                "access_key": "AKIAPREPAIDLEGACY001",
+                "secret_key": serde_json::Value::Null,
+                "secret_key_burned": true,
+                "secret_key_claimed": false,
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "duration_days": 365,
+                "auto_renew": false,
+                "monthly_quota_bytes": 9_019_431_321_i64,
+                "yearly_quota_bytes": 107_374_182_400_i64,
+                "provisioned_at": now_ts.saturating_sub(2 * 86_400)
+            });
+            let claimed_old_rec = serde_json::json!({
+                "event_id": "evt_claimed_old_cold_dr",
+                "session_id": claimed_old_sid,
+                "order_type": "subscription",
+                "tenant_id": "cus_claimed_old_cold_dr",
+                "bucket": "sn-claimedoldcdr01",
+                "access_key": "AKIACLAIMEDOLDCDR001",
+                "secret_key": serde_json::Value::Null,
+                "secret_key_burned": true,
+                "secret_key_claimed": true,
+                "endpoint_url": "https://s3.s3nomi.net",
+                "quota_gb": 100,
+                "monthly_quota_gb": "8.4",
+                "duration_days": 365,
+                "auto_renew": false,
+                "provisioned_at": now_ts.saturating_sub(2 * 86_400)
+            });
+            std::fs::write(
+                &results_path,
+                format!("{starter_rec}\n{prepaid_legacy_rec}\n{claimed_old_rec}\n"),
+            )
+            .unwrap();
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_pass_cold_dr"),
+            )
+            .await;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+
+            // Trigger compaction (which also performs TTL scrubbing and tombstones the claimed record).
+            st.orders.compact_now().await.unwrap();
+            let post_compact_disk = std::fs::read_to_string(&results_path).unwrap();
+            assert!(!post_compact_disk.contains("STALE_STARTER_SECRET_PAST_TTL"));
+            let rows: Vec<serde_json::Value> = post_compact_disk
+                .lines()
+                .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+                .collect();
+            assert_eq!(
+                rows.iter()
+                    .find(|r| r["session_id"] == claimed_old_sid)
+                    .unwrap()["tombstone"],
+                true
+            );
+            let starter_disk = rows
+                .iter()
+                .find(|r| r["session_id"] == starter_sid)
+                .unwrap();
+            assert!(starter_disk["secret_key"].is_null());
+            assert_eq!(starter_disk["secret_key_burned"], true);
+            assert!(
+                !starter_disk["secret_key_claimed"]
+                    .as_bool()
+                    .unwrap_or(false)
+            );
+            assert_eq!(starter_disk["monthly_quota_gb"], "6.7");
+            assert_eq!(starter_disk["duration_days"], 180);
+            assert_eq!(starter_disk["auto_renew"], false);
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let site_srv = tokio::spawn({
+                let r = build_app_router(st);
+                async move {
+                    let _ = axum::serve(listener, r).await;
+                }
+            });
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // Claim Starter Pass post-15m TTL & compaction -> exact pass fields forwarded to /_s3nomi/admin/onboard.
+            let starter_claim = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body(format!("session_id={starter_sid}&format=json"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(starter_claim.status(), StatusCode::OK);
+
+            // Claim legacy pre-update 1-Year Prepaid Pass -> derived monthly_quota_gb "8.4" forwarded.
+            let prepaid_claim = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .body(format!("session_id={prepaid_legacy_sid}&format=json"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(prepaid_claim.status(), StatusCode::OK);
+
+            let payloads = captured_payloads.lock().unwrap().clone();
+            assert_eq!(payloads.len(), 2);
+
+            let starter_req = &payloads[0];
+            assert_eq!(starter_req["order_type"], "subscription");
+            assert_eq!(starter_req["tenant_id"], "cus_starter_cold_dr");
+            assert_eq!(starter_req["bucket"], "sn-startercolddr01");
+            assert_eq!(starter_req["payment_ref"], starter_sid);
+            assert_eq!(starter_req["quota_gb"], 40);
+            assert_eq!(starter_req["monthly_quota_gb"], "6.7");
+            assert_eq!(starter_req["duration_days"], 180);
+            assert_eq!(starter_req["auto_renew"], false);
+
+            let prepaid_req = &payloads[1];
+            assert_eq!(prepaid_req["order_type"], "subscription");
+            assert_eq!(prepaid_req["tenant_id"], "cus_prepaid_legacy_cold_dr");
+            assert_eq!(prepaid_req["bucket"], "sn-prepaidlegacy01");
+            assert_eq!(prepaid_req["payment_ref"], prepaid_legacy_sid);
+            assert_eq!(prepaid_req["quota_gb"], 100);
+            assert_eq!(prepaid_req["monthly_quota_gb"], "8.4");
+            assert_eq!(prepaid_req["duration_days"], 365);
+            assert_eq!(prepaid_req["auto_renew"], false);
+
+            site_srv.abort();
+            admin_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
     }
 }
 

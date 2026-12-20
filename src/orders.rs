@@ -3989,6 +3989,56 @@ pub fn validate_public_s3_endpoint_env(production: bool) -> Vec<String> {
     )
 }
 
+fn derive_monthly_quota_gb_from_bytes(monthly_quota_bytes: i64, quota_gb: u64) -> String {
+    const GIB: u128 = 1024 * 1024 * 1024;
+    if monthly_quota_bytes <= 0 || quota_gb == 0 {
+        return String::new();
+    }
+    let bytes = monthly_quota_bytes as u128;
+    let Some(max_bytes) = (quota_gb as u128).checked_mul(GIB) else {
+        return String::new();
+    };
+    if bytes > max_bytes {
+        return String::new();
+    }
+    for (scale, decimals) in [(1u128, 0usize), (10, 1), (100, 2), (1000, 3)] {
+        let Some(scaled_sum) = bytes
+            .checked_mul(scale)
+            .and_then(|v| v.checked_add(GIB / 2))
+        else {
+            continue;
+        };
+        let rounded = scaled_sum / GIB;
+        if rounded == 0 {
+            continue;
+        }
+        let Some(max_scaled) = (quota_gb as u128).checked_mul(scale) else {
+            continue;
+        };
+        if rounded > max_scaled {
+            continue;
+        }
+        let Some(prod) = rounded.checked_mul(GIB) else {
+            continue;
+        };
+        let expected_floor = prod / scale;
+        if expected_floor.abs_diff(bytes) <= 1 {
+            if decimals == 0 {
+                return rounded.to_string();
+            }
+            let whole = rounded / scale;
+            let frac = rounded % scale;
+            let frac_str = format!("{frac:0width$}", width = decimals);
+            let frac_trimmed = frac_str.trim_end_matches('0');
+            if frac_trimmed.is_empty() {
+                return whole.to_string();
+            }
+            return format!("{whole}.{frac_trimmed}");
+        }
+    }
+    String::new()
+}
+
 fn extract_metadata_from_disk_val(
     disk_val: &serde_json::Value,
     secret_claimable: bool,
@@ -4045,10 +4095,19 @@ fn extract_metadata_from_disk_val(
         .get("secret_authenticated")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
-    let monthly_quota_gb = match disk_val.get("monthly_quota_gb") {
+    let quota_gb = parse_json_quota_gb(&disk_val["quota_gb"], default_q);
+    let monthly_quota_bytes = disk_val["monthly_quota_bytes"].as_i64().unwrap_or(0);
+    let explicit_monthly_quota_gb = match disk_val.get("monthly_quota_gb") {
         Some(serde_json::Value::String(s)) => s.trim().to_string(),
         Some(serde_json::Value::Number(n)) => n.to_string(),
         _ => String::new(),
+    };
+    let monthly_quota_gb = if !explicit_monthly_quota_gb.is_empty() {
+        explicit_monthly_quota_gb
+    } else if !is_tombstone && order_type.eq_ignore_ascii_case("subscription") {
+        derive_monthly_quota_gb_from_bytes(monthly_quota_bytes, quota_gb)
+    } else {
+        String::new()
     };
     let duration_days = match disk_val.get("duration_days") {
         Some(serde_json::Value::Number(n)) => n
@@ -4093,11 +4152,11 @@ fn extract_metadata_from_disk_val(
         bucket,
         access_key,
         endpoint_url,
-        quota_gb: parse_json_quota_gb(&disk_val["quota_gb"], default_q),
+        quota_gb,
         monthly_quota_gb,
         duration_days,
         auto_renew,
-        monthly_quota_bytes: disk_val["monthly_quota_bytes"].as_i64().unwrap_or(0),
+        monthly_quota_bytes,
         yearly_quota_bytes: disk_val["yearly_quota_bytes"].as_i64().unwrap_or(0),
         secret_claimable,
         secret_key_burned,
@@ -12816,5 +12875,275 @@ mod tests {
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unclaimed_starter_pass_metadata_survives_ttl_scrub_cache_reload_and_compaction() {
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_starter_pass_meta_persist_{}_{}",
+            std::process::id(),
+            current_unix_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+
+        let t0 = 1_760_000_000u64;
+        let starter_sid = "cs_live_starter_pass_persist_001";
+        let claimed_sid = "cs_live_claimed_old_compact_001";
+        let legacy_sid = "cs_live_legacy_prepaid_fallback_001";
+
+        let starter_line = serde_json::json!({
+            "event_id": "evt_starter_persist_1",
+            "session_id": starter_sid,
+            "order_type": "subscription",
+            "tenant_id": "cus_starter_persist_1",
+            "bucket": "sn-starterpass0001",
+            "access_key": "AKIASTARTERPERSIST01",
+            "secret_key": "SECRET_STARTER_PASS_UNCLAIMED_0123456789",
+            "endpoint_url": "https://s3.s3nomi.net",
+            "quota_gb": 40,
+            "monthly_quota_gb": "6.7",
+            "duration_days": 180,
+            "auto_renew": false,
+            "monthly_quota_bytes": 7_194_070_220_i64,
+            "yearly_quota_bytes": 42_949_672_960_i64,
+            "provisioned_at": t0
+        });
+        let legacy_line = serde_json::json!({
+            "event_id": "evt_legacy_prepaid_1",
+            "session_id": legacy_sid,
+            "order_type": "subscription",
+            "tenant_id": "cus_legacy_prepaid_1",
+            "bucket": "sn-legacyprepaid001",
+            "access_key": "AKIALEGACYPREPAID001",
+            "secret_key": "SECRET_LEGACY_PREPAID_UNCLAIMED_01234567",
+            "endpoint_url": "https://s3.s3nomi.net",
+            "quota_gb": 100,
+            "duration_days": 365,
+            "auto_renew": false,
+            "monthly_quota_bytes": 9_019_431_321_i64,
+            "yearly_quota_bytes": 107_374_182_400_i64,
+            "provisioned_at": t0
+        });
+        let claimed_line = serde_json::json!({
+            "event_id": "evt_claimed_old_1",
+            "session_id": claimed_sid,
+            "order_type": "subscription",
+            "tenant_id": "cus_claimed_old_1",
+            "bucket": "sn-claimedold00001",
+            "access_key": "AKIACLAIMEDOLD000001",
+            "secret_key": serde_json::Value::Null,
+            "secret_key_burned": true,
+            "secret_key_claimed": true,
+            "endpoint_url": "https://s3.s3nomi.net",
+            "quota_gb": 100,
+            "monthly_quota_gb": "8.4",
+            "duration_days": 365,
+            "auto_renew": false,
+            "provisioned_at": t0
+        });
+        write_mode_0600_atomic(
+            &results_path,
+            format!("{starter_line}\n{legacy_line}\n{claimed_line}\n").as_bytes(),
+        )
+        .unwrap();
+
+        let policy = QueueRetentionPolicy {
+            results_full_metadata_retention_secs: 86_400,
+            max_full_results_records: 1,
+            max_results_tombstones: 100,
+            ..QueueRetentionPolicy::default()
+        };
+
+        // 1. After 15m TTL (t0 + 1800), read triggers disk secret scrub without stripping pass metadata.
+        let meta_after_ttl = try_peek_provisioned_result_with_ttl(
+            &orders_path,
+            starter_sid,
+            DEFAULT_SECRET_KEY_TTL_SECS,
+            t0 + 1_800,
+            true,
+        )
+        .unwrap()
+        .expect("unclaimed starter pass must remain visible after TTL scrub");
+        assert!(meta_after_ttl.secret_key_burned);
+        assert!(meta_after_ttl.secret_claimable);
+        assert!(!meta_after_ttl.secret_key_claimed);
+        assert_eq!(meta_after_ttl.quota_gb, 40);
+        assert_eq!(meta_after_ttl.monthly_quota_gb, "6.7");
+        assert_eq!(meta_after_ttl.duration_days, Some(180));
+        assert_eq!(meta_after_ttl.auto_renew, Some(false));
+
+        // 2. Verify TTL-scrubbed JSON on disk nulled secret_key and retained pass fields verbatim.
+        let disk_after_ttl = std::fs::read_to_string(&results_path).unwrap();
+        assert!(!disk_after_ttl.contains("SECRET_STARTER_PASS_UNCLAIMED"));
+        let starter_disk: serde_json::Value = disk_after_ttl
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .find(|v| v["session_id"] == starter_sid)
+            .unwrap();
+        assert!(starter_disk["secret_key"].is_null());
+        assert_eq!(starter_disk["secret_key_burned"], true);
+        assert_eq!(starter_disk["monthly_quota_gb"], "6.7");
+        assert_eq!(starter_disk["duration_days"], 180);
+        assert_eq!(starter_disk["auto_renew"], false);
+
+        // 3. Cache hit returns identical Starter Pass metadata without losing any field.
+        let parses_before = test_results_parse_count(&orders_path);
+        let meta_cached = try_peek_provisioned_result_with_ttl(
+            &orders_path,
+            starter_sid,
+            DEFAULT_SECRET_KEY_TTL_SECS,
+            t0 + 1_805,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(test_results_parse_count(&orders_path), parses_before);
+        assert_eq!(meta_cached, meta_after_ttl);
+
+        // 4. Compaction past 24h retention shrinks claimed record to tombstone while preserving
+        //    both unclaimed pass stubs intact throughout the 30-day recovery window.
+        let compacted = with_results_file_lock(&orders_path, |cache| {
+            compact_results_jsonl_locked(
+                &orders_path,
+                &CompletedMarkers::default(),
+                DEFAULT_SECRET_KEY_TTL_SECS,
+                t0 + 2 * 86_400,
+                &policy,
+                cache,
+            )
+        })
+        .unwrap();
+        assert!(compacted);
+
+        let disk_after_compact = std::fs::read_to_string(&results_path).unwrap();
+        let rows: Vec<serde_json::Value> = disk_after_compact
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .collect();
+        let claimed_row = rows
+            .iter()
+            .find(|v| v["session_id"] == claimed_sid)
+            .unwrap();
+        assert_eq!(claimed_row["tombstone"], true);
+
+        let starter_row = rows
+            .iter()
+            .find(|v| v["session_id"] == starter_sid)
+            .unwrap();
+        assert_ne!(starter_row["tombstone"], true);
+        assert_eq!(starter_row["monthly_quota_gb"], "6.7");
+        assert_eq!(starter_row["duration_days"], 180);
+        assert_eq!(starter_row["auto_renew"], false);
+
+        // 5. Cold cache reload + NeedsAdminRecovery claim retains exact Starter Pass and legacy fallback metadata.
+        with_results_file_lock(&orders_path, |cache| {
+            cache.invalidate();
+            Ok(())
+        })
+        .unwrap();
+        match attempt_claim_provisioned_secret_with_ttl(
+            &orders_path,
+            starter_sid,
+            DEFAULT_SECRET_KEY_TTL_SECS,
+            t0 + 2 * 86_400,
+            true,
+        ) {
+            SecretClaimAttempt::NeedsAdminRecovery { metadata, .. } => {
+                assert_eq!(metadata.quota_gb, 40);
+                assert_eq!(metadata.monthly_quota_gb, "6.7");
+                assert_eq!(metadata.duration_days, Some(180));
+                assert_eq!(metadata.auto_renew, Some(false));
+            }
+            other => panic!("expected NeedsAdminRecovery for starter pass, got {other:?}"),
+        }
+
+        match attempt_claim_provisioned_secret_with_ttl(
+            &orders_path,
+            legacy_sid,
+            DEFAULT_SECRET_KEY_TTL_SECS,
+            t0 + 2 * 86_400,
+            true,
+        ) {
+            SecretClaimAttempt::NeedsAdminRecovery { metadata, .. } => {
+                assert_eq!(metadata.quota_gb, 100);
+                assert_eq!(metadata.monthly_quota_gb, "8.4");
+                assert_eq!(metadata.duration_days, Some(365));
+                assert_eq!(metadata.auto_renew, Some(false));
+            }
+            other => panic!("expected NeedsAdminRecovery for legacy prepaid pass, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn derives_monthly_quota_gb_from_bytes_only_for_exact_subscription_values() {
+        assert_eq!(derive_monthly_quota_gb_from_bytes(7_194_070_220, 40), "6.7");
+        assert_eq!(derive_monthly_quota_gb_from_bytes(7_194_070_221, 40), "6.7");
+        assert_eq!(
+            derive_monthly_quota_gb_from_bytes(9_019_431_321, 100),
+            "8.4"
+        );
+        assert_eq!(
+            derive_monthly_quota_gb_from_bytes(26_843_545_600, 100),
+            "25"
+        );
+        assert_eq!(
+            derive_monthly_quota_gb_from_bytes(13_421_772_800, 100),
+            "12.5"
+        );
+        assert_eq!(
+            derive_monthly_quota_gb_from_bytes(11_005_853_696, 100),
+            "10.25"
+        );
+        assert_eq!(derive_monthly_quota_gb_from_bytes(0, 40), "");
+        assert_eq!(derive_monthly_quota_gb_from_bytes(-5, 40), "");
+        assert_eq!(derive_monthly_quota_gb_from_bytes(7_194_070_220, 0), "");
+        assert_eq!(derive_monthly_quota_gb_from_bytes(100_000_000_000, 40), "");
+        assert_eq!(derive_monthly_quota_gb_from_bytes(1_000_000, 40), "");
+
+        // Explicit monthly_quota_gb always wins over monthly_quota_bytes, and top-ups never derive it.
+        let explicit_meta = extract_metadata_from_disk_val(
+            &serde_json::json!({
+                "order_type": "subscription",
+                "quota_gb": 40,
+                "monthly_quota_gb": "6.7",
+                "monthly_quota_bytes": 9_019_431_321_i64,
+                "duration_days": 180,
+                "auto_renew": false
+            }),
+            false,
+            true,
+            false,
+        );
+        assert_eq!(explicit_meta.monthly_quota_gb, "6.7");
+
+        let topup_meta = extract_metadata_from_disk_val(
+            &serde_json::json!({
+                "order_type": "topup",
+                "quota_gb": 10,
+                "monthly_quota_bytes": 9_019_431_321_i64
+            }),
+            false,
+            true,
+            true,
+        );
+        assert_eq!(topup_meta.monthly_quota_gb, "");
+
+        let tomb_meta = extract_metadata_from_disk_val(
+            &serde_json::json!({
+                "order_type": "subscription",
+                "quota_gb": 40,
+                "monthly_quota_bytes": 7_194_070_220_i64,
+                "tombstone": true
+            }),
+            false,
+            true,
+            true,
+        );
+        assert_eq!(tomb_meta.monthly_quota_gb, "");
     }
 }
