@@ -94,7 +94,7 @@ Mode B2 transfers a claimed envelope (`"m": "claim" | "conn" | "rotate"`) or an 
 ## 7. Anti-ARTEX Volumetric & Memory-Hygiene Defenses
 
 - **Pre-Permit Scanner Rate Limiting (`EndpointRateLimiter::check_ssr_get`):** Sits outside `concurrency_sem(256)` and inside `apply_outer_security_headers`, enforcing a unified pre-permit token bucket with hourly-rotated keyed-BLAKE3 `/32` IPv4 and `/64` IPv6 digests (`60` burst, `2.0/s` refill covering both matched SSR `GET`/`HEAD` routes and unmatched `404` scanner paths; loopback `/healthz` exempt; `60s` idle sweep) so autonomous scanners cannot exhaust global SSR permits into `503` and raw client IPs never linger in RAM.
-- **`Zeroizing` Memory & Disk Hygiene:** All API keys, webhook secrets (`without_webhook_secret()` stripped from SSR context), blind-index keys, `pin4`/pairing tokens, claim response buffers (`Bytes::from_owner`), and crash-orphaned `.tmp.*` sidecars (zero-overwritten before `unlink`) are deterministically scrubbed, while `100%` zero-email normalization (`"email": null` on every `orders.jsonl` line) and `pr1:<64-hex>`-only payment-ref blind indexing ensure zero subscriber emails or email hashes ever touch disk.
+- **`Zeroizing` Memory & Disk Hygiene:** All API keys, webhook secrets (`without_webhook_secret()` stripped from SSR context), blind-index keys, `pin4`/pairing tokens, claim response buffers (`Bytes::from_owner`), and crash-orphaned `.tmp.*` sidecars (zero-overwritten before `unlink`) are deterministically scrubbed, while `100%` zero-email normalization (`"email"` key omitted on every `orders.jsonl` line) and `pr1:<64-hex>`-only payment-ref blind indexing ensure zero subscriber emails or email hashes ever touch disk.
 
 ---
 

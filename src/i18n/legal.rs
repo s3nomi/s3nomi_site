@@ -193,7 +193,7 @@ const EN_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. The Service",
     s1_p: "S3nomi is an S3-compatible gateway that accepts your already-encrypted data, stages it briefly in volatile RAM or local encrypted spool containers on our bare-metal servers, and commits it to the decentralized Autonomi peer-to-peer network. You can reach the gateway through standard S3 tools and SDKs, `s3nomi-cli`, or the S3nomi app (`s3nomi_app`).",
     h2_2: "2. Accounts, territorial scope & waiver",
-    c2_1: "Access requires an access key ID (`AKIA...`) and one-time secret access key issued to you upon claim after purchase—all accounts are 100% zero-email (`email: null`) and backed by a pre-checkout Claim Ticket.",
+    c2_1: "Access requires an access key ID (`AKIA...`) and one-time secret access key issued to you upon claim after purchase—all accounts are 100% zero-email (no `email` field stored) and backed by a pre-checkout Claim Ticket.",
     c2_2: "Keep your credentials confidential. Activity using your credentials is treated as yours. Do not share or resell them.",
     c2_3_before_link: "If you suspect your S3 credentials were exposed, rotate them immediately via ",
     c2_3_link_label: "Credential Rotation",
@@ -302,7 +302,7 @@ const ES_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. El Servicio",
     s1_p: "S3nomi es una pasarela compatible con S3 que recibe sus datos ya cifrados, los almacena brevemente de forma temporal en RAM volátil o contenedores cifrados locales de almacenamiento temporal en nuestros servidores dedicados (`bare-metal`) y los confirma en la red descentralizada entre pares Autonomi. Puede acceder a la pasarela mediante herramientas y SDK estándar de S3, `s3nomi-cli` o la aplicación S3nomi (`s3nomi_app`).",
     h2_2: "2. Cuentas, alcance territorial y renuncia",
-    c2_1: "El acceso requiere un ID de clave de acceso (`AKIA...`) y una clave secreta de acceso de un solo uso emitida al reclamarla tras la compra—todas las cuentas son 100% sin correo electrónico (`email: null`) y están respaldadas por un Ticket de Reclamo previo al pago.",
+    c2_1: "El acceso requiere un ID de clave de acceso (`AKIA...`) y una clave secreta de acceso de un solo uso emitida al reclamarla tras la compra—todas las cuentas son 100% sin correo electrónico (sin campo `email`) y están respaldadas por un Ticket de Reclamo previo al pago.",
     c2_2: "Mantenga la confidencialidad de sus credenciales. Toda actividad realizada con sus credenciales se considera suya. No las comparta ni las revenda.",
     c2_3_before_link: "Si sospecha que sus credenciales S3 quedaron expuestas, rótelas de inmediato en ",
     c2_3_link_label: "Rotación de credenciales",
@@ -405,7 +405,7 @@ const AR_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. الخدمة",
     s1_p: "S3nomi بوابة متوافقة مع S3 تستقبل بياناتك المشفّرة مسبقًا، وتحتفظ بها مؤقتًا لفترة وجيزة في ذاكرة RAM المتطايرة أو حاويات تخزين مؤقت مشفّرة محليًا على خوادمنا المخصصة (`bare-metal`)، ثم تثبّتها على شبكة Autonomi اللامركزية للند للند. يمكنك الوصول إلى البوابة عبر أدوات وحزم تطوير S3 القياسية أو `s3nomi-cli` أو تطبيق S3nomi (`s3nomi_app`).",
     h2_2: "2. الحسابات والنطاق الإقليمي والتنازل",
-    c2_1: "يتطلب الوصول معرّف مفتاح وصول (`AKIA...`) ومفتاح وصول سري يُعرض لمرة واحدة عند المطالبة بعد الشراء—جميع الحسابات خالية من البريد الإلكتروني بنسبة 100% (`email: null`) ومدعومة بتذكرة مطالبة قبل الدفع.",
+    c2_1: "يتطلب الوصول معرّف مفتاح وصول (`AKIA...`) ومفتاح وصول سري يُعرض لمرة واحدة عند المطالبة بعد الشراء—جميع الحسابات خالية من البريد الإلكتروني بنسبة 100% (دون حقل `email`) ومدعومة بتذكرة مطالبة قبل الدفع.",
     c2_2: "حافظ على سرية بيانات اعتمادك. يُعامل أي نشاط باستخدام بيانات اعتمادك على أنه صادر منك. يُمنع مشاركتها أو إعادة بيعها.",
     c2_3_before_link: "إذا اشتبهت في انكشاف بيانات اعتماد S3 الخاصة بك، فقم بتدويرها فورًا عبر ",
     c2_3_link_label: "تدوير بيانات الاعتماد",
@@ -508,7 +508,7 @@ const ZH_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. 服务内容",
     s1_p: "S3nomi 是一个兼容 S3 的网关：它接收您已加密的数据，在我们裸金属服务器上的易失性内存或本地加密暂存容器中短暂暂存，并将其提交至去中心化的 Autonomi 点对点网络。您可通过标准 S3 工具和 SDK、`s3nomi-cli` 或 S3nomi 应用（`s3nomi_app`）访问该网关。",
     h2_2: "2. 账户、地域适用范围与放弃权",
-    c2_1: "访问服务需要购买后认领时签发的访问密钥 ID（`AKIA...`）及一次性秘密访问密钥——所有账户均为 100% 零邮箱账户（`email: null`），并由结账前认领票据提供保障。",
+    c2_1: "访问服务需要购买后认领时签发的访问密钥 ID（`AKIA...`）及一次性秘密访问密钥——所有账户均为 100% 零邮箱账户（不保存 `email` 字段），并由结账前认领票据提供保障。",
     c2_2: "请妥善保管您的凭据。使用您凭据进行的一切活动均视为您本人行为。请勿分享或转售凭据。",
     c2_3_before_link: "如怀疑您的 S3 凭据已泄露，请立即前往",
     c2_3_link_label: "密钥轮换",
@@ -626,7 +626,7 @@ const RU_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. Сервис",
     s1_p: "S3nomi — это S3-совместимый шлюз, который принимает уже зашифрованные на вашей стороне данные, кратковременно размещает их в энергозависимой оперативной памяти или локальных зашифрованных спул-контейнерах на наших выделенных серверах (`bare-metal`) и фиксирует их в децентрализованной одноранговой сети Autonomi. Вы можете обращаться к шлюзу через стандартные инструменты и SDK для S3, `s3nomi-cli` или приложение S3nomi (`s3nomi_app`).",
     h2_2: "2. Учётные записи, территориальные пределы и отказ от права на отзыв",
-    c2_1: "Доступ требует идентификатор ключа доступа (`AKIA...`) и одноразовый секретный ключ доступа, выдаваемый при получении после оплаты — все учётные записи на 100% не используют электронную почту (`email: null`) и защищены предварительным талоном получения до оплаты.",
+    c2_1: "Доступ требует идентификатор ключа доступа (`AKIA...`) и одноразовый секретный ключ доступа, выдаваемый при получении после оплаты — все учётные записи на 100% не используют электронную почту (без поля `email`) и защищены предварительным талоном получения до оплаты.",
     c2_2: "Храните учётные данные в тайне. Любые действия с использованием ваших учётных данных считаются совершёнными вами. Не передавайте и не перепродавайте их.",
     c2_3_before_link: "Если вы подозреваете компрометацию своих учётных данных S3, немедленно выполните их ротацию через раздел ",
     c2_3_link_label: "Ротация ключей",
@@ -729,7 +729,7 @@ const HI_TERMS: TermsCopy = TermsCopy {
     h2_1: "1. सेवा",
     s1_p: "S3nomi एक S3-संगत गेटवे है जो आपके पहले से एन्क्रिप्ट किए गए डेटा को स्वीकार करता है, उसे हमारे बेयर-मेटल सर्वरों पर अस्थिर RAM या स्थानीय एन्क्रिप्टेड स्पूल कंटेनरों में संक्षेप में अस्थायी रूप से रखता है, और विकेंद्रीकृत Autonomi पीयर-टू-पीयर नेटवर्क पर दर्ज करता है। आप मानक S3 टूल और SDK, `s3nomi-cli`, या S3nomi ऐप (`s3nomi_app`) के माध्यम से गेटवे तक पहुँच सकते हैं।",
     h2_2: "2. खाते, क्षेत्रीय दायरा और छूट",
-    c2_1: "पहुँच के लिए खरीद के बाद क्लेम करने पर जारी एक एक्सेस की ID (`AKIA...`) और वन-टाइम सीक्रेट एक्सेस की आवश्यक होती है—सभी खाते 100% शून्य-ईमेल (`email: null`) होते हैं और प्री-चेकआउट क्लेम टिकट द्वारा समर्थित होते हैं।",
+    c2_1: "पहुँच के लिए खरीद के बाद क्लेम करने पर जारी एक एक्सेस की ID (`AKIA...`) और वन-टाइम सीक्रेट एक्सेस की आवश्यक होती है—सभी खाते 100% शून्य-ईमेल (`email` फ़ील्ड के बिना) होते हैं और प्री-चेकआउट क्लेम टिकट द्वारा समर्थित होते हैं।",
     c2_2: "अपने क्रेडेंशियल गोपनीय रखें। आपके क्रेडेंशियल का उपयोग करके की गई गतिविधि आपकी मानी जाती है। इन्हें साझा न करें और न ही पुनः बेचें।",
     c2_3_before_link: "यदि आपको संदेह है कि आपके S3 क्रेडेंशियल उजागर हो गए हैं, तो उन्हें तुरंत ",
     c2_3_link_label: "क्रेडेंशियल रोटेशन",
@@ -887,12 +887,12 @@ pub struct PrivacyCopy {
 
 const EN_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "Privacy Policy — S3nomi",
-    meta_description: "Privacy Policy for S3nomi: 100% zero-email infrastructure (email: null, pr1: payment-reference blind digests, Stripe.js checkout with email disabled), 32 MiB zero-IP RAM logs, ephemeral keyed-BLAKE3 rate limits, zero S3G\\x01 guardian custody, and HEL1/P2P OpSec disclosure.",
+    meta_description: "Privacy Policy for S3nomi: 100% zero-email infrastructure (email field omitted, pr1: payment-reference blind digests, Stripe.js checkout with email disabled), 32 MiB zero-IP RAM logs, ephemeral keyed-BLAKE3 rate limits, zero S3G\\x01 guardian custody, and HEL1/P2P OpSec disclosure.",
     h1: "Privacy Policy",
     last_updated_prefix: "Last updated: ",
     updated_date: "December 12, 2026",
     intro_before_company: "Short version: S3nomi is operated by ",
-    intro_after_company: ". Your files are encrypted before they reach us, S3nomi ingests, stores, hashes, and sends 0 subscriber email addresses (`email: null` on 100% of orders), operational logs run in zero-IP RAM `tmpfs`, and we never hold your Vault Keys or Family Guardian shares.",
+    intro_after_company: ". Your files are encrypted before they reach us, S3nomi ingests, stores, hashes, and sends 0 subscriber email addresses (`email` key omitted on 100% of orders), operational logs run in zero-IP RAM `tmpfs`, and we never hold your Vault Keys or Family Guardian shares.",
     toc_aria_label: "On this page",
     toc_items: [
         ("collect", "1. Minimal billing & blind-indexed records"),
@@ -916,8 +916,8 @@ const EN_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. Minimal billing & blind-indexed records",
     s1_bullets: [
         (
-            "100% zero-email infrastructure (`email: null` on all orders): ",
-            "S3nomi ingests, stores, hashes, and sends `0` subscriber email addresses across every checkout and webhook (`\"email\": null` on `100%` of order records). Checkout uses Stripe.js / Stripe Checkout with customer email collection disabled, and cardholder payment PII resides exclusively with Stripe (with `s3nomi_site` unconditionally discarding any upstream email field).",
+            "100% zero-email infrastructure (`email` key omitted on all orders): ",
+            "S3nomi ingests, stores, hashes, and sends `0` subscriber email addresses across every checkout and webhook (`\"email\"` omitted on `100%` of order records). Checkout uses Stripe.js / Stripe Checkout with customer email collection disabled, and cardholder payment PII resides exclusively with Stripe (with `s3nomi_site` unconditionally discarding any upstream email field).",
         ),
         (
             "Blind-indexed payment & sidecar retention (`pr1:`): ",
@@ -975,12 +975,12 @@ const EN_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const ES_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "Política de Privacidad — S3nomi",
-    meta_description: "Política de Privacidad de S3nomi: infraestructura 100% sin correo electrónico (email: null, índices ciegos pr1: de pago, pago con Stripe.js sin recopilación de correo), registros en RAM de 32 MiB sin IP, límites de tasa con BLAKE3 con clave efímera, cero custodia de guardianes S3G\\x01 y divulgación OpSec de HEL1/P2P.",
+    meta_description: "Política de Privacidad de S3nomi: infraestructura 100% sin correo electrónico (sin campo email, índices ciegos pr1: de pago, pago con Stripe.js sin recopilación de correo), registros en RAM de 32 MiB sin IP, límites de tasa con BLAKE3 con clave efímera, cero custodia de guardianes S3G\\x01 y divulgación OpSec de HEL1/P2P.",
     h1: "Política de Privacidad",
     last_updated_prefix: "Última actualización: ",
     updated_date: "12 de diciembre de 2026",
     intro_before_company: "Versión corta: S3nomi es operado por ",
-    intro_after_company: ". Sus archivos se cifran antes de llegar a nosotros, S3nomi no ingiere, almacena, aplica hash ni envía ningún correo de suscriptores (`email: null` en el 100% de los pedidos), los registros operativos funcionan en `tmpfs` de RAM sin IP y nunca poseemos sus Claves de Bóveda ni los fragmentos de Guardianes Familiares.",
+    intro_after_company: ". Sus archivos se cifran antes de llegar a nosotros, S3nomi no ingiere, almacena, aplica hash ni envía ningún correo de suscriptores (sin campo `email` en el 100% de los pedidos), los registros operativos funcionan en `tmpfs` de RAM sin IP y nunca poseemos sus Claves de Bóveda ni los fragmentos de Guardianes Familiares.",
     toc_aria_label: "En esta página",
     toc_items: [
         (
@@ -1010,8 +1010,8 @@ const ES_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. Facturación mínima y registros con índice ciego",
     s1_bullets: [
         (
-            "Infraestructura 100% sin correo electrónico (`email: null` en todos los pedidos): ",
-            "S3nomi ingiere, almacena, aplica hash y envía `0` direcciones de correo electrónico de suscriptores en cualquier compra o webhook (`\"email\": null` en el `100%` de los registros de pedidos). El flujo de pago utiliza Stripe.js / Stripe Checkout con la recopilación de correo electrónico desactivada, y los datos de pago del titular de la tarjeta residen exclusivamente en Stripe (descartando `s3nomi_site` de forma incondicional cualquier campo de correo entrante).",
+            "Infraestructura 100% sin correo electrónico (sin campo `email` en todos los pedidos): ",
+            "S3nomi ingiere, almacena, aplica hash y envía `0` direcciones de correo electrónico de suscriptores en cualquier compra o webhook (clave `\"email\"` omitida en el `100%` de los registros de pedidos). El flujo de pago utiliza Stripe.js / Stripe Checkout con la recopilación de correo electrónico desactivada, y los datos de pago del titular de la tarjeta residen exclusivamente en Stripe (descartando `s3nomi_site` de forma incondicional cualquier campo de correo entrante).",
         ),
         (
             "Retención auxiliar y de pagos con índice ciego (`pr1:`): ",
@@ -1069,12 +1069,12 @@ const ES_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const AR_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "سياسة الخصوصية — S3nomi",
-    meta_description: "سياسة الخصوصية لـ S3nomi: بنية خالية من البريد الإلكتروني بنسبة 100% (email: null، فهارس عمياء pr1: للمدفوعات، دفع عبر Stripe.js دون جمع بريد إلكتروني)، سجلات RAM بسعة 32 MiB دون عناوين IP، حدود معدل بـ BLAKE3 بمفتاح مؤقت، انعدام الوصاية على أوصياء S3G\\x01، وإفصاح OpSec لشبكة HEL1/P2P.",
+    meta_description: "سياسة الخصوصية لـ S3nomi: بنية خالية من البريد الإلكتروني بنسبة 100% (دون حقل email، فهارس عمياء pr1: للمدفوعات، دفع عبر Stripe.js دون جمع بريد إلكتروني)، سجلات RAM بسعة 32 MiB دون عناوين IP، حدود معدل بـ BLAKE3 بمفتاح مؤقت، انعدام الوصاية على أوصياء S3G\\x01، وإفصاح OpSec لشبكة HEL1/P2P.",
     h1: "سياسة الخصوصية",
     last_updated_prefix: "آخر تحديث: ",
     updated_date: "12 ديسمبر 2026",
     intro_before_company: "الملخص: تدير ",
-    intro_after_company: " خدمة S3nomi. تُشفَّر ملفاتك قبل وصولها إلينا، ولا تستقبل S3nomi أو تخزّن أو تجزّئ أو ترسل أي عنوان بريد إلكتروني للمشتركين (`email: null` في 100% من الطلبات)، وتعمل السجلات التشغيلية داخل ذاكرة RAM `tmpfs` دون عناوين IP، ولا نحتفظ أبدًا بمفاتيح الخزنة الخاصة بك أو حصص الأوصياء العائليين.",
+    intro_after_company: " خدمة S3nomi. تُشفَّر ملفاتك قبل وصولها إلينا، ولا تستقبل S3nomi أو تخزّن أو تجزّئ أو ترسل أي عنوان بريد إلكتروني للمشتركين (دون حقل `email` في 100% من الطلبات)، وتعمل السجلات التشغيلية داخل ذاكرة RAM `tmpfs` دون عناوين IP، ولا نحتفظ أبدًا بمفاتيح الخزنة الخاصة بك أو حصص الأوصياء العائليين.",
     toc_aria_label: "محتويات هذه الصفحة",
     toc_items: [
         ("collect", "1. الحد الأدنى للفوترة والسجلات المفهرسة عميًا"),
@@ -1098,8 +1098,8 @@ const AR_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. الحد الأدنى للفوترة والسجلات المفهرسة عميًا",
     s1_bullets: [
         (
-            "بنية خالية من البريد الإلكتروني بنسبة 100% (`email: null` في جميع الطلبات): ",
-            "تستقبل S3nomi وتخزّن وتجزّئ وترسل `0` عنوان بريد إلكتروني للمشتركين عبر كل عملية دفع وwebhook (`\"email\": null` في `100%` من سجلات الطلبات). تستخدم عملية الدفع Stripe.js / Stripe Checkout مع تعطيل جمع البريد الإلكتروني للعميل، وتبقى بيانات الدفع الخاصة بحامل البطاقة حصرًا لدى Stripe (مع إسقاط `s3nomi_site` لأي حقل بريد وارد دون قيد أو شرط).",
+            "بنية خالية من البريد الإلكتروني بنسبة 100% (دون حقل `email` في جميع الطلبات): ",
+            "تستقبل S3nomi وتخزّن وتجزّئ وترسل `0` عنوان بريد إلكتروني للمشتركين عبر كل عملية دفع وwebhook (حذف مفتاح `\"email\"` من `100%` من سجلات الطلبات). تستخدم عملية الدفع Stripe.js / Stripe Checkout مع تعطيل جمع البريد الإلكتروني للعميل، وتبقى بيانات الدفع الخاصة بحامل البطاقة حصرًا لدى Stripe (مع إسقاط `s3nomi_site` لأي حقل بريد وارد دون قيد أو شرط).",
         ),
         (
             "الاحتفاظ بالملفات الجانبية للمدفوعات المفهرسة عميًا (`pr1:`): ",
@@ -1157,12 +1157,12 @@ const AR_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const ZH_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "隐私政策 — S3nomi",
-    meta_description: "S3nomi 隐私政策：100% 零邮箱基础设施（email: null、pr1: 支付盲索引、禁用邮箱收集的 Stripe.js 结账）、32 MiB 零 IP 内存日志、临时密钥 BLAKE3 限流、零 S3G\\x01 守护者托管以及 HEL1/P2P 运维安全披露。",
+    meta_description: "S3nomi 隐私政策：100% 零邮箱基础设施（省略 email 字段、pr1: 支付盲索引、禁用邮箱收集的 Stripe.js 结账）、32 MiB 零 IP 内存日志、临时密钥 BLAKE3 限流、零 S3G\\x01 守护者托管以及 HEL1/P2P 运维安全披露。",
     h1: "隐私政策",
     last_updated_prefix: "最后更新：",
     updated_date: "2026年12月12日",
     intro_before_company: "简明说明：S3nomi 由 ",
-    intro_after_company: " 运营。您的文件在到达我们之前已加密，S3nomi 不接收、不存储、不哈希也不发送任何订阅者邮箱（100% 的订单均为 `email: null`），运维日志运行在零 IP 的内存 `tmpfs` 中，且我们绝不持有您的保险库密钥或家庭守护者分片。",
+    intro_after_company: " 运营。您的文件在到达我们之前已加密，S3nomi 不接收、不存储、不哈希也不发送任何订阅者邮箱（100% 的订单均省略 `email` 键），运维日志运行在零 IP 的内存 `tmpfs` 中，且我们绝不持有您的保险库密钥或家庭守护者分片。",
     toc_aria_label: "本页目录",
     toc_items: [
         ("collect", "1. 极简计费与盲索引记录"),
@@ -1177,8 +1177,8 @@ const ZH_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. 极简计费与盲索引记录",
     s1_bullets: [
         (
-            "100% 零邮箱基础设施（所有订单均为 `email: null`）：",
-            "S3nomi 在每次结账与 webhook 中接收、存储、哈希并发送 `0` 个订阅者电子邮箱（`100%` 订单记录均为 `\"email\": null`）。结账采用禁用客户邮箱收集的 Stripe.js / Stripe Checkout，持卡人支付信息仅由 Stripe 保管（且 `s3nomi_site` 会无条件丢弃任何上游邮箱字段）。",
+            "100% 零邮箱基础设施（所有订单均省略 `email` 键）：",
+            "S3nomi 在每次结账与 webhook 中接收、存储、哈希并发送 `0` 个订阅者电子邮箱（`100%` 订单记录均省略 `\"email\"` 键）。结账采用禁用客户邮箱收集的 Stripe.js / Stripe Checkout，持卡人支付信息仅由 Stripe 保管（且 `s3nomi_site` 会无条件丢弃任何上游邮箱字段）。",
         ),
         (
             "盲索引支付与附属文件保留期（`pr1:`）：",
@@ -1236,12 +1236,12 @@ const ZH_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const RU_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "Политика конфиденциальности — S3nomi",
-    meta_description: "Политика конфиденциальности S3nomi: 100% безпочтовая инфраструктура (email: null, слепые индексы платежей pr1:, оплата через Stripe.js с отключённым сбором email), журналы 32 MiB в RAM без IP, эфемерное ограничение скорости на ключевом BLAKE3, нулевое хранение семейных хранителей S3G\\x01 и раскрытие OpSec для HEL1/P2P.",
+    meta_description: "Политика конфиденциальности S3nomi: 100% безпочтовая инфраструктура (без поля email, слепые индексы платежей pr1:, оплата через Stripe.js с отключённым сбором email), журналы 32 MiB в RAM без IP, эфемерное ограничение скорости на ключевом BLAKE3, нулевое хранение семейных хранителей S3G\\x01 и раскрытие OpSec для HEL1/P2P.",
     h1: "Политика конфиденциальности",
     last_updated_prefix: "Последнее обновление: ",
     updated_date: "12 декабря 2026 г.",
     intro_before_company: "Кратко: оператором S3nomi является ",
-    intro_after_company: ". Ваши файлы шифруются до попадания к нам, S3nomi не получает, не хранит, не хеширует и не отправляет ни одного email подписчика (`email: null` в 100% заказов), операционные журналы работают в `tmpfs` в RAM без записи IP, а мы никогда не храним ваши ключи хранилища (`Vault Key`) или доли семейных хранителей.",
+    intro_after_company: ". Ваши файлы шифруются до попадания к нам, S3nomi не получает, не хранит, не хеширует и не отправляет ни одного email подписчика (без поля `email` в 100% заказов), операционные журналы работают в `tmpfs` в RAM без записи IP, а мы никогда не храним ваши ключи хранилища (`Vault Key`) или доли семейных хранителей.",
     toc_aria_label: "На этой странице",
     toc_items: [
         (
@@ -1274,8 +1274,8 @@ const RU_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. Минимальный биллинг и слепо индексируемые записи",
     s1_bullets: [
         (
-            "100% безпочтовая инфраструктура (`email: null` во всех заказах): ",
-            "S3nomi получает, хранит, хеширует и отправляет `0` адресов электронной почты подписчиков при любых платежах и webhook-уведомлениях (`\"email\": null` в `100%` записей заказов). Оплата использует Stripe.js / Stripe Checkout с отключённым сбором email клиента, а платёжные данные держателя карты хранятся исключительно в Stripe (при этом `s3nomi_site` безусловно отбрасывает любое входящее поле email).",
+            "100% безпочтовая инфраструктура (без поля `email` во всех заказах): ",
+            "S3nomi получает, хранит, хеширует и отправляет `0` адресов электронной почты подписчиков при любых платежах и webhook-уведомлениях (ключ `\"email\"` отсутствует в `100%` записей заказов). Оплата использует Stripe.js / Stripe Checkout с отключённым сбором email клиента, а платёжные данные держателя карты хранятся исключительно в Stripe (при этом `s3nomi_site` безусловно отбрасывает любое входящее поле email).",
         ),
         (
             "Слепо индексируемые платежи и срок хранения служебных файлов (`pr1:`): ",
@@ -1333,12 +1333,12 @@ const RU_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const HI_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "गोपनीयता नीति — S3nomi",
-    meta_description: "S3nomi की गोपनीयता नीति: 100% शून्य-ईमेल बुनियादी ढाँचा (email: null, pr1: भुगतान-संदर्भ ब्लाइंड इंडेक्स, ईमेल संग्रह अक्षम सहित Stripe.js चेकआउट), 32 MiB शून्य-IP RAM लॉग, अल्पकालिक कीड-BLAKE3 दर सीमाएँ, शून्य S3G\\x01 गार्जियन अभिरक्षा, और HEL1/P2P OpSec प्रकटीकरण।",
+    meta_description: "S3nomi की गोपनीयता नीति: 100% शून्य-ईमेल बुनियादी ढाँचा (email फ़ील्ड के बिना, pr1: भुगतान-संदर्भ ब्लाइंड इंडेक्स, ईमेल संग्रह अक्षम सहित Stripe.js चेकआउट), 32 MiB शून्य-IP RAM लॉग, अल्पकालिक कीड-BLAKE3 दर सीमाएँ, शून्य S3G\\x01 गार्जियन अभिरक्षा, और HEL1/P2P OpSec प्रकटीकरण।",
     h1: "गोपनीयता नीति",
     last_updated_prefix: "अंतिम अद्यतन: ",
     updated_date: "12 दिसंबर 2026",
     intro_before_company: "संक्षिप्त रूप: S3nomi का संचालन ",
-    intro_after_company: " द्वारा किया जाता है। आपकी फ़ाइलें हम तक पहुँचने से पहले एन्क्रिप्ट हो जाती हैं, S3nomi कोई ग्राहक ईमेल पता प्राप्त, संग्रहीत, हैश या ईमेल नहीं करती है (100% ऑर्डरों पर `email: null`), परिचालन लॉग शून्य-IP RAM `tmpfs` में चलते हैं, और हम कभी भी आपकी वॉल्ट की या फैमिली गार्जियन शेयर नहीं रखते हैं।",
+    intro_after_company: " द्वारा किया जाता है। आपकी फ़ाइलें हम तक पहुँचने से पहले एन्क्रिप्ट हो जाती हैं, S3nomi कोई ग्राहक ईमेल पता प्राप्त, संग्रहीत, हैश या ईमेल नहीं करती है (100% ऑर्डरों पर `email` कुंजी छोड़ी जाती है), परिचालन लॉग शून्य-IP RAM `tmpfs` में चलते हैं, और हम कभी भी आपकी वॉल्ट की या फैमिली गार्जियन शेयर नहीं रखते हैं।",
     toc_aria_label: "इस पृष्ठ पर",
     toc_items: [
         ("collect", "1. न्यूनतम बिलिंग और ब्लाइंड-इंडेक्स्ड रिकॉर्ड"),
@@ -1356,8 +1356,8 @@ const HI_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. न्यूनतम बिलिंग और ब्लाइंड-इंडेक्स्ड रिकॉर्ड",
     s1_bullets: [
         (
-            "100% शून्य-ईमेल बुनियादी ढाँचा (सभी ऑर्डरों पर `email: null`): ",
-            "S3nomi प्रत्येक चेकआउट और वेबहुक पर `0` ग्राहक ईमेल पते प्राप्त, संग्रहीत, हैश और ईमेल करती है (`100%` ऑर्डर रिकॉर्ड पर `\"email\": null`)। चेकआउट में ग्राहक ईमेल संग्रह अक्षम किए गए Stripe.js / Stripe Checkout का उपयोग होता है, और कार्डधारक भुगतान जानकारी केवल Stripe के पास रहती है (जबकि `s3nomi_site` किसी भी अपस्ट्रीम ईमेल फ़ील्ड को बिना शर्त हटा देता है)।",
+            "100% शून्य-ईमेल बुनियादी ढाँचा (सभी ऑर्डरों पर `email` कुंजी छोड़ी जाती है): ",
+            "S3nomi प्रत्येक चेकआउट और वेबहुक पर `0` ग्राहक ईमेल पते प्राप्त, संग्रहीत, हैश और ईमेल करती है (`100%` ऑर्डर रिकॉर्ड से `\"email\"` कुंजी छोड़ी जाती है)। चेकआउट में ग्राहक ईमेल संग्रह अक्षम किए गए Stripe.js / Stripe Checkout का उपयोग होता है, और कार्डधारक भुगतान जानकारी केवल Stripe के पास रहती है (जबकि `s3nomi_site` किसी भी अपस्ट्रीम ईमेल फ़ील्ड को बिना शर्त हटा देता है)।",
         ),
         (
             "ब्लाइंड-इंडेक्स्ड भुगतान और साइडकार प्रतिधारण (`pr1:`): ",

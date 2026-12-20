@@ -169,19 +169,22 @@ pub fn build_pq_rustls_client_config() -> Result<rustls::ClientConfig, String> {
         })
 }
 
+fn build_http_client() -> Result<reqwest::Client, String> {
+    let tls_config = build_pq_rustls_client_config()?;
+    reqwest::Client::builder()
+        .use_preconfigured_tls(tls_config)
+        .no_proxy()
+        .connect_timeout(STRIPE_CONNECT_TIMEOUT)
+        .timeout(STRIPE_REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("cannot initialize Stripe HTTP client: {e}"))
+}
+
 fn http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
-        .get_or_init(|| {
-            let tls_config = build_pq_rustls_client_config()?;
-            reqwest::Client::builder()
-                .use_preconfigured_tls(tls_config)
-                .connect_timeout(STRIPE_CONNECT_TIMEOUT)
-                .timeout(STRIPE_REQUEST_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|e| format!("cannot initialize Stripe HTTP client: {e}"))
-        })
+        .get_or_init(build_http_client)
         .as_ref()
         .map_err(Clone::clone)
 }
@@ -852,86 +855,58 @@ impl BetaCheckoutGate {
             }
         };
 
-        let (invite_required, verifier) = match lookup("S3NOMI_BETA_INVITE_CODE_FILE") {
-            Err(_) => {
+        let mut saw_whitespace_only_env = false;
+        let mut saw_file_path = false;
+        let resolved = crate::orders::resolve_secret_env_or_file_with(
+            "S3NOMI_BETA_INVITE_CODE",
+            "S3NOMI_BETA_INVITE_CODE_FILE",
+            |k| {
+                let v = lookup(k)?;
+                if k == "S3NOMI_BETA_INVITE_CODE"
+                    && matches!(v.as_deref(), Some(s) if !s.is_empty() && s.trim().is_empty())
+                {
+                    saw_whitespace_only_env = true;
+                }
+                if k == "S3NOMI_BETA_INVITE_CODE_FILE"
+                    && matches!(v.as_deref(), Some(s) if !s.is_empty())
+                {
+                    saw_file_path = true;
+                }
+                Ok(v)
+            },
+            |path, _var| read_file(path),
+        );
+
+        let (invite_required, verifier) = match resolved {
+            Err(err) => {
+                push_gate_error(&mut config_error, err);
+                (true, None)
+            }
+            _ if saw_whitespace_only_env => {
                 push_gate_error(
                     &mut config_error,
-                    "S3NOMI_BETA_INVITE_CODE_FILE contains invalid non-UTF-8 bytes".into(),
+                    "S3NOMI_BETA_INVITE_CODE must contain at least one non-empty invite code when set"
+                        .into(),
                 );
                 (true, None)
             }
-            Ok(Some(path)) if !path.is_empty() && path.trim().is_empty() => {
-                push_gate_error(
-                    &mut config_error,
-                    "S3NOMI_BETA_INVITE_CODE_FILE path must not be whitespace-only".into(),
-                );
-                (true, None)
-            }
-            Ok(Some(path)) if !path.is_empty() => match read_file(path.trim()) {
+            Ok(Some(raw_csv)) => match compile_invite_verifier(&raw_csv) {
+                Ok(Some(v)) => (true, Some(v)),
+                Ok(None) => {
+                    let msg = if saw_file_path {
+                        "S3NOMI_BETA_INVITE_CODE_FILE must contain at least one non-empty invite code"
+                    } else {
+                        "S3NOMI_BETA_INVITE_CODE must contain at least one non-empty invite code when set"
+                    };
+                    push_gate_error(&mut config_error, msg.into());
+                    (true, None)
+                }
                 Err(err) => {
                     push_gate_error(&mut config_error, err);
                     (true, None)
                 }
-                Ok(mut bytes) => {
-                    let raw_vec = std::mem::take(&mut *bytes);
-                    match String::from_utf8(raw_vec) {
-                        Ok(s) => {
-                            let z = Zeroizing::new(s);
-                            match compile_invite_verifier(&z) {
-                                Ok(Some(v)) => (true, Some(v)),
-                                Ok(None) => {
-                                    push_gate_error(
-                                        &mut config_error,
-                                        "S3NOMI_BETA_INVITE_CODE_FILE must contain at least one non-empty invite code"
-                                            .into(),
-                                    );
-                                    (true, None)
-                                }
-                                Err(err) => {
-                                    push_gate_error(&mut config_error, err);
-                                    (true, None)
-                                }
-                            }
-                        }
-                        Err(err) => {
-                            let mut bad = err.into_bytes();
-                            bad.zeroize();
-                            push_gate_error(
-                                &mut config_error,
-                                "S3NOMI_BETA_INVITE_CODE_FILE contains invalid non-UTF-8 bytes"
-                                    .into(),
-                            );
-                            (true, None)
-                        }
-                    }
-                }
             },
-            Ok(_) => match lookup("S3NOMI_BETA_INVITE_CODE") {
-                Err(_) => {
-                    push_gate_error(
-                        &mut config_error,
-                        "S3NOMI_BETA_INVITE_CODE contains invalid non-UTF-8 bytes".into(),
-                    );
-                    (true, None)
-                }
-                Ok(None) => (false, None),
-                Ok(Some(raw_csv)) if raw_csv.is_empty() => (false, None),
-                Ok(Some(raw_csv)) => match compile_invite_verifier(&raw_csv) {
-                    Ok(Some(v)) => (true, Some(v)),
-                    Ok(None) => {
-                        push_gate_error(
-                            &mut config_error,
-                            "S3NOMI_BETA_INVITE_CODE must contain at least one non-empty invite code when set"
-                                .into(),
-                        );
-                        (true, None)
-                    }
-                    Err(err) => {
-                        push_gate_error(&mut config_error, err);
-                        (true, None)
-                    }
-                },
-            },
+            Ok(None) => (false, None),
         };
 
         Self {
@@ -7488,7 +7463,7 @@ mod tests {
         assert_eq!(eid, "evt_paid_1");
         assert_eq!(rec["order_type"], "subscription");
         assert_eq!(rec["session_id"], "cs_paid_1");
-        assert!(rec["email"].is_null());
+        assert!(rec.get("email").is_none());
 
         // 3. Year-1 `invoice.paid` with `billing_reason: "subscription_create"` is ignored (handled by checkout.session.completed)
         let yr1_inv = serde_json::json!({
@@ -7536,7 +7511,7 @@ mod tests {
         assert_eq!(r_rec["order_type"], "renewal");
         assert_eq!(r_rec["invoice_id"], "in_yr2_cycle");
         assert_eq!(r_rec["customer"], "cus_1");
-        assert!(r_rec["email"].is_null());
+        assert!(r_rec.get("email").is_none());
         assert_eq!(r_rec["quota_gb"], "200");
         assert_eq!(r_rec["monthly_quota_gb"], "25");
     }
@@ -7765,7 +7740,7 @@ mod tests {
         .unwrap();
         assert_eq!(norm["customer"], "cus_expanded_1");
         assert_eq!(norm["subscription"], "sub_expanded_1");
-        assert!(norm["email"].is_null());
+        assert!(norm.get("email").is_none());
         assert_eq!(norm["quota_gb"], "100");
         assert_eq!(norm["monthly_quota_gb"], "8.4");
 
@@ -8064,7 +8039,7 @@ mod tests {
         assert_eq!(dp_rec["reason"], "dispute_created");
         assert_eq!(dp_rec["revocation_id"], "dispute:dp_sub_1");
         assert_eq!(dp_rec["customer"], "cus_fraud_1");
-        assert!(dp_rec["email"].is_null());
+        assert!(dp_rec.get("email").is_none());
         assert_eq!(dp_rec["subscription"], "sub_fraud_1");
         assert_eq!(dp_rec["charge_id"], "ch_sub_1");
         assert_eq!(dp_rec["target_invoice_id"], "in_sub_1");
@@ -8320,7 +8295,7 @@ mod tests {
             inv_fail_rec["revocation_id"],
             "invoice_failed:in_yr2_failed_1:attempt_2"
         );
-        assert!(inv_fail_rec["email"].is_null());
+        assert!(inv_fail_rec.get("email").is_none());
     }
 
     #[test]
@@ -10028,7 +10003,7 @@ mod tests {
             assert!(!parsed.iter().any(|(k, _)| k == "customer_email"));
         }
 
-        // 2. All 6 webhook/checkout normalizers unconditionally scrub any email string -> `null`.
+        // 2. All 6 webhook/checkout normalizers unconditionally omit `"email"` and leak zero email strings.
         let evts = [
             serde_json::json!({
                 "id": "evt_zero_cs",
@@ -10111,10 +10086,9 @@ mod tests {
             let (_, rec) = extract_webhook_order_record_with_cfg(&ev, Some(&test_cfg))
                 .unwrap()
                 .expect("expected order/revocation record");
-            assert_eq!(
-                rec["email"],
-                serde_json::Value::Null,
-                "email must be scrubbed to null for {}",
+            assert!(
+                rec.get("email").is_none(),
+                "email key must be omitted for {}",
                 ev["type"]
             );
             assert!(
@@ -10927,7 +10901,7 @@ mod tests {
         live_cfg.price_id = Some("price_annual_live".into());
         live_cfg.topup_price_id = Some("price_topup_live".into());
 
-        // 1. Subscription checkout session normalizations unconditionally serialize `"email": null`
+        // 1. Subscription checkout session normalizations unconditionally omit `"email"`
         //    and leak zero email strings even if upstream payloads include unexpected email fields.
         for (tag, cs_email) in [
             ("sub_a", "buyer-a@example.com"),
@@ -10957,7 +10931,10 @@ mod tests {
                 Some(&live_cfg),
             )
             .unwrap();
-            assert!(norm["email"].is_null(), "expected null email for {tag}");
+            assert!(
+                norm.get("email").is_none(),
+                "expected omitted email key for {tag}"
+            );
             let serialized = serde_json::to_string(&norm).unwrap();
             assert!(
                 !serialized.contains('@'),
@@ -10965,7 +10942,7 @@ mod tests {
             );
         }
 
-        // Top-up checkout sessions also unconditionally emit `"email": null`.
+        // Top-up checkout sessions also unconditionally omit `"email"`.
         for tag in ["topup_a", "topup_b"] {
             let meta = serde_json::json!({
                 "order_type": "topup",
@@ -10986,7 +10963,10 @@ mod tests {
                 "metadata": meta,
             });
             let norm = normalize_checkout_session_record(&topup_session).unwrap();
-            assert!(norm["email"].is_null(), "expected null email for {tag}");
+            assert!(
+                norm.get("email").is_none(),
+                "expected omitted email key for {tag}"
+            );
             let serialized = serde_json::to_string(&norm).unwrap();
             assert!(
                 !serialized.contains('@'),
@@ -10994,7 +10974,7 @@ mod tests {
             );
         }
 
-        // 2. All 6 Stripe webhook event families unconditionally emit `"email": null` and never retain
+        // 2. All 6 Stripe webhook event families unconditionally omit `"email"` and never retain
         //    `customer_details.email`, `customer_email`, `billing_details.email`, `receipt_email`, or `metadata.email`.
         let webhook_events = [
             serde_json::json!({
@@ -11172,8 +11152,8 @@ mod tests {
                 .expect("valid webhook with non-email identifier")
                 .expect("expected normalized order/revocation record");
             assert!(
-                rec["email"].is_null(),
-                "email must be null for {} ({})",
+                rec.get("email").is_none(),
+                "email key must be omitted for {} ({})",
                 ev["type"],
                 ev["id"]
             );
@@ -11359,7 +11339,7 @@ mod tests {
         }
 
         // Non-email fallback identifiers (`access_key_id` on invoices/deletions and `target_session_id`
-        // `cs_...` on revocations) succeed with `"email": null`.
+        // `cs_...` on revocations) succeed with `"email"` omitted.
         let ak_renewal = serde_json::json!({
             "id": "evt_ak_renewal",
             "type": "invoice.paid",
@@ -11378,7 +11358,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(ak_rec["access_key_id"], "AKIA1234567890ABCDEF");
-        assert!(ak_rec["email"].is_null());
+        assert!(ak_rec.get("email").is_none());
 
         let tsid_dispute = serde_json::json!({
             "id": "evt_tsid_dispute",
@@ -11400,7 +11380,7 @@ mod tests {
             tsid_rec["target_session_id"],
             "cs_live_target_session_0123456789"
         );
-        assert!(tsid_rec["email"].is_null());
+        assert!(tsid_rec.get("email").is_none());
     }
 
     #[test]
@@ -11538,7 +11518,7 @@ mod tests {
             assert!(!g.verify_invite_code(""));
         }
 
-        // 4. `S3NOMI_BETA_INVITE_CODE_FILE` precedence + trailing newline trimming + real file/symlink errors.
+        // 4. `S3NOMI_BETA_INVITE_CODE_FILE` file-only loading + trailing newline trimming + real file/symlink errors.
         let dir =
             std::env::temp_dir().join(format!("s3nomi_beta_invite_file_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -11556,17 +11536,13 @@ mod tests {
                 " {} ",
                 code_file.to_string_lossy()
             )))),
-            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into()))),
             _ => Ok(None),
         });
         assert!(from_file.is_invite_required());
         assert!(from_file.validate().is_ok());
         assert!(from_file.verify_invite_code("FILE-SECRET-1"));
         assert!(from_file.verify_invite_code("FILE-SECRET-2"));
-        assert!(
-            !from_file.verify_invite_code("ENV-FALLBACK-IGNORED"),
-            "S3NOMI_BETA_INVITE_CODE_FILE must take strict precedence over S3NOMI_BETA_INVITE_CODE"
-        );
+        assert!(!from_file.verify_invite_code("ENV-FALLBACK-IGNORED"));
         let file_dbg = format!("{from_file:?}");
         assert!(file_dbg.contains("[REDACTED]"));
         assert!(!file_dbg.contains("FILE-SECRET-1"));
@@ -11679,6 +11655,209 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn beta_checkout_gate_enforces_conflict_detection_and_file_validation() {
+        let code_env = "BETA-MATCH-ALPHA, BETA-MATCH-BETA";
+        let code_other = "BETA-CONFLICT-SECRET";
+
+        // Matching env + _FILE succeeds after trimming.
+        let matching = BetaCheckoutGate::from_env_and_file_with(
+            |k| match k {
+                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(format!("  {code_env}  ")))),
+                "S3NOMI_BETA_INVITE_CODE_FILE" => {
+                    Ok(Some(Zeroizing::new("/fake/invite.key".into())))
+                }
+                _ => Ok(None),
+            },
+            |_| Ok(Zeroizing::new(format!("{code_env}\r\n").into_bytes())),
+        );
+        assert!(matching.is_invite_required());
+        assert!(matching.config_error().is_none());
+        assert!(matching.validate().is_ok());
+        assert!(matching.verify_invite_code("BETA-MATCH-ALPHA"));
+        assert!(matching.verify_invite_code("BETA-MATCH-BETA"));
+
+        // Conflicting env + _FILE fails closed naming both vars without leaking either code.
+        let conflict = BetaCheckoutGate::from_env_and_file_with(
+            |k| match k {
+                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(code_env.into()))),
+                "S3NOMI_BETA_INVITE_CODE_FILE" => {
+                    Ok(Some(Zeroizing::new("/fake/invite.key".into())))
+                }
+                _ => Ok(None),
+            },
+            |_| Ok(Zeroizing::new(format!("{code_other}\n").into_bytes())),
+        );
+        assert!(conflict.is_invite_required());
+        assert!(!conflict.verify_invite_code("BETA-MATCH-ALPHA"));
+        assert!(!conflict.verify_invite_code(code_other));
+        let err = conflict.config_error().expect("expected conflict error");
+        assert!(err.contains("S3NOMI_BETA_INVITE_CODE"));
+        assert!(err.contains("S3NOMI_BETA_INVITE_CODE_FILE"));
+        assert!(!err.contains("BETA-MATCH-ALPHA"));
+        assert!(!err.contains(code_other));
+
+        // Whitespace-only env var set alongside a valid _FILE fails closed rather than silently ignoring the invalid env var.
+        let ws_env_with_file = BetaCheckoutGate::from_env_and_file_with(
+            |k| match k {
+                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("   ".into()))),
+                "S3NOMI_BETA_INVITE_CODE_FILE" => {
+                    Ok(Some(Zeroizing::new("/fake/invite.key".into())))
+                }
+                _ => Ok(None),
+            },
+            |_| Ok(Zeroizing::new(format!("{code_env}\n").into_bytes())),
+        );
+        assert!(ws_env_with_file.is_invite_required());
+        assert!(!ws_env_with_file.verify_invite_code("BETA-MATCH-ALPHA"));
+        assert!(
+            ws_env_with_file
+                .config_error()
+                .is_some_and(|e| e.contains("S3NOMI_BETA_INVITE_CODE"))
+        );
+
+        // Whitespace-only and control-character _FILE paths fail closed.
+        for bad_path in ["   ", "\t\n", "/fake/bad\ninvite.key", "/fake/bad\x00.key"] {
+            let gate = BetaCheckoutGate::from_env_and_file_with(
+                |k| match k {
+                    "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(code_env.into()))),
+                    "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(bad_path.into()))),
+                    _ => Ok(None),
+                },
+                |_| Ok(Zeroizing::new(code_env.as_bytes().to_vec())),
+            );
+            assert!(gate.is_invite_required());
+            assert!(!gate.verify_invite_code("BETA-MATCH-ALPHA"));
+            assert!(
+                gate.config_error()
+                    .is_some_and(|e| e.contains("S3NOMI_BETA_INVITE_CODE_FILE")),
+                "expected S3NOMI_BETA_INVITE_CODE_FILE error for {bad_path:?}"
+            );
+        }
+
+        // Empty, whitespace-only, and non-UTF-8 _FILE contents fail closed.
+        for bad_bytes in [
+            b"".as_slice(),
+            b"  \r\n\t ".as_slice(),
+            b"\xff\xfe\xfd\n".as_slice(),
+        ] {
+            let gate = BetaCheckoutGate::from_env_and_file_with(
+                |k| match k {
+                    "S3NOMI_BETA_INVITE_CODE_FILE" => {
+                        Ok(Some(Zeroizing::new("/fake/invite.key".into())))
+                    }
+                    _ => Ok(None),
+                },
+                |_| Ok(Zeroizing::new(bad_bytes.to_vec())),
+            );
+            assert!(gate.is_invite_required());
+            assert!(gate.validate().is_err());
+            assert!(
+                gate.config_error()
+                    .is_some_and(|e| e.contains("S3NOMI_BETA_INVITE_CODE_FILE")),
+                "expected S3NOMI_BETA_INVITE_CODE_FILE error for {bad_bytes:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stripe_http_client_bypasses_ambient_proxy_env_vars() {
+        use axum::{Router, routing::get};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        if let Ok(target_url) = std::env::var("S3NOMI_TEST_STRIPE_PROXY_TARGET_URL") {
+            let stripe_client = build_http_client().expect("stripe client builds");
+            let direct = stripe_client
+                .get(&target_url)
+                .send()
+                .await
+                .expect("stripe client must bypass ambient proxy");
+            assert_eq!(direct.status(), reqwest::StatusCode::OK);
+            assert_eq!(direct.text().await.unwrap(), "direct-target");
+
+            let proxied_tls = build_pq_rustls_client_config().expect("tls config builds");
+            let proxied_client = reqwest::Client::builder()
+                .use_preconfigured_tls(proxied_tls)
+                .timeout(Duration::from_secs(3))
+                .build()
+                .expect("default client builds");
+            let via_proxy = proxied_client
+                .get(&target_url)
+                .send()
+                .await
+                .expect("default client should hit test proxy");
+            assert_eq!(via_proxy.status(), reqwest::StatusCode::IM_A_TEAPOT);
+            assert_eq!(via_proxy.text().await.unwrap(), "proxy-intercepted");
+            return;
+        }
+
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_hits_srv = Arc::clone(&target_hits);
+        let target_app = Router::new().route(
+            "/v1/test",
+            get(move || {
+                let hits = Arc::clone(&target_hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (reqwest::StatusCode::OK, "direct-target")
+                }
+            }),
+        );
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let target_srv = tokio::spawn(async move {
+            let _ = axum::serve(target_listener, target_app).await;
+        });
+
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_hits_srv = Arc::clone(&proxy_hits);
+        let proxy_app = Router::new().fallback(move || {
+            let hits = Arc::clone(&proxy_hits_srv);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (reqwest::StatusCode::IM_A_TEAPOT, "proxy-intercepted")
+            }
+        });
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_srv = tokio::spawn(async move {
+            let _ = axum::serve(proxy_listener, proxy_app).await;
+        });
+
+        let proxy_url = format!("http://{proxy_addr}");
+        let target_url = format!("http://{target_addr}/v1/test");
+        let exe = std::env::current_exe().unwrap();
+
+        let status = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "stripe::tests::stripe_http_client_bypasses_ambient_proxy_env_vars",
+                    "--nocapture",
+                ])
+                .env("S3NOMI_TEST_STRIPE_PROXY_TARGET_URL", &target_url)
+                .env("HTTP_PROXY", &proxy_url)
+                .env("HTTPS_PROXY", &proxy_url)
+                .env("ALL_PROXY", &proxy_url)
+                .env("http_proxy", &proxy_url)
+                .env("https_proxy", &proxy_url)
+                .env("all_proxy", &proxy_url)
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                .status()
+                .expect("spawn proxy bypass subprocess")
+        })
+        .await
+        .unwrap();
+
+        target_srv.abort();
+        proxy_srv.abort();
+
+        assert!(status.success(), "proxy bypass subprocess failed: {status}");
+        assert_eq!(target_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -11865,7 +12044,7 @@ mod tests {
             rec["duration_days"].is_u64(),
             "duration_days must be a JSON integer"
         );
-        assert!(rec["email"].is_null(), "zero-email contract preserved");
+        assert!(rec.get("email").is_none(), "zero-email contract preserved");
 
         let bad_mode_payment = serde_json::json!({
             "id": "cs_live_bad_payment_1",
@@ -11920,7 +12099,7 @@ mod tests {
         assert_eq!(rec["access_key_id"], "AKIA1234567890ABCDEF");
         assert_eq!(rec["quota_gb"], "100");
         assert_eq!(rec["auto_renew"], false);
-        assert!(rec["email"].is_null());
+        assert!(rec.get("email").is_none());
     }
 
     #[test]

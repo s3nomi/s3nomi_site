@@ -65,7 +65,7 @@ cargo install --locked cargo-leptos cargo-audit
   - `.github/workflows/ci.yml` enforces that `public/` contains strictly `["favicon.svg", "robots.txt"]` (no stray scratch files).
   - Keep `.gitignore` covering `/data`, `*.jsonl`, `*.jsonl.*`, and `*.lock` (`!Cargo.lock`) so local `orders.jsonl*` test sidecars are never committed.
 - **Frozen Cross-Repo Contracts:**
-  - Do not alter `orders.jsonl*` (`"email": null` on `100%` of records) / `pr1:<64-hex>` schemas, `POST /_s3nomi/admin/onboard` payloads, canonical `v = 1` claim envelopes (`"m": "claim" | "conn" | "rotate"`, `"pm": "siv" | "cleartext"`, empty `"bkt": ""` on blank-bucket rotation, `vk` omitted on `"conn"`/`"rotate"`), or `/api/pair/*` cryptographic domain strings (`"s3nomi-pair-sas-v3"`, `"s3nomi-pair-xwing-seal-v3"`, `b"S3P\x03:"`, `"m": "guardian_share"` `S3G\x01`) without coordinated lockstep verification across `s3nomi` and `s3nomi_app`.
+  - Do not alter `orders.jsonl*` (`"email"` key omitted on `100%` of records) / `pr1:<64-hex>` schemas, `POST /_s3nomi/admin/onboard` payloads, canonical `v = 1` claim envelopes (`"m": "claim" | "conn" | "rotate"`, `"pm": "siv" | "cleartext"`, empty `"bkt": ""` on blank-bucket rotation, `vk` omitted on `"conn"`/`"rotate"`), or `/api/pair/*` cryptographic domain strings (`"s3nomi-pair-sas-v3"`, `"s3nomi-pair-xwing-seal-v3"`, `b"S3P\x03:"`, `"m": "guardian_share"` `S3G\x01`) without coordinated lockstep verification across `s3nomi` and `s3nomi_app`.
 
 ---
 

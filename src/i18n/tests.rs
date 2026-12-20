@@ -1222,8 +1222,8 @@ fn all_six_locales_enforce_zero_email_copy_and_retire_em2_email_index_claims() {
         assert!(
             p.annual_ticks_before_app
                 .iter()
-                .any(|t| t.contains("pr1:") && t.contains("email: null")),
-            "[{code}] pricing annual_ticks_before_app must reference email: null and pr1:"
+                .any(|t| t.contains("pr1:") && !t.contains("email: null")),
+            "[{code}] pricing annual_ticks_before_app must reference pr1: without stale email: null"
         );
         for (field_name, txt) in [
             (

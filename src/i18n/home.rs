@@ -75,7 +75,7 @@ const EN: HomeCopy = HomeCopy {
         ),
         (
             "Zero tracking, zero-copy client",
-            "This site sets no tracking cookies, operates 100% zero-email accounts (`email: null`, retaining only `pr1:` keyed-BLAKE3 payment digests), and `s3nomi_app` has zero telemetry. Its pure-Rust core encrypts in-place with ChaCha20-Poly1305 and streams direct `QUIC` / `WebRTC Direct` P2P reads in `< 1.2 MiB` RAM.",
+            "This site sets no tracking cookies, operates 100% zero-email accounts (`email` omitted, retaining only `pr1:` keyed-BLAKE3 payment digests), and `s3nomi_app` has zero telemetry. Its pure-Rust core encrypts in-place with ChaCha20-Poly1305 and streams direct `QUIC` / `WebRTC Direct` P2P reads in `< 1.2 MiB` RAM.",
         ),
         (
             "WCAG 2.1 AAA accessibility",
@@ -141,7 +141,7 @@ const ES: HomeCopy = HomeCopy {
         ),
         (
             "Cero rastreo, cliente de copia cero",
-            "Este sitio no instala cookies de rastreo, opera cuentas 100% sin correo electrónico (`email: null`, conservando únicamente resúmenes de pago `pr1:` con BLAKE3 con clave) y `s3nomi_app` no tiene telemetría. Su núcleo en Rust puro cifra en memoria con ChaCha20-Poly1305 y transmite lecturas P2P directas por `QUIC` / `WebRTC Direct` usando `< 1.2 MiB` de RAM.",
+            "Este sitio no instala cookies de rastreo, opera cuentas 100% sin correo electrónico (sin campo `email`, conservando únicamente resúmenes de pago `pr1:` con BLAKE3 con clave) y `s3nomi_app` no tiene telemetría. Su núcleo en Rust puro cifra en memoria con ChaCha20-Poly1305 y transmite lecturas P2P directas por `QUIC` / `WebRTC Direct` usando `< 1.2 MiB` de RAM.",
         ),
         (
             "Accesibilidad WCAG 2.1 AAA",
@@ -207,7 +207,7 @@ const AR: HomeCopy = HomeCopy {
         ),
         (
             "صفر تتبع، وعميل بدون نسخ زائد",
-            "لا يضع هذا الموقع أي ملفات تعريف ارتباط للتتبع، ويدير حسابات خالية من البريد الإلكتروني بنسبة 100% (`email: null`، مع الاحتفاظ فقط بخلاصات الدفع `pr1:` عبر BLAKE3 بمفتاح)، كما يخلو `s3nomi_app` من أي قياسات تتبع. يشفر نواته المكتوبة بلغة Rust في الموضع عبر ChaCha20-Poly1305 وتتدفق قراءات P2P مباشرة عبر `QUIC` / `WebRTC Direct` ضمن `< 1.2 MiB` من ذاكرة RAM.",
+            "لا يضع هذا الموقع أي ملفات تعريف ارتباط للتتبع، ويدير حسابات خالية من البريد الإلكتروني بنسبة 100% (دون حقل `email`، مع الاحتفاظ فقط بخلاصات الدفع `pr1:` عبر BLAKE3 بمفتاح)، كما يخلو `s3nomi_app` من أي قياسات تتبع. يشفر نواته المكتوبة بلغة Rust في الموضع عبر ChaCha20-Poly1305 وتتدفق قراءات P2P مباشرة عبر `QUIC` / `WebRTC Direct` ضمن `< 1.2 MiB` من ذاكرة RAM.",
         ),
         (
             "إتاحة وفق WCAG 2.1 AAA",
@@ -273,7 +273,7 @@ const ZH: HomeCopy = HomeCopy {
         ),
         (
             "零追踪、零拷贝客户端",
-            "本网站不设置追踪 Cookie，运行 100% 零邮箱账户（`email: null`，仅保留 `pr1:` 密钥 BLAKE3 支付摘要），且 `s3nomi_app` 零遥测。其纯 Rust 核心使用 ChaCha20-Poly1305 就地加密，并以 `< 1.2 MiB` 内存直接流式进行 `QUIC` / `WebRTC Direct` P2P 读取。",
+            "本网站不设置追踪 Cookie，运行 100% 零邮箱账户（省略 `email` 字段，仅保留 `pr1:` 密钥 BLAKE3 支付摘要），且 `s3nomi_app` 零遥测。其纯 Rust 核心使用 ChaCha20-Poly1305 就地加密，并以 `< 1.2 MiB` 内存直接流式进行 `QUIC` / `WebRTC Direct` P2P 读取。",
         ),
         (
             "WCAG 2.1 AAA 无障碍支持",
@@ -339,7 +339,7 @@ const RU: HomeCopy = HomeCopy {
         ),
         (
             "Без слежки и без лишнего копирования",
-            "Сайт не устанавливает отслеживающих cookie, работает со 100% безпочтовыми учётными записями (`email: null`, сохраняя лишь платёжные дайджесты `pr1:` на ключевом BLAKE3), а `s3nomi_app` полностью лишён телеметрии. Ядро на чистом Rust шифрует данные на месте алгоритмом ChaCha20-Poly1305 и выполняет прямое P2P-чтение по `QUIC` / `WebRTC Direct` в `< 1.2 MiB` оперативной памяти.",
+            "Сайт не устанавливает отслеживающих cookie, работает со 100% безпочтовыми учётными записями (без поля `email`, сохраняя лишь платёжные дайджесты `pr1:` на ключевом BLAKE3), а `s3nomi_app` полностью лишён телеметрии. Ядро на чистом Rust шифрует данные на месте алгоритмом ChaCha20-Poly1305 и выполняет прямое P2P-чтение по `QUIC` / `WebRTC Direct` в `< 1.2 MiB` оперативной памяти.",
         ),
         (
             "Доступность WCAG 2.1 AAA",
@@ -405,7 +405,7 @@ const HI: HomeCopy = HomeCopy {
         ),
         (
             "शून्य ट्रैकिंग, ज़ीरो-कॉपी क्लाइंट",
-            "यह साइट कोई ट्रैकिंग कुकी सेट नहीं करती, 100% शून्य-ईमेल खाते (`email: null`, केवल `pr1:` कीड-BLAKE3 भुगतान डाइजेस्ट रखते हुए) संचालित करती है, और `s3nomi_app` में शून्य टेलीमेट्री है। इसका शुद्ध-Rust कोर ChaCha20-Poly1305 से इन-प्लेस एन्क्रिप्ट करता है और `< 1.2 MiB` RAM में सीधे `QUIC` / `WebRTC Direct` P2P रीड स्ट्रीम करता है।",
+            "यह साइट कोई ट्रैकिंग कुकी सेट नहीं करती, 100% शून्य-ईमेल खाते (`email` फ़ील्ड के बिना, केवल `pr1:` कीड-BLAKE3 भुगतान डाइजेस्ट रखते हुए) संचालित करती है, और `s3nomi_app` में शून्य टेलीमेट्री है। इसका शुद्ध-Rust कोर ChaCha20-Poly1305 से इन-प्लेस एन्क्रिप्ट करता है और `< 1.2 MiB` RAM में सीधे `QUIC` / `WebRTC Direct` P2P रीड स्ट्रीम करता है।",
         ),
         (
             "WCAG 2.1 AAA सुलभता",

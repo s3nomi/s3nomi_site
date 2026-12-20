@@ -821,81 +821,55 @@ where
     F: FnMut(&str) -> Result<Option<Zeroizing<String>>, String>,
     R: FnMut(&str) -> Result<Zeroizing<Vec<u8>>, String>,
 {
-    let key_env = match lookup_env("S3NOMI_BLIND_INDEX_KEY") {
-        Ok(v) => v,
-        Err(e) => {
-            return BlindIndexKeyResolution {
-                key: None,
-                explicit_error: Some(e),
-                missing_for_prod: None,
-            };
-        }
-    };
-    let file_env = match lookup_env("S3NOMI_BLIND_INDEX_KEY_FILE") {
-        Ok(v) => v,
-        Err(e) => {
-            return BlindIndexKeyResolution {
-                key: None,
-                explicit_error: Some(e),
-                missing_for_prod: None,
-            };
-        }
-    };
+    let mut file_source_used = false;
+    let resolved = resolve_secret_env_or_file_with(
+        "S3NOMI_BLIND_INDEX_KEY",
+        "S3NOMI_BLIND_INDEX_KEY_FILE",
+        |k| {
+            let v = lookup_env(k)?;
+            if k == "S3NOMI_BLIND_INDEX_KEY_FILE"
+                && matches!(v.as_deref(), Some(s) if !s.is_empty())
+            {
+                file_source_used = true;
+            }
+            Ok(v)
+        },
+        |path, _var| read_file(path),
+    );
 
-    if let Some(raw_hex) = key_env.filter(|z| !z.trim().is_empty()) {
-        return match parse_blind_index_key_hex(raw_hex.as_str(), "S3NOMI_BLIND_INDEX_KEY") {
-            Ok(key) => BlindIndexKeyResolution {
-                key: Some(key),
-                explicit_error: None,
-                missing_for_prod: None,
-            },
-            Err(e) => BlindIndexKeyResolution {
-                key: None,
-                explicit_error: Some(e),
-                missing_for_prod: None,
-            },
-        };
-    }
-
-    if let Some(file_path) = file_env.filter(|z| !z.trim().is_empty()) {
-        let raw_bytes = match read_file(file_path.trim()) {
-            Ok(b) => b,
-            Err(e) => {
-                return BlindIndexKeyResolution {
+    match resolved {
+        Err(e) => BlindIndexKeyResolution {
+            key: None,
+            explicit_error: Some(e),
+            missing_for_prod: None,
+        },
+        Ok(Some(secret)) => {
+            let source = if file_source_used {
+                "S3NOMI_BLIND_INDEX_KEY_FILE"
+            } else {
+                "S3NOMI_BLIND_INDEX_KEY"
+            };
+            match parse_blind_index_key_hex(secret.as_str(), source) {
+                Ok(key) => BlindIndexKeyResolution {
+                    key: Some(key),
+                    explicit_error: None,
+                    missing_for_prod: None,
+                },
+                Err(e) => BlindIndexKeyResolution {
                     key: None,
                     explicit_error: Some(e),
                     missing_for_prod: None,
-                };
+                },
             }
-        };
-        let hex_res = match std::str::from_utf8(&raw_bytes) {
-            Ok(s) => {
-                let z = Zeroizing::new(s.to_owned());
-                parse_blind_index_key_hex(z.as_str(), "S3NOMI_BLIND_INDEX_KEY_FILE")
-            }
-            Err(_) => Err("S3NOMI_BLIND_INDEX_KEY_FILE contains invalid non-UTF-8 bytes".into()),
-        };
-        return match hex_res {
-            Ok(key) => BlindIndexKeyResolution {
-                key: Some(key),
-                explicit_error: None,
-                missing_for_prod: None,
-            },
-            Err(e) => BlindIndexKeyResolution {
-                key: None,
-                explicit_error: Some(e),
-                missing_for_prod: None,
-            },
-        };
-    }
-
-    BlindIndexKeyResolution {
-        key: Some(Zeroizing::new(default_blind_index_key())),
-        explicit_error: None,
-        missing_for_prod: Some(
-            "S3NOMI_BLIND_INDEX_KEY or S3NOMI_BLIND_INDEX_KEY_FILE must be set in production (64 hexadecimal characters)"
-                .into(),
-        ),
+        }
+        Ok(None) => BlindIndexKeyResolution {
+            key: Some(Zeroizing::new(default_blind_index_key())),
+            explicit_error: None,
+            missing_for_prod: Some(
+                "S3NOMI_BLIND_INDEX_KEY or S3NOMI_BLIND_INDEX_KEY_FILE must be set in production (64 hexadecimal characters)"
+                    .into(),
+            ),
+        },
     }
 }
 
@@ -10810,6 +10784,86 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blind_index_key_loader_enforces_conflict_detection_and_file_validation() {
+        let key_a = "aa".repeat(32);
+        let key_b = "bb".repeat(32);
+
+        // Matching env + _FILE succeeds with the decoded key.
+        let matching = resolve_blind_index_key_from_env_with(
+            |k| match k {
+                "S3NOMI_BLIND_INDEX_KEY" => Ok(Some(Zeroizing::new(format!(" {key_a} ")))),
+                "S3NOMI_BLIND_INDEX_KEY_FILE" => Ok(Some(Zeroizing::new("/fake/blind.key".into()))),
+                _ => Ok(None),
+            },
+            |_| Ok(Zeroizing::new(format!("{key_a}\r\n").into_bytes())),
+        );
+        assert_eq!(matching.key.as_deref(), Some(&[0xaa; 32]));
+        assert!(matching.explicit_error.is_none());
+        assert!(matching.missing_for_prod.is_none());
+
+        // Conflicting env + _FILE fails closed without leaking either key value.
+        let conflict = resolve_blind_index_key_from_env_with(
+            |k| match k {
+                "S3NOMI_BLIND_INDEX_KEY" => Ok(Some(Zeroizing::new(key_a.clone()))),
+                "S3NOMI_BLIND_INDEX_KEY_FILE" => Ok(Some(Zeroizing::new("/fake/blind.key".into()))),
+                _ => Ok(None),
+            },
+            |_| Ok(Zeroizing::new(format!("{key_b}\n").into_bytes())),
+        );
+        assert!(conflict.key.is_none());
+        assert!(conflict.missing_for_prod.is_none());
+        let err = conflict.explicit_error.expect("expected conflict error");
+        assert!(err.contains("S3NOMI_BLIND_INDEX_KEY"));
+        assert!(err.contains("S3NOMI_BLIND_INDEX_KEY_FILE"));
+        assert!(!err.contains(&key_a));
+        assert!(!err.contains(&key_b));
+
+        // Whitespace-only and control-character _FILE paths fail closed (never falling back to default).
+        for bad_path in ["   ", "\t\n", "/fake/bad\nblind.key", "/fake/bad\x00.key"] {
+            let res = resolve_blind_index_key_from_env_with(
+                |k| match k {
+                    "S3NOMI_BLIND_INDEX_KEY_FILE" => Ok(Some(Zeroizing::new(bad_path.into()))),
+                    _ => Ok(None),
+                },
+                |_| Ok(Zeroizing::new(key_a.as_bytes().to_vec())),
+            );
+            assert!(res.key.is_none(), "expected fail-closed for {bad_path:?}");
+            assert!(res.missing_for_prod.is_none());
+            assert!(
+                res.explicit_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("S3NOMI_BLIND_INDEX_KEY_FILE")),
+                "expected S3NOMI_BLIND_INDEX_KEY_FILE error for {bad_path:?}"
+            );
+        }
+
+        // Whitespace-only, empty, and non-UTF-8 _FILE contents fail closed.
+        for bad_bytes in [
+            b"".as_slice(),
+            b"  \r\n\t ".as_slice(),
+            b"\xff\xfe\xfd\n".as_slice(),
+        ] {
+            let res = resolve_blind_index_key_from_env_with(
+                |k| match k {
+                    "S3NOMI_BLIND_INDEX_KEY_FILE" => {
+                        Ok(Some(Zeroizing::new("/fake/blind.key".into())))
+                    }
+                    _ => Ok(None),
+                },
+                |_| Ok(Zeroizing::new(bad_bytes.to_vec())),
+            );
+            assert!(res.key.is_none(), "expected fail-closed for {bad_bytes:?}");
+            assert!(res.missing_for_prod.is_none());
+            assert!(
+                res.explicit_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("S3NOMI_BLIND_INDEX_KEY_FILE")),
+                "expected S3NOMI_BLIND_INDEX_KEY_FILE error for {bad_bytes:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -10179,7 +10179,7 @@ mod server {
             assert_eq!(queued_lines.len(), 1);
             assert_eq!(queued_lines[0]["order_type"], "renewal");
             assert_eq!(queued_lines[0]["invoice_id"], "in_yr2_821");
-            assert!(queued_lines[0]["email"].is_null());
+            assert!(queued_lines[0].get("email").is_none());
             assert!(
                 !std::fs::read_to_string(&orders_path)
                     .unwrap()
@@ -10616,7 +10616,7 @@ mod server {
             .unwrap();
             assert_eq!(queued_line["customer"], "cus_minted_live_1");
             assert_eq!(queued_line["subscription"], "sub_minted_live_1");
-            assert!(queued_line["email"].is_null());
+            assert!(queued_line.get("email").is_none());
             assert!(
                 !std::fs::read_to_string(&orders_path)
                     .unwrap()
@@ -11717,7 +11717,7 @@ mod server {
             assert_eq!(queued[0]["reason"], "dispute_created");
             assert_eq!(queued[0]["customer"], "cus_fraud_victim_99");
             assert_eq!(queued[0]["subscription"], "sub_fraud_99");
-            assert!(queued[0]["email"].is_null());
+            assert!(queued[0].get("email").is_none());
             assert!(
                 !std::fs::read_to_string(&orders_path)
                     .unwrap()
@@ -22074,7 +22074,7 @@ mod server {
                 );
             }
 
-            // 2. All 6 Stripe webhook event families carrying rich email PII must append `"email": null`
+            // 2. All 6 Stripe webhook event families carrying rich email PII must omit `"email"`
             //    and leak zero email substrings anywhere in `orders.jsonl`.
             let now = orders::current_unix_secs() as i64;
             let webhook_events = [
