@@ -12,11 +12,16 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Disable incremental caches and unpacked .dwo split-debuginfo in CI to keep the
-  # full SSR + release + wasm-release pipeline within ubuntu-latest disk budgets.
+  # Disable incremental caches, unpacked .dwo split-debuginfo, and DWARF debug sections
+  # in CI, and cap concurrent rustc/linker jobs to 2 to prevent 4-way simultaneous
+  # Leptos SSR cdylib/test linker OOM (exit 143) and keep the full SSR + release +
+  # wasm-release pipeline within ubuntu-latest disk budgets.
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_SPLIT_DEBUGINFO: "off"
   CARGO_PROFILE_TEST_SPLIT_DEBUGINFO: "off"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_BUILD_JOBS: "2"
 
 jobs:
   check-and-test:
@@ -82,7 +87,11 @@ jobs:
           PY
 
       - name: Run SSR Unit & Integration Test Suite
-        run: cargo test --features ssr
+        run: |
+          cargo test --lib --features ssr
+          cargo test --bins --features ssr
+          cargo test --test startup_validation --features ssr
+          cargo test --doc --features ssr
 
       - name: Run Release-Mode Startup Validation Gate
         run: cargo test --release --test startup_validation --features ssr
