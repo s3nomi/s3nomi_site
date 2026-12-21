@@ -742,7 +742,7 @@ async fn prod_requires_explicit_non_default_blind_index_key_and_dev_rejects_malf
 }
 
 #[tokio::test]
-async fn prod_requires_all_four_platform_sha256_digests_and_rejects_malformed_cli_digest_6_15() {
+async fn prod_requires_all_four_platform_sha256_digests_and_rejects_malformed_cli_digest() {
     let tmp_dir =
         std::env::temp_dir().join(format!("s3nomi_site_sha256_boot_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);

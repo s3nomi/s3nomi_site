@@ -10654,7 +10654,7 @@ mod tests {
     }
 
     #[test]
-    fn blind_index_payment_ref_vectors_and_env_file_validation_6_1_1() {
+    fn blind_index_payment_ref_vectors_and_env_file_validation() {
         let def_key = default_blind_index_key();
         let expected_def =
             blake3::derive_key(DEFAULT_BLIND_INDEX_KEY_CTX, &DEFAULT_BLIND_INDEX_KEY_SEED);
@@ -10867,7 +10867,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn order_queue_unlinked_inode_reopen_and_sidecar_rotations_6_1_1() {
+    async fn order_queue_unlinked_inode_reopen_and_sidecar_rotations() {
         let dir = std::env::temp_dir().join(format!("s3nomi_inode_6_1_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -10970,7 +10970,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn blind_indexed_results_backup_claim_revoke_rotate_and_compaction_6_1_1() {
+    async fn blind_indexed_results_backup_claim_revoke_rotate_and_compaction() {
         let dir = std::env::temp_dir().join(format!("s3nomi_pr1_6_1_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -11270,7 +11270,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compaction_pins_pr1_blinded_results_and_failed_from_plaintext_orders_6_1_1() {
+    async fn compaction_pins_pr1_blinded_results_and_failed_from_plaintext_orders() {
         let dir = std::env::temp_dir().join(format!(
             "s3nomi_pin_pr1_{}_{}",
             std::process::id(),
@@ -11809,7 +11809,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eea_refunded_tombstones_blinded_in_awaiting_skip_stripe_survive_compaction_and_suppress_revocations_6_13()
+    async fn eea_refunded_tombstones_blinded_in_awaiting_skip_stripe_survive_compaction_and_suppress_revocations()
      {
         use axum::extract::Path as AxumPath;
         use axum::routing::{delete, get, post};
@@ -12066,7 +12066,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn secretless_topup_6_14_marker_survives_awaiting_transitions_and_compaction_and_redacts_metadata()
+    async fn secretless_topup_marker_survives_awaiting_transitions_and_compaction_and_redacts_metadata()
      {
         let dir = std::env::temp_dir().join(format!(
             "s3nomi_site_secretless_topup_6_14_{}",

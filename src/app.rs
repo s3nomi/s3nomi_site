@@ -9561,7 +9561,7 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test]
-    async fn pricing_3_4_renders_topup_anchor_quantity_packs_prefill_and_distinct_error_alerts() {
+    async fn pricing_renders_topup_anchor_quantity_packs_prefill_and_distinct_error_alerts() {
         let legal = crate::legal::LegalConfig::default();
 
         // 1. Clean `/pricing` renders `#topup`, 1..=10 quantity selector, case-insensitive AKIA pattern,
@@ -9704,7 +9704,7 @@ mod tests {
     }
 
     #[test]
-    fn wcag_2_1_aaa_and_ui_contrast_tokens_mobile_table_and_320px_reflow_regression_3_5_and_3_11() {
+    fn wcag_2_1_aaa_and_ui_contrast_tokens_mobile_table_and_320px_reflow_regression() {
         let css = include_str!("../style/main.css");
         let favicon = include_str!("../public/favicon.svg");
 
@@ -9859,7 +9859,7 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test]
-    async fn leptos_router_internal_links_aria_current_and_docs_table_scroll_ssr_3_5() {
+    async fn leptos_router_internal_links_aria_current_and_docs_table_scroll_ssr() {
         let legal = crate::legal::LegalConfig::default();
 
         // 1. On `/`, `.brand` (`exact=true`) carries `aria-current="page"`, whereas subpage nav links do not
@@ -10363,7 +10363,7 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test]
-    async fn pricing_and_welcome_render_eea_eligibility_waiver_checkbox_and_refunded_state_6_13() {
+    async fn pricing_and_welcome_render_eea_eligibility_waiver_checkbox_and_refunded_state() {
         let legal = crate::legal::LegalConfig::default();
         let css = include_str!("../style/main.css");
 
@@ -10456,7 +10456,7 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn welcome_6_14_secretless_topup_redacts_hydration_and_renders_credited_delta_only() {
+    async fn welcome_secretless_topup_redacts_hydration_and_renders_credited_delta_only() {
         use http_body_util::BodyExt;
 
         let dir = std::env::temp_dir().join(format!(
@@ -10702,7 +10702,7 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test]
-    async fn account_status_ui_hydration_metas_and_formatting_helpers_6_15() {
+    async fn account_status_ui_hydration_metas_and_formatting_helpers() {
         // 1. Deterministic UTC timestamp & IEC meter readout formatting
         assert_eq!(
             format_unix_ms_utc(0).as_deref(),
@@ -11095,7 +11095,7 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn wcag_2_1_aaa_screen_reader_hardening_suite_6_17() {
+    async fn wcag_2_1_aaa_screen_reader_hardening_suite() {
         use http_body_util::BodyExt;
         let legal = crate::legal::LegalConfig::default();
         let css = include_str!("../style/main.css");
@@ -11693,7 +11693,7 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test]
-    async fn vault_kit_ui_welcome_and_rotate_ssr_and_accessibility_6_7() {
+    async fn vault_kit_ui_welcome_and_rotate_ssr_and_accessibility() {
         use crate::vault_kit::{
             KitMode, ParsedRecoveryKitV1, ProfilePathMode, encode_bip39_24_words,
             qr::test_decoder::decode_svg_path_qr,
@@ -12130,7 +12130,7 @@ mod tests {
 
     #[cfg(feature = "ssr")]
     #[tokio::test]
-    async fn device_pairing_panel_wasm_sender_wcag_aaa_sas_abort_and_roundtrip_6_8() {
+    async fn device_pairing_panel_wasm_sender_wcag_aaa_sas_abort_and_roundtrip() {
         use crate::vault_kit::{
             MLKEM768_CT_LEN, compute_pair_sas4, generate_csprng_crockford_4,
             generate_mlkem768_keypair, unseal_pair_ciphertext_local,

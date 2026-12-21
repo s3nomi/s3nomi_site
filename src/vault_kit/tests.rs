@@ -389,7 +389,7 @@ fn generate_nonzero_vault_key_mints_distinct_nonzero_keys() {
 }
 
 #[test]
-fn pairing_crockford_normalization_and_redacted_debug_6_8() {
+fn pairing_crockford_normalization_and_redacted_debug() {
     let parsed = normalize_crockford_pair_code_12(" k7m4-9r2w-t8x3 ").expect("valid");
     assert_eq!(&parsed.slot4, b"K7M4");
     assert_eq!(&parsed.sas4, b"9R2W");
@@ -438,7 +438,7 @@ fn pairing_crockford_normalization_and_redacted_debug_6_8() {
 }
 
 #[test]
-fn pairing_x25519_small_order_and_mlkem768_fips203_modulus_validation_6_8() {
+fn pairing_x25519_small_order_and_mlkem768_fips203_modulus_validation() {
     use fips203::traits::SerDes;
 
     // All-zero and all 7 known Curve25519 small-order points (both with and without bit 255 set)
@@ -508,7 +508,7 @@ fn pairing_x25519_small_order_and_mlkem768_fips203_modulus_validation_6_8() {
 }
 
 #[test]
-fn pairing_sas4_xwing_aead_roundtrip_claim_rotate_guardian_and_honeypot_abort_6_8() {
+fn pairing_sas4_xwing_aead_roundtrip_claim_rotate_guardian_and_honeypot_abort() {
     use fips203::traits::SerDes;
 
     let mut sk_raw = [0u8; 32];

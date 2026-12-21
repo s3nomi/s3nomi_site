@@ -429,8 +429,9 @@ impl fmt::Debug for SealedPairCiphertext {
 }
 
 /// Validates peer keys, verifies `sas4` in constant time **before** encapsulation, runs hybrid
-/// `X25519 + ML-KEM-768` encapsulation, and AEAD-seals `plaintext` (`1..=8,176` bytes so
-/// `ciphertext <= 8,192` bytes) under the `1,260 B` transcript.
+/// `X25519 + ML-KEM-768` encapsulation, and AEAD-seals `plaintext` (`1..=1,048,560` bytes,
+/// `MAX_PAIR_PLAINTEXT_BYTES`, so `ciphertext <= 1,048,576` bytes,
+/// `MAX_PAIR_SEALED_CIPHERTEXT_BYTES`, `1 MiB`) under the `1,260 B` transcript.
 pub fn seal_pair_envelope_local(
     app_x25519_pk: &[u8; X25519_KEY_LEN],
     app_mlkem768_ek: &[u8; MLKEM768_EK_LEN],

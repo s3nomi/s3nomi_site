@@ -379,7 +379,7 @@ mod unit_tests {
     use super::*;
 
     #[test]
-    fn slice_container_object_validates_negative_overflow_and_container_bounds_5_4() {
+    fn slice_container_object_validates_negative_overflow_and_container_bounds() {
         let container = b"0123456789abcdef";
 
         // 1. Standalone object at offset 0 and batched constituent at non-zero offset
@@ -442,7 +442,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn docs_code_constants_contain_valid_json_no_placeholders_and_safe_cli_idioms_5_4_and_5_18() {
+    fn docs_code_constants_contain_valid_json_no_placeholders_and_safe_cli_idioms() {
         // 1. Zero stale `YOUR-ENDPOINT`, cross-tenant `my-bucket`, or argv secret leaks across all 5 snippets
         for (name, snippet) in [
             ("SYNC_PUT", SYNC_PUT),

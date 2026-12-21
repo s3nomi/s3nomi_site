@@ -9345,7 +9345,7 @@ mod tests {
     }
 
     #[test]
-    fn pq_rustls_provider_prioritizes_x25519mlkem768_and_rejects_classical_only_6_11() {
+    fn pq_rustls_provider_prioritizes_x25519mlkem768_and_rejects_classical_only() {
         let provider = rustls_post_quantum::provider();
         assert!(!provider.kx_groups.is_empty());
         assert_eq!(
@@ -9389,7 +9389,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pq_rustls_stripe_http_client_works_on_loopback_and_refuses_redirects_6_11() {
+    async fn pq_rustls_stripe_http_client_works_on_loopback_and_refuses_redirects() {
         use axum::{Router, response::Redirect, routing::get};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -9451,7 +9451,7 @@ mod tests {
     }
 
     #[test]
-    fn ephemeral_keyed_blake3_ip_keys_zero_plaintext_ram_and_ipv6_64_normalization_6_9() {
+    fn ephemeral_keyed_blake3_ip_keys_zero_plaintext_ram_and_ipv6_64_normalization() {
         // 1. `CanonicalClientIp` byte encoding, loopback unification, IPv4-mapped collapse,
         //    IPv6 `/64` prefix masking, `Debug` redaction, and `Zeroize` hygiene.
         let lo_v4 = CanonicalClientIp::from("127.0.0.1");
@@ -9568,7 +9568,7 @@ mod tests {
     }
 
     #[test]
-    fn ephemeral_ip_key_rotation_carries_over_deficits_and_lockouts_for_5m_then_zeroizes_6_9() {
+    fn ephemeral_ip_key_rotation_carries_over_deficits_and_lockouts_for_5m_then_zeroizes() {
         let t0 = Instant::now();
         let limits = EndpointRateLimits {
             ssr_get_per_ip_burst: 2.0,
@@ -9716,7 +9716,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_sweep_purges_buckets_below_8192_while_preserving_active_lockouts_and_drops_sweeper_cleanly_6_9()
+    async fn idle_sweep_purges_buckets_below_8192_while_preserving_active_lockouts_and_drops_sweeper_cleanly()
      {
         let t0 = Instant::now();
         let limiter = EndpointRateLimiter::with_limits_at(
@@ -9782,8 +9782,7 @@ mod tests {
     }
 
     #[test]
-    fn rotation_cooldown_blocks_chained_rotations_across_keys_and_ips_and_preserves_ip_backoff_6_10()
-     {
+    fn rotation_cooldown_blocks_chained_rotations_across_keys_and_ips_and_preserves_ip_backoff() {
         let t0 = Instant::now();
         let limiter = EndpointRateLimiter::with_limits_at(
             EndpointRateLimits {
@@ -10102,8 +10101,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eea_30_country_blocklist_checkout_billing_collection_hydration_and_refund_suppression_6_13()
-     {
+    async fn eea_30_country_blocklist_checkout_billing_collection_hydration_and_refund_suppression()
+    {
         use axum::Router;
         use axum::extract::Path as AxumPath;
         use axum::routing::{delete, get, post};
@@ -10570,7 +10569,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn topup_6_14_guest_isolation_secret_authenticated_and_deactivation_reason_mapping() {
+    async fn topup_guest_isolation_secret_authenticated_and_deactivation_reason_mapping() {
         let recorded_forms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let rf_srv = recorded_forms.clone();
         let seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -10835,7 +10834,7 @@ mod tests {
     }
 
     #[test]
-    fn pairing_relay_rate_limiters_enforce_per_endpoint_caps_ipv6_64_and_sweep_6_8() {
+    fn pairing_relay_rate_limiters_enforce_per_endpoint_caps_ipv6_64_and_sweep() {
         let t0 = Instant::now();
         let t_pre = t0 + Duration::from_secs(3595);
         let limiter = EndpointRateLimiter::with_limits_at(EndpointRateLimits::default(), t0);

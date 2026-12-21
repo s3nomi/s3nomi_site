@@ -13873,8 +13873,7 @@ mod server {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn welcome_3_2_and_3_8_noscript_backoff_timeout_support_api_refetch_and_tab_safe_claim()
-         {
+        async fn welcome_noscript_backoff_timeout_support_api_refetch_and_tab_safe_claim() {
             // Mock Stripe server returning 503 on `cs_live_3_2_stripe_503_check_12345` to test
             // `GET /welcome` (`503`) vs hydrated `POST /api/get_welcome_order_view` (`200 OK` structured retry)
             let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -14185,7 +14184,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn billing_portal_and_key_rotation_3_3_and_3_9_end_to_end_security_and_recovery() {
+        async fn billing_portal_and_key_rotation_end_to_end_security_and_recovery() {
             use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
             let admin_calls = Arc::new(AtomicUsize::new(0));
@@ -14920,7 +14919,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn topup_3_4_and_3_10_case_normalization_distinct_errors_multi_pack_hpp_cache_headers_and_dos_isolation()
+        async fn topup_case_normalization_distinct_errors_multi_pack_hpp_cache_headers_and_dos_isolation()
          {
             use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15260,7 +15259,7 @@ mod server {
         }
 
         #[test]
-        fn load_leptos_options_defaults_output_name_and_rejects_malformed_or_unsafe_env_2_10() {
+        fn load_leptos_options_defaults_output_name_and_rejects_malformed_or_unsafe_env() {
             // 1. Completely empty environment defaults `output_name` to `"s3nomi_site"` (never `""`)
             let def = load_leptos_options_with(|_| Ok(None)).expect("default leptos options");
             assert_eq!(&*def.output_name, "s3nomi_site");
@@ -15331,8 +15330,7 @@ mod server {
         }
 
         #[test]
-        fn readme_documents_watch_orders_daemon_safe_manual_onboard_flags_and_all_env_vars_5_1_and_2_10()
-         {
+        fn readme_documents_watch_orders_daemon_safe_manual_onboard_flags_and_all_env_vars() {
             let readme = include_str!("../README.md");
 
             // 1. Primary automated `s3nomi-onboard --watch-orders` daemon workflow (`5.1.3`)
@@ -16103,7 +16101,7 @@ mod server {
         }
 
         #[test]
-        fn gitignore_ignores_root_sidecar_patterns_while_tracking_cargo_lock_6_6() {
+        fn gitignore_ignores_root_sidecar_patterns_while_tracking_cargo_lock() {
             let gitignore = include_str!("../.gitignore");
             let lines: Vec<&str> = gitignore.lines().map(str::trim).collect();
             for required in [
@@ -16192,7 +16190,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn pq_rustls_admin_http_client_works_on_loopback_and_refuses_redirects_6_11() {
+        async fn pq_rustls_admin_http_client_works_on_loopback_and_refuses_redirects() {
             use std::sync::atomic::{AtomicUsize, Ordering};
 
             // Positive: repeated config + client builds succeed with X25519MLKEM768 first
@@ -16270,7 +16268,7 @@ mod server {
         }
 
         #[test]
-        fn is_known_get_route_or_asset_handles_locales_assets_and_rejects_scanners_6_9() {
+        fn is_known_get_route_or_asset_handles_locales_assets_and_rejects_scanners() {
             for known in [
                 "/",
                 "/pricing",
@@ -16349,7 +16347,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn pre_permit_ssr_and_scanner_404_rate_limit_prevents_503_starvation_enforces_headers_and_spoof_guards_6_9()
+        async fn pre_permit_ssr_and_scanner_404_rate_limit_prevents_503_starvation_enforces_headers_and_spoof_guards()
          {
             use axum::routing::get;
             use tower::ServiceExt;
@@ -16653,7 +16651,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn account_mgmt_6_10_rotation_cooldown_upstream_429_ip_backoff_preservation_and_anti_oracle()
+        async fn account_mgmt_rotation_cooldown_upstream_429_ip_backoff_preservation_and_anti_oracle()
          {
             use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -17711,7 +17709,7 @@ mod server {
         }
 
         #[test]
-        fn zero_metadata_logging_policy_and_tracing_audit_6_1_3() {
+        fn zero_metadata_logging_policy_and_tracing_audit() {
             assert_eq!(DEFAULT_LOG_FILTER, "warn,s3nomi_site=info");
 
             let files = [
@@ -17776,7 +17774,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn waiver_checkbox_400_non_eea_multi_currency_and_all_30_eea_auto_refund_anti_clawback_6_13()
+        async fn waiver_checkbox_400_non_eea_multi_currency_and_all_30_eea_auto_refund_anti_clawback()
          {
             use axum::extract::Path as AxumPath;
             use axum::routing::{delete, get, post};
@@ -18665,7 +18663,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn secretless_topup_6_14_e2e_isolation_redaction_and_deactivation_reason() {
+        async fn secretless_topup_e2e_isolation_redaction_and_deactivation_reason() {
             let tmp_dir =
                 std::env::temp_dir().join(format!("s3nomi_site_6_14_e2e_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -19080,7 +19078,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn prod_startup_requires_platform_sha256s_and_5_16_validate_key_error_code_parity() {
+        async fn prod_startup_requires_platform_sha256s_and_validate_key_error_code_parity() {
             // 1. `evaluate_startup_config_for_build` rejects missing `S3NOMI_SHA256_*` in PROD
             //    while keeping `S3NOMI_SHA256_CLI` optional.
             let valid_stripe = StripeConfig {
@@ -19410,8 +19408,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn account_status_6_15_enforces_csrf_anti_oracle_no_store_meters_rescue_and_notices()
-        {
+        async fn account_status_enforces_csrf_anti_oracle_no_store_meters_rescue_and_notices() {
             use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 
             let upstream_status = Arc::new(AtomicU16::new(200));
@@ -19984,7 +19981,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn e2e_six_locale_router_security_headers_and_stripe_locale_6_16() {
+        async fn e2e_six_locale_router_security_headers_and_stripe_locale() {
             use axum::extract::Path as AxumPath;
             use axum::routing::{get, post};
 
@@ -20668,7 +20665,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn e2e_zerojs_format_kit_claim_and_rotate_parity_6_7() {
+        async fn e2e_zerojs_format_kit_claim_and_rotate_parity() {
             use axum::routing::post;
             use s3nomi_site::vault_kit::{KitMode, ParsedRecoveryKitV1, ProfilePathMode};
 
@@ -21031,7 +21028,7 @@ mod server {
         }
 
         #[tokio::test]
-        async fn pairing_relay_xwing_e2e_claim_guardian_cors_options_rotate_and_rate_limits_6_8() {
+        async fn pairing_relay_xwing_e2e_claim_guardian_cors_options_rotate_and_rate_limits() {
             use axum::routing::post;
             use fips203::traits::SerDes;
             use s3nomi_site::vault_kit::{
@@ -21603,7 +21600,7 @@ mod server {
             let ct_dummy_b64 = encode_base64url_nopad(&[0u8; MLKEM768_CT_LEN]).unwrap();
             let (_, spk_dummy, _, _, _) = gen_device();
             let spk_dummy_b64 = encode_base64url_nopad(&spk_dummy).unwrap();
-            // Even under 16 KiB HTTP body (~12.5 KiB JSON), decoded ciphertext > 8,192 B fails 413!
+            // Even under the 1.5 MiB /api/pair/seal body cap, decoded ciphertext > MAX_PAIR_SEALED_CIPHERTEXT_BYTES (1,048,576 B) fails 413!
             let (_s4, _, _) = st_for_relay
                 .pairing_relay
                 .init_slot_at(pk_o, Box::new(ek_o), Instant::now())
