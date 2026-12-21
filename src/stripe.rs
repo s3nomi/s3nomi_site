@@ -3317,6 +3317,17 @@ fn append_automatic_tax_params(cfg: &StripeConfig, form: &mut Vec<(String, Strin
     if !cfg.automatic_tax {
         return;
     }
+    const PRICE_DATA_PREFIX: &str = "line_items[0][price_data]";
+    if form.iter().any(|(k, _)| k.starts_with(PRICE_DATA_PREFIX))
+        && !form
+            .iter()
+            .any(|(k, _)| k == "line_items[0][price_data][tax_behavior]")
+    {
+        form.push((
+            format!("{PRICE_DATA_PREFIX}[tax_behavior]"),
+            "exclusive".into(),
+        ));
+    }
     form.push(("automatic_tax[enabled]".into(), "true".into()));
     if form.iter().any(|(k, _)| k == "customer") {
         form.push(("customer_update[address]".into(), "auto".into()));
@@ -4567,6 +4578,24 @@ fn resolve_topup_metadata_quota_gb(meta_sources: &[&serde_json::Value]) -> serde
         u64::from(TOPUP_QUOTA_GB)
     };
     serde_json::Value::String(resolved.clamp(1, MAX_SANE_TOPUP_QUOTA_GB).to_string())
+}
+
+fn resolve_renewal_metadata_quota_gb(meta_sources: &[&serde_json::Value]) -> serde_json::Value {
+    non_empty_field(meta_sources, "quota_gb")
+        .and_then(|v| parse_positive_u64_json(v).ok().flatten())
+        .filter(|&q| (1..=100_000).contains(&q))
+        .map(|q| serde_json::Value::String(q.to_string()))
+        .unwrap_or(serde_json::Value::Null)
+}
+
+fn resolve_renewal_metadata_duration_days(
+    meta_sources: &[&serde_json::Value],
+) -> serde_json::Value {
+    non_empty_field(meta_sources, "duration_days")
+        .and_then(|v| parse_positive_u64_json(v).ok().flatten())
+        .filter(|&d| (1..=3650).contains(&d))
+        .map(|d| serde_json::json!(d))
+        .unwrap_or(serde_json::Value::Null)
 }
 
 fn extract_topup_secret_authenticated(meta_sources: &[&serde_json::Value]) -> Option<bool> {
@@ -6512,6 +6541,7 @@ fn build_revocation_order_record(
     customer: Option<&str>,
     subscription: Option<&str>,
     quota_gb: serde_json::Value,
+    duration_days: serde_json::Value,
     charge_id: Option<&str>,
     payment_intent_id: Option<&str>,
     dispute_id: Option<&str>,
@@ -6527,7 +6557,7 @@ fn build_revocation_order_record(
     } else {
         None
     };
-    serde_json::json!({
+    let mut rec = serde_json::json!({
         "event_id": event_id,
         "revocation_id": revocation_id,
         "session_id": serde_json::Value::Null,
@@ -6546,7 +6576,11 @@ fn build_revocation_order_record(
         "target_invoice_id": target_invoice_id,
         "target_session_id": target_session_id,
         "status": "pending_provisioning",
-    })
+    });
+    if !duration_days.is_null() {
+        rec["duration_days"] = duration_days;
+    }
+    rec
 }
 
 fn charge_price_id_matches_cfg(c: &StripeConfig, is_topup: bool, actual_pid: &str) -> bool {
@@ -6576,8 +6610,8 @@ fn charge_price_id_matches_cfg(c: &StripeConfig, is_topup: bool, actual_pid: &st
 /// - `invoice.paid` / `invoice.payment_succeeded` for recurring annual subscription renewals (`billing_reason == "subscription_cycle"`,
 ///   ignoring Year-1 `"subscription_create"` and mid-term `"subscription_update"` / `"upcoming"` / `"manual"` invoices, prioritizing
 ///   invoice line-item / Price metadata & quantity over Year-1 `subscription_details.metadata`)
-/// - `charge.dispute.created` -> `"deactivate"` (subscription/renewal/account chargeback) or `"revoke_topup"` (top-up chargeback)
-/// - `charge.refunded` (full refunds only; partial courtesy refunds are ignored) -> `"deactivate"` or `"revoke_topup"`
+/// - `charge.dispute.created` -> `"deactivate"` (subscription chargeback), `"revoke_renewal"` (renewal chargeback), or `"revoke_topup"` (top-up chargeback)
+/// - `charge.refunded` -> `"deactivate"` (full subscription refund), `"revoke_renewal"` (full renewal refund), or `"revoke_topup"` (full or proportional partial top-up refund)
 /// - `customer.subscription.deleted` (excluding never-paid `incomplete_expired` / `incomplete` sessions) -> `"deactivate"`
 /// - `invoice.payment_failed` (recurring `"subscription_cycle"` renewals only) -> `"deactivate"` (preserving `seen_invoices` so a later
 ///   `invoice.paid` on the same invoice still renews and reactivates the tenant)
@@ -6757,16 +6791,12 @@ pub fn extract_webhook_order_record_with_cfg(
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let is_topup = match raw_ot {
-                Some(ot) if ot.eq_ignore_ascii_case("topup") => true,
-                Some(ot)
-                    if ot.eq_ignore_ascii_case("subscription")
-                        || ot.eq_ignore_ascii_case("renewal") =>
-                {
-                    false
-                }
+            let (is_topup, is_renewal) = match raw_ot {
+                Some(ot) if ot.eq_ignore_ascii_case("topup") => (true, false),
+                Some(ot) if ot.eq_ignore_ascii_case("renewal") => (false, true),
+                Some(ot) if ot.eq_ignore_ascii_case("subscription") => (false, false),
                 Some(_) => return Ok(None),
-                None => false,
+                None => (false, false),
             };
 
             if let Some(c) = cfg
@@ -6824,13 +6854,24 @@ pub fn extract_webhook_order_record_with_cfg(
                 Some(dp) => format!("dispute:{dp}"),
                 None => format!("dispute_charge:{}", charge_id.unwrap_or(event_id)),
             };
-            let (out_order_type, quota_gb) = if is_topup {
+            let (out_order_type, quota_gb, duration_days) = if is_topup {
                 (
                     "revoke_topup",
                     resolve_topup_metadata_quota_gb(&meta_sources),
+                    serde_json::Value::Null,
+                )
+            } else if is_renewal {
+                (
+                    "revoke_renewal",
+                    resolve_renewal_metadata_quota_gb(&meta_sources),
+                    resolve_renewal_metadata_duration_days(&meta_sources),
                 )
             } else {
-                ("deactivate", serde_json::Value::Null)
+                (
+                    "deactivate",
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                )
             };
             let rec = build_revocation_order_record(
                 event_id,
@@ -6841,6 +6882,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 customer,
                 subscription,
                 quota_gb,
+                duration_days,
                 charge_id,
                 payment_intent_id,
                 dispute_id,
@@ -6874,20 +6916,16 @@ pub fn extract_webhook_order_record_with_cfg(
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let is_topup = match raw_ot {
-                Some(ot) if ot.eq_ignore_ascii_case("topup") => true,
-                Some(ot)
-                    if ot.eq_ignore_ascii_case("subscription")
-                        || ot.eq_ignore_ascii_case("renewal") =>
-                {
-                    false
-                }
+            let (is_topup, is_renewal) = match raw_ot {
+                Some(ot) if ot.eq_ignore_ascii_case("topup") => (true, false),
+                Some(ot) if ot.eq_ignore_ascii_case("renewal") => (false, true),
+                Some(ot) if ot.eq_ignore_ascii_case("subscription") => (false, false),
                 Some(_) => return Ok(None),
                 None => {
                     if target_invoice_id.is_none() {
                         return Ok(None);
                     }
-                    false
+                    (false, false)
                 }
             };
             if let Some(c) = cfg
@@ -6944,13 +6982,24 @@ pub fn extract_webhook_order_record_with_cfg(
                 Some(id) => format!("efw:{id}"),
                 None => format!("efw_charge:{}", charge_id.unwrap_or(event_id)),
             };
-            let (out_order_type, quota_gb) = if is_topup {
+            let (out_order_type, quota_gb, duration_days) = if is_topup {
                 (
                     "revoke_topup",
                     resolve_topup_metadata_quota_gb(&meta_sources),
+                    serde_json::Value::Null,
+                )
+            } else if is_renewal {
+                (
+                    "revoke_renewal",
+                    resolve_renewal_metadata_quota_gb(&meta_sources),
+                    resolve_renewal_metadata_duration_days(&meta_sources),
                 )
             } else {
-                ("deactivate", serde_json::Value::Null)
+                (
+                    "deactivate",
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                )
             };
             let rec = build_revocation_order_record(
                 event_id,
@@ -6961,6 +7010,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 customer,
                 subscription,
                 quota_gb,
+                duration_days,
                 charge_id,
                 payment_intent_id,
                 None,
@@ -6971,24 +7021,10 @@ pub fn extract_webhook_order_record_with_cfg(
         }
         "charge.refunded" => {
             let ch = &event["data"]["object"];
-            // Ignore partial courtesy refunds: require a full refund (`refunded == true` and `amount_refunded >= amount > 0` when present).
-            if ch.get("refunded") == Some(&serde_json::Value::Bool(false)) {
-                return Ok(None);
-            }
             let amt = ch.get("amount").and_then(serde_json::Value::as_i64);
             let amt_ref = ch
                 .get("amount_refunded")
                 .and_then(serde_json::Value::as_i64);
-            match (amt, amt_ref) {
-                (Some(a), Some(r)) if a <= 0 || r < a => return Ok(None),
-                (None, _) | (_, None)
-                    if ch.get("refunded") != Some(&serde_json::Value::Bool(true)) =>
-                {
-                    return Ok(None);
-                }
-                _ => {}
-            }
-
             let Some(charge_id) = str_or_obj_id(ch) else {
                 return Err("refunded charge missing id");
             };
@@ -7017,14 +7053,10 @@ pub fn extract_webhook_order_record_with_cfg(
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let is_topup = match raw_ot {
-                Some(ot) if ot.eq_ignore_ascii_case("topup") => true,
-                Some(ot)
-                    if ot.eq_ignore_ascii_case("subscription")
-                        || ot.eq_ignore_ascii_case("renewal") =>
-                {
-                    false
-                }
+            let (is_topup, is_renewal) = match raw_ot {
+                Some(ot) if ot.eq_ignore_ascii_case("topup") => (true, false),
+                Some(ot) if ot.eq_ignore_ascii_case("renewal") => (false, true),
+                Some(ot) if ot.eq_ignore_ascii_case("subscription") => (false, false),
                 Some(_) => return Ok(None),
                 None => {
                     // Subscription/renewal charges always carry an `invoice` reference; untagged one-time charges
@@ -7032,9 +7064,33 @@ pub fn extract_webhook_order_record_with_cfg(
                     if target_invoice_id.is_none() {
                         return Ok(None);
                     }
-                    false
+                    (false, false)
                 }
             };
+
+            let partial_topup_refund = if is_topup {
+                match (amt, amt_ref) {
+                    (Some(a), Some(r)) if a > 0 && r > 0 && r < a => Some((a, r)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if partial_topup_refund.is_none() {
+                // Non-topup partial courtesy refunds remain ignored; require a full refund (`refunded == true` and `amount_refunded >= amount > 0` when present).
+                if ch.get("refunded") == Some(&serde_json::Value::Bool(false)) {
+                    return Ok(None);
+                }
+                match (amt, amt_ref) {
+                    (Some(a), Some(r)) if a <= 0 || r < a => return Ok(None),
+                    (None, _) | (_, None)
+                        if ch.get("refunded") != Some(&serde_json::Value::Bool(true)) =>
+                    {
+                        return Ok(None);
+                    }
+                    _ => {}
+                }
+            }
 
             if let Some(c) = cfg
                 && let Some(actual_pid) = non_empty_field(&meta_sources, "price_id")
@@ -7084,23 +7140,84 @@ pub fn extract_webhook_order_record_with_cfg(
                 return Err("refunded charge missing non-email tenant identifier");
             }
 
-            let (out_order_type, quota_gb) = if is_topup {
+            let (revocation_id, out_order_type, quota_gb, duration_days) = if is_topup {
+                if let (Some(amount), Some(raw_new_cum)) = (amt, amt_ref)
+                    && amount > 0
+                    && raw_new_cum > 0
+                {
+                    let new_cum = raw_new_cum.min(amount);
+                    let prev_cum = event["data"]["previous_attributes"]["amount_refunded"]
+                        .as_i64()
+                        .unwrap_or(0)
+                        .max(0)
+                        .min(new_cum);
+                    let full_quota_val = resolve_topup_metadata_quota_gb(&meta_sources);
+                    let full_quota_gb = full_quota_val
+                        .as_str()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(u64::from(TOPUP_QUOTA_GB));
+                    let new_cum_gb = if new_cum >= amount {
+                        full_quota_gb
+                    } else {
+                        ((u128::from(full_quota_gb) * (new_cum as u128)).div_ceil(amount as u128))
+                            .min(u128::from(full_quota_gb)) as u64
+                    };
+                    let prev_cum_gb = if prev_cum == 0 {
+                        0
+                    } else if prev_cum >= amount {
+                        full_quota_gb
+                    } else {
+                        ((u128::from(full_quota_gb) * (prev_cum as u128)).div_ceil(amount as u128))
+                            .min(u128::from(full_quota_gb)) as u64
+                    };
+                    let delta_gb = new_cum_gb.saturating_sub(prev_cum_gb);
+                    if delta_gb == 0 {
+                        return Ok(None);
+                    }
+                    let rev_id = if prev_cum == 0 && new_cum >= amount {
+                        format!("refund:{charge_id}")
+                    } else {
+                        format!("refund:{charge_id}:{new_cum}")
+                    };
+                    (
+                        rev_id,
+                        "revoke_topup",
+                        serde_json::Value::String(delta_gb.to_string()),
+                        serde_json::Value::Null,
+                    )
+                } else {
+                    (
+                        format!("refund:{charge_id}"),
+                        "revoke_topup",
+                        resolve_topup_metadata_quota_gb(&meta_sources),
+                        serde_json::Value::Null,
+                    )
+                }
+            } else if is_renewal {
                 (
-                    "revoke_topup",
-                    resolve_topup_metadata_quota_gb(&meta_sources),
+                    format!("refund:{charge_id}"),
+                    "revoke_renewal",
+                    resolve_renewal_metadata_quota_gb(&meta_sources),
+                    resolve_renewal_metadata_duration_days(&meta_sources),
                 )
             } else {
-                ("deactivate", serde_json::Value::Null)
+                (
+                    format!("refund:{charge_id}"),
+                    "deactivate",
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                )
             };
             let rec = build_revocation_order_record(
                 event_id,
-                format!("refund:{charge_id}"),
+                revocation_id,
                 out_order_type,
                 "charge_refunded",
                 access_key_id,
                 customer,
                 subscription,
                 quota_gb,
+                duration_days,
                 Some(charge_id),
                 payment_intent_id,
                 None,
@@ -7179,6 +7296,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 customer,
                 Some(subscription_id),
                 serde_json::Value::Null,
+                serde_json::Value::Null,
                 None,
                 None,
                 None,
@@ -7191,6 +7309,13 @@ pub fn extract_webhook_order_record_with_cfg(
             let inv = &event["data"]["object"];
             if inv.get("paid") == Some(&serde_json::Value::Bool(true))
                 || inv.get("status").and_then(serde_json::Value::as_str) == Some("paid")
+            {
+                return Ok(None);
+            }
+            // Wait until Stripe Smart Retries are exhausted before deactivating live backups.
+            if inv
+                .get("next_payment_attempt")
+                .is_some_and(|v| !v.is_null())
             {
                 return Ok(None);
             }
@@ -7272,6 +7397,7 @@ pub fn extract_webhook_order_record_with_cfg(
                 access_key_id,
                 customer,
                 subscription,
+                serde_json::Value::Null,
                 serde_json::Value::Null,
                 charge_id,
                 payment_intent_id,
@@ -12557,18 +12683,45 @@ mod tests {
         let bodies = captured.lock().unwrap().clone();
         assert_eq!(bodies.len(), 4);
         assert!(bodies[0].contains("automatic_tax%5Benabled%5D=true"));
+        assert!(
+            bodies[0].contains("line_items%5B0%5D%5Bprice_data%5D%5Btax_behavior%5D=exclusive")
+        );
         assert!(!bodies[0].contains("customer_update%5Baddress%5D=auto"));
         assert!(bodies[1].contains("customer_creation=always"));
         assert!(bodies[1].contains("automatic_tax%5Benabled%5D=true"));
+        assert!(
+            bodies[1].contains("line_items%5B0%5D%5Bprice_data%5D%5Btax_behavior%5D=exclusive")
+        );
         assert!(!bodies[1].contains("customer_update%5Baddress%5D=auto"));
         assert!(bodies[2].contains("customer=cus_tax_renew_1"));
         assert!(bodies[2].contains("automatic_tax%5Benabled%5D=true"));
+        assert!(
+            bodies[2].contains("line_items%5B0%5D%5Bprice_data%5D%5Btax_behavior%5D=exclusive")
+        );
         assert!(bodies[2].contains("customer_update%5Baddress%5D=auto"));
         assert!(bodies[2].contains("metadata%5Bsecret_authenticated%5D=1"));
         assert!(!bodies[3].contains("customer=cus_tax_topup_1"));
         assert!(bodies[3].contains("automatic_tax%5Benabled%5D=true"));
+        assert!(
+            bodies[3].contains("line_items%5B0%5D%5Bprice_data%5D%5Btax_behavior%5D=exclusive")
+        );
         assert!(!bodies[3].contains("customer_update%5Baddress%5D=auto"));
         assert!(bodies[3].contains("metadata%5Bsecret_authenticated%5D=0"));
+
+        let mut price_id_cfg = test_cfg.clone();
+        price_id_cfg.price_id = Some("price_precreated_sub_123".to_owned());
+        create_checkout_session_with_locale_tracked(
+            &price_id_cfg,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+        let bodies = captured.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 5);
+        assert!(bodies[4].contains("automatic_tax%5Benabled%5D=true"));
+        assert!(bodies[4].contains("line_items%5B0%5D%5Bprice%5D=price_precreated_sub_123"));
+        assert!(!bodies[4].contains("price_data%5Btax_behavior%5D"));
 
         srv.abort();
     }
@@ -12768,5 +12921,291 @@ mod tests {
                 "device 2 dropped at t={sec}s behind shared NAT"
             );
         }
+    }
+
+    #[test]
+    fn renewal_dispute_efw_and_refund_emit_revoke_renewal_with_quota_and_duration_days() {
+        let base_meta = serde_json::json!({
+            "order_type": "renewal",
+            "access_key_id": "AKIA1234567890ABCDEF",
+            "session_id": "cs_live_renew_revoke_12345",
+            "quota_gb": "40",
+            "duration_days": "180"
+        });
+
+        let dispute_ev = serde_json::json!({
+            "id": "evt_dp_renew_1",
+            "type": "charge.dispute.created",
+            "data": {
+                "object": {
+                    "id": "dp_renew_1",
+                    "charge": {
+                        "id": "ch_renew_1",
+                        "customer": "cus_renew_1",
+                        "metadata": base_meta.clone()
+                    }
+                }
+            }
+        });
+        let (_, dp_rec) = extract_webhook_order_record(&dispute_ev).unwrap().unwrap();
+        assert_eq!(dp_rec["order_type"], "revoke_renewal");
+        assert_eq!(dp_rec["revocation_id"], "dispute:dp_renew_1");
+        assert_eq!(dp_rec["target_session_id"], "cs_live_renew_revoke_12345");
+        assert_eq!(dp_rec["quota_gb"], "40");
+        assert_eq!(dp_rec["duration_days"], 180);
+        assert!(dp_rec["deactivation_reason"].is_null());
+
+        let efw_ev = serde_json::json!({
+            "id": "evt_efw_renew_1",
+            "type": "radar.early_fraud_warning.created",
+            "data": {
+                "object": {
+                    "id": "issfr_renew_1",
+                    "charge": {
+                        "id": "ch_renew_2",
+                        "customer": "cus_renew_1",
+                        "invoice": "in_renew_2",
+                        "metadata": base_meta.clone()
+                    }
+                }
+            }
+        });
+        let (_, efw_rec) = extract_webhook_order_record(&efw_ev).unwrap().unwrap();
+        assert_eq!(efw_rec["order_type"], "revoke_renewal");
+        assert_eq!(efw_rec["revocation_id"], "efw:issfr_renew_1");
+        assert_eq!(efw_rec["target_invoice_id"], "in_renew_2");
+        assert_eq!(efw_rec["target_session_id"], "cs_live_renew_revoke_12345");
+        assert_eq!(efw_rec["quota_gb"], "40");
+        assert_eq!(efw_rec["duration_days"], 180);
+
+        let refund_ev = serde_json::json!({
+            "id": "evt_ref_renew_1",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_renew_3",
+                    "customer": "cus_renew_1",
+                    "amount": 4000,
+                    "amount_refunded": 4000,
+                    "refunded": true,
+                    "metadata": base_meta
+                }
+            }
+        });
+        let (_, ref_rec) = extract_webhook_order_record(&refund_ev).unwrap().unwrap();
+        assert_eq!(ref_rec["order_type"], "revoke_renewal");
+        assert_eq!(ref_rec["revocation_id"], "refund:ch_renew_3");
+        assert_eq!(ref_rec["target_session_id"], "cs_live_renew_revoke_12345");
+        assert_eq!(ref_rec["quota_gb"], "40");
+        assert_eq!(ref_rec["duration_days"], 180);
+    }
+
+    #[test]
+    fn partial_topup_refund_emits_proportional_revoke_topup_with_amount_scoped_revocation_id() {
+        let partial_ev = serde_json::json!({
+            "id": "evt_ref_topup_partial_1",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_topup_part_1",
+                    "customer": "cus_topup_part_1",
+                    "amount": 4000,
+                    "amount_refunded": 1001,
+                    "refunded": false,
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIA1234567890ABCDEF",
+                        "unit_quota_gb": "10",
+                        "topup_quantity": "4",
+                        "quota_gb": "40"
+                    }
+                }
+            }
+        });
+        let (_, rec) = extract_webhook_order_record(&partial_ev).unwrap().unwrap();
+        assert_eq!(rec["order_type"], "revoke_topup");
+        assert_eq!(rec["revocation_id"], "refund:ch_topup_part_1:1001");
+        // ceil(40 * 1001 / 4000) = ceil(10.01) = 11 GiB
+        assert_eq!(rec["quota_gb"], "11");
+
+        // Partial courtesy refund on a non-topup subscription must remain ignored.
+        let sub_partial_ev = serde_json::json!({
+            "id": "evt_ref_sub_partial_1",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_sub_part_1",
+                    "customer": "cus_sub_part_1",
+                    "invoice": "in_sub_part_1",
+                    "amount": 10000,
+                    "amount_refunded": 1000,
+                    "refunded": false,
+                    "metadata": { "order_type": "subscription" }
+                }
+            }
+        });
+        assert!(
+            extract_webhook_order_record(&sub_partial_ev)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn multi_step_partial_to_full_topup_refund_emits_cumulative_deltas_only() {
+        let base_meta = serde_json::json!({
+            "order_type": "topup",
+            "access_key_id": "AKIA1234567890ABCDEF",
+            "unit_quota_gb": "10",
+            "topup_quantity": "4",
+            "quota_gb": "40"
+        });
+
+        let step1 = serde_json::json!({
+            "id": "evt_ref_topup_step_1",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_topup_multi_1",
+                    "customer": "cus_topup_multi_1",
+                    "amount": 4000,
+                    "amount_refunded": 1000,
+                    "refunded": false,
+                    "metadata": base_meta
+                }
+            }
+        });
+        let (_, rec1) = extract_webhook_order_record(&step1).unwrap().unwrap();
+        assert_eq!(rec1["order_type"], "revoke_topup");
+        assert_eq!(rec1["revocation_id"], "refund:ch_topup_multi_1:1000");
+        assert_eq!(rec1["quota_gb"], "10");
+
+        let step2 = serde_json::json!({
+            "id": "evt_ref_topup_step_2",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_topup_multi_1",
+                    "customer": "cus_topup_multi_1",
+                    "amount": 4000,
+                    "amount_refunded": 2000,
+                    "refunded": false,
+                    "metadata": base_meta
+                },
+                "previous_attributes": {
+                    "amount_refunded": 1000
+                }
+            }
+        });
+        let (_, rec2) = extract_webhook_order_record(&step2).unwrap().unwrap();
+        assert_eq!(rec2["order_type"], "revoke_topup");
+        assert_eq!(rec2["revocation_id"], "refund:ch_topup_multi_1:2000");
+        assert_eq!(rec2["quota_gb"], "10");
+
+        let step3 = serde_json::json!({
+            "id": "evt_ref_topup_step_3",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_topup_multi_1",
+                    "customer": "cus_topup_multi_1",
+                    "amount": 4000,
+                    "amount_refunded": 4000,
+                    "refunded": true,
+                    "metadata": base_meta
+                },
+                "previous_attributes": {
+                    "amount_refunded": 2000
+                }
+            }
+        });
+        let (_, rec3) = extract_webhook_order_record(&step3).unwrap().unwrap();
+        assert_eq!(rec3["order_type"], "revoke_topup");
+        assert_eq!(rec3["revocation_id"], "refund:ch_topup_multi_1:4000");
+        assert_eq!(rec3["quota_gb"], "20");
+
+        let total_revoked: u64 = [&rec1, &rec2, &rec3]
+            .iter()
+            .map(|r| r["quota_gb"].as_str().unwrap().parse::<u64>().unwrap())
+            .sum();
+        assert_eq!(total_revoked, 40);
+    }
+
+    #[test]
+    fn tiny_follow_up_partial_topup_refund_with_zero_gib_delta_is_ignored() {
+        let follow_up = serde_json::json!({
+            "id": "evt_ref_topup_tiny_delta",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_topup_tiny_1",
+                    "customer": "cus_topup_tiny_1",
+                    "amount": 4000,
+                    "amount_refunded": 2,
+                    "refunded": false,
+                    "metadata": {
+                        "order_type": "topup",
+                        "access_key_id": "AKIA1234567890ABCDEF",
+                        "unit_quota_gb": "10",
+                        "topup_quantity": "4",
+                        "quota_gb": "40"
+                    }
+                },
+                "previous_attributes": {
+                    "amount_refunded": 1
+                }
+            }
+        });
+        assert!(extract_webhook_order_record(&follow_up).unwrap().is_none());
+    }
+
+    #[test]
+    fn invoice_payment_failed_skips_deactivation_while_smart_retries_remain_pending() {
+        let retry_pending = serde_json::json!({
+            "id": "evt_inv_fail_retry_1",
+            "type": "invoice.payment_failed",
+            "data": {
+                "object": {
+                    "id": "in_retry_1",
+                    "customer": "cus_retry_1",
+                    "subscription": "sub_retry_1",
+                    "billing_reason": "subscription_cycle",
+                    "paid": false,
+                    "status": "open",
+                    "attempt_count": 1,
+                    "next_payment_attempt": 1_800_000_000u64,
+                    "metadata": { "order_type": "subscription" }
+                }
+            }
+        });
+        assert!(
+            extract_webhook_order_record(&retry_pending)
+                .unwrap()
+                .is_none()
+        );
+
+        let retries_exhausted = serde_json::json!({
+            "id": "evt_inv_fail_final_1",
+            "type": "invoice.payment_failed",
+            "data": {
+                "object": {
+                    "id": "in_retry_1",
+                    "customer": "cus_retry_1",
+                    "subscription": "sub_retry_1",
+                    "billing_reason": "subscription_cycle",
+                    "paid": false,
+                    "status": "open",
+                    "attempt_count": 4,
+                    "next_payment_attempt": null,
+                    "metadata": { "order_type": "subscription" }
+                }
+            }
+        });
+        let (_, rec) = extract_webhook_order_record(&retries_exhausted)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rec["order_type"], "deactivate");
+        assert_eq!(rec["deactivation_reason"], "LapsedNaturalExpiry");
+        assert_eq!(rec["revocation_id"], "invoice_failed:in_retry_1:attempt_4");
     }
 }

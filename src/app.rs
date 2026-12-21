@@ -1737,13 +1737,8 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     };
-    let ak_invalid = move || {
-        matches!(
-            renew_err_code().as_deref(),
-            Some("invalid_key" | "deactivated_key" | "inactive_account")
-        )
-    };
-    let sk_invalid = move || renew_err_code().as_deref() == Some("secret_mismatch");
+    let ak_invalid = move || renew_err_code().as_deref() == Some("invalid_credentials");
+    let sk_invalid = move || renew_err_code().as_deref() == Some("invalid_credentials");
     let sk_revealed = RwSignal::new(false);
     let inline_waiver_err = RwSignal::new(false);
     let renew_waiver_checked = RwSignal::new(false);
@@ -1768,8 +1763,7 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
             {
                 did_focus_query_err.set_value(true);
                 let target_id = match code.as_str() {
-                    "invalid_key" | "deactivated_key" | "inactive_account" => "renew-access-key-id",
-                    "secret_mismatch" => "renew-secret-access-key",
+                    "invalid_credentials" => "renew-access-key-id",
                     "waiver_required" => "renew-waiver",
                     _ => "renew-error-alert",
                 };
@@ -1834,7 +1828,7 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
             </div>
             <div class="field-group">
                 <label class="field-label" for="renew-secret-access-key">
-                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).sk_optional_label)}
+                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).sk_required_label)}
                 </label>
                 <div class="secret-input-row">
                     <input
@@ -1843,6 +1837,7 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
                         type=move || if sk_revealed.get() { "text" } else { "password" }
                         dir="ltr"
                         name="secret_access_key"
+                        required=true
                         autocomplete="off"
                         spellcheck="false"
                         aria-invalid=move || sk_invalid().then_some("true")
@@ -2139,41 +2134,9 @@ fn Pricing() -> impl IntoView {
                                 </p>
                             }
                             .into_any(),
-                            "invalid_key" => view! {
+                            "invalid_credentials" => view! {
                                 <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
-                                    {render_prose_with_ltr_code(p.renew_err_invalid_key)}
-                                </p>
-                            }
-                            .into_any(),
-                            "secret_mismatch" => {
-                                let ak_val = query
-                                    .read()
-                                    .get("ak")
-                                    .map(|s| sanitize_prefill_access_key(&s))
-                                    .unwrap_or_default();
-                                let ak_target = if ak_val.is_empty() {
-                                    p.topup_err_secret_mismatch_fallback_target.to_string()
-                                } else {
-                                    format!("`{ak_val}`")
-                                };
-                                view! {
-                                    <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
-                                        {render_prose_with_ltr_code(p.renew_err_secret_mismatch_prefix)}
-                                        {render_prose_with_ltr_code(&ak_target)}
-                                        {render_prose_with_ltr_code(p.renew_err_secret_mismatch_suffix)}
-                                    </p>
-                                }
-                                .into_any()
-                            }
-                            "deactivated_key" => view! {
-                                <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
-                                    {render_prose_with_ltr_code(p.renew_err_deactivated)}
-                                </p>
-                            }
-                            .into_any(),
-                            "inactive_account" => view! {
-                                <p id="renew-error-alert" class="alert" role="alert" tabindex="-1">
-                                    {render_prose_with_ltr_code(p.renew_err_inactive)}
+                                    {render_prose_with_ltr_code(p.renew_err_invalid_credentials)}
                                 </p>
                             }
                             .into_any(),
@@ -9011,7 +8974,8 @@ mod tests {
         assert!(home_html.contains("https://s3.s3nomi.net/{bucket}/{key}"));
         assert!(!home_html.contains("https://{bucket}.s3.s3nomi.net"));
         assert!(home_html.contains("s3nomi-cli"));
-        assert!(home_html.contains("open-share"));
+        assert!(!home_html.contains("open-share"));
+        assert!(!home_html.contains("s3nomi.link"));
         assert!(home_html.contains("audit-web"));
         assert!(home_html.contains("SIV"));
         assert!(home_html.contains("rclone crypt"));
@@ -9137,7 +9101,9 @@ mod tests {
                 || faq_html.contains("sn-<16-char-base32>")
         );
         assert!(faq_html.contains("s3nomi-cli"));
-        assert!(faq_html.contains("open-share"));
+        assert!(!faq_html.contains("open-share"));
+        assert!(!faq_html.contains("s3nomi.link"));
+        assert!(!faq_html.contains("/_s3nomi/shares"));
         assert!(faq_html.contains("audit-web"));
         assert!(faq_html.contains("SIV"));
         assert!(faq_html.contains("rclone crypt"));
@@ -9206,10 +9172,8 @@ mod tests {
         assert!(home_html.contains("&lt; 1.2 MiB") || home_html.contains("< 1.2 MiB"));
         assert!(home_html.contains("QUIC"));
         assert!(home_html.contains("WebRTC Direct"));
-        assert!(
-            home_html.contains("/s/&lt;share_id&gt;#&lt;capsule_key&gt;")
-                || home_html.contains("/s/<share_id>#<capsule_key>")
-        );
+        assert!(!home_html.contains("/s/&lt;share_id&gt;") && !home_html.contains("/s/<share_id>"));
+        assert!(!home_html.contains("S3S\\x01"));
         assert!(home_html.contains(".s3nomi-manifest.v3"));
         assert!(home_html.contains("S3G\\x01"));
         assert!(home_html.contains("Grandparent Preset"));
@@ -9278,7 +9242,8 @@ mod tests {
         assert!(faq_html.contains("Q32.32"));
         assert!(faq_html.contains("151"));
         assert!(faq_html.contains("age1pq1"));
-        assert!(faq_html.contains("100% zero-email"));
+        assert!(faq_html.contains("never requires or stores email addresses on S3nomi servers"));
+        assert!(faq_html.contains("Stripe Hosted Checkout"));
         assert!(!faq_html.contains("em2:"));
         assert!(faq_html.contains("pr1:"));
         assert!(faq_html.contains("3-way keyless onboarding"));
@@ -9290,11 +9255,8 @@ mod tests {
         assert!(faq_html.contains("Grandparent Preset"));
         assert!(faq_html.contains("Fridge Safety Card"));
         assert!(faq_html.contains(".s3nomi-manifest.v3"));
-        assert!(
-            faq_html.contains("https://s3nomi.link/s/&lt;share_id&gt;#&lt;capsule_key&gt;")
-                || faq_html.contains("https://s3nomi.link/s/<share_id>#<capsule_key>")
-        );
-        assert!(faq_html.contains("sealed_issuer_box"));
+        assert!(!faq_html.contains("s3nomi.link"));
+        assert!(!faq_html.contains("sealed_issuer_box"));
         assert!(!faq_html.contains("app.s3nomi.net/s/"));
         // 6.12 FAQ positive assertions
         assert!(faq_html.contains("X25519 + ML-KEM-768"));
@@ -10630,7 +10592,8 @@ mod tests {
         assert!(html_sub.contains("sn-a7k9m2p4q8r3t5v2"));
         assert!(!html_sub.contains("s3nomi-cus-"));
         assert!(html_sub.contains("s3nomi-cli"));
-        assert!(html_sub.contains("open-share"));
+        assert!(!html_sub.contains("open-share"));
+        assert!(!html_sub.contains("s3nomi.link"));
         assert!(html_sub.contains("audit-web"));
         assert!(html_sub.contains("SIV"));
         assert!(html_sub.contains("rclone crypt"));

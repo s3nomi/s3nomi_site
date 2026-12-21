@@ -34,12 +34,12 @@ pub const META_SHA256_CLI: &str = "s3nomi-sha256-cli";
 /// Compiled-in BLAKE3 fingerprint of the air-gapped offline composite
 /// `Ed25519 + FIPS 204 ML-DSA-65` release root public key (`../s3nomi_app` `39.2`).
 pub const RELEASE_ROOT_COMPOSITE_FINGERPRINT: &str =
-    "pinned-at-release-ceremony-blake3-ed25519-mldsa65";
+    "b589e79b50af1af8e29b6a8c6ffde22a916550f8871595ebe3343e9abe2f2b24";
 
 /// Decentralized Autonomi `ML-DSA-65` `Pointer` witness address corroborating each
 /// `release-manifest.v1.json` outside centralized WebPKI/DNS/CDN infrastructure.
 pub const RELEASE_AUTONOMI_POINTER_WITNESS: &str =
-    "pinned-at-release-ceremony-autonomi-mldsa65-pointer";
+    "33aab38792217fa59fe26ec296bd302d122f298bbda9eccba0cbd4eefaff6c3a";
 
 /// Out-of-band Codeberg Releases mirror for cross-checking `release-manifest.v1.json` and
 /// `SHA256SUMS` outside primary CDN infrastructure.
@@ -1336,6 +1336,30 @@ mod tests {
     }
 
     #[cfg(feature = "ssr")]
+    #[test]
+    fn release_attestation_roots_are_pinned_64_hex_digests_without_placeholders() {
+        for (name, val) in [
+            (
+                "RELEASE_ROOT_COMPOSITE_FINGERPRINT",
+                RELEASE_ROOT_COMPOSITE_FINGERPRINT,
+            ),
+            (
+                "RELEASE_AUTONOMI_POINTER_WITNESS",
+                RELEASE_AUTONOMI_POINTER_WITNESS,
+            ),
+        ] {
+            assert!(
+                !val.contains("pinned-at-release-ceremony"),
+                "{name} must not contain ceremony placeholder text"
+            );
+            assert_eq!(val.len(), 64, "{name} must be a 64-character hex digest");
+            assert!(
+                val.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{name} must contain only lowercase hexadecimal characters"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn download_ssr_renders_all_platforms_checksums_tenant_salt_warning_and_custom_overrides()
     {
@@ -1399,10 +1423,13 @@ mod tests {
         assert!(!html.contains("SHA256SUMS.asc"));
         assert!(html.contains(RELEASE_ROOT_COMPOSITE_FINGERPRINT));
         assert!(html.contains(RELEASE_AUTONOMI_POINTER_WITNESS));
+        assert!(!html.contains("pinned-at-release-ceremony"));
         assert!(html.contains(CODEBERG_RELEASES_MIRROR_URL));
         assert!(html.contains("s3nomi-cli self-verify"));
         assert!(html.contains("s3nomi-cli audit-web https://vault.s3nomi.net"));
-        assert!(html.contains("open-share"));
+        assert!(!html.contains("open-share"));
+        assert!(!html.contains("s3nomi.link"));
+        assert!(!html.contains("/_s3nomi/shares"));
         assert!(html.contains("audit-web"));
         assert!(html.contains("SIV"));
         assert!(html.contains("rclone crypt"));
@@ -1451,7 +1478,7 @@ mod tests {
         assert!(!html.contains("10-character"));
 
         // 6.5 positive assertions: 3-way keyless onboarding, 3 vault postures, OOB P2P < 1.2 MiB,
-        // /s/<share_id>#<capsule_key>, .s3nomi-manifest.v3, S3G\x01 Family Guardians, & 2-of-2 PQ
+        // .s3nomi-manifest.v3, S3G\x01 Family Guardians, & 2-of-2 PQ (zero public share mentions)
         assert!(html.contains("3-way keyless onboarding"));
         assert!(html.contains(".s3nomi-kit"));
         assert!(html.contains("24-word BIP-39"));
@@ -1467,10 +1494,8 @@ mod tests {
         assert!(html.contains("QUIC"));
         assert!(html.contains("WebRTC Direct"));
         assert!(html.contains("&lt; 1.2 MiB") || html.contains("< 1.2 MiB"));
-        assert!(
-            html.contains("/s/&lt;share_id&gt;#&lt;capsule_key&gt;")
-                || html.contains("/s/<share_id>#<capsule_key>")
-        );
+        assert!(!html.contains("/s/&lt;share_id&gt;") && !html.contains("/s/<share_id>"));
+        assert!(!html.contains("S3S\\x01"));
         assert!(html.contains(".s3nomi-manifest.v3"));
         assert!(html.contains("S3G\\x01"));
         assert!(html.contains("Grandparent Preset"));

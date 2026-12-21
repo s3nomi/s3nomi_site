@@ -2928,28 +2928,78 @@ fn compact_processed_and_failed_locked(
     Ok(())
 }
 
+const MAX_AWAITING_REFUND_TOMBSTONES: usize = 1_024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AwaitingEntryTier {
+    /// Transient `"awaiting_payment"` / `"failed"` markers.
+    Ephemeral,
+    /// Unpaid `"secretless_topup"` / `"secretless_renewal"` markers (never share capacity with refund tombstones).
+    Secretless,
+    /// Anti-clawback `"refunded_eea_excluded"` / `"refunded_prepaid_cap_exceeded"` tombstones
+    /// isolated into their own dedicated bounded slice (up to `MAX_AWAITING_REFUND_TOMBSTONES`).
+    RefundTombstone,
+}
+
+fn classify_awaiting_tier(status: &str) -> AwaitingEntryTier {
+    if is_protected_refund_tombstone_status(status) {
+        AwaitingEntryTier::RefundTombstone
+    } else if matches!(status, "secretless_topup" | "secretless_renewal") {
+        AwaitingEntryTier::Secretless
+    } else {
+        AwaitingEntryTier::Ephemeral
+    }
+}
+
 fn bounded_awaiting_slices<'a>(
-    entries: &[(bool, &'a [u8])],
-    max_cap: usize,
+    entries: &[(AwaitingEntryTier, &'a [u8])],
+    max_non_tombstone_cap: usize,
+    max_tombstone_cap: usize,
 ) -> (Vec<&'a [u8]>, bool) {
-    if entries.len() <= max_cap {
+    let mut tombstone_count = 0usize;
+    let mut secretless_count = 0usize;
+    let mut ephemeral_count = 0usize;
+    for &(tier, _) in entries {
+        match tier {
+            AwaitingEntryTier::RefundTombstone => tombstone_count += 1,
+            AwaitingEntryTier::Secretless => secretless_count += 1,
+            AwaitingEntryTier::Ephemeral => ephemeral_count += 1,
+        }
+    }
+    let non_tombstone_count = secretless_count + ephemeral_count;
+    let mut drop_tombstone = tombstone_count.saturating_sub(max_tombstone_cap);
+    let mut drop_ephemeral = non_tombstone_count
+        .saturating_sub(max_non_tombstone_cap)
+        .min(ephemeral_count);
+    let mut drop_secretless = non_tombstone_count
+        .saturating_sub(max_non_tombstone_cap)
+        .saturating_sub(drop_ephemeral);
+
+    let trimmed = drop_tombstone > 0 || drop_ephemeral > 0 || drop_secretless > 0;
+    if !trimmed {
         return (entries.iter().map(|(_, s)| *s).collect(), false);
     }
-    let eea_count = entries.iter().filter(|(is_eea, _)| *is_eea).count();
-    let mut drop_non_eea = entries.len().saturating_sub(max_cap);
-    let mut drop_eea = eea_count.saturating_sub(max_cap);
-    let mut out = Vec::with_capacity(max_cap);
-    for &(is_eea, slice) in entries {
-        if is_eea {
-            if drop_eea > 0 {
-                drop_eea -= 1;
+    let mut out = Vec::with_capacity(
+        entries
+            .len()
+            .saturating_sub(drop_tombstone + drop_ephemeral + drop_secretless),
+    );
+    for &(tier, slice) in entries {
+        match tier {
+            AwaitingEntryTier::RefundTombstone if drop_tombstone > 0 => {
+                drop_tombstone -= 1;
                 continue;
             }
-        } else if drop_non_eea > 0 {
-            drop_non_eea -= 1;
-            continue;
+            AwaitingEntryTier::Ephemeral if drop_ephemeral > 0 => {
+                drop_ephemeral -= 1;
+                continue;
+            }
+            AwaitingEntryTier::Secretless if drop_secretless > 0 => {
+                drop_secretless -= 1;
+                continue;
+            }
+            _ => out.push(slice),
         }
-        out.push(slice);
     }
     (out, true)
 }
@@ -2986,8 +3036,7 @@ fn compact_awaiting_jsonl_locked(
 
     struct AwaitRec<'a> {
         sid: String,
-        is_protected: bool,
-        is_secretless_topup: bool,
+        tier: AwaitingEntryTier,
         raw_clean: &'a [u8],
     }
     let mut entries: Vec<AwaitRec<'_>> = Vec::with_capacity(lines.len());
@@ -2998,29 +3047,28 @@ fn compact_awaiting_jsonl_locked(
         if clean.is_empty() || clean.contains(&0) {
             dirty = true;
         }
-        let Some((sid, updated_at, is_eea_refunded, is_secretless_topup)) = (!clean.is_empty()
-            && !clean.contains(&0))
-        .then(|| std::str::from_utf8(clean).ok())
-        .flatten()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-        .and_then(|mut v| {
-            let sid_opt = v["session_id"]
-                .as_str()
-                .map(str::trim)
-                .filter(|x| is_payment_ref_blind_index_token(x))
-                .map(ToOwned::to_owned);
-            let ts = v["updated_at"].as_u64().unwrap_or(0);
-            let st_str = v["status"].as_str().unwrap_or("");
-            let is_refund_tombstone = is_protected_refund_tombstone_status(st_str);
-            let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
-            zeroize_json_value(&mut v);
-            sid_opt.map(|sid| (sid, ts, is_refund_tombstone, is_secretless))
-        }) else {
+        let Some((sid, updated_at, tier)) = (!clean.is_empty() && !clean.contains(&0))
+            .then(|| std::str::from_utf8(clean).ok())
+            .flatten()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .and_then(|mut v| {
+                let sid_opt = v["session_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|x| is_payment_ref_blind_index_token(x))
+                    .map(ToOwned::to_owned);
+                let ts = v["updated_at"].as_u64().unwrap_or(0);
+                let tier = classify_awaiting_tier(v["status"].as_str().unwrap_or(""));
+                zeroize_json_value(&mut v);
+                sid_opt.map(|sid| (sid, ts, tier))
+            })
+        else {
             dirty = true;
             continue;
         };
 
-        let is_protected = is_eea_refunded || is_secretless_topup;
+        let is_secretless_topup = tier == AwaitingEntryTier::Secretless;
+        let is_protected = tier != AwaitingEntryTier::Ephemeral;
         let is_settled = !is_protected
             && (done.is_order_completed(&blind_key, None, Some(&sid), None, None)
                 || prior_done.is_some_and(|m| {
@@ -3029,7 +3077,8 @@ fn compact_awaiting_jsonl_locked(
                 || settled_or_active.is_some_and(|m| {
                     m.is_order_completed(&blind_key, None, Some(&sid), None, None)
                 }));
-        let is_expired_age = enforce_age_ttl
+        let is_expired_age = tier != AwaitingEntryTier::RefundTombstone
+            && enforce_age_ttl
             && updated_at > 0
             && now_secs.saturating_sub(updated_at) > policy.awaiting_retention_secs;
         if is_settled || is_expired_age {
@@ -3048,21 +3097,21 @@ fn compact_awaiting_jsonl_locked(
         }
         entries.push(AwaitRec {
             sid,
-            is_protected,
-            is_secretless_topup,
+            tier,
             raw_clean: clean,
         });
     }
 
-    let kept: Vec<(bool, &[u8])> = entries
+    let kept: Vec<(AwaitingEntryTier, &[u8])> = entries
         .iter()
         .filter(|e| !e.sid.is_empty())
-        .map(|e| {
-            let _ = e.is_secretless_topup;
-            (e.is_protected, e.raw_clean)
-        })
+        .map(|e| (e.tier, e.raw_clean))
         .collect();
-    let (bounded, trimmed) = bounded_awaiting_slices(&kept, policy.max_awaiting_entries);
+    let (bounded, trimmed) = bounded_awaiting_slices(
+        &kept,
+        policy.max_awaiting_entries,
+        MAX_AWAITING_REFUND_TOMBSTONES,
+    );
     if trimmed {
         dirty = true;
     }
@@ -5791,6 +5840,8 @@ fn finalize_admin_secret_claim_in_file_locked(
     target_path: &str,
     mut cache_opt: Option<&mut ResultsCacheState>,
     tokens: &SessionMatchTokens,
+    recovered_access_key: Option<&str>,
+    recovered_bucket: Option<&str>,
 ) -> std::io::Result<(bool, bool)> {
     let Some(meta) = reject_if_symlink(target_path, "read")? else {
         if let Some(cache) = cache_opt.as_deref_mut() {
@@ -5861,6 +5912,20 @@ fn finalize_admin_secret_claim_in_file_locked(
                 || disk_val.get("secret_key_claiming_at").is_some();
             if !line_claimed || had_secret_or_lease {
                 if let Some(obj) = disk_val.as_object_mut() {
+                    if !line_claimed {
+                        if let Some(ak) = recovered_access_key.filter(|s| !s.is_empty()) {
+                            obj.insert(
+                                "access_key".to_owned(),
+                                serde_json::Value::String(ak.to_owned()),
+                            );
+                        }
+                        if let Some(bucket) = recovered_bucket.filter(|s| !s.is_empty()) {
+                            obj.insert(
+                                "bucket".to_owned(),
+                                serde_json::Value::String(bucket.to_owned()),
+                            );
+                        }
+                    }
                     scrub_secret_field_in_obj(obj, true);
                 }
                 line_mod = true;
@@ -5896,9 +5961,15 @@ fn finalize_admin_secret_claim_in_file_locked(
 
 /// Marks an admin-recovered subscription secret as permanently claimed (`secret_key_claimed: true`)
 /// across all matching records in `<orders_path>.results.jsonl` and `<orders_path>.results.jsonl.1`
-/// (copying non-matching lines verbatim). Returns `Ok(false)` if another caller already finalized
-/// the claim (still persisting any pending duplicate-line secret scrubs!).
-pub fn finalize_admin_secret_claim(orders_path: &str, session_id: &str) -> std::io::Result<bool> {
+/// (copying non-matching lines verbatim), updating `access_key` and `bucket` when cold-DR recovery
+/// minted fresh replacements. Returns `Ok(false)` if another caller already finalized the claim
+/// (still persisting any pending duplicate-line secret scrubs!).
+pub fn finalize_admin_secret_claim(
+    orders_path: &str,
+    session_id: &str,
+    recovered_access_key: Option<&str>,
+    recovered_bucket: Option<&str>,
+) -> std::io::Result<bool> {
     let sid = session_id.trim();
     if !is_valid_checkout_session_id(sid) {
         return Ok(false);
@@ -5915,12 +5986,16 @@ pub fn finalize_admin_secret_claim(orders_path: &str, session_id: &str) -> std::
             &results_path,
             Some(cache),
             &tokens,
+            recovered_access_key,
+            recovered_bucket,
         )?;
         let (m2, a2) = finalize_admin_secret_claim_in_file_locked(
             orders_path,
             &results_backup_path,
             None,
             &tokens,
+            recovered_access_key,
+            recovered_bucket,
         )?;
         cache.backup = None;
         Ok((m1 || m2) && !(a1 || a2))
@@ -6526,7 +6601,7 @@ fn record_awaiting_async_order_at(
                 || lines.len() >= policy.max_awaiting_entries
                 || lines.iter().any(|l| line_may_match_sid(l, &tokens));
             if needs_rewrite {
-                let mut kept: Vec<(bool, &[u8])> = Vec::with_capacity(lines.len());
+                let mut kept: Vec<(AwaitingEntryTier, &[u8])> = Vec::with_capacity(lines.len());
                 let mut existing_is_eea = false;
                 for l in &lines {
                     let clean = trim_nul_and_ascii_ws_bytes(l);
@@ -6543,9 +6618,9 @@ fn record_awaiting_async_order_at(
                         zeroize_json_value(&mut v);
                         continue;
                     }
-                    let st_str = v["status"].as_str().unwrap_or("");
-                    let is_refund_tombstone = is_protected_refund_tombstone_status(st_str);
-                    let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
+                    let tier = classify_awaiting_tier(v["status"].as_str().unwrap_or(""));
+                    let is_refund_tombstone = tier == AwaitingEntryTier::RefundTombstone;
+                    let is_secretless = tier == AwaitingEntryTier::Secretless;
                     let is_same = line_may_match_sid(clean, &tokens)
                         && (tokens.matches_json_session(&v)
                             || (is_refund_tombstone
@@ -6560,21 +6635,22 @@ fn record_awaiting_async_order_at(
                             // Never downgrade an existing refund tombstone (`refunded_eea_excluded`
                             // or `refunded_prepaid_cap_exceeded`) to `"awaiting_payment"` or `"failed"`.
                             existing_is_eea = true;
-                            kept.push((true, clean));
+                            kept.push((tier, clean));
                         } else if is_secretless {
                             // Always preserve `"secretless_topup"` markers without blocking async payment updates.
-                            kept.push((true, clean));
+                            kept.push((tier, clean));
                         }
                         continue;
                     }
-                    kept.push((is_refund_tombstone || is_secretless, clean));
+                    kept.push((tier, clean));
                 }
                 let max_prior = if existing_is_eea {
                     policy.max_awaiting_entries
                 } else {
                     policy.max_awaiting_entries.saturating_sub(1)
                 };
-                let (bounded, _) = bounded_awaiting_slices(&kept, max_prior);
+                let (bounded, _) =
+                    bounded_awaiting_slices(&kept, max_prior, MAX_AWAITING_REFUND_TOMBSTONES);
                 let mut out = Zeroizing::new(Vec::with_capacity(raw.len() + encoded.len()));
                 for slice in bounded {
                     out.extend_from_slice(slice);
@@ -6720,7 +6796,7 @@ fn record_refund_tombstone_at(
         };
         ensure_parent_dirs_synced(&awaiting_path)?;
 
-        let mut kept: Vec<(bool, Zeroizing<Vec<u8>>)> = Vec::new();
+        let mut kept: Vec<(AwaitingEntryTier, Zeroizing<Vec<u8>>)> = Vec::new();
         let mut final_state = refund_state.trim().to_string();
         if final_state.is_empty() {
             final_state = "pending_refund".to_string();
@@ -6743,12 +6819,12 @@ fn record_refund_tombstone_at(
                     continue;
                 }
                 let st_str = v["status"].as_str().unwrap_or("");
-                let is_refund_tombstone = is_protected_refund_tombstone_status(st_str);
+                let tier = classify_awaiting_tier(st_str);
+                let is_refund_tombstone = tier == AwaitingEntryTier::RefundTombstone;
                 let is_same_kind = st_str == tombstone_status;
-                let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
-                if is_secretless {
+                if tier == AwaitingEntryTier::Secretless {
                     zeroize_json_value(&mut v);
-                    kept.push((true, Zeroizing::new(clean.to_vec())));
+                    kept.push((tier, Zeroizing::new(clean.to_vec())));
                     continue;
                 }
                 let is_same = tokens.matches_json_session(&v)
@@ -6761,7 +6837,7 @@ fn record_refund_tombstone_at(
                     if is_refund_tombstone && !is_same_kind {
                         // Never overwrite an EEA tombstone with a prepaid-cap tombstone (or vice versa).
                         zeroize_json_value(&mut v);
-                        kept.push((true, Zeroizing::new(clean.to_vec())));
+                        kept.push((tier, Zeroizing::new(clean.to_vec())));
                         continue;
                     }
                     if is_same_kind {
@@ -6782,10 +6858,7 @@ fn record_refund_tombstone_at(
                     continue;
                 }
                 zeroize_json_value(&mut v);
-                kept.push((
-                    is_refund_tombstone || is_secretless,
-                    Zeroizing::new(clean.to_vec()),
-                ));
+                kept.push((tier, Zeroizing::new(clean.to_vec())));
             }
         }
 
@@ -6799,12 +6872,16 @@ fn record_refund_tombstone_at(
         });
         let encoded = format!("{new_line}\n");
 
-        let refs_slice: Vec<(bool, &[u8])> = kept
+        let refs_slice: Vec<(AwaitingEntryTier, &[u8])> = kept
             .iter()
-            .map(|(is_protected, buf)| (*is_protected, buf.as_slice()))
+            .map(|(tier, buf)| (*tier, buf.as_slice()))
             .collect();
-        let max_prior = policy.max_awaiting_entries.saturating_sub(1);
-        let (bounded, _) = bounded_awaiting_slices(&refs_slice, max_prior);
+        let max_tombstones_prior = MAX_AWAITING_REFUND_TOMBSTONES.saturating_sub(1);
+        let (bounded, _) = bounded_awaiting_slices(
+            &refs_slice,
+            policy.max_awaiting_entries,
+            max_tombstones_prior,
+        );
         let mut out = Zeroizing::new(Vec::with_capacity(encoded.len() + bounded.len() * 128));
         for slice in bounded {
             out.extend_from_slice(slice);
@@ -6884,7 +6961,7 @@ fn record_secretless_order_marker_at(
                 || lines.len() >= policy.max_awaiting_entries
                 || lines.iter().any(|l| line_may_match_sid(l, &tokens));
             if needs_rewrite {
-                let mut kept: Vec<(bool, &[u8])> = Vec::with_capacity(lines.len());
+                let mut kept: Vec<(AwaitingEntryTier, &[u8])> = Vec::with_capacity(lines.len());
                 for l in &lines {
                     let clean = trim_nul_and_ascii_ws_bytes(l);
                     if clean.is_empty() || clean.contains(&0) {
@@ -6900,20 +6977,19 @@ fn record_secretless_order_marker_at(
                         zeroize_json_value(&mut v);
                         continue;
                     }
-                    let st_str = v["status"].as_str().unwrap_or("");
-                    let is_refund_tombstone = is_protected_refund_tombstone_status(st_str);
-                    let is_secretless = matches!(st_str, "secretless_topup" | "secretless_renewal");
-                    let is_same_secretless = is_secretless
+                    let tier = classify_awaiting_tier(v["status"].as_str().unwrap_or(""));
+                    let is_same_secretless = tier == AwaitingEntryTier::Secretless
                         && line_may_match_sid(clean, &tokens)
                         && tokens.matches_json_session(&v);
                     zeroize_json_value(&mut v);
                     if is_same_secretless {
                         continue;
                     }
-                    kept.push((is_refund_tombstone || is_secretless, clean));
+                    kept.push((tier, clean));
                 }
                 let max_prior = policy.max_awaiting_entries.saturating_sub(1);
-                let (bounded, _) = bounded_awaiting_slices(&kept, max_prior);
+                let (bounded, _) =
+                    bounded_awaiting_slices(&kept, max_prior, MAX_AWAITING_REFUND_TOMBSTONES);
                 let mut out = Zeroizing::new(Vec::with_capacity(raw.len() + encoded.len()));
                 for slice in bounded {
                     out.extend_from_slice(slice);
@@ -7248,7 +7324,7 @@ fn try_has_positive_order_for_session_candidates(
                 };
                 let is_positive = !matches!(
                     val["order_type"].as_str(),
-                    Some("deactivate" | "revoke_topup")
+                    Some("deactivate" | "revoke_topup" | "revoke_renewal")
                 ) && val["session_id"].as_str().is_some_and(|s| {
                     inbound_session_field_matches_candidates(
                         blind_key,
@@ -7293,7 +7369,7 @@ fn try_has_positive_order_for_session_candidates(
                 };
                 let is_positive = !matches!(
                     val["order_type"].as_str(),
-                    Some("deactivate" | "revoke_topup")
+                    Some("deactivate" | "revoke_topup" | "revoke_renewal")
                 ) && val["session_id"].as_str().is_some_and(|s| {
                     blind_session_field_matches_candidates(s, blind_sid_candidates)
                 });
@@ -8649,8 +8725,8 @@ mod tests {
             attempt_claim_provisioned_secret_with_ttl(&path, "cs_lookup_exp", 900, now + 6, true),
             SecretClaimAttempt::NeedsAdminRecovery { .. }
         ));
-        assert!(finalize_admin_secret_claim(&path, "cs_lookup_exp").unwrap());
-        assert!(!finalize_admin_secret_claim(&path, "cs_lookup_exp").unwrap());
+        assert!(finalize_admin_secret_claim(&path, "cs_lookup_exp", None, None).unwrap());
+        assert!(!finalize_admin_secret_claim(&path, "cs_lookup_exp", None, None).unwrap());
         assert!(matches!(
             attempt_claim_provisioned_secret_with_ttl(&path, "cs_lookup_exp", 900, now + 7, true),
             SecretClaimAttempt::AlreadyClaimed(_)
@@ -9658,7 +9734,7 @@ mod tests {
             format!("{mixed_claimed}\n{mixed_unburned}\n").as_bytes(),
         )
         .unwrap();
-        assert!(!finalize_admin_secret_claim(&orders_path, "cs_fin_mixed").unwrap());
+        assert!(!finalize_admin_secret_claim(&orders_path, "cs_fin_mixed", None, None).unwrap());
         assert!(
             !std::fs::read_to_string(&results_path)
                 .unwrap()
@@ -11847,8 +11923,8 @@ mod tests {
             attempt_claim_provisioned_secret_with_ttl(&orders_path, sid_lease, 900, now + 10, true),
             SecretClaimAttempt::NeedsAdminRecovery { .. }
         ));
-        assert!(finalize_admin_secret_claim(&orders_path, sid_lease).unwrap());
-        assert!(!finalize_admin_secret_claim(&orders_path, sid_lease).unwrap());
+        assert!(finalize_admin_secret_claim(&orders_path, sid_lease, None, None).unwrap());
+        assert!(!finalize_admin_secret_claim(&orders_path, sid_lease, None, None).unwrap());
         let parsed_p_final: serde_json::Value =
             serde_json::from_str(std::fs::read_to_string(&res_path).unwrap().trim()).unwrap();
         let parsed_b_final: serde_json::Value =
@@ -13503,7 +13579,7 @@ mod tests {
             attempt_claim_provisioned_secret(&orders_path, sid_raw, true),
             SecretClaimAttempt::NotFound
         ));
-        assert!(!finalize_admin_secret_claim(&orders_path, sid_raw).unwrap());
+        assert!(!finalize_admin_secret_claim(&orders_path, sid_raw, None, None).unwrap());
         assert_eq!(
             revoke_provisioned_secrets_for_deactivation(&orders_path, None, None, Some(sid_raw))
                 .unwrap(),
@@ -13563,6 +13639,132 @@ mod tests {
             blind_kind_marker(&bk, "invoice", "in_valid_redact_01").unwrap()
         );
         assert_eq!(redacted_val["secret_key"], "[REDACTED]");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unpaid_topup_flood_never_evicts_refund_tombstones_from_awaiting_journal() {
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_awaiting_tombstone_iso_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let sid_eea = "cs_live_eea_survives_flood_1234";
+        let sid_cap = "cs_live_cap_survives_flood_1234";
+
+        // Record both protected anti-clawback refund tombstones first (with old timestamps).
+        let old_ts = current_unix_secs().saturating_sub(90 * 24 * 60 * 60);
+        record_refund_tombstone_at(
+            &orders_path,
+            sid_eea,
+            "subscription",
+            AWAITING_STATUS_REFUNDED_EEA,
+            &["ch_eea_survive_1"],
+            "completed",
+            old_ts,
+        )
+        .unwrap();
+        record_refund_tombstone_at(
+            &orders_path,
+            sid_cap,
+            "topup",
+            AWAITING_STATUS_REFUNDED_PREPAID_CAP,
+            &["ch_cap_survive_1"],
+            "completed",
+            old_ts,
+        )
+        .unwrap();
+
+        // Flood more than `max_awaiting_entries` (1,024) unpaid secretless top-up markers and compact.
+        for i in 0..1_050u32 {
+            let sid = format!("cs_live_flood_topup_{i:06}");
+            record_secretless_topup_marker(&orders_path, &sid).unwrap();
+        }
+        compact_awaiting_jsonl_locked(
+            &orders_path,
+            None,
+            None,
+            current_unix_secs(),
+            &QueueRetentionPolicy::default(),
+        )
+        .unwrap();
+
+        assert!(try_is_refunded_eea_excluded_by_refs(&orders_path, &[sid_eea]).unwrap());
+        assert!(try_is_refunded_prepaid_cap_by_refs(&orders_path, &[sid_cap]).unwrap());
+
+        // Verify direct slice bounding enforces the dedicated 1,024 tombstone cap independently.
+        let mut entries: Vec<(AwaitingEntryTier, &[u8])> = Vec::new();
+        for _ in 0..1_030 {
+            entries.push((AwaitingEntryTier::RefundTombstone, b"tombstone"));
+        }
+        for _ in 0..1_200 {
+            entries.push((AwaitingEntryTier::Secretless, b"secretless"));
+        }
+        for _ in 0..100 {
+            entries.push((AwaitingEntryTier::Ephemeral, b"ephemeral"));
+        }
+        let (bounded, trimmed) = bounded_awaiting_slices(&entries, 1_024, 1_024);
+        assert!(trimmed);
+        assert_eq!(
+            bounded.iter().filter(|&&b| b == b"tombstone").count(),
+            1_024
+        );
+        assert_eq!(
+            bounded.iter().filter(|&&b| b == b"secretless").count(),
+            1_024
+        );
+        assert_eq!(bounded.iter().filter(|&&b| b == b"ephemeral").count(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finalize_admin_secret_claim_updates_access_key_and_bucket_from_cold_dr_recovery() {
+        let dir =
+            std::env::temp_dir().join(format!("s3nomi_cold_dr_finalize_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+        let sid = "cs_live_cold_dr_replace_1234";
+
+        write_mode_0600_atomic(
+            &results_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": pr1_evt(&orders_path, "evt_cold_dr_1"),
+                    "session_id": pr1_sid(&orders_path, sid),
+                    "order_type": "subscription",
+                    "tenant_id": "cus_cold_dr_1",
+                    "access_key": "AKIAOLDSTALE12345678",
+                    "bucket": "sn-oldstalebucket0",
+                    "secret_key_burned": true,
+                    "secret_key_claimed": false,
+                    "provisioned_at": current_unix_secs()
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        assert!(
+            finalize_admin_secret_claim(
+                &orders_path,
+                sid,
+                Some("AKIANEWMINTED1234567"),
+                Some("sn-newmintedbucket"),
+            )
+            .unwrap()
+        );
+        let raw = std::fs::read_to_string(&results_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(raw.trim()).unwrap();
+        assert_eq!(parsed["access_key"], "AKIANEWMINTED1234567");
+        assert_eq!(parsed["bucket"], "sn-newmintedbucket");
+        assert_eq!(parsed["secret_key_claimed"], true);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

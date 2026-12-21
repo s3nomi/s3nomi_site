@@ -20,7 +20,6 @@ pub struct DocsCopy {
     pub toc_coords: &'static str,
     pub toc_sources: &'static str,
     pub toc_read: &'static str,
-    pub toc_shares: &'static str,
     pub toc_notices: &'static str,
     pub toc_notes: &'static str,
     pub toc_security: &'static str,
@@ -65,17 +64,12 @@ pub struct DocsCopy {
     pub read_range_body: &'static str,
     pub code_read_aria: &'static str,
 
-    // #shares
-    pub shares_h2: &'static str,
-    pub shares_standalone_and_s3s_body: &'static str,
+    // #notices
+    pub notices_h2: &'static str,
     pub shares_notices_before_link: &'static str,
     pub shares_manage_account_label: &'static str,
     pub shares_notices_after_link: &'static str,
-    pub shares_opsec_body: &'static str,
-    pub code_shares_aria: &'static str,
-
-    // #notices
-    pub notices_h2: &'static str,
+    pub code_notices_aria: &'static str,
 
     // #notes
     pub notes_h2: &'static str,
@@ -96,7 +90,7 @@ pub struct DocsCopy {
 
 const EN: DocsCopy = DocsCopy {
     meta_title: "Developer docs: out-of-band reads — S3nomi",
-    meta_description: "Developer guide to S3nomi out-of-band Autonomi 4-coordinate DataMap reads, synchronous PutObject headers, S3S\\x01 share capsules, zero-email account notices, and paginated/NDJSON bucket manifests.",
+    meta_description: "Developer guide to S3nomi out-of-band Autonomi 4-coordinate DataMap reads, synchronous PutObject headers, zero-email account notices, and paginated/NDJSON bucket manifests.",
     eyebrow: "For S3 endpoint developers",
     h1: "Out-of-band reads",
     lead: "The S3nomi gateway can tell you exactly where an object lives on the Autonomi network. Use that to fetch data directly from the network instead of streaming every byte back through the gateway.",
@@ -109,7 +103,6 @@ const EN: DocsCopy = DocsCopy {
     toc_coords: "The four coordinates",
     toc_sources: "Where to get them",
     toc_read: "Reading the object",
-    toc_shares: "Zero-egress share capsules",
     toc_notices: "Account notices",
     toc_notes: "Gotchas",
     toc_security: "Security",
@@ -155,15 +148,11 @@ const EN: DocsCopy = DocsCopy {
     read_range_body: "For a byte range inside a large standalone object or container, validate the range offset with `checked_add` onto `batch-offset` and either slice a cached container or call `client.data_download_range(&map, range_start, range_len).await?` to fetch only the overlapping 4 MiB chunk records (always check `bytes.len() == range_len`, since `data_download_range` clamps at container EOF).",
     code_read_aria: "Rust example: reading an object from the network",
 
-    shares_h2: "Zero-egress share capsules",
-    shares_standalone_and_s3s_body: "Upload shareable objects with `x-s3nomi-standalone: true` (12 MiB minimum floor) so each object sits in its own container (`batch-offset: 0`) and sharing its DataMap never exposes sibling objects. Wrap the DataMap and key inside a client-encrypted `S3S\\x01` capsule and publish via `POST /_s3nomi/shares` (`{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }`—zero `bucket` or `key` stored; each record embeds only a fixed `1,200`-byte `sealed_issuer_box` encrypted with `X25519 + ML-KEM-768` `seal_box_hybrid_pq` to `s3nomi LLC`'s offline cold key for lawful `HTTP 451` takedowns), probe via `POST /_s3nomi/shares/status`, or revoke via `DELETE /_s3nomi/shares/{share_id}` with `X-S3nomi-Share-Revoke-Token`. Share links resolve on `https://s3nomi.link/s/<share_id>#<capsule_key>` (`/s/*` is disabled on `app.s3nomi.net`); `#<capsule_key>` stays in the URL fragment, and DMCA-takedown links return `HTTP 451 Unavailable For Legal Reasons`.",
+    notices_h2: "Account notices",
     shares_notices_before_link: "Zero-email accounts have no email on file, so pending billing, expiration, and statutory notices are signaled via the `x-s3nomi-pending-notices` response header and served on authenticated `GET /_s3nomi/notices` (also inspectable at ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ").",
-    shares_opsec_body: "Consume share links out-of-band at zero gateway egress via `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`, `s3nomi_app`, or the `s3nomi_oob_wasm` viewer on `s3nomi.link`. Route `/s/<share_id>` fetches and direct Autonomi P2P reads (`QUIC` / `WebRTC Direct`) over Tor or a trusted no-log VPN when IP anonymity is required.",
-    code_shares_aria: "curl & CLI example: standalone share capsules and account notices",
-
-    notices_h2: "Account notices",
+    code_notices_aria: "curl example: account notices",
 
     notes_h2: "Gotchas",
     gotchas: [
@@ -207,7 +196,7 @@ const EN: DocsCopy = DocsCopy {
 
 const ES: DocsCopy = DocsCopy {
     meta_title: "Documentación para desarrolladores: lecturas fuera de banda — S3nomi",
-    meta_description: "Guía para desarrolladores sobre lecturas DataMap de 4 coordenadas en Autonomi fuera de banda, encabezados PutObject síncronos, cápsulas compartidas S3S\\x01, avisos de cuenta sin correo y manifiestos paginados/NDJSON.",
+    meta_description: "Guía para desarrolladores sobre lecturas DataMap de 4 coordenadas en Autonomi fuera de banda, encabezados PutObject síncronos, avisos de cuenta sin correo y manifiestos paginados/NDJSON.",
     eyebrow: "Para desarrolladores de puntos de conexión S3",
     h1: "Lecturas fuera de banda",
     lead: "La pasarela S3nomi puede indicarles exactamente dónde vive un objeto en la red Autonomi. Usen esa información para obtener los datos directamente de la red en lugar de transmitir cada byte de vuelta a través de la pasarela.",
@@ -220,7 +209,6 @@ const ES: DocsCopy = DocsCopy {
     toc_coords: "Las cuatro coordenadas",
     toc_sources: "Dónde obtenerlas",
     toc_read: "Leer el objeto",
-    toc_shares: "Cápsulas compartidas sin salida",
     toc_notices: "Avisos de cuenta",
     toc_notes: "Detalles importantes",
     toc_security: "Seguridad",
@@ -266,15 +254,11 @@ const ES: DocsCopy = DocsCopy {
     read_range_body: "Para un rango de bytes dentro de un objeto aislado grande o contenedor, validen el desplazamiento del rango sumando con `checked_add` sobre `batch-offset` y extraigan el tramo de un contenedor en caché o llamen a `client.data_download_range(&map, range_start, range_len).await?` para descargar solo los registros de fragmentos de 4 MiB superpuestos (verifiquen siempre `bytes.len() == range_len`, ya que `data_download_range` recorta al final del contenedor).",
     code_read_aria: "Ejemplo en Rust: lectura de un objeto desde la red",
 
-    shares_h2: "Cápsulas compartidas sin salida",
-    shares_standalone_and_s3s_body: "Aislamiento de 1 objeto (`x-s3nomi-standalone: true`): Dado que un DataMap de Autonomi otorga acceso a cada byte de su contenedor, nunca compartan un DataMap de un contenedor por lotes con múltiples objetos (`standalone: false`). Suban los objetos compartibles con `x-s3nomi-standalone: true` (o `x-amz-meta-s3nomi-standalone: true`, con el piso mínimo facturable de 12 MiB) para que la pasarela aísle el objeto en un contenedor dedicado de 1 objeto (`batch-offset: 0`, `standalone: true`). Cápsulas compartidas `S3S\\x01` ciegas al objeto con capacidades autenticadas (`/_s3nomi/shares`): Envuelvan el DataMap aislado y el material de descifrado en una cápsula `S3S\\x01` cifrada en el cliente y publíquenla mediante `POST /_s3nomi/shares`, que acepta `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` con cero `bucket` o `key` persistidos (`0` mapeo `share_id -> (bucket, key)`; cada registro incrusta únicamente un `sealed_issuer_box` de tamaño fijo de `1,200` bytes cifrado con `X25519 + ML-KEM-768` `seal_box_hybrid_pq` hacia la clave fría `100%` sin conexión de `s3nomi LLC` para retiros legales `HTTP 451`). Consulten el estado por lotes mediante `POST /_s3nomi/shares/status` y revoquen una cápsula mediante `DELETE /_s3nomi/shares/{share_id}` con el encabezado de capacidad `X-S3nomi-Share-Revoke-Token`. Los enlaces compartidos se alojan en un dominio eTLD+1 dedicado en `https://s3nomi.link/s/<share_id>#<capsule_key>` (que sirve estrictamente el visor WebRTC Direct sin Flutter `s3nomi_oob_wasm` y la lectura sin autenticación de una sola cápsula `GET /_s3nomi/shares/{share_id}`, con `/s/*` deshabilitado en `app.s3nomi.net` para aislar el Web Vault y `s3nomi.net` de listas de bloqueo de URL de terceros), mientras `#<capsule_key>` permanece estrictamente en el fragmento de URL y nunca llega a la pasarela. Los enlaces deshabilitados por una notificación legal DMCA `17 U.S.C. § 512(c)` devuelven `HTTP 451 Unavailable For Legal Reasons`.",
+    notices_h2: "Avisos de cuenta",
     shares_notices_before_link: "Descubrimiento de avisos sin correo electrónico (`x-s3nomi-pending-notices` y `/_s3nomi/notices`): Las cuentas sin correo no tienen dirección registrada, por lo que la pasarela señala avisos pendientes de facturación, vencimiento y notificaciones legales mediante el encabezado de respuesta en banda `x-s3nomi-pending-notices` y sirve los avisos completos en `GET /_s3nomi/notices` autenticado (también consultables de forma interactiva en ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ").",
-    shares_opsec_body: "Consumo por CLI y OpSec P2P con Tor / VPN: Consuman enlaces compartidos fuera de banda con cero salida de pasarela mediante `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`, `s3nomi_app` o el visor dedicado `s3nomi_oob_wasm` en `s3nomi.link` (`/s/*` está deshabilitado en `app.s3nomi.net`). Cuando se requiera anonimato de IP en la capa de red, enruten tanto las descargas HTTPS de cápsulas `/_s3nomi/shares/{share_id}` / `/s/<share_id>` en `s3nomi.link` como las lecturas P2P directas en Autonomi (`QUIC` / `WebRTC Direct`) a través de Tor o de una VPN confiable sin registros para que ni los nodos pares ni las pasarelas observen su dirección IP.",
-    code_shares_aria: "Ejemplo con curl y CLI: cápsulas compartidas aisladas y avisos de cuenta",
-
-    notices_h2: "Avisos de cuenta",
+    code_notices_aria: "Ejemplo con curl: avisos de cuenta",
 
     notes_h2: "Detalles importantes",
     gotchas: [
@@ -288,7 +272,7 @@ const ES: DocsCopy = DocsCopy {
         ),
         (
             "Texto cifrado entra, texto cifrado sale — más privacidad SIV de nombres de archivo en el cliente.",
-            "Lo que recuperan es exactamente lo que subieron: ya cifrado en el cliente (y verificado en cada bloque de `64 KiB` mediante entropía de Shannon Q32.32 en ventana deslizante sobre todo el flujo e inspección de `151` nodos). Tanto `s3nomi_app` como `s3nomi-cli` de núcleo compartido (`open-share`, `audit-web`) cifran los nombres de archivo usando cifrado de rutas SIV que preserva prefijos con cero colisiones entre GUI y CLI. Para herramientas S3 de terceros, combinen `rclone crypt` (`filename_encryption = standard` EME) y `--require-opaque-keys` opcional para mantener opacos también los nombres sensibles. Conserven sus claves, porque nadie más puede descifrarlo.",
+            "Lo que recuperan es exactamente lo que subieron: ya cifrado en el cliente (y verificado en cada bloque de `64 KiB` mediante entropía de Shannon Q32.32 en ventana deslizante sobre todo el flujo e inspección de `151` nodos). Tanto `s3nomi_app` como `s3nomi-cli` de núcleo compartido (`audit-web`, `self-verify`) cifran los nombres de archivo usando cifrado de rutas SIV que preserva prefijos con cero colisiones entre GUI y CLI. Para herramientas S3 de terceros, combinen `rclone crypt` (`filename_encryption = standard` EME) y `--require-opaque-keys` opcional para mantener opacos también los nombres sensibles. Conserven sus claves, porque nadie más puede descifrarlo.",
         ),
         (
             "Sobrescrituras, versionado y cuota.",
@@ -318,7 +302,7 @@ const ES: DocsCopy = DocsCopy {
 
 const AR: DocsCopy = DocsCopy {
     meta_title: "وثائق المطورين: القراءة خارج النطاق — S3nomi",
-    meta_description: "دليل المطورين لقراءة DataMap رباعية الإحداثيات خارج النطاق على شبكة Autonomi، وترويسات PutObject المتزامنة، وكبسولات المشاركة S3S\\x01، وإشعارات الحساب دون بريد إلكتروني، وقوائم البيان المقسّمة وNDJSON.",
+    meta_description: "دليل المطورين لقراءة DataMap رباعية الإحداثيات خارج النطاق على شبكة Autonomi، وترويسات PutObject المتزامنة، وإشعارات الحساب دون بريد إلكتروني، وقوائم البيان المقسّمة وNDJSON.",
     eyebrow: "لمطوري نقاط نهاية S3",
     h1: "القراءة خارج النطاق",
     lead: "تستطيع بوابة S3nomi إخبارك بمكان وجود الكائن على شبكة Autonomi بالضبط. استخدم ذلك لجلب البيانات مباشرة من الشبكة بدل تمرير كل بايت عبر البوابة.",
@@ -331,7 +315,6 @@ const AR: DocsCopy = DocsCopy {
     toc_coords: "الإحداثيات الأربعة",
     toc_sources: "من أين تحصل عليها",
     toc_read: "قراءة الكائن",
-    toc_shares: "كبسولات المشاركة دون خروج",
     toc_notices: "إشعارات الحساب",
     toc_notes: "نقاط مهمة",
     toc_security: "الأمان",
@@ -377,15 +360,11 @@ const AR: DocsCopy = DocsCopy {
     read_range_body: "لنطاق بايت داخل كائن مستقل كبير أو حاوية، تحقّق من إزاحة النطاق باستخدام `checked_add` فوق `batch-offset` ثم اقتطع من حاوية مخبأة مؤقتًا أو استدعِ `client.data_download_range(&map, range_start, range_len).await?` لجلب سجلات الأجزاء المتداخلة بحجم 4 MiB فقط (تحقّق دائمًا من `bytes.len() == range_len` لأن `data_download_range` يتوقف عند نهاية الحاوية).",
     code_read_aria: "مثال Rust: قراءة كائن من الشبكة",
 
-    shares_h2: "كبسولات المشاركة دون خروج",
-    shares_standalone_and_s3s_body: "عزل الكائن الواحد (`x-s3nomi-standalone: true`): لأن Autonomi DataMap يمنح وصولًا إلى كل بايت في حاويته، لا تشارك أبدًا DataMap من حاوية مجمّعة متعددة الكائنات (`standalone: false`). ارفع الكائنات القابلة للمشاركة عبر `x-s3nomi-standalone: true` (أو `x-amz-meta-s3nomi-standalone: true` مع حد أدنى قابل للفوترة قدره 12 MiB) كي تعزل البوابة الكائن في حاوية مخصصة لكائن واحد (`batch-offset: 0` و`standalone: true`). كبسولات المشاركة `S3S\\x01` العمياء عن الكائن والمصادق عليها بالقدرات (`/_s3nomi/shares`): غلّف DataMap المستقل ومواد فك التشفير داخل كبسولة `S3S\\x01` مشفرة لدى العميل وانشرها عبر `POST /_s3nomi/shares` الذي يقبل `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` مع صفر تخزين لـ `bucket` أو `key` (`0` ربط `share_id -> (bucket, key)`؛ يتضمن كل سجل فقط `sealed_issuer_box` بحجم ثابت قدره `1,200` بايت مشفرًا عبر `X25519 + ML-KEM-768` `seal_box_hybrid_pq` إلى المفتاح البارد غير المتصل بنسبة `100%` التابع لـ `s3nomi LLC` لإجراءات الإزالة القانونية `HTTP 451`). استعلم عن الحالة دفعةً واحدة عبر `POST /_s3nomi/shares/status` وألغِ صلاحية الكبسولة عبر `DELETE /_s3nomi/shares/{share_id}` باستخدام ترويسة القدرة `X-S3nomi-Share-Revoke-Token`. تُستضاف روابط المشاركة على نطاق eTLD+1 مخصص عبر `https://s3nomi.link/s/<share_id>#<capsule_key>` (الذي يقدّم حصريًا عارض WebRTC Direct الخالي من Flutter `s3nomi_oob_wasm` وجلب الكبسولة المفردة دون مصادقة `GET /_s3nomi/shares/{share_id}`، مع تعطيل `/s/*` على `app.s3nomi.net` لعزل Web Vault و`s3nomi.net` عن قوائم حظر الروابط الخارجية)، بينما يبقى `#<capsule_key>` حصريًا في جزء الرابط ولا يصل إلى البوابة أبدًا. تُعيد روابط المشاركة المعطّلة إثر إزالة قانونية بموجب DMCA `17 U.S.C. § 512(c)` الرمز `HTTP 451 Unavailable For Legal Reasons`.",
+    notices_h2: "إشعارات الحساب",
     shares_notices_before_link: "اكتشاف الإشعارات دون بريد إلكتروني (`x-s3nomi-pending-notices` و`/_s3nomi/notices`): لا تملك الحسابات الخالية من البريد عنوانًا مسجلًا، لذا تُشير البوابة إلى إشعارات الفوترة والانتهاء والإشعارات القانونية المعلّقة عبر ترويسة الاستجابة المضمنة `x-s3nomi-pending-notices` وتوفّر الحمولات الكاملة عبر `GET /_s3nomi/notices` المصادق عليه (كما يمكن معاينتها تفاعليًا في ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ").",
-    shares_opsec_body: "الاستهلاك عبر CLI وأمن عمليات P2P عبر Tor / VPN: استهلك روابط المشاركة خارج النطاق بصفر خروج عبر البوابة باستخدام `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>` أو `s3nomi_app` أو عارض `s3nomi_oob_wasm` المخصص على `s3nomi.link` (حيث تم تعطيل `/s/*` على `app.s3nomi.net`). كلما تطلب الأمر إخفاء هوية IP على طبقة الشبكة، وجّه كلًا من جلب كبسولات HTTPS عبر `/_s3nomi/shares/{share_id}` / `/s/<share_id>` على `s3nomi.link` وقراءات Autonomi P2P المباشرة (`QUIC` / `WebRTC Direct`) عبر Tor أو VPN موثوق دون سجلات حتى لا تتمكن العُقد النظيرة أو البوابات من رصد عنوان IP الخاص بك.",
-    code_shares_aria: "مثال curl وCLI: كبسولات المشاركة المستقلة وإشعارات الحساب",
-
-    notices_h2: "إشعارات الحساب",
+    code_notices_aria: "مثال curl: إشعارات الحساب",
 
     notes_h2: "نقاط مهمة",
     gotchas: [
@@ -399,7 +378,7 @@ const AR: DocsCopy = DocsCopy {
         ),
         (
             "نص مشفر يدخل، نص مشفر يخرج — مع خصوصية أسماء الملفات عبر SIV لدى العميل.",
-            "ما تجلبه هو بالضبط ما رفعته: مشفر مسبقًا لدى العميل (ومُتحقَّق منه عبر كل كتلة `64 KiB` بقياس إنتروبيا شانون Q32.32 بنوافذ منزلقة على كامل التدفق وفحص `151` عقدة). يشفر كل من `s3nomi_app` و`s3nomi-cli` ذي النواة المشتركة (`open-share` و`audit-web`) أسماء الملفات باستخدام تشفير المسارات SIV الحافظ للبادئة دون تصادم بين الواجهة الرسومية وسطر الأوامر. ولأدوات S3 الخارجية، اجمع بين `rclone crypt` (`filename_encryption = standard` EME) وخيار `--require-opaque-keys` لإبقاء الأسماء الحساسة معتمة. احتفظ بمفاتيحك لأنه لا أحد سواك يستطيع فك التشفير.",
+            "ما تجلبه هو بالضبط ما رفعته: مشفر مسبقًا لدى العميل (ومُتحقَّق منه عبر كل كتلة `64 KiB` بقياس إنتروبيا شانون Q32.32 بنوافذ منزلقة على كامل التدفق وفحص `151` عقدة). يشفر كل من `s3nomi_app` و`s3nomi-cli` ذي النواة المشتركة (`audit-web` و`self-verify`) أسماء الملفات باستخدام تشفير المسارات SIV الحافظ للبادئة دون تصادم بين الواجهة الرسومية وسطر الأوامر. ولأدوات S3 الخارجية، اجمع بين `rclone crypt` (`filename_encryption = standard` EME) وخيار `--require-opaque-keys` لإبقاء الأسماء الحساسة معتمة. احتفظ بمفاتيحك لأنه لا أحد سواك يستطيع فك التشفير.",
         ),
         (
             "الكتابة الفوقية والإصدارات والحصة.",
@@ -429,7 +408,7 @@ const AR: DocsCopy = DocsCopy {
 
 const ZH: DocsCopy = DocsCopy {
     meta_title: "开发者文档：带外读取 — S3nomi",
-    meta_description: "S3nomi 开发者指南：带外 Autonomi 四坐标 DataMap 读取、同步 PutObject 响应头、S3S\\x01 分享胶囊、无邮箱账户通知以及分页/NDJSON 存储桶清单。",
+    meta_description: "S3nomi 开发者指南：带外 Autonomi 四坐标 DataMap 读取、同步 PutObject 响应头、无邮箱账户通知以及分页/NDJSON 存储桶清单。",
     eyebrow: "面向 S3 端点开发者",
     h1: "带外读取",
     lead: "S3nomi 网关可以精确告诉您对象在 Autonomi 网络上的位置。利用这些信息直接从网络获取数据，而无需将每个字节都经由网关回传。",
@@ -442,7 +421,6 @@ const ZH: DocsCopy = DocsCopy {
     toc_coords: "四个坐标",
     toc_sources: "如何获取坐标",
     toc_read: "读取对象",
-    toc_shares: "零出站分享胶囊",
     toc_notices: "账户通知",
     toc_notes: "注意事项",
     toc_security: "安全性",
@@ -488,15 +466,11 @@ const ZH: DocsCopy = DocsCopy {
     read_range_body: "如需读取大型独立对象或容器中的某个字节区间，请用 `checked_add` 将区间偏移量加到 `batch-offset` 上并校验，然后从缓存容器切片或调用 `client.data_download_range(&map, range_start, range_len).await?` 仅获取重叠的 4 MiB 分块记录（务必检查 `bytes.len() == range_len`，因为 `data_download_range` 会在容器末尾截断）。",
     code_read_aria: "Rust 示例：从网络读取对象",
 
-    shares_h2: "零出站分享胶囊",
-    shares_standalone_and_s3s_body: "单对象独立隔离（`x-s3nomi-standalone: true`）：由于 Autonomi DataMap 会授予其所在容器中每一个字节的访问权限，切勿分享来自多对象批处理容器（`standalone: false`）的 DataMap。请使用 `x-s3nomi-standalone: true`（或 `x-amz-meta-s3nomi-standalone: true`，适用 12 MiB 独立最小计费配额下限）上传可分享对象，使网关将其隔离在专用的单对象容器中（`batch-offset: 0`、`standalone: true`）。对对象盲化的权能认证 `S3S\\x01` 分享胶囊（`/_s3nomi/shares`）：将独立 DataMap 与解密材料封装在客户端加密的 `S3S\\x01` 胶囊中，并通过 `POST /_s3nomi/shares` 发布，接口接收 `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` 且服务端零持久化 `bucket` 或 `key`（`0` `share_id -> (bucket, key)` 映射；每条记录仅嵌入一个固定 `1,200` 字节的 `sealed_issuer_box`，通过 `X25519 + ML-KEM-768` `seal_box_hybrid_pq` 加密至 `s3nomi LLC` 的 `100%` 离线冷密钥，用于法定 `HTTP 451` 下架）。通过 `POST /_s3nomi/shares/status` 批量探测状态，并通过携带权能请求头 `X-S3nomi-Share-Revoke-Token` 的 `DELETE /_s3nomi/shares/{share_id}` 撤销胶囊。分享链接托管在独立的 eTLD+1 分享域名 `https://s3nomi.link/s/<share_id>#<capsule_key>` 上（严格仅提供不含 Flutter 的 `s3nomi_oob_wasm` WebRTC Direct 查看器以及无需认证的单胶囊读取 `GET /_s3nomi/shares/{share_id}`，同时在 `app.s3nomi.net` 上禁用 `/s/*`，以保护 Web Vault 和 `s3nomi.net` 免受第三方 URL 封锁名单波及），而 `#<capsule_key>` 严格保留在 URL 片段中，绝不会发送至网关。因法定 DMCA `17 U.S.C. § 512(c)` 下架通知而被禁用的分享链接会返回 `HTTP 451 Unavailable For Legal Reasons`。",
+    notices_h2: "账户通知",
     shares_notices_before_link: "无邮箱账户通知发现（`x-s3nomi-pending-notices` 与 `/_s3nomi/notices`）：无邮箱账户未在服务端留存邮箱地址，因此网关会通过带内 `x-s3nomi-pending-notices` 响应头提示待处理的账单、到期与法定通知，并在已认证的 `GET /_s3nomi/notices` 提供完整通知载荷（也可在 ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: " 交互式查看）。",
-    shares_opsec_body: "CLI 使用与 Tor / VPN P2P 操作安全：通过 `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`、`s3nomi_app` 或 `s3nomi.link` 上的专用 `s3nomi_oob_wasm` 查看器以零网关出站流量带外读取分享链接（`app.s3nomi.net` 已禁用 `/s/*`）。当需要网络层 IP 匿名性时，请将 `s3nomi.link` 上的 `/_s3nomi/shares/{share_id}` / `/s/<share_id>` HTTPS 胶囊拉取以及直接的 Autonomi P2P 读取（`QUIC` / `WebRTC Direct`）一并经由 Tor 或可信的无日志 VPN 路由，使对等节点和网关均无法观测到您的 IP 地址。",
-    code_shares_aria: "curl 与 CLI 示例：独立分享胶囊与账户通知",
-
-    notices_h2: "账户通知",
+    code_notices_aria: "curl 示例：账户通知",
 
     notes_h2: "注意事项",
     gotchas: [
@@ -510,7 +484,7 @@ const ZH: DocsCopy = DocsCopy {
         ),
         (
             "密文进、密文出——外加客户端 SIV 文件名隐私。",
-            "您取回的数据与上传的完全一致：已在客户端完成加密（并在每 `64 KiB` 块上通过全流滑动窗口 Q32.32 香农熵及 `151` 节点格式检查验证）。`s3nomi_app` 与共享核心 `s3nomi-cli`（`open-share`、`audit-web`）均使用保留前缀的 SIV 路径加密且零 GUI/CLI 路径冲突。若使用第三方 S3 工具，请搭配 `rclone crypt`（`filename_encryption = standard` EME）和可选参数 `--require-opaque-keys` 以确保敏感文件名同样保持不透明。请妥善保管您的密钥，因为没有任何其他人能够解密。",
+            "您取回的数据与上传的完全一致：已在客户端完成加密（并在每 `64 KiB` 块上通过全流滑动窗口 Q32.32 香农熵及 `151` 节点格式检查验证）。`s3nomi_app` 与共享核心 `s3nomi-cli`（`audit-web`、`self-verify`）均使用保留前缀的 SIV 路径加密且零 GUI/CLI 路径冲突。若使用第三方 S3 工具，请搭配 `rclone crypt`（`filename_encryption = standard` EME）和可选参数 `--require-opaque-keys` 以确保敏感文件名同样保持不透明。请妥善保管您的密钥，因为没有任何其他人能够解密。",
         ),
         (
             "覆盖、版本控制与配额。",
@@ -540,7 +514,7 @@ const ZH: DocsCopy = DocsCopy {
 
 const RU: DocsCopy = DocsCopy {
     meta_title: "Документация для разработчиков: внесетевое чтение — S3nomi",
-    meta_description: "Руководство разработчика по внесетевому чтению 4-координатных DataMap из Autonomi, синхронным заголовкам PutObject, капсулам доступа S3S\\x01, уведомлениям аккаунта без email и постраничным/NDJSON манифестам бакета.",
+    meta_description: "Руководство разработчика по внесетевому чтению 4-координатных DataMap из Autonomi, синхронным заголовкам PutObject, уведомлениям аккаунта без email и постраничным/NDJSON манифестам бакета.",
     eyebrow: "Для разработчиков S3-интеграций",
     h1: "Внесетевое чтение",
     lead: "Шлюз S3nomi точно сообщает, где объект хранится в сети Autonomi. Используйте эти координаты для прямой загрузки из сети вместо пропускания каждого байта обратно через шлюз.",
@@ -553,7 +527,6 @@ const RU: DocsCopy = DocsCopy {
     toc_coords: "Четыре координаты",
     toc_sources: "Где их получить",
     toc_read: "Чтение объекта",
-    toc_shares: "Капсулы доступа без исходящего трафика",
     toc_notices: "Уведомления аккаунта",
     toc_notes: "Нюансы",
     toc_security: "Безопасность",
@@ -599,15 +572,11 @@ const RU: DocsCopy = DocsCopy {
     read_range_body: "Для чтения диапазона байтов внутри крупного изолированного объекта или контейнера проверьте смещение диапазона сложением `checked_add` к `batch-offset` и либо возьмите срез из кэшированного контейнера, либо вызовите `client.data_download_range(&map, range_start, range_len).await?`, чтобы загрузить только пересекающиеся 4 MiB-сегменты (всегда проверяйте `bytes.len() == range_len`, так как `data_download_range` обрезает чтение на конце контейнера).",
     code_read_aria: "Пример на Rust: чтение объекта из сети",
 
-    shares_h2: "Капсулы доступа без исходящего трафика",
-    shares_standalone_and_s3s_body: "Изоляция одного объекта (`x-s3nomi-standalone: true`): поскольку Autonomi DataMap даёт доступ ко всем байтам своего контейнера, никогда не передавайте другим DataMap от многообъектного пакетного контейнера (`standalone: false`). Загружайте объекты для обмена с `x-s3nomi-standalone: true` (или `x-amz-meta-s3nomi-standalone: true` с минимальным порогом квоты 12 MiB), чтобы шлюз изолировал объект в отдельном однообъектном контейнере (`batch-offset: 0`, `standalone: true`). Слепые к объектам капсулы доступа `S3S\\x01` с проверкой по способностям (`/_s3nomi/shares`): упакуйте изолированный DataMap и материал для расшифровки в клиентски зашифрованную капсулу `S3S\\x01` и публикуйте её через `POST /_s3nomi/shares`, принимающий `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` с нулевым сохранением `bucket` или `key` (`0` сопоставлений `share_id -> (bucket, key)`; каждая запись содержит лишь фиксированный `1,200`-байтовый `sealed_issuer_box`, зашифрованный по схеме `X25519 + ML-KEM-768` `seal_box_hybrid_pq` на `100%` офлайн-ключ `s3nomi LLC` для предусмотренных законом удалений `HTTP 451`). Пакетную проверку статуса выполняйте через `POST /_s3nomi/shares/status`, а отзыв капсулы — через `DELETE /_s3nomi/shares/{share_id}` с заголовком способности `X-S3nomi-Share-Revoke-Token`. Ссылки размещаются на выделенном eTLD+1 домене `https://s3nomi.link/s/<share_id>#<capsule_key>` (обслуживающем исключительно лёгкий WebRTC Direct-просмотрщик `s3nomi_oob_wasm` без Flutter и неаутентифицированное чтение одной капсулы `GET /_s3nomi/shares/{share_id}`; маршруты `/s/*` на `app.s3nomi.net` отключены для изоляции Web Vault и `s3nomi.net` от сторонних списков блокировки URL), тогда как `#<capsule_key>` остаётся строго во фрагменте URL и никогда не попадает на шлюз. Ссылки, отключённые по предусмотренному законом уведомлению DMCA `17 U.S.C. § 512(c)`, возвращают `HTTP 451 Unavailable For Legal Reasons`.",
+    notices_h2: "Уведомления аккаунта",
     shares_notices_before_link: "Обнаружение уведомлений без email (`x-s3nomi-pending-notices` и `/_s3nomi/notices`): у аккаунтов без email нет адреса электронной почты в базе, поэтому шлюз сигнализирует об ожидающих биллинговых, сроковых и юридических уведомлениях через заголовок ответа `x-s3nomi-pending-notices` и отдаёт полные тексты уведомлений по аутентифицированному `GET /_s3nomi/notices` (также доступно интерактивно на ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ").",
-    shares_opsec_body: "Использование через CLI и сетевая анонимность (Tor / VPN): открывайте ссылки вне шлюза с нулевым исходящим трафиком через `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`, `s3nomi_app` или выделенный просмотрщик `s3nomi_oob_wasm` на `s3nomi.link` (`/s/*` на `app.s3nomi.net` отключён). Когда требуется анонимность IP-адреса на сетевом уровне, направляйте как HTTPS-запросы за капсулой `/_s3nomi/shares/{share_id}` / `/s/<share_id>` на `s3nomi.link`, так и прямое P2P-чтение Autonomi (`QUIC` / `WebRTC Direct`) через Tor или доверенный VPN без ведения логов, чтобы ни пиры, ни шлюзы не видели ваш IP-адрес.",
-    code_shares_aria: "Пример curl и CLI: изолированные капсулы доступа и уведомления аккаунта",
-
-    notices_h2: "Уведомления аккаунта",
+    code_notices_aria: "Пример curl: уведомления аккаунта",
 
     notes_h2: "Нюансы",
     gotchas: [
@@ -621,7 +590,7 @@ const RU: DocsCopy = DocsCopy {
         ),
         (
             "Шифротекст на входе, шифротекст на выходе — плюс клиентская приватность имён файлов через SIV.",
-            "Вы получаете ровно то, что загрузили: данные уже зашифрованы на стороне клиента (и проверены по каждому блоку `64 KiB` скользящим окном энтропии Шеннона Q32.32 по всему потоку и анализом `151` узла). И `s3nomi_app`, и `s3nomi-cli` с общим ядром (`open-share`, `audit-web`) шифруют имена файлов с помощью SIV-шифрования путей с сохранением префиксов без коллизий между GUI и CLI. Для сторонних S3-инструментов используйте `rclone crypt` (`filename_encryption = standard` EME) и опцию `--require-opaque-keys`, чтобы чувствительные имена файлов оставались непрозрачными. Берегите свои ключи: никто другой не сможет их расшифровать.",
+            "Вы получаете ровно то, что загрузили: данные уже зашифрованы на стороне клиента (и проверены по каждому блоку `64 KiB` скользящим окном энтропии Шеннона Q32.32 по всему потоку и анализом `151` узла). И `s3nomi_app`, и `s3nomi-cli` с общим ядром (`audit-web`, `self-verify`) шифруют имена файлов с помощью SIV-шифрования путей с сохранением префиксов без коллизий между GUI и CLI. Для сторонних S3-инструментов используйте `rclone crypt` (`filename_encryption = standard` EME) и опцию `--require-opaque-keys`, чтобы чувствительные имена файлов оставались непрозрачными. Берегите свои ключи: никто другой не сможет их расшифровать.",
         ),
         (
             "Перезапись, версионирование и квота.",
@@ -651,7 +620,7 @@ const RU: DocsCopy = DocsCopy {
 
 const HI: DocsCopy = DocsCopy {
     meta_title: "डेवलपर दस्तावेज़: आउट-ऑफ़-बैंड रीड्स — S3nomi",
-    meta_description: "S3nomi आउट-ऑफ़-बैंड Autonomi 4-निर्देशांक DataMap रीड्स, सिंक्रोनस PutObject हेडर, S3S\\x01 शेयर कैप्सूल, शून्य-ईमेल खाता सूचनाओं और पेजिनेटेड/NDJSON बकेट मैनिफ़ेस्ट के लिए डेवलपर गाइड।",
+    meta_description: "S3nomi आउट-ऑफ़-बैंड Autonomi 4-निर्देशांक DataMap रीड्स, सिंक्रोनस PutObject हेडर, शून्य-ईमेल खाता सूचनाओं और पेजिनेटेड/NDJSON बकेट मैनिफ़ेस्ट के लिए डेवलपर गाइड।",
     eyebrow: "S3 एंडपॉइंट डेवलपर्स के लिए",
     h1: "आउट-ऑफ़-बैंड रीड्स",
     lead: "S3nomi गेटवे आपको ठीक-ठीक बता सकता है कि Autonomi नेटवर्क पर कोई ऑब्जेक्ट कहाँ स्थित है। हर बाइट को गेटवे के ज़रिए वापस स्ट्रीम करने के बजाय सीधे नेटवर्क से डेटा लाने के लिए इसका उपयोग करें।",
@@ -664,7 +633,6 @@ const HI: DocsCopy = DocsCopy {
     toc_coords: "चार निर्देशांक",
     toc_sources: "इन्हें कहाँ से प्राप्त करें",
     toc_read: "ऑब्जेक्ट पढ़ना",
-    toc_shares: "शून्य-ईग्रेस शेयर कैप्सूल",
     toc_notices: "खाता सूचनाएँ",
     toc_notes: "ध्यान देने योग्य बातें",
     toc_security: "सुरक्षा",
@@ -710,15 +678,11 @@ const HI: DocsCopy = DocsCopy {
     read_range_body: "किसी बड़े स्टैंडअलोन ऑब्जेक्ट या कंटेनर के भीतर बाइट रेंज के लिए, `batch-offset` पर `checked_add` से रेंज ऑफ़सेट सत्यापित करें और या तो कैश किए गए कंटेनर को स्लाइस करें या केवल ओवरलैप होने वाले 4 MiB चंक रिकॉर्ड लाने के लिए `client.data_download_range(&map, range_start, range_len).await?` कॉल करें (हमेशा `bytes.len() == range_len` जाँचें, क्योंकि `data_download_range` कंटेनर के अंत पर क्लैंप कर देता है)।",
     code_read_aria: "Rust उदाहरण: नेटवर्क से ऑब्जेक्ट पढ़ना",
 
-    shares_h2: "शून्य-ईग्रेस शेयर कैप्सूल",
-    shares_standalone_and_s3s_body: "स्टैंडअलोन 1-ऑब्जेक्ट आइसोलेशन (`x-s3nomi-standalone: true`): चूँकि एक Autonomi DataMap अपने कंटेनर के प्रत्येक बाइट तक पहुँच प्रदान करता है, इसलिए कभी भी बहु-ऑब्जेक्ट बैच कंटेनर (`standalone: false`) से DataMap साझा न करें। साझा करने योग्य ऑब्जेक्ट को `x-s3nomi-standalone: true` (या `x-amz-meta-s3nomi-standalone: true`, जिस पर 12 MiB स्टैंडअलोन न्यूनतम बिल योग्य कोटा फ़्लोर लागू होता है) के साथ अपलोड करें ताकि गेटवे ऑब्जेक्ट को एक समर्पित 1-ऑब्जेक्ट कंटेनर (`batch-offset: 0`, `standalone: true`) में अलग रखे। ऑब्जेक्ट-अंध क्षमता-प्रमाणित `S3S\\x01` शेयर कैप्सूल (`/_s3nomi/shares`): स्टैंडअलोन DataMap और डिक्रिप्शन सामग्री को क्लाइंट-एन्क्रिप्टेड `S3S\\x01` कैप्सूल के भीतर लपेटें और इसे `POST /_s3nomi/shares` के ज़रिए प्रकाशित करें, जो `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` स्वीकार करता है और सर्वर पर शून्य `bucket` या `key` सहेजता है (`0` `share_id -> (bucket, key)` मैपिंग; प्रत्येक रिकॉर्ड में केवल एक निश्चित-आकार `1,200`-बाइट `sealed_issuer_box` एम्बेड होता है जो वैधानिक `HTTP 451` टेकडाउन के लिए `s3nomi LLC` की `100%` ऑफ़लाइन कोल्ड कुंजी पर `X25519 + ML-KEM-768` `seal_box_hybrid_pq` के ज़रिए एन्क्रिप्टेड होता है)। `POST /_s3nomi/shares/status` से बैच क्षमता स्थिति जाँचें और क्षमता हेडर `X-S3nomi-Share-Revoke-Token` के साथ `DELETE /_s3nomi/shares/{share_id}` द्वारा कैप्सूल रद्द करें। शेयर लिंक समर्पित eTLD+1 शेयर-ड्रॉप डोमेन `https://s3nomi.link/s/<share_id>#<capsule_key>` पर होस्ट किए जाते हैं (जो विशेष रूप से Flutter-रहित `s3nomi_oob_wasm` WebRTC Direct व्यूअर और बिना प्रमाणीकरण एकल-कैप्सूल `GET /_s3nomi/shares/{share_id}` परोसता है, जबकि Web Vault और `s3nomi.net` को तृतीय-पक्ष URL ब्लॉकलिस्ट से अलग रखने के लिए `app.s3nomi.net` पर `/s/*` अक्षम है), और `#<capsule_key>` सख़्ती से URL फ़्रैगमेंट में रहता है तथा कभी गेटवे तक नहीं पहुँचता। वैधानिक DMCA `17 U.S.C. § 512(c)` टेकडाउन के बाद अक्षम किए गए शेयर लिंक `HTTP 451 Unavailable For Legal Reasons` लौटाते हैं।",
+    notices_h2: "खाता सूचनाएँ",
     shares_notices_before_link: "शून्य-ईमेल सूचना खोज (`x-s3nomi-pending-notices` और `/_s3nomi/notices`): शून्य-ईमेल खातों में फ़ाइल पर कोई ईमेल पता नहीं होता, इसलिए गेटवे इन-बैंड `x-s3nomi-pending-notices` प्रतिक्रिया हेडर के माध्यम से लंबित बिलिंग, समाप्ति और वैधानिक सूचनाओं का संकेत देता है तथा प्रमाणित `GET /_s3nomi/notices` पर पूर्ण सूचना पेलोड प्रदान करता है (जिसे आप संवादात्मक रूप से यहाँ भी देख सकते हैं: ",
     shares_manage_account_label: "/pricing#manage-account",
     shares_notices_after_link: ")।",
-    shares_opsec_body: "CLI उपभोग और Tor / VPN P2P OpSec: शून्य गेटवे ईग्रेस पर `s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o <output>`, `s3nomi_app`, या `s3nomi.link` पर समर्पित `s3nomi_oob_wasm` व्यूअर के ज़रिए आउट-ऑफ़-बैंड शेयर लिंक खोलें (`app.s3nomi.net` पर `/s/*` अक्षम है)। जब भी नेटवर्क-लेयर IP गुमनामी आवश्यक हो, तो `s3nomi.link` पर `/_s3nomi/shares/{share_id}` / `/s/<share_id>` HTTPS कैप्सूल फ़ेच और प्रत्यक्ष Autonomi P2P रीड्स (`QUIC` / `WebRTC Direct`) दोनों को Tor या विश्वसनीय नो-लॉग VPN के ज़रिए रूट करें ताकि पीयर नोड और गेटवे आपका IP पता न देख सकें।",
-    code_shares_aria: "curl और CLI उदाहरण: स्टैंडअलोन शेयर कैप्सूल और खाता सूचनाएँ",
-
-    notices_h2: "खाता सूचनाएँ",
+    code_notices_aria: "curl उदाहरण: खाता सूचनाएँ",
 
     notes_h2: "ध्यान देने योग्य बातें",
     gotchas: [
@@ -732,7 +696,7 @@ const HI: DocsCopy = DocsCopy {
         ),
         (
             "सिफ़रटेक्स्ट अंदर, सिफ़रटेक्स्ट बाहर — साथ ही क्लाइंट-साइड SIV फ़ाइल नाम गोपनीयता।",
-            "आप जो वापस लाते हैं वह ठीक वही है जो आपने अपलोड किया था: क्लाइंट-साइड पर पहले से एन्क्रिप्टेड (और पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी और `151` नोड निरीक्षण द्वारा प्रत्येक `64 KiB` ब्लॉक पर सत्यापित)। `s3nomi_app` और साझा-कोर `s3nomi-cli` (`open-share`, `audit-web`) दोनों शून्य GUI/CLI पथ टकराव के साथ प्रीफ़िक्स-संरक्षण SIV पथ एन्क्रिप्शन से फ़ाइल नाम एन्क्रिप्ट करते हैं। तृतीय-पक्ष S3 टूल के लिए `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` जोड़ें ताकि संवेदनशील फ़ाइल नाम अपारदर्शी रहें। अपनी कुंजियाँ सुरक्षित रखें, क्योंकि कोई और इसे डिक्रिप्ट नहीं कर सकता।",
+            "आप जो वापस लाते हैं वह ठीक वही है जो आपने अपलोड किया था: क्लाइंट-साइड पर पहले से एन्क्रिप्टेड (और पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी और `151` नोड निरीक्षण द्वारा प्रत्येक `64 KiB` ब्लॉक पर सत्यापित)। `s3nomi_app` और साझा-कोर `s3nomi-cli` (`audit-web`, `self-verify`) दोनों शून्य GUI/CLI पथ टकराव के साथ प्रीफ़िक्स-संरक्षण SIV पथ एन्क्रिप्शन से फ़ाइल नाम एन्क्रिप्ट करते हैं। तृतीय-पक्ष S3 टूल के लिए `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` जोड़ें ताकि संवेदनशील फ़ाइल नाम अपारदर्शी रहें। अपनी कुंजियाँ सुरक्षित रखें, क्योंकि कोई और इसे डिक्रिप्ट नहीं कर सकता।",
         ),
         (
             "ओवरराइट, वर्ज़निंग और कोटा।",

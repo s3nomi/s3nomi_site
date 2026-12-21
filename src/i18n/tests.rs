@@ -583,12 +583,8 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
                 d.s3_egress_and_64mib_rescue_body,
             ),
             ("read_h2", d.read_h2),
-            ("shares_h2", d.shares_h2),
-            (
-                "shares_standalone_and_s3s_body",
-                d.shares_standalone_and_s3s_body,
-            ),
             ("notices_h2", d.notices_h2),
+            ("code_notices_aria", d.code_notices_aria),
             ("notes_h2", d.notes_h2),
             ("security_h2", d.security_h2),
             ("security_datamap_body", d.security_datamap_body),
@@ -1514,19 +1510,14 @@ fn all_six_locales_use_hosted_path_style_s3_urls_without_virtual_hosted_claims()
 
         for (field, val) in [
             ("renew_err_waiver_required", p.renew_err_waiver_required),
-            ("renew_err_invalid_key", p.renew_err_invalid_key),
             (
-                "renew_err_secret_mismatch_prefix",
-                p.renew_err_secret_mismatch_prefix,
+                "renew_err_invalid_credentials",
+                p.renew_err_invalid_credentials,
             ),
-            (
-                "renew_err_secret_mismatch_suffix",
-                p.renew_err_secret_mismatch_suffix,
-            ),
-            ("renew_err_deactivated", p.renew_err_deactivated),
-            ("renew_err_inactive", p.renew_err_inactive),
             ("renew_err_rate_limited", p.renew_err_rate_limited),
             ("renew_err_unavailable", p.renew_err_unavailable),
+            ("guard_renew_auth_h1", p.guard_renew_auth_h1),
+            ("guard_topup_cap_h1", p.guard_topup_cap_h1),
             ("billing_err_no_customer", p.billing_err_no_customer),
             (
                 "billing_err_no_customer_status_link",

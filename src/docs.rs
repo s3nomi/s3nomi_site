@@ -27,7 +27,7 @@ s3 = boto3.client(
 # Request synchronous commit per call via x-amz-meta-s3nomi-sync: true
 # (or attach request header x-s3nomi-sync: true / query ?sync=true).
 # Add "s3nomi-standalone": "true" (or header x-s3nomi-standalone: true) to force
-# an isolated 1-object container (12 MiB floor) suitable for S3S\x01 share capsules.
+# an isolated 1-object container (12 MiB floor).
 resp = s3.put_object(
     Bucket=os.environ["S3NOMI_BUCKET"],
     Key="backup.tar.enc",
@@ -85,30 +85,7 @@ printf 'x-api-key: %s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | \
   }
 ]"#;
 
-const SHARES_AND_NOTICES: &str = r#"# 1. Create, probe, or revoke an object-blind S3S\x01 share capsule (upload the target
-#    object with x-s3nomi-standalone: true first; zero bucket/key is persisted server-side;
-#    pipe credentials and capability headers via stdin -H @-):
-printf 'x-api-key: %s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | \
-  curl -fsS -H @- -H 'Content-Type: application/json' \
-    -X POST "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}/_s3nomi/shares" \
-    -d '{"capsule_id_token_b64":"...","revoke_verifier_b64":"...","capsule_b64":"...","ttl_secs":604800,"max_opens":0}'
-
-printf 'x-api-key: %s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | \
-  curl -fsS -H @- -H 'Content-Type: application/json' \
-    -X POST "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}/_s3nomi/shares/status" \
-    -d '{"share_ids":["<share_id>"]}'
-
-printf 'X-S3nomi-Share-Revoke-Token: %s\n' "$S3NOMI_SHARE_REVOKE_TOKEN" | \
-  curl -fsS -H @- -X DELETE "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}/_s3nomi/shares/<share_id>"
-
-# 2. Public zero-auth capsule fetch on s3nomi.link (the #<capsule_key> fragment stays
-#    client-side; statutorily disabled shares return HTTP 451 Unavailable For Legal Reasons):
-curl -fsS "https://s3nomi.link/_s3nomi/shares/<share_id>" -o share.s3s
-
-# Or decrypt and download directly out-of-band (route over Tor/VPN for P2P IP privacy):
-s3nomi-cli open-share 'https://s3nomi.link/s/<share_id>#<capsule_key>' -o ./recovered-file
-
-# 3. Poll zero-email account notices (also signaled in-band via x-s3nomi-pending-notices):
+const NOTICES_ONLY: &str = r#"# Poll zero-email account notices (also signaled in-band via x-s3nomi-pending-notices):
 printf 'x-api-key: %s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | \
   curl -fsS -H @- "${AWS_ENDPOINT_URL:-https://s3.s3nomi.net}/_s3nomi/notices""#;
 
@@ -270,20 +247,16 @@ fn DocsReadSection(loc: SiteLocale) -> impl IntoView {
 }
 
 #[component]
-fn DocsSharesAndNoticesSection(loc: SiteLocale) -> impl IntoView {
+fn DocsNoticesSection(loc: SiteLocale) -> impl IntoView {
     let d = docs_copy(loc);
     view! {
-        <h2 id="shares">{d.shares_h2}</h2>
-        <p>{render_prose_with_ltr_code(d.shares_standalone_and_s3s_body)}</p>
-        <p>{render_prose_with_ltr_code(d.shares_opsec_body)}</p>
-        <Code label=d.code_shares_aria code=SHARES_AND_NOTICES />
-
         <h2 id="notices">{d.notices_h2}</h2>
         <p>
             {render_prose_with_ltr_code(d.shares_notices_before_link)}
             <A href=loc.localize_path("/pricing#manage-account")>{d.shares_manage_account_label}</A>
             {render_prose_with_ltr_code(d.shares_notices_after_link)}
         </p>
+        <Code label=d.code_notices_aria code=NOTICES_ONLY />
     }
 }
 
@@ -356,7 +329,6 @@ pub fn Docs() -> impl IntoView {
                             <li><a href="#coords">{d.toc_coords}</a></li>
                             <li><a href="#sources">{d.toc_sources}</a></li>
                             <li><a href="#read">{d.toc_read}</a></li>
-                            <li><a href="#shares">{d.toc_shares}</a></li>
                             <li><a href="#notices">{d.toc_notices}</a></li>
                             <li><a href="#notes">{d.toc_notes}</a></li>
                             <li><a href="#security">{d.toc_security}</a></li>
@@ -366,7 +338,7 @@ pub fn Docs() -> impl IntoView {
                     <DocsIntroAndCoords loc=loc />
                     <DocsSourcesSection loc=loc />
                     <DocsReadSection loc=loc />
-                    <DocsSharesAndNoticesSection loc=loc />
+                    <DocsNoticesSection loc=loc />
                     <DocsNotesAndSecuritySection loc=loc />
                 </article>
             }
@@ -448,7 +420,7 @@ mod unit_tests {
             ("SYNC_PUT", SYNC_PUT),
             ("HEAD", HEAD),
             ("MANIFEST", MANIFEST),
-            ("SHARES_AND_NOTICES", SHARES_AND_NOTICES),
+            ("NOTICES_ONLY", NOTICES_ONLY),
             ("READ", READ),
         ] {
             assert!(
@@ -526,23 +498,14 @@ mod unit_tests {
             "manifest created_at must be RFC 3339 UTC, got {created_at}"
         );
 
-        // 5. `SHARES_AND_NOTICES`: stdin `-H @-`, `x-s3nomi-standalone: true`, `S3S\x01`,
-        //    object-blind `/_s3nomi/shares` capability workflow, `s3nomi.link/s/`, `451`,
-        //    `s3nomi-cli open-share`, Tor/VPN guidance, and `/_s3nomi/notices`
-        assert!(SHARES_AND_NOTICES.contains("curl -fsS -H @-"));
-        assert!(SHARES_AND_NOTICES.contains("x-s3nomi-standalone: true"));
-        assert!(SHARES_AND_NOTICES.contains("S3S\\x01"));
-        assert!(SHARES_AND_NOTICES.contains("/_s3nomi/shares"));
-        assert!(SHARES_AND_NOTICES.contains("/_s3nomi/shares/status"));
-        assert!(SHARES_AND_NOTICES.contains("X-S3nomi-Share-Revoke-Token"));
-        assert!(SHARES_AND_NOTICES.contains("capsule_id_token_b64"));
-        assert!(SHARES_AND_NOTICES.contains("https://s3nomi.link/s/<share_id>#<capsule_key>"));
-        assert!(!SHARES_AND_NOTICES.contains("app.s3nomi.net/s/"));
-        assert!(SHARES_AND_NOTICES.contains("451 Unavailable For Legal Reasons"));
-        assert!(SHARES_AND_NOTICES.contains("s3nomi-cli open-share"));
-        assert!(SHARES_AND_NOTICES.contains("Tor/VPN"));
-        assert!(SHARES_AND_NOTICES.contains("/_s3nomi/notices"));
-        assert!(SHARES_AND_NOTICES.contains("x-s3nomi-pending-notices"));
+        // 5. `NOTICES_ONLY`: stdin `-H @-`, `/_s3nomi/notices`, `x-s3nomi-pending-notices`,
+        //    and zero public share mentions on developer docs snippets
+        assert!(NOTICES_ONLY.contains("curl -fsS -H @-"));
+        assert!(NOTICES_ONLY.contains("/_s3nomi/notices"));
+        assert!(NOTICES_ONLY.contains("x-s3nomi-pending-notices"));
+        assert!(!NOTICES_ONLY.contains("s3nomi.link"));
+        assert!(!NOTICES_ONLY.contains("/_s3nomi/shares"));
+        assert!(!NOTICES_ONLY.contains("open-share"));
 
         // 6. Rust `READ`: `ant-core = "0.14.0"` Cargo.toml coordinates, `bundled_bootstrap_seeds`,
         //    `Client::connect_multiaddrs`, `strip_prefix("autonomi://")`, and `usize::try_from` + `checked_add`
@@ -598,7 +561,7 @@ mod tests {
         assert!(html.contains("sn-a7k9m2p4q8r3t5v2"));
         assert!(!html.contains("s3nomi-cus-"));
         assert!(html.contains("s3nomi-cli"));
-        assert!(html.contains("open-share"));
+        assert!(!html.contains("open-share"));
         assert!(html.contains("audit-web"));
         assert!(html.contains("SIV"));
         assert!(html.contains("rclone crypt"));
@@ -621,20 +584,13 @@ mod tests {
         assert!(!html.contains("$7.42"));
 
         assert!(html.contains("x-s3nomi-standalone"));
-        assert!(html.contains("S3S\\x01"));
-        assert!(html.contains("/_s3nomi/shares"));
-        assert!(html.contains("/_s3nomi/shares/status"));
-        assert!(html.contains("X-S3nomi-Share-Revoke-Token"));
-        assert!(html.contains("capsule_id_token_b64"));
-        assert!(html.contains("s3nomi_oob_wasm"));
-        assert!(html.contains("https://s3nomi.link/s/"));
-        assert!(!html.contains("app.s3nomi.net/s/"));
-        assert!(html.contains("451 Unavailable For Legal Reasons"));
+        assert!(!html.contains("S3S\\x01"));
+        assert!(!html.contains("/_s3nomi/shares"));
+        assert!(!html.contains("s3nomi.link"));
+        assert!(!html.contains("s3nomi_oob_wasm"));
         assert!(html.contains("x-s3nomi-pending-notices"));
         assert!(html.contains("/_s3nomi/notices"));
         assert!(html.contains("href=\"/pricing#manage-account\""));
-        assert!(html.contains("s3nomi-cli open-share"));
-        assert!(html.contains("Tor") && html.contains("no-log VPN"));
         assert!(html.contains("64 MiB/month Sovereign Manifest Rescue Reserve"));
         assert!(html.contains("LapsedNaturalExpiry"));
         assert!(html.contains("PaymentRevoked"));
@@ -663,7 +619,7 @@ mod tests {
         assert_eq!(
             anchors,
             vec![
-                "why", "coords", "sources", "read", "shares", "notices", "notes", "security"
+                "why", "coords", "sources", "read", "notices", "notes", "security"
             ]
         );
     }

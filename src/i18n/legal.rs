@@ -887,7 +887,7 @@ pub struct PrivacyCopy {
 
 const EN_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "Privacy Policy — S3nomi",
-    meta_description: "Privacy Policy for S3nomi: 100% zero-email infrastructure (email field omitted, pr1: payment-reference blind digests, Stripe.js checkout with email disabled), 32 MiB zero-IP RAM logs, ephemeral keyed-BLAKE3 rate limits, zero S3G\\x01 guardian custody, and HEL1/P2P OpSec disclosure.",
+    meta_description: "Privacy Policy for S3nomi: 0 subscriber emails stored on S3nomi servers (email field omitted, pr1: payment-reference blind digests; optional billing email on Stripe.js Hosted Checkout stays solely with Stripe), 32 MiB zero-IP RAM logs, ephemeral keyed-BLAKE3 rate limits, zero S3G\\x01 guardian custody, and HEL1/P2P OpSec disclosure.",
     h1: "Privacy Policy",
     last_updated_prefix: "Last updated: ",
     updated_date: "December 12, 2026",
@@ -916,8 +916,8 @@ const EN_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. Minimal billing & blind-indexed records",
     s1_bullets: [
         (
-            "100% zero-email infrastructure (`email` key omitted on all orders): ",
-            "S3nomi ingests, stores, hashes, and sends `0` subscriber email addresses across every checkout and webhook (`\"email\"` omitted on `100%` of order records). Checkout uses Stripe.js / Stripe Checkout with customer email collection disabled, and cardholder payment PII resides exclusively with Stripe (with `s3nomi_site` unconditionally discarding any upstream email field).",
+            "Zero-email S3nomi server storage (`email` key omitted on all orders): ",
+            "S3nomi never requires or stores email addresses on S3nomi servers (`0` emails in `orders.jsonl` or `s3nomi.db`; `\"email\"` omitted on `100%` of order records, `pr1:` only). Checkout uses Stripe.js / Stripe Hosted Checkout, and any optional billing email provided on Stripe remains exclusively with Stripe for receipts, renewal reminders, and Customer Portal cancellation (with `s3nomi_site` unconditionally discarding any upstream email field).",
         ),
         (
             "Blind-indexed payment & sidecar retention (`pr1:`): ",
@@ -975,7 +975,7 @@ const EN_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const ES_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "Política de Privacidad — S3nomi",
-    meta_description: "Política de Privacidad de S3nomi: infraestructura 100% sin correo electrónico (sin campo email, índices ciegos pr1: de pago, pago con Stripe.js sin recopilación de correo), registros en RAM de 32 MiB sin IP, límites de tasa con BLAKE3 con clave efímera, cero custodia de guardianes S3G\\x01 y divulgación OpSec de HEL1/P2P.",
+    meta_description: "Política de Privacidad de S3nomi: 0 correos electrónicos almacenados en servidores de S3nomi (sin campo email, índices ciegos pr1: de pago; cualquier correo opcional en Stripe.js Hosted Checkout permanece solo en Stripe), registros en RAM de 32 MiB sin IP, límites de tasa con BLAKE3 con clave efímera, cero custodia de guardianes S3G\\x01 y divulgación OpSec de HEL1/P2P.",
     h1: "Política de Privacidad",
     last_updated_prefix: "Última actualización: ",
     updated_date: "12 de diciembre de 2026",
@@ -1010,8 +1010,8 @@ const ES_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. Facturación mínima y registros con índice ciego",
     s1_bullets: [
         (
-            "Infraestructura 100% sin correo electrónico (sin campo `email` en todos los pedidos): ",
-            "S3nomi ingiere, almacena, aplica hash y envía `0` direcciones de correo electrónico de suscriptores en cualquier compra o webhook (clave `\"email\"` omitida en el `100%` de los registros de pedidos). El flujo de pago utiliza Stripe.js / Stripe Checkout con la recopilación de correo electrónico desactivada, y los datos de pago del titular de la tarjeta residen exclusivamente en Stripe (descartando `s3nomi_site` de forma incondicional cualquier campo de correo entrante).",
+            "Almacenamiento sin correo electrónico en los servidores de S3nomi (sin campo `email` en todos los pedidos): ",
+            "S3nomi nunca solicita ni almacena direcciones de correo electrónico en sus servidores (`0` correos en `orders.jsonl` o `s3nomi.db`; clave `\"email\"` omitida en el `100%` de los registros, solo `pr1:`). El flujo de pago utiliza Stripe.js / Stripe Hosted Checkout, y cualquier correo de facturación opcional ingresado en Stripe permanece exclusivamente en Stripe para recibos, recordatorios de renovación y cancelación desde el Portal del Cliente (descartando `s3nomi_site` de forma incondicional cualquier campo de correo entrante).",
         ),
         (
             "Retención auxiliar y de pagos con índice ciego (`pr1:`): ",
@@ -1069,7 +1069,7 @@ const ES_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const AR_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "سياسة الخصوصية — S3nomi",
-    meta_description: "سياسة الخصوصية لـ S3nomi: بنية خالية من البريد الإلكتروني بنسبة 100% (دون حقل email، فهارس عمياء pr1: للمدفوعات، دفع عبر Stripe.js دون جمع بريد إلكتروني)، سجلات RAM بسعة 32 MiB دون عناوين IP، حدود معدل بـ BLAKE3 بمفتاح مؤقت، انعدام الوصاية على أوصياء S3G\\x01، وإفصاح OpSec لشبكة HEL1/P2P.",
+    meta_description: "سياسة الخصوصية لـ S3nomi: 0 عناوين بريد إلكتروني مخزّنة على خوادم S3nomi (دون حقل email، فهارس عمياء pr1: للمدفوعات؛ وأي بريد اختياري يُدخَل في Stripe.js Hosted Checkout يبقى حصرًا لدى Stripe)، سجلات RAM بسعة 32 MiB دون عناوين IP، حدود معدل بـ BLAKE3 بمفتاح مؤقت، انعدام الوصاية على أوصياء S3G\\x01، وإفصاح OpSec لشبكة HEL1/P2P.",
     h1: "سياسة الخصوصية",
     last_updated_prefix: "آخر تحديث: ",
     updated_date: "12 ديسمبر 2026",
@@ -1098,8 +1098,8 @@ const AR_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. الحد الأدنى للفوترة والسجلات المفهرسة عميًا",
     s1_bullets: [
         (
-            "بنية خالية من البريد الإلكتروني بنسبة 100% (دون حقل `email` في جميع الطلبات): ",
-            "تستقبل S3nomi وتخزّن وتجزّئ وترسل `0` عنوان بريد إلكتروني للمشتركين عبر كل عملية دفع وwebhook (حذف مفتاح `\"email\"` من `100%` من سجلات الطلبات). تستخدم عملية الدفع Stripe.js / Stripe Checkout مع تعطيل جمع البريد الإلكتروني للعميل، وتبقى بيانات الدفع الخاصة بحامل البطاقة حصرًا لدى Stripe (مع إسقاط `s3nomi_site` لأي حقل بريد وارد دون قيد أو شرط).",
+            "تخزين خالٍ من البريد الإلكتروني على خوادم S3nomi (دون حقل `email` في جميع الطلبات): ",
+            "لا تطلب S3nomi مطلقًا ولا تخزّن أي عناوين بريد إلكتروني على خوادمها (`0` بريد إلكتروني في `orders.jsonl` أو `s3nomi.db`؛ حذف مفتاح `\"email\"` من `100%` من سجلات الطلبات، مع `pr1:` فقط). تستخدم عملية الدفع Stripe.js / Stripe Hosted Checkout، وأي بريد فوترة اختياري تقدّمه على Stripe يبقى حصرًا لدى Stripe للإيصالات وتذكيرات التجديد والإلغاء عبر بوابة العملاء (مع إسقاط `s3nomi_site` لأي حقل بريد وارد دون قيد أو شرط).",
         ),
         (
             "الاحتفاظ بالملفات الجانبية للمدفوعات المفهرسة عميًا (`pr1:`): ",
@@ -1157,7 +1157,7 @@ const AR_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const ZH_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "隐私政策 — S3nomi",
-    meta_description: "S3nomi 隐私政策：100% 零邮箱基础设施（省略 email 字段、pr1: 支付盲索引、禁用邮箱收集的 Stripe.js 结账）、32 MiB 零 IP 内存日志、临时密钥 BLAKE3 限流、零 S3G\\x01 守护者托管以及 HEL1/P2P 运维安全披露。",
+    meta_description: "S3nomi 隐私政策：S3nomi 服务器存储 0 个订阅者邮箱（省略 email 字段、pr1: 支付盲索引；在 Stripe.js Hosted Checkout 自愿填写的账单邮箱仅留存于 Stripe）、32 MiB 零 IP 内存日志、临时密钥 BLAKE3 限流、零 S3G\\x01 守护者托管以及 HEL1/P2P 运维安全披露。",
     h1: "隐私政策",
     last_updated_prefix: "最后更新：",
     updated_date: "2026年12月12日",
@@ -1177,8 +1177,8 @@ const ZH_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. 极简计费与盲索引记录",
     s1_bullets: [
         (
-            "100% 零邮箱基础设施（所有订单均省略 `email` 键）：",
-            "S3nomi 在每次结账与 webhook 中接收、存储、哈希并发送 `0` 个订阅者电子邮箱（`100%` 订单记录均省略 `\"email\"` 键）。结账采用禁用客户邮箱收集的 Stripe.js / Stripe Checkout，持卡人支付信息仅由 Stripe 保管（且 `s3nomi_site` 会无条件丢弃任何上游邮箱字段）。",
+            "S3nomi 服务器零邮箱存储（所有订单均省略 `email` 键）：",
+            "S3nomi 从不要求、也不在 S3nomi 服务器上存储电子邮箱（`orders.jsonl` 与 `s3nomi.db` 中含 `0` 个邮箱；`100%` 订单记录省略 `\"email\"` 键，仅保留 `pr1:`）。结账使用 Stripe.js / Stripe Hosted Checkout，您在 Stripe 上自愿填写的任何账单邮箱仅保留在 Stripe，用于收据、续费提醒与客户门户取消订阅（`s3nomi_site` 会无条件丢弃任何上游邮箱字段）。",
         ),
         (
             "盲索引支付与附属文件保留期（`pr1:`）：",
@@ -1236,7 +1236,7 @@ const ZH_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const RU_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "Политика конфиденциальности — S3nomi",
-    meta_description: "Политика конфиденциальности S3nomi: 100% безпочтовая инфраструктура (без поля email, слепые индексы платежей pr1:, оплата через Stripe.js с отключённым сбором email), журналы 32 MiB в RAM без IP, эфемерное ограничение скорости на ключевом BLAKE3, нулевое хранение семейных хранителей S3G\\x01 и раскрытие OpSec для HEL1/P2P.",
+    meta_description: "Политика конфиденциальности S3nomi: 0 email-адресов на серверах S3nomi (без поля email, слепые индексы платежей pr1:; необязательный email в Stripe.js Hosted Checkout остаётся только у Stripe), журналы 32 MiB в RAM без IP, эфемерное ограничение скорости на ключевом BLAKE3, нулевое хранение семейных хранителей S3G\\x01 и раскрытие OpSec для HEL1/P2P.",
     h1: "Политика конфиденциальности",
     last_updated_prefix: "Последнее обновление: ",
     updated_date: "12 декабря 2026 г.",
@@ -1274,8 +1274,8 @@ const RU_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. Минимальный биллинг и слепо индексируемые записи",
     s1_bullets: [
         (
-            "100% безпочтовая инфраструктура (без поля `email` во всех заказах): ",
-            "S3nomi получает, хранит, хеширует и отправляет `0` адресов электронной почты подписчиков при любых платежах и webhook-уведомлениях (ключ `\"email\"` отсутствует в `100%` записей заказов). Оплата использует Stripe.js / Stripe Checkout с отключённым сбором email клиента, а платёжные данные держателя карты хранятся исключительно в Stripe (при этом `s3nomi_site` безусловно отбрасывает любое входящее поле email).",
+            "Хранение без email на серверах S3nomi (без поля `email` во всех заказах): ",
+            "S3nomi никогда не требует и не хранит адреса электронной почты на своих серверах (`0` адресов в `orders.jsonl` и `s3nomi.db`; ключ `\"email\"` отсутствует в `100%` записей заказов, только `pr1:`). Оплата выполняется через Stripe.js / Stripe Hosted Checkout; любой необязательный email для счетов, указанный в Stripe, остаётся исключительно у Stripe для чеков, напоминаний о продлении и отмены подписки в портале клиента (при этом `s3nomi_site` безусловно отбрасывает любое входящее поле email).",
         ),
         (
             "Слепо индексируемые платежи и срок хранения служебных файлов (`pr1:`): ",
@@ -1333,7 +1333,7 @@ const RU_PRIVACY: PrivacyCopy = PrivacyCopy {
 
 const HI_PRIVACY: PrivacyCopy = PrivacyCopy {
     meta_title: "गोपनीयता नीति — S3nomi",
-    meta_description: "S3nomi की गोपनीयता नीति: 100% शून्य-ईमेल बुनियादी ढाँचा (email फ़ील्ड के बिना, pr1: भुगतान-संदर्भ ब्लाइंड इंडेक्स, ईमेल संग्रह अक्षम सहित Stripe.js चेकआउट), 32 MiB शून्य-IP RAM लॉग, अल्पकालिक कीड-BLAKE3 दर सीमाएँ, शून्य S3G\\x01 गार्जियन अभिरक्षा, और HEL1/P2P OpSec प्रकटीकरण।",
+    meta_description: "S3nomi की गोपनीयता नीति: S3nomi सर्वर पर 0 ग्राहक ईमेल संग्रहीत (email फ़ील्ड के बिना, pr1: भुगतान-संदर्भ ब्लाइंड इंडेक्स; Stripe.js Hosted Checkout पर दिया गया वैकल्पिक ईमेल केवल Stripe के पास रहता है), 32 MiB शून्य-IP RAM लॉग, अल्पकालिक कीड-BLAKE3 दर सीमाएँ, शून्य S3G\\x01 गार्जियन अभिरक्षा, और HEL1/P2P OpSec प्रकटीकरण।",
     h1: "गोपनीयता नीति",
     last_updated_prefix: "अंतिम अद्यतन: ",
     updated_date: "12 दिसंबर 2026",
@@ -1356,8 +1356,8 @@ const HI_PRIVACY: PrivacyCopy = PrivacyCopy {
     h2_1: "1. न्यूनतम बिलिंग और ब्लाइंड-इंडेक्स्ड रिकॉर्ड",
     s1_bullets: [
         (
-            "100% शून्य-ईमेल बुनियादी ढाँचा (सभी ऑर्डरों पर `email` कुंजी छोड़ी जाती है): ",
-            "S3nomi प्रत्येक चेकआउट और वेबहुक पर `0` ग्राहक ईमेल पते प्राप्त, संग्रहीत, हैश और ईमेल करती है (`100%` ऑर्डर रिकॉर्ड से `\"email\"` कुंजी छोड़ी जाती है)। चेकआउट में ग्राहक ईमेल संग्रह अक्षम किए गए Stripe.js / Stripe Checkout का उपयोग होता है, और कार्डधारक भुगतान जानकारी केवल Stripe के पास रहती है (जबकि `s3nomi_site` किसी भी अपस्ट्रीम ईमेल फ़ील्ड को बिना शर्त हटा देता है)।",
+            "S3nomi सर्वर पर शून्य-ईमेल संग्रहण (सभी ऑर्डरों पर `email` कुंजी छोड़ी जाती है): ",
+            "S3nomi कभी भी अपने सर्वर पर ईमेल पते नहीं माँगती या संग्रहीत नहीं करती (`orders.jsonl` या `s3nomi.db` में `0` ईमेल; `100%` ऑर्डर रिकॉर्ड से `\"email\"` कुंजी छोड़ी जाती है, केवल `pr1:`)। चेकआउट Stripe.js / Stripe Hosted Checkout का उपयोग करता है, और Stripe पर दिया गया कोई भी वैकल्पिक बिलिंग ईमेल केवल रसीदों, नवीनीकरण अनुस्मारकों और कस्टमर पोर्टल रद्दीकरण के लिए Stripe के पास ही रहता है (जबकि `s3nomi_site` किसी भी अपस्ट्रीम ईमेल फ़ील्ड को बिना शर्त हटा देता है)।",
         ),
         (
             "ब्लाइंड-इंडेक्स्ड भुगतान और साइडकार प्रतिधारण (`pr1:`): ",
