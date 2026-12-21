@@ -13639,12 +13639,12 @@ mod server {
                 dl_html.contains("name=\"s3nomi-web-app-url\" content=\"https://app.s3nomi.net\"")
             );
             assert!(dl_html.contains(
-                "name=\"s3nomi-releases-url\" content=\"https://releases.s3nomi.net/v1.0.0\""
+                "name=\"s3nomi-releases-url\" content=\"https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0\""
             ));
             assert!(dl_html.contains("name=\"s3nomi-app-version\" content=\"1.0.0\""));
-            assert!(dl_html.contains("s3nomi-app-1.0.0-linux-x86_64.tar.gz"));
+            assert!(dl_html.contains("s3nomi-app-1.0.0-linux-x86_64.AppImage"));
             assert!(dl_html.contains("s3nomi-app-1.0.0-macos-universal.dmg"));
-            assert!(dl_html.contains("s3nomi-app-1.0.0-windows-x86_64.zip"));
+            assert!(dl_html.contains("s3nomi-app-1.0.0-windows-x86_64.exe"));
             assert!(dl_html.contains("s3nomi-app-1.0.0-android-universal.apk"));
             assert!(dl_html.contains("release-manifest.v1.json"));
             assert!(!dl_html.contains("SHA256SUMS.asc"));

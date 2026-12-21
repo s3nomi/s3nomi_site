@@ -678,6 +678,16 @@ fn SiteHeader() -> impl IntoView {
                             <li><A href=loc.localize_path("/docs")>{ch.nav_developers}</A></li>
                             <li><A href=loc.localize_path("/mission")>{ch.nav_mission}</A></li>
                             <li><A href=loc.localize_path("/faq")>{ch.nav_faq}</A></li>
+                            <li>
+                                <a
+                                    href=crate::download::S3NOMI_APP_GITHUB_URL
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label=ch.nav_github_aria
+                                >
+                                    {ch.nav_github}
+                                </a>
+                            </li>
                         </ul>
                     </nav>
                     <LanguageSwitcher menu_id="lang-menu-header" />
@@ -712,6 +722,16 @@ fn SiteFooter() -> impl IntoView {
                             <li><A href=loc.localize_path("/terms")>{ch.nav_terms}</A></li>
                             <li><A href=loc.localize_path("/privacy")>{ch.nav_privacy}</A></li>
                             <li><A href=loc.localize_path("/law-enforcement")>{ch.nav_law_enforcement}</A></li>
+                            <li>
+                                <a
+                                    href=crate::download::S3NOMI_APP_GITHUB_URL
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label=ch.nav_github_aria
+                                >
+                                    {ch.nav_github}
+                                </a>
+                            </li>
                         </ul>
                     </nav>
                     <LanguageSwitcher menu_id="lang-menu-footer" />

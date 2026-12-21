@@ -17,8 +17,16 @@ use crate::legal::{
 };
 
 pub const DEFAULT_WEB_APP_URL: &str = "https://app.s3nomi.net";
-pub const DEFAULT_RELEASES_BASE_URL: &str = "https://releases.s3nomi.net/v1.0.0";
+pub const S3NOMI_APP_GITHUB_URL: &str = "https://github.com/s3nomi/s3nomi_app";
+pub const DEFAULT_RELEASES_BASE_URL: &str =
+    "https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0";
 pub const DEFAULT_APP_VERSION: &str = "1.0.0";
+
+/// Derives the direct GitHub Releases asset download base URL for a validated semantic version
+/// (`https://github.com/s3nomi/s3nomi_app/releases/download/v<app_version>`).
+pub fn default_github_releases_base_url(app_version: &str) -> String {
+    format!("https://github.com/s3nomi/s3nomi_app/releases/download/v{app_version}")
+}
 
 pub const META_WEB_APP_URL: &str = "s3nomi-web-app-url";
 pub const META_RELEASES_URL: &str = "s3nomi-releases-url";
@@ -373,7 +381,7 @@ impl AppReleaseConfig {
     where
         F: FnMut(&str) -> Result<Option<zeroize::Zeroizing<String>>, String>,
     {
-        let (web_app_url, releases_base_url, app_version) = {
+        let (web_app_url, app_version, releases_base_url) = {
             let mut read_or_default = |var: &str, default: &str| -> String {
                 match lookup(var) {
                     Err(_) => INVALID_UTF8_SENTINEL.to_string(),
@@ -383,11 +391,17 @@ impl AppReleaseConfig {
                     Ok(Some(v)) => v.trim().to_string(),
                 }
             };
-            (
-                read_or_default("S3NOMI_WEB_APP_URL", DEFAULT_WEB_APP_URL),
-                read_or_default("S3NOMI_RELEASES_BASE_URL", DEFAULT_RELEASES_BASE_URL),
-                read_or_default("S3NOMI_APP_VERSION", DEFAULT_APP_VERSION),
-            )
+            let web_app_url = read_or_default("S3NOMI_WEB_APP_URL", DEFAULT_WEB_APP_URL);
+            let app_version = read_or_default("S3NOMI_APP_VERSION", DEFAULT_APP_VERSION);
+            let releases_base_url = match lookup("S3NOMI_RELEASES_BASE_URL") {
+                Err(_) => INVALID_UTF8_SENTINEL.to_string(),
+                Ok(None) => validate_app_version(&app_version)
+                    .map(|v| default_github_releases_base_url(&v))
+                    .unwrap_or_else(|_| DEFAULT_RELEASES_BASE_URL.to_string()),
+                // Preserve explicit empty `VAR=""` overrides so `validate()` flags misconfigurations.
+                Ok(Some(v)) => v.trim().to_string(),
+            };
+            (web_app_url, app_version, releases_base_url)
         };
 
         let mut read_optional = |var: &str| -> Option<String> {
@@ -563,7 +577,7 @@ impl AppReleaseConfig {
     }
 
     pub fn linux_filename(&self) -> String {
-        format!("s3nomi-app-{}-linux-x86_64.tar.gz", self.app_version)
+        format!("s3nomi-app-{}-linux-x86_64.AppImage", self.app_version)
     }
 
     pub fn macos_filename(&self) -> String {
@@ -571,7 +585,7 @@ impl AppReleaseConfig {
     }
 
     pub fn windows_filename(&self) -> String {
-        format!("s3nomi-app-{}-windows-x86_64.zip", self.app_version)
+        format!("s3nomi-app-{}-windows-x86_64.exe", self.app_version)
     }
 
     pub fn android_filename(&self) -> String {
@@ -882,7 +896,7 @@ pub fn Download() -> impl IntoView {
                 "# 1. Download SHA256SUMS and release-manifest.v1.json\n\
                  curl -fsSLO {sums_url}\n\
                  curl -fsSLO {manifest_url}\n\n\
-                 # 2. Verify your downloaded archive (Linux sha256sum or macOS shasum)\n\
+                 # 2. Verify your downloaded binary or archive (Linux sha256sum or macOS shasum)\n\
                  sha256sum --ignore-missing -c SHA256SUMS\n\
                  shasum -a 256 --ignore-missing -c SHA256SUMS"
             );
@@ -919,6 +933,14 @@ pub fn Download() -> impl IntoView {
                             </a>
                             <a class="btn btn-ghost" href="#verify">{dl.cta_verify_pq}</a>
                             <a class="btn btn-ghost" href="#setup">{dl.cta_setup}</a>
+                            <a
+                                class="btn btn-ghost"
+                                href=S3NOMI_APP_GITHUB_URL
+                                target="_blank"
+                                rel="noopener noreferrer"
+                            >
+                                {dl.cta_github}
+                            </a>
                         </div>
                     </div>
                 </section>
@@ -1094,6 +1116,12 @@ pub fn Download() -> impl IntoView {
                                     {CODEBERG_RELEASES_MIRROR_URL}
                                 </a>
                             </dd>
+                            <dt>{dl.dt_github}</dt>
+                            <dd>
+                                <a href=S3NOMI_APP_GITHUB_URL target="_blank" rel="noopener noreferrer">
+                                    {S3NOMI_APP_GITHUB_URL}
+                                </a>
+                            </dd>
                             {cfg.sha256_cli.map(|h| view! {
                                 <dt>{dl.dt_cli_linux}</dt>
                                 <dd>
@@ -1179,11 +1207,14 @@ mod tests {
                 "missing error for {req_var}: {def_prod_errs:?}"
             );
         }
-        assert_eq!(def.linux_filename(), "s3nomi-app-1.0.0-linux-x86_64.tar.gz");
+        assert_eq!(
+            def.linux_filename(),
+            "s3nomi-app-1.0.0-linux-x86_64.AppImage"
+        );
         assert_eq!(def.macos_filename(), "s3nomi-app-1.0.0-macos-universal.dmg");
         assert_eq!(
             def.windows_filename(),
-            "s3nomi-app-1.0.0-windows-x86_64.zip"
+            "s3nomi-app-1.0.0-windows-x86_64.exe"
         );
         assert_eq!(
             def.android_filename(),
@@ -1195,11 +1226,11 @@ mod tests {
         );
         assert_eq!(
             def.sha256sums_url(),
-            "https://releases.s3nomi.net/v1.0.0/SHA256SUMS"
+            "https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0/SHA256SUMS"
         );
         assert_eq!(
             def.release_manifest_url(),
-            "https://releases.s3nomi.net/v1.0.0/release-manifest.v1.json"
+            "https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0/release-manifest.v1.json"
         );
 
         let (sha_lin, sha_mac, sha_win, sha_and, sha_cli) = test_prod_sha256s();
@@ -1396,7 +1427,7 @@ mod tests {
         assert!(html.contains(&format!("name=\"s3nomi-sha256-cli\" content=\"{sha_cli}\"")));
         assert!(
             html.contains(
-                "https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-linux-x86_64.tar.gz"
+                "https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-linux-x86_64.AppImage"
             )
         );
         assert!(
@@ -1405,7 +1436,7 @@ mod tests {
             )
         );
         assert!(
-            html.contains("https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-windows-x86_64.zip")
+            html.contains("https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-windows-x86_64.exe")
         );
         assert!(
             html.contains(
@@ -1532,5 +1563,191 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn derives_github_releases_base_url_from_app_version_when_unset() {
+        let derived = AppReleaseConfig::from_env_with(|k| match k {
+            "S3NOMI_APP_VERSION" => Ok(Some(zeroize::Zeroizing::new("1.2.0".into()))),
+            _ => Ok(None),
+        });
+        assert_eq!(
+            derived.releases_base_url,
+            "https://github.com/s3nomi/s3nomi_app/releases/download/v1.2.0"
+        );
+        assert_eq!(
+            derived.linux_filename(),
+            "s3nomi-app-1.2.0-linux-x86_64.AppImage"
+        );
+        assert_eq!(
+            derived.windows_filename(),
+            "s3nomi-app-1.2.0-windows-x86_64.exe"
+        );
+
+        let normalized_v = AppReleaseConfig::from_env_with(|k| match k {
+            "S3NOMI_APP_VERSION" => Ok(Some(zeroize::Zeroizing::new("v2.3.4-rc.1".into()))),
+            _ => Ok(None),
+        });
+        assert_eq!(
+            normalized_v.releases_base_url,
+            "https://github.com/s3nomi/s3nomi_app/releases/download/v2.3.4-rc.1"
+        );
+
+        let invalid_ver = AppReleaseConfig::from_env_with(|k| match k {
+            "S3NOMI_APP_VERSION" => Ok(Some(zeroize::Zeroizing::new("not-a-semver!".into()))),
+            _ => Ok(None),
+        });
+        assert_eq!(invalid_ver.releases_base_url, DEFAULT_RELEASES_BASE_URL);
+        assert!(
+            invalid_ver
+                .validate()
+                .iter()
+                .any(|e| e.contains("S3NOMI_APP_VERSION"))
+        );
+
+        let explicit_override = AppReleaseConfig::from_env_with(|k| match k {
+            "S3NOMI_APP_VERSION" => Ok(Some(zeroize::Zeroizing::new("1.2.0".into()))),
+            "S3NOMI_RELEASES_BASE_URL" => Ok(Some(zeroize::Zeroizing::new(
+                "https://releases.s3nomi.net/v1.2.0".into(),
+            ))),
+            _ => Ok(None),
+        });
+        assert_eq!(
+            explicit_override.releases_base_url,
+            "https://releases.s3nomi.net/v1.2.0"
+        );
+
+        let explicit_empty = AppReleaseConfig::from_env_with(|k| match k {
+            "S3NOMI_RELEASES_BASE_URL" => Ok(Some(zeroize::Zeroizing::new("   ".into()))),
+            _ => Ok(None),
+        });
+        assert!(explicit_empty.releases_base_url.is_empty());
+        assert!(
+            explicit_empty
+                .validate()
+                .iter()
+                .any(|e| e.contains("S3NOMI_RELEASES_BASE_URL must not be empty"))
+        );
+
+        let non_utf8_releases = AppReleaseConfig::from_env_with(|k| match k {
+            "S3NOMI_RELEASES_BASE_URL" => Err("invalid utf8".into()),
+            _ => Ok(None),
+        });
+        assert!(
+            non_utf8_releases.validate().iter().any(|e| {
+                e.contains("S3NOMI_RELEASES_BASE_URL contains invalid non-UTF-8 bytes")
+            })
+        );
+        assert!(
+            non_utf8_releases.validate_production().iter().any(|e| {
+                e.contains("S3NOMI_RELEASES_BASE_URL contains invalid non-UTF-8 bytes")
+            })
+        );
+
+        let loopback_http_override = AppReleaseConfig::from_env_with(|k| match k {
+            "S3NOMI_RELEASES_BASE_URL" => Ok(Some(zeroize::Zeroizing::new(
+                "http://127.0.0.1:9000/releases".into(),
+            ))),
+            _ => Ok(None),
+        });
+        assert!(
+            loopback_http_override
+                .validate_production()
+                .iter()
+                .any(|e| e.contains("S3NOMI_RELEASES_BASE_URL")),
+            "production validation must reject non-HTTPS loopback S3NOMI_RELEASES_BASE_URL override"
+        );
+
+        let unsafe_scheme_override = AppReleaseConfig::from_env_with(|k| match k {
+            "S3NOMI_RELEASES_BASE_URL" => {
+                Ok(Some(zeroize::Zeroizing::new("javascript:alert(1)".into())))
+            }
+            _ => Ok(None),
+        });
+        assert!(
+            unsafe_scheme_override
+                .validate()
+                .iter()
+                .any(|e| e.contains("S3NOMI_RELEASES_BASE_URL")),
+            "validation must reject unsafe javascript: scheme in S3NOMI_RELEASES_BASE_URL"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_ssr_links_direct_github_release_binaries_and_github_repo_across_locales() {
+        let (status, html) = crate::app::render_ssr_for_test(
+            "/download",
+            crate::legal::LegalConfig::default(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(html.contains(
+            "href=\"https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0/s3nomi-app-1.0.0-linux-x86_64.AppImage\""
+        ));
+        assert!(html.contains(
+            "href=\"https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0/s3nomi-app-1.0.0-macos-universal.dmg\""
+        ));
+        assert!(html.contains(
+            "href=\"https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0/s3nomi-app-1.0.0-windows-x86_64.exe\""
+        ));
+        assert!(html.contains(
+            "href=\"https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0/s3nomi-app-1.0.0-android-universal.apk\""
+        ));
+        assert!(
+            !html.contains("href=\"https://github.com/s3nomi/s3nomi_app/releases\""),
+            "platform download links must target direct release binaries, not the HTML releases page"
+        );
+        assert!(html.contains("com.s3nomi.app"));
+        assert!(!html.contains("com.autonomi.s3nomi"));
+        assert!(html.contains("downloaded binary or archive"));
+
+        for loc in crate::i18n::ALL_LOCALES {
+            let path = loc.localize_path("/download");
+            let (loc_status, loc_html) = crate::app::render_ssr_for_test(
+                &path,
+                crate::legal::LegalConfig::default(),
+                "https://s3nomi.net",
+            )
+            .await;
+            assert_eq!(loc_status, axum::http::StatusCode::OK, "path={path}");
+            let gh_href_attr = format!("href=\"{S3NOMI_APP_GITHUB_URL}\"");
+            let gh_anchor_tags: Vec<&str> = loc_html
+                .match_indices(&gh_href_attr)
+                .map(|(idx, _)| {
+                    let start = loc_html[..idx].rfind("<a ").unwrap_or_else(|| {
+                        panic!(
+                            "[{}] missing opening <a tag before {gh_href_attr}",
+                            loc.code()
+                        )
+                    });
+                    let end_rel = loc_html[idx..].find('>').unwrap_or_else(|| {
+                        panic!("[{}] missing closing > for {gh_href_attr}", loc.code())
+                    });
+                    &loc_html[start..=idx + end_rel]
+                })
+                .collect();
+            assert_eq!(
+                gh_anchor_tags.len(),
+                4,
+                "[{code}] expected GitHub repo link in header, hero CTA, #verify grid, and footer (found {})",
+                gh_anchor_tags.len(),
+                code = loc.code()
+            );
+            for tag in gh_anchor_tags {
+                assert!(
+                    tag.contains("target=\"_blank\"")
+                        && tag.contains("rel=\"noopener noreferrer\""),
+                    "[{code}] GitHub anchor tag must include both target=\"_blank\" and rel=\"noopener noreferrer\": {tag}",
+                    code = loc.code()
+                );
+            }
+            assert!(
+                !loc_html.contains("com.autonomi.s3nomi"),
+                "[{code}] stale bundle ID com.autonomi.s3nomi leaked into {path}",
+                code = loc.code()
+            );
+        }
     }
 }

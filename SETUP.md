@@ -61,9 +61,10 @@ S3NOMI_DEVNET="false"
 SITE_URL="https://s3nomi.net"
 S3NOMI_PUBLIC_ENDPOINT="https://s3.s3nomi.net"
 S3NOMI_WEB_APP_URL="https://app.s3nomi.net"
-S3NOMI_RELEASES_BASE_URL="https://releases.s3nomi.net/v1.0.0"
+S3NOMI_RELEASES_BASE_URL="https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0"
 S3NOMI_APP_VERSION="1.0.0"
 # Mandatory in PROD (64-hex digests matching SHA256SUMS & release-manifest.v1.json):
+# Linux x86_64 `.AppImage`, macOS Universal `.dmg`, Windows portable single-file `.exe`, Android `.apk`:
 S3NOMI_SHA256_LINUX="<64-hex>"
 S3NOMI_SHA256_MACOS="<64-hex>"
 S3NOMI_SHA256_WINDOWS="<64-hex>"
@@ -140,8 +141,8 @@ In production, Caddy terminates hybrid post-quantum TLS 1.3 (`X25519MLKEM768`, `
    - Explicitly disables `/s/*` share-drop routes (`404` / no `/share.html` or `/_s3nomi/shares/*` served on `app.s3nomi.net`) to insulate the Web Vault and `s3nomi.net` from third-party URL blocklists.
 3. **`s3nomi.link` (Dedicated Share-Drop eTLD+1, Year-2 Post-Refund Tenure Eligible):**
    - Serves share drops (silently unlocked only in a subscriber's second year past the refund period) strictly at **`https://s3nomi.link/s/<share_id>#<capsule_key>`**, rewriting `/s/*` to `/share.html` (`< 15 KiB` Flutter-free `s3nomi_oob_wasm` WebRTC Direct viewer) and reverse-proxying strictly unauthenticated read-only `GET`/`HEAD` `/_s3nomi/shares/{share_id}` (`405` on mutating methods, `HTTP 451 Unavailable For Legal Reasons` on DMCA/abuse-wiped shares, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`) to `127.0.0.1:8080`.
-4. **`releases.s3nomi.net` (`s3nomi_app` Signed Binaries, `SHA256SUMS` & 2-of-2 PQ `release-manifest.v1.json`):**
-   - Serves immutable versioned desktop/mobile/CLI archives, `SHA256SUMS`, and `release-manifest.v1.json` (`Ed25519 + ML-DSA-65`) referenced by `S3NOMI_RELEASES_BASE_URL` on `/download`.
+4. **`releases.s3nomi.net` (Optional Mirror — `s3nomi_app` Signed Binaries, `SHA256SUMS` & 2-of-2 PQ `release-manifest.v1.json`):**
+   - Optional self-hosted mirror for immutable versioned desktop/mobile/CLI binaries (`.AppImage`, `.dmg`, portable single-file `.exe`, `.apk`), `SHA256SUMS`, and `release-manifest.v1.json` (`Ed25519 + ML-DSA-65`); by default `/download` links directly to version-pinned GitHub Releases binaries (`https://github.com/s3nomi/s3nomi_app/releases/download/v<app_version>/<artifact>`) unless `S3NOMI_RELEASES_BASE_URL` is overridden.
 5. **`s3.s3nomi.net` (`s3nomi` S3 Storage Gateway):**
    - Proxies `127.0.0.1:8080` (`response_header_timeout 300s`), blocks non-loopback `?secret_key=` query strings (`403 Forbidden`), routes capability-authenticated share endpoints (`POST /_s3nomi/shares` `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` with zero `bucket` or `key` persisted, `POST /_s3nomi/shares/status` batch probing, `DELETE /_s3nomi/shares/{share_id}` via `X-S3nomi-Share-Revoke-Token`, read-only `GET`/`HEAD /_s3nomi/shares/{share_id}`, and `GET /_s3nomi/notices` for `§ 512(g)` in-band notices), and applies browser CORS preflight + `Access-Control-Expose-Headers` (`ETag`, `Content-Length`, `Content-Range`, `x-amz-request-id`, `x-amz-version-id`, `x-amz-meta-s3nomi-cipher`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-amz-meta-standalone`, `x-s3nomi-has-more`, `x-s3nomi-next-cursor`, `x-s3nomi-stream`, `x-s3nomi-tenant-*`, `x-s3nomi-pending-notices`) scoped strictly to `https://app.s3nomi.net` (with read-only share-capsule CORS/serving on `https://s3nomi.link`).
 

@@ -61,9 +61,9 @@ Verify `/etc/s3nomi/s3nomi_site.env` (`0600`, zero plaintext secrets) and `/run/
    - `SITE_URL="https://s3nomi.net"`
    - `S3NOMI_PUBLIC_ENDPOINT="https://s3.s3nomi.net"`
    - `S3NOMI_WEB_APP_URL="https://app.s3nomi.net"`
-   - `S3NOMI_RELEASES_BASE_URL="https://releases.s3nomi.net/v<MAJOR.MINOR.PATCH>"`
+   - `S3NOMI_RELEASES_BASE_URL="https://github.com/s3nomi/s3nomi_app/releases/download/v<MAJOR.MINOR.PATCH>"` (defaults to `https://github.com/s3nomi/s3nomi_app/releases/download/v<S3NOMI_APP_VERSION>` when unset; override only if mirroring assets on `releases.s3nomi.net` or another origin)
    - `S3NOMI_APP_VERSION="<MAJOR.MINOR.PATCH>"`
-   - **Mandatory in `PROD`:** `S3NOMI_SHA256_LINUX`, `S3NOMI_SHA256_MACOS`, `S3NOMI_SHA256_WINDOWS`, and `S3NOMI_SHA256_ANDROID` (plus optional `S3NOMI_SHA256_CLI`), matching `SHA256SUMS` and the 2-of-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + Autonomi `ML-DSA-65` `Pointer` served on `releases.s3nomi.net`.
+   - **Mandatory in `PROD`:** `S3NOMI_SHA256_LINUX` (`.AppImage`), `S3NOMI_SHA256_MACOS` (`.dmg`), `S3NOMI_SHA256_WINDOWS` (portable single-file `.exe`), and `S3NOMI_SHA256_ANDROID` (`.apk`) (plus optional `S3NOMI_SHA256_CLI`), matching `SHA256SUMS` and the 2-of-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + Autonomi `ML-DSA-65` `Pointer` served from `S3NOMI_RELEASES_BASE_URL`.
 2. **Sidecar, `tmpfs` Secret Files & Blind-Index Alignment:**
    - Bare-metal `PROD` loads all secrets via `*_FILE` paths in `/run/s3nomi-secrets-site/*.key` (`0400 s3nomi_site:s3nomi_site`): `STRIPE_SECRET_KEY_FILE`, `STRIPE_WEBHOOK_SECRET_FILE`, `S3NOMI_ADMIN_TOKEN_FILE`, and `S3NOMI_BLIND_INDEX_KEY_FILE` (mandatory non-default 64-hex key matching `s3nomi` and `s3nomi_provisioner`). Conflicting plain env (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `S3NOMI_ADMIN_TOKEN`, `S3NOMI_BLIND_INDEX_KEY`, `S3NOMI_BETA_INVITE_CODE`) and `*_FILE` values fail startup closed.
    - `S3NOMI_ADMIN_URL` (`http://127.0.0.1:8080` or WireGuard `http://100.64.0.2:8080`) matches `s3nomi`.

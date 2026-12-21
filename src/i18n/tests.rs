@@ -218,6 +218,8 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("nav_developers", ch.nav_developers),
             ("nav_mission", ch.nav_mission),
             ("nav_faq", ch.nav_faq),
+            ("nav_github", ch.nav_github),
+            ("nav_github_aria", ch.nav_github_aria),
             ("nav_terms", ch.nav_terms),
             ("nav_privacy", ch.nav_privacy),
             ("nav_law_enforcement", ch.nav_law_enforcement),
@@ -531,12 +533,22 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("h1_em", dl.h1_em),
             ("h1_after_em", dl.h1_after_em),
             ("lead", dl.lead),
+            ("cta_verify_pq", dl.cta_verify_pq),
+            ("cta_setup", dl.cta_setup),
+            ("cta_github", dl.cta_github),
+            ("dt_github", dl.dt_github),
             ("linux_h3", dl.linux_h3),
+            ("linux_desc", dl.linux_desc),
+            ("linux_btn", dl.linux_btn),
             ("macos_h3", dl.macos_h3),
             ("windows_h3", dl.windows_h3),
+            ("windows_desc", dl.windows_desc),
+            ("windows_btn", dl.windows_btn),
             ("web_h3", dl.web_h3),
             ("android_h3", dl.android_h3),
+            ("android_desc", dl.android_desc),
             ("ios_h3", dl.ios_h3),
+            ("ios_desc", dl.ios_desc),
             ("verify_h2", dl.verify_h2),
             ("setup_h2", dl.setup_h2),
             ("backup_rule_alert", dl.backup_rule_alert),
@@ -1543,5 +1555,52 @@ fn all_six_locales_use_hosted_path_style_s3_urls_without_virtual_hosted_claims()
         ] {
             check_catalog_str("welcome_secretless_renewal", loc, field, val);
         }
+    }
+}
+
+#[test]
+fn download_copy_uses_canonical_bundle_id_and_binary_formats_across_all_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let dl = download::download_copy(loc);
+        let ch = chrome::chrome_copy(loc);
+        assert_eq!(ch.nav_github, "GitHub", "[{code}] nav_github");
+        assert!(
+            ch.nav_github_aria.contains("s3nomi_app"),
+            "[{code}] nav_github_aria must mention s3nomi_app"
+        );
+        assert!(
+            dl.linux_btn.contains(".AppImage"),
+            "[{code}] linux_btn must advertise .AppImage"
+        );
+        assert!(
+            dl.linux_desc.contains("AppImage"),
+            "[{code}] linux_desc must describe AppImage"
+        );
+        assert!(
+            dl.windows_btn.contains(".exe"),
+            "[{code}] windows_btn must advertise .exe"
+        );
+        assert!(
+            dl.windows_desc.contains(".exe"),
+            "[{code}] windows_desc must describe portable single-file .exe"
+        );
+        assert!(
+            dl.android_desc.contains("com.s3nomi.app")
+                && !dl.android_desc.contains("com.autonomi.s3nomi"),
+            "[{code}] android_desc must use com.s3nomi.app"
+        );
+        assert!(
+            dl.ios_desc.contains("com.s3nomi.app") && !dl.ios_desc.contains("com.autonomi.s3nomi"),
+            "[{code}] ios_desc must use com.s3nomi.app"
+        );
+        assert!(
+            dl.cta_github.contains("GitHub"),
+            "[{code}] cta_github must mention GitHub"
+        );
+        assert!(
+            dl.dt_github.contains("GitHub"),
+            "[{code}] dt_github must mention GitHub"
+        );
     }
 }
