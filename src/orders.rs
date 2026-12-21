@@ -376,7 +376,7 @@ fn resolve_merged_session(
     now_secs: u64,
     allow_admin_recovery: bool,
 ) -> Option<ProvisionedOrderMetadata> {
-    let tokens = SessionMatchTokens::for_session(blind_key, sid);
+    let tokens = SessionMatchTokens::for_session(blind_key, sid)?;
     let mut matched: Option<CachedSessionEntry> = None;
     if let Some(b) = backup {
         b.collect_matching_entry(&tokens, &mut matched);
@@ -422,10 +422,8 @@ impl ResultsCacheState {
         tokens: &SessionMatchTokens,
         acc: &mut Option<CachedSessionEntry>,
     ) {
-        for key in tokens.candidate_keys() {
-            if let Some(entry) = self.by_session_id.get(key) {
-                merge_cached_session_entry(acc, entry);
-            }
+        if let Some(entry) = self.by_session_id.get(tokens.pr1_key()) {
+            merge_cached_session_entry(acc, entry);
         }
     }
 
@@ -1053,41 +1051,61 @@ fn count_subslice(haystack: &[u8], needle: &[u8]) -> usize {
         .count()
 }
 
+/// Canonical `pr1:<64-hex>` blind-index matcher for sidecar files (`.results.jsonl[.1]`,
+/// `.awaiting.jsonl`, `.archive[.1].jsonl`, `.processed[.1]`, `.failed[.1]`). Never falls back
+/// to plaintext `cs_...` session IDs.
 #[derive(Clone, Debug)]
 struct SessionMatchTokens {
-    raw: String,
-    pr1_session: Option<String>,
+    pr1_session: String,
 }
 
 impl SessionMatchTokens {
-    fn for_session(blind_key: &[u8; 32], sid: &str) -> Self {
-        let raw = sid.trim().to_owned();
-        let pr1_session = blind_kind_marker(blind_key, "session", &raw);
-        Self { raw, pr1_session }
+    fn for_session(blind_key: &[u8; 32], sid: &str) -> Option<Self> {
+        let pr1_session = blind_kind_marker(blind_key, "session", sid)?;
+        Some(Self { pr1_session })
     }
 
-    fn candidate_keys(&self) -> impl Iterator<Item = &str> {
-        [Some(self.raw.as_str()), self.pr1_session.as_deref()]
-            .into_iter()
-            .flatten()
+    fn pr1_key(&self) -> &str {
+        self.pr1_session.as_str()
     }
 
     fn line_may_match(&self, clean: &[u8]) -> bool {
-        clean.contains(&b'\\')
-            || self
-                .candidate_keys()
-                .any(|tok| contains_bytes(clean, tok.as_bytes()))
+        clean.contains(&b'\\') || contains_bytes(clean, self.pr1_session.as_bytes())
     }
 
     fn matches_token(&self, candidate: &str) -> bool {
-        let c = candidate.trim();
-        self.candidate_keys().any(|tok| tok == c)
+        self.pr1_session == candidate.trim()
     }
 
     fn matches_json_session(&self, val: &serde_json::Value) -> bool {
         val["session_id"]
             .as_str()
             .is_some_and(|s| self.matches_token(s))
+    }
+}
+
+/// Raw inbound `session_id` matcher reserved strictly for uncompacted `orders.jsonl`,
+/// `orders.jsonl.1`, and `orders.jsonl.done` carrying fresh orders for `s3nomi-onboard`.
+#[derive(Clone, Debug)]
+struct InboundSessionMatch {
+    raw: String,
+}
+
+impl InboundSessionMatch {
+    fn for_session(sid: &str) -> Self {
+        Self {
+            raw: sid.trim().to_owned(),
+        }
+    }
+
+    fn line_may_match(&self, clean: &[u8]) -> bool {
+        clean.contains(&b'\\') || contains_bytes(clean, self.raw.as_bytes())
+    }
+
+    fn matches_json_session(&self, val: &serde_json::Value) -> bool {
+        val["session_id"]
+            .as_str()
+            .is_some_and(|s| s.trim() == self.raw)
     }
 }
 
@@ -2241,13 +2259,10 @@ fn record_seen_markers_from_json_line(
     }
 }
 
-fn redact_secret_fields_in_order_line(raw_line: &[u8]) -> Zeroizing<Vec<u8>> {
+fn redact_secret_fields_in_order_line(blind_key: &[u8; 32], raw_line: &[u8]) -> Zeroizing<Vec<u8>> {
     let Ok(line_str) = std::str::from_utf8(raw_line) else {
         return Zeroizing::new(Vec::new());
     };
-    if !contains_bytes(raw_line, b"secret") && !raw_line.contains(&b'\\') {
-        return Zeroizing::new(line_str.trim().as_bytes().to_vec());
-    }
     let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str.trim()) else {
         return Zeroizing::new(Vec::new());
     };
@@ -2256,6 +2271,31 @@ fn redact_secret_fields_in_order_line(raw_line: &[u8]) -> Zeroizing<Vec<u8>> {
             if let Some(v) = obj.get_mut(key) {
                 zeroize_json_value(v);
                 *v = serde_json::Value::String("[REDACTED]".to_string());
+            }
+        }
+        for (key, prefix) in [
+            ("event_id", None),
+            ("session_id", Some("session")),
+            ("invoice_id", Some("invoice")),
+            ("revocation_id", Some("revocation")),
+            ("payment_ref", None),
+            ("target_session_id", None),
+            ("target_invoice_id", None),
+        ] {
+            if let Some(v) = obj.get_mut(key)
+                && let Some(raw_s) = v.as_str()
+            {
+                let blinded = match prefix {
+                    Some(pfx) => blind_kind_marker(blind_key, pfx, raw_s),
+                    None => blind_index_payment_ref(blind_key, raw_s),
+                };
+                // Fail closed: zeroize and null malformed/oversized (> 512 B) ID fields
+                // rather than leaving raw unblinded strings in `.archive.jsonl` or `.failed`.
+                zeroize_json_value(v);
+                *v = match blinded {
+                    Some(tok) => serde_json::Value::String(tok),
+                    None => serde_json::Value::Null,
+                };
             }
         }
     }
@@ -2830,7 +2870,7 @@ fn compact_processed_and_failed_locked(
                     last_idx_by_key.insert(k.clone(), idx);
                 }
                 parsed.push(FailEntry {
-                    raw_redacted: redact_secret_fields_in_order_line(clean),
+                    raw_redacted: redact_secret_fields_in_order_line(&blind_key, clean),
                     pinned,
                     dedup_key: dk,
                 });
@@ -2967,7 +3007,7 @@ fn compact_awaiting_jsonl_locked(
             let sid_opt = v["session_id"]
                 .as_str()
                 .map(str::trim)
-                .filter(|x| is_valid_checkout_session_id(x) || is_payment_ref_blind_index_token(x))
+                .filter(|x| is_payment_ref_blind_index_token(x))
                 .map(ToOwned::to_owned);
             let ts = v["updated_at"].as_u64().unwrap_or(0);
             let st_str = v["status"].as_str().unwrap_or("");
@@ -3189,7 +3229,8 @@ fn compact_all_queue_files_blocking(
                     let mut archive_buf = Zeroizing::new(Vec::new());
                     for (pos, entry) in parsed.into_iter().enumerate() {
                         if evict_set.contains(&pos) {
-                            let red = redact_secret_fields_in_order_line(&entry.clean_bytes);
+                            let red =
+                                redact_secret_fields_in_order_line(&blind_key, &entry.clean_bytes);
                             if !red.is_empty() {
                                 archive_buf.extend_from_slice(&red);
                                 archive_buf.push(b'\n');
@@ -4253,7 +4294,7 @@ fn ingest_val_into_cache_state(
     let Some(sid) = disk_val["session_id"]
         .as_str()
         .map(str::trim)
-        .filter(|s| is_valid_checkout_session_id(s) || is_payment_ref_blind_index_token(s))
+        .filter(|s| is_payment_ref_blind_index_token(s))
         .map(ToOwned::to_owned)
     else {
         return;
@@ -4668,7 +4709,9 @@ pub fn try_peek_provisioned_result_with_ttl(
         return Ok(None);
     }
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let Some(tokens) = SessionMatchTokens::for_session(&blind_key, sid) else {
+        return Ok(None);
+    };
     let results_path = format!("{orders_path}.results.jsonl");
     let results_backup_path = format!("{results_path}.1");
     let primary_exists = reject_if_symlink(&results_path, "read")?.is_some();
@@ -5438,9 +5481,7 @@ fn claim_or_scrub_in_results_file_locked(
         write_mode_0600_atomic(target_path, &out_bytes)?;
         if let Some(cache) = cache_opt {
             if is_cache_verified && !non_target_mutated {
-                for key in tokens.candidate_keys() {
-                    cache.by_session_id.remove(key);
-                }
+                cache.by_session_id.remove(tokens.pr1_key());
                 for item in &out_lines {
                     if let OutLine::Owned(s) = item
                         && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s)
@@ -5484,7 +5525,9 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
         return SecretClaimAttempt::NotFound;
     }
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let Some(tokens) = SessionMatchTokens::for_session(&blind_key, sid) else {
+        return SecretClaimAttempt::NotFound;
+    };
     let results_path = format!("{orders_path}.results.jsonl");
     let results_backup_path = format!("{results_path}.1");
     let primary_exists = match reject_if_symlink(&results_path, "read") {
@@ -5700,6 +5743,26 @@ pub fn attempt_claim_provisioned_secret_with_ttl(
         cache.backup = None;
         Ok(out)
     }) {
+        // `../s3nomi` indexes `PaymentRefKind::Onboard` in Fjall under unprefixed
+        // `blind_index_payment_ref(&blind_key, sid)` (`blind(sid)`), whereas `.results.jsonl`
+        // stores kind-prefixed `session_id = blind_kind_marker(&blind_key, "session", sid)`
+        // (`blind("session:{sid}")`). Forward the unprefixed `pr1:` token so
+        // `POST /_s3nomi/admin/onboard` matches `try_replay_onboard_payment_ref_locked` 1:1
+        // while keeping zero plaintext `cs_...` on disk or on the admin HTTP wire.
+        Ok(SecretClaimAttempt::NeedsAdminRecovery {
+            metadata,
+            payment_ref,
+        }) => {
+            let aligned_pref = if is_payment_ref_blind_index_token(sid) {
+                payment_ref
+            } else {
+                blind_index_payment_ref(&blind_key, sid).unwrap_or(payment_ref)
+            };
+            SecretClaimAttempt::NeedsAdminRecovery {
+                metadata,
+                payment_ref: aligned_pref,
+            }
+        }
         Ok(res) => res,
         Err(e) => {
             tracing::error!("failed to claim provisioned secret: {e}");
@@ -5841,7 +5904,9 @@ pub fn finalize_admin_secret_claim(orders_path: &str, session_id: &str) -> std::
         return Ok(false);
     }
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let Some(tokens) = SessionMatchTokens::for_session(&blind_key, sid) else {
+        return Ok(false);
+    };
     let results_path = format!("{orders_path}.results.jsonl");
     let results_backup_path = format!("{results_path}.1");
     with_results_file_lock(orders_path, |cache| {
@@ -5975,7 +6040,9 @@ pub fn abort_admin_secret_claim(orders_path: &str, session_id: &str, mark_unreco
         return;
     }
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let Some(tokens) = SessionMatchTokens::for_session(&blind_key, sid) else {
+        return;
+    };
     let results_path = format!("{orders_path}.results.jsonl");
     let results_backup_path = format!("{results_path}.1");
     if let Err(e) = with_results_file_lock(orders_path, |cache| {
@@ -6165,7 +6232,7 @@ pub fn revoke_provisioned_secrets_for_deactivation(
     }
 
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens_opt = tsid.map(|s| SessionMatchTokens::for_session(&blind_key, s));
+    let tokens_opt = tsid.and_then(|s| SessionMatchTokens::for_session(&blind_key, s));
     let results_path = format!("{orders_path}.results.jsonl");
     let results_backup_path = format!("{results_path}.1");
     let primary_exists = reject_if_symlink(&results_path, "write")?.is_some();
@@ -6423,7 +6490,12 @@ fn record_awaiting_async_order_at(
     }
     let policy = policy_for_path(orders_path);
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let Some(blinded_sid) = blind_kind_marker(&blind_key, "session", sid) else {
+        return Ok(());
+    };
+    let tokens = SessionMatchTokens {
+        pr1_session: blinded_sid.clone(),
+    };
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
     with_results_file_lock(orders_path, |_| {
         let existed_before = match std::fs::symlink_metadata(&awaiting_path) {
@@ -6439,7 +6511,7 @@ fn record_awaiting_async_order_at(
         };
         ensure_parent_dirs_synced(&awaiting_path)?;
         let new_line = serde_json::json!({
-            "session_id": sid,
+            "session_id": blinded_sid,
             "order_type": order_type,
             "status": status,
             "updated_at": updated_at,
@@ -6623,7 +6695,9 @@ fn record_refund_tombstone_at(
     let Some(blinded_sid) = blind_kind_marker(&blind_key, "session", sid) else {
         return Ok(());
     };
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let tokens = SessionMatchTokens {
+        pr1_session: blinded_sid.clone(),
+    };
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
 
     let mut merged_refs: Vec<String> = Vec::new();
@@ -6776,7 +6850,9 @@ fn record_secretless_order_marker_at(
     let Some(blinded_sid) = blind_kind_marker(&blind_key, "session", sid) else {
         return Ok(());
     };
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let tokens = SessionMatchTokens {
+        pr1_session: blinded_sid.clone(),
+    };
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
     with_results_file_lock(orders_path, |_| {
         let existed_before = match std::fs::symlink_metadata(&awaiting_path) {
@@ -6889,7 +6965,10 @@ pub fn try_is_secretless_topup_session(
         return Ok(false);
     }
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let Some(tokens) = SessionMatchTokens::for_session(&blind_key, sid) else {
+        return Ok(false);
+    };
+    let inbound_tokens = InboundSessionMatch::for_session(sid);
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
     let ord_1 = format!("{orders_path}.1");
     let ord_done = format!("{orders_path}.done");
@@ -6949,13 +7028,24 @@ pub fn try_is_secretless_topup_session(
             Err(e) => return Err(e),
         }
 
-        for path in [
-            orders_path,
-            ord_1.as_str(),
-            ord_done.as_str(),
-            arch.as_str(),
-            arch_1.as_str(),
-        ] {
+        for path in [orders_path, ord_1.as_str(), ord_done.as_str()] {
+            if let Some(mut val) =
+                try_find_matching_inbound_session_in_jsonl(path, &inbound_tokens)?
+            {
+                let is_secretless = val["order_type"]
+                    .as_str()
+                    .is_some_and(is_secretless_redactable_order_type)
+                    && val
+                        .get("secret_authenticated")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(false);
+                zeroize_json_value(&mut val);
+                if is_secretless {
+                    return Ok(true);
+                }
+            }
+        }
+        for path in [arch.as_str(), arch_1.as_str()] {
             if let Some(mut val) = try_find_matching_session_in_jsonl(path, &tokens)? {
                 let is_secretless = val["order_type"]
                     .as_str()
@@ -6985,9 +7075,6 @@ fn try_find_refund_tombstone_session_token_by_refs(
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
-        }
-        if !candidates.iter().any(|c| c == trimmed) {
-            candidates.push(trimmed.to_owned());
         }
         push_unique_blinded_ref(&blind_key, &mut candidates, trimmed);
     }
@@ -7076,29 +7163,29 @@ pub fn try_is_refunded_prepaid_cap_by_refs(
     .is_some())
 }
 
-fn session_field_matches_candidates(
+fn blind_session_field_matches_candidates(row_sid: &str, blind_candidates: &[String]) -> bool {
+    let trimmed = row_sid.trim();
+    is_payment_ref_blind_index_token(trimmed) && blind_candidates.iter().any(|c| c == trimmed)
+}
+
+fn inbound_session_field_matches_candidates(
     blind_key: &[u8; 32],
     row_sid: &str,
-    sid_candidates: &[String],
+    raw_candidates: &[String],
+    blind_candidates: &[String],
 ) -> bool {
     let trimmed = row_sid.trim();
     if trimmed.is_empty() {
         return false;
     }
-    if sid_candidates.iter().any(|c| c == trimmed) {
+    if raw_candidates.iter().any(|c| c == trimmed) {
         return true;
     }
-    if is_valid_checkout_session_id(trimmed) {
-        if let Some(m) = blind_kind_marker(blind_key, "session", trimmed)
-            && sid_candidates.iter().any(|c| c == &m)
-        {
-            return true;
-        }
-        if let Some(m) = blind_index_payment_ref(blind_key, trimmed)
-            && sid_candidates.iter().any(|c| c == &m)
-        {
-            return true;
-        }
+    if is_valid_checkout_session_id(trimmed)
+        && let Some(m) = blind_kind_marker(blind_key, "session", trimmed)
+        && blind_candidates.iter().any(|c| c == &m)
+    {
+        return true;
     }
     false
 }
@@ -7106,9 +7193,10 @@ fn session_field_matches_candidates(
 fn try_has_positive_order_for_session_candidates(
     orders_path: &str,
     blind_key: &[u8; 32],
-    sid_candidates: &[String],
+    raw_sid_candidates: &[String],
+    blind_sid_candidates: &[String],
 ) -> std::io::Result<bool> {
-    if sid_candidates.is_empty() {
+    if raw_sid_candidates.is_empty() && blind_sid_candidates.is_empty() {
         return Ok(false);
     }
     let ord_1 = format!("{orders_path}.1");
@@ -7120,34 +7208,25 @@ fn try_has_positive_order_for_session_candidates(
     let proc_file = format!("{orders_path}.processed");
     let proc_1 = format!("{proc_file}.1");
 
-    let has_blind_candidate = sid_candidates
-        .iter()
-        .any(|c| is_payment_ref_blind_index_token(c));
-    let mut proc_candidates: Vec<String> = sid_candidates.to_vec();
-    for raw in sid_candidates {
+    let mut blind_proc_candidates: Vec<String> = blind_sid_candidates.to_vec();
+    for raw in raw_sid_candidates {
         if is_valid_checkout_session_id(raw) {
             if let Some(m) = blind_kind_marker(blind_key, "session", raw)
-                && !proc_candidates.iter().any(|c| c == &m)
+                && !blind_proc_candidates.iter().any(|c| c == &m)
             {
-                proc_candidates.push(m);
+                blind_proc_candidates.push(m);
             }
             let sync_evt = format!("evt_sync_{raw}");
             if let Some(m) = blind_index_payment_ref(blind_key, &sync_evt)
-                && !proc_candidates.iter().any(|c| c == &m)
+                && !blind_proc_candidates.iter().any(|c| c == &m)
             {
-                proc_candidates.push(m);
+                blind_proc_candidates.push(m);
             }
         }
     }
 
     with_results_shared_lock(orders_path, |_| {
-        for path in [
-            orders_path,
-            ord_1.as_str(),
-            ord_done.as_str(),
-            arch.as_str(),
-            arch_1.as_str(),
-        ] {
+        for path in [orders_path, ord_1.as_str(), ord_done.as_str()] {
             if reject_if_symlink(path, "read")?.is_none() {
                 continue;
             }
@@ -7161,8 +7240,46 @@ fn try_has_positive_order_for_session_candidates(
                 if clean.is_empty() || clean.contains(&0) {
                     continue;
                 }
-                if !has_blind_candidate
-                    && !sid_candidates
+                let Ok(line_str) = std::str::from_utf8(clean) else {
+                    continue;
+                };
+                let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
+                    continue;
+                };
+                let is_positive = !matches!(
+                    val["order_type"].as_str(),
+                    Some("deactivate" | "revoke_topup")
+                ) && val["session_id"].as_str().is_some_and(|s| {
+                    inbound_session_field_matches_candidates(
+                        blind_key,
+                        s,
+                        raw_sid_candidates,
+                        blind_sid_candidates,
+                    )
+                });
+                zeroize_json_value(&mut val);
+                if is_positive {
+                    return Ok(true);
+                }
+            }
+        }
+
+        for path in [arch.as_str(), arch_1.as_str()] {
+            if reject_if_symlink(path, "read")?.is_none() {
+                continue;
+            }
+            let raw = match read_non_symlink_bytes_zeroizing(path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            for line in split_nonempty_byte_lines(&raw) {
+                let clean = trim_nul_and_ascii_ws_bytes(line);
+                if clean.is_empty() || clean.contains(&0) {
+                    continue;
+                }
+                if !clean.contains(&b'\\')
+                    && !blind_sid_candidates
                         .iter()
                         .any(|tok| contains_bytes(clean, tok.as_bytes()))
                 {
@@ -7178,7 +7295,7 @@ fn try_has_positive_order_for_session_candidates(
                     val["order_type"].as_str(),
                     Some("deactivate" | "revoke_topup")
                 ) && val["session_id"].as_str().is_some_and(|s| {
-                    session_field_matches_candidates(blind_key, s, sid_candidates)
+                    blind_session_field_matches_candidates(s, blind_sid_candidates)
                 });
                 zeroize_json_value(&mut val);
                 if is_positive {
@@ -7201,8 +7318,8 @@ fn try_has_positive_order_for_session_candidates(
                 if clean.is_empty() || clean.contains(&0) {
                     continue;
                 }
-                if !has_blind_candidate
-                    && !sid_candidates
+                if !clean.contains(&b'\\')
+                    && !blind_sid_candidates
                         .iter()
                         .any(|tok| contains_bytes(clean, tok.as_bytes()))
                 {
@@ -7215,7 +7332,7 @@ fn try_has_positive_order_for_session_candidates(
                     continue;
                 };
                 let matched = val["session_id"].as_str().is_some_and(|s| {
-                    session_field_matches_candidates(blind_key, s, sid_candidates)
+                    blind_session_field_matches_candidates(s, blind_sid_candidates)
                 });
                 zeroize_json_value(&mut val);
                 if matched {
@@ -7249,25 +7366,15 @@ fn try_has_positive_order_for_session_candidates(
                     if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(trimmed) {
                         let (evt, s_val, _, _) = extract_ids_from_json_val(&v);
                         zeroize_json_value(&mut v);
-                        if evt
-                            .as_deref()
-                            .is_some_and(|x| proc_candidates.iter().any(|c| c == x))
-                            || s_val.as_deref().is_some_and(|x| {
-                                session_field_matches_candidates(
-                                    blind_key,
-                                    x.strip_prefix("session:").unwrap_or(x),
-                                    &proc_candidates,
-                                )
-                            })
-                        {
+                        if evt.as_deref().is_some_and(|x| {
+                            blind_session_field_matches_candidates(x, &blind_proc_candidates)
+                        }) || s_val.as_deref().is_some_and(|x| {
+                            blind_session_field_matches_candidates(x, &blind_proc_candidates)
+                        }) {
                             return Ok(true);
                         }
                     }
-                } else if session_field_matches_candidates(
-                    blind_key,
-                    trimmed.strip_prefix("session:").unwrap_or(trimmed),
-                    &proc_candidates,
-                ) {
+                } else if blind_session_field_matches_candidates(trimmed, &blind_proc_candidates) {
                     return Ok(true);
                 }
             }
@@ -7294,22 +7401,28 @@ pub fn try_should_suppress_prepaid_cap_revocation(
         return Ok(false);
     };
     let blind_key = blind_index_key_for_path(orders_path);
-    let mut sid_candidates: Vec<String> = vec![tombstone_sid_tok];
+    let mut raw_sid_candidates: Vec<String> = Vec::new();
+    let mut blind_sid_candidates: Vec<String> = Vec::new();
+    if is_payment_ref_blind_index_token(&tombstone_sid_tok) {
+        blind_sid_candidates.push(tombstone_sid_tok);
+    }
     if let Some(raw_sid) = target_session_id
         .map(str::trim)
         .filter(|s| is_valid_checkout_session_id(s))
     {
-        if !sid_candidates.iter().any(|c| c == raw_sid) {
-            sid_candidates.push(raw_sid.to_owned());
-        }
+        raw_sid_candidates.push(raw_sid.to_owned());
         if let Some(blinded) = blind_kind_marker(&blind_key, "session", raw_sid)
-            && !sid_candidates.iter().any(|c| c == &blinded)
+            && !blind_sid_candidates.iter().any(|c| c == &blinded)
         {
-            sid_candidates.push(blinded);
+            blind_sid_candidates.push(blinded);
         }
     }
-    let has_positive =
-        try_has_positive_order_for_session_candidates(orders_path, &blind_key, &sid_candidates)?;
+    let has_positive = try_has_positive_order_for_session_candidates(
+        orders_path,
+        &blind_key,
+        &raw_sid_candidates,
+        &blind_sid_candidates,
+    )?;
     Ok(!has_positive)
 }
 
@@ -7329,7 +7442,9 @@ fn try_find_awaiting_async_order_details_with_refund_state(
         return Ok(None);
     }
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let Some(tokens) = SessionMatchTokens::for_session(&blind_key, sid) else {
+        return Ok(None);
+    };
     let awaiting_path = format!("{orders_path}.awaiting.jsonl");
     if reject_if_symlink(&awaiting_path, "read")?.is_none() {
         return Ok(None);
@@ -7439,7 +7554,7 @@ pub fn find_awaiting_async_order(orders_path: &str, session_id: &str) -> Option<
 }
 
 /// Checks `.processed` and `.processed.1` under shared `.results.lock` (`LOCK_SH`) for
-/// `session_id` (raw `session:{sid}`, `evt_sync_{sid}`, or `pr1:` blind-indexed equivalents).
+/// canonical `pr1:` blind-indexed markers for `session:{sid}` or `evt_sync_{sid}`.
 pub fn try_is_session_marked_processed(
     orders_path: &str,
     session_id: &str,
@@ -7545,7 +7660,7 @@ fn probe_pending_order_in_queue_files(
     }
 
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let inbound_tokens = InboundSessionMatch::for_session(sid);
     with_results_shared_lock(orders_path, |_| {
         let done = load_completed_markers_from_aux_files(orders_path);
         let mut saw_completed = false;
@@ -7557,7 +7672,7 @@ fn probe_pending_order_in_queue_files(
             };
             for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
                 let clean = trim_nul_and_ascii_ws_bytes(line);
-                if clean.is_empty() || clean.contains(&0) || !line_may_match_sid(clean, &tokens) {
+                if clean.is_empty() || clean.contains(&0) || !inbound_tokens.line_may_match(clean) {
                     continue;
                 }
                 let Ok(line_str) = std::str::from_utf8(clean) else {
@@ -7566,7 +7681,7 @@ fn probe_pending_order_in_queue_files(
                 let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
                     continue;
                 };
-                if tokens.matches_json_session(&val) {
+                if inbound_tokens.matches_json_session(&val) {
                     let (evt, s_val, inv, rev) = extract_ids_from_json_val(&val);
                     if done.is_order_completed(
                         &blind_key,
@@ -8165,6 +8280,34 @@ pub async fn resolve_order_status(
     }
 }
 
+fn try_find_matching_inbound_session_in_jsonl(
+    path: &str,
+    tokens: &InboundSessionMatch,
+) -> std::io::Result<Option<serde_json::Value>> {
+    let raw = match read_non_symlink_bytes_zeroizing(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    for line in split_nonempty_byte_lines(&raw).into_iter().rev() {
+        let clean = trim_nul_and_ascii_ws_bytes(line);
+        if clean.is_empty() || clean.contains(&0) || !tokens.line_may_match(clean) {
+            continue;
+        }
+        let Ok(line_str) = std::str::from_utf8(clean) else {
+            continue;
+        };
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line_str) else {
+            continue;
+        };
+        if tokens.matches_json_session(&val) {
+            return Ok(Some(val));
+        }
+        zeroize_json_value(&mut val);
+    }
+    Ok(None)
+}
+
 fn try_find_matching_session_in_jsonl(
     path: &str,
     tokens: &SessionMatchTokens,
@@ -8205,7 +8348,9 @@ pub fn try_find_failed_order(
         return Ok(None);
     }
     let blind_key = blind_index_key_for_path(orders_path);
-    let tokens = SessionMatchTokens::for_session(&blind_key, sid);
+    let Some(tokens) = SessionMatchTokens::for_session(&blind_key, sid) else {
+        return Ok(None);
+    };
     let failed_path = format!("{orders_path}.failed");
     let failed_backup_path = format!("{failed_path}.1");
     let any_exists = reject_if_symlink(&failed_path, "read")?.is_some()
@@ -8358,6 +8503,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
     }
 
+    fn pr1_sid(orders_path: &str, sid: &str) -> String {
+        let bk = blind_index_key_for_path(orders_path);
+        blind_kind_marker(&bk, "session", sid).unwrap()
+    }
+
+    fn pr1_evt(orders_path: &str, evt: &str) -> String {
+        let bk = blind_index_key_for_path(orders_path);
+        blind_index_payment_ref(&bk, evt).unwrap()
+    }
+
     #[tokio::test]
     async fn passive_peek_never_burns_secret_and_explicit_claim_burns_all_duplicates() {
         let path = tmp("lookup");
@@ -8377,8 +8532,8 @@ mod tests {
 
         let now = current_unix_secs();
         let prov_rec_dup_old = serde_json::json!({
-            "event_id": "evt_lookup_1_dup",
-            "session_id": "cs_lookup_1",
+            "event_id": pr1_evt(&path, "evt_lookup_1_dup"),
+            "session_id": pr1_sid(&path, "cs_lookup_1"),
             "order_type": "subscription",
             "tenant_id": "cus_lookup_1",
             "bucket": "s3nomi-cus-lookup-1",
@@ -8388,8 +8543,8 @@ mod tests {
             "quota_gb": "100"
         });
         let prov_rec = serde_json::json!({
-            "event_id": "evt_lookup_1",
-            "session_id": "cs_lookup_1",
+            "event_id": pr1_evt(&path, "evt_lookup_1"),
+            "session_id": pr1_sid(&path, "cs_lookup_1"),
             "order_type": "subscription",
             "tenant_id": "cus_lookup_1",
             "bucket": "s3nomi-cus-lookup-1",
@@ -8448,8 +8603,8 @@ mod tests {
         assert!(peek_after.secret_key_claimed);
 
         let expired_rec = serde_json::json!({
-            "event_id": "evt_lookup_exp",
-            "session_id": "cs_lookup_exp",
+            "event_id": pr1_evt(&path, "evt_lookup_exp"),
+            "session_id": pr1_sid(&path, "cs_lookup_exp"),
             "order_type": "subscription",
             "tenant_id": "cus_lookup_exp",
             "bucket": "s3nomi-cus-lookup-exp",
@@ -8476,7 +8631,12 @@ mod tests {
         assert!(peek_with_admin.secret_claimable);
         match attempt_claim_provisioned_secret_with_ttl(&path, "cs_lookup_exp", 900, now, true) {
             SecretClaimAttempt::NeedsAdminRecovery { payment_ref, .. } => {
-                assert_eq!(payment_ref, "cs_lookup_exp");
+                // `payment_ref` uses unprefixed `blind_index_payment_ref(sid)` to match
+                // `../s3nomi`'s Fjall `PaymentRefKind::Onboard` index, distinct from
+                // `.results.jsonl`'s `blind_kind_marker("session", sid)`.
+                let expected_pref = pr1_evt(&path, "cs_lookup_exp");
+                assert_eq!(payment_ref, expected_pref);
+                assert_ne!(payment_ref, pr1_sid(&path, "cs_lookup_exp"));
             }
             other => panic!("expected NeedsAdminRecovery, got {other:?}"),
         }
@@ -8497,17 +8657,17 @@ mod tests {
         ));
 
         let fail_rec = serde_json::json!({
-            "event_id": "evt_fail_1",
-            "session_id": "cs_fail_1",
+            "event_id": pr1_evt(&path, "evt_fail_1"),
+            "session_id": pr1_sid(&path, "cs_fail_1"),
             "order_type": "topup"
         });
         write_mode_0600_atomic(&failed_path, format!("{fail_rec}\n").as_bytes()).unwrap();
         assert!(find_failed_order(&path, "cs_fail_1").is_some());
 
         let unburned_sub = serde_json::json!({
-            "event_id": "evt_cap_leak_99",
-            "session_id": "cs_cap_secret_99",
-            "invoice_id": "in_cap_leak_99",
+            "event_id": pr1_evt(&path, "evt_cap_leak_99"),
+            "session_id": pr1_sid(&path, "cs_cap_secret_99"),
+            "invoice_id": blind_kind_marker(&blind_index_key_for_path(&path), "invoice", "in_cap_leak_99").unwrap(),
             "order_type": "subscription",
             "tenant_id": "cus_cap_99",
             "bucket": "s3nomi-cus-cap-99",
@@ -8987,14 +9147,22 @@ mod tests {
             b"evt_proc_preserved_1\n\xff\xfe\nevt_proc_preserved_2\n",
         )
         .unwrap();
-        std::fs::write(
-            format!("{orders_path}.failed"),
-            b"\xff\xfe_bad\n{\"event_id\":\"evt_fail_utf8\",\"session_id\":\"cs_fail_utf8\"}\n",
-        )
-        .unwrap();
+        let fail_utf8_line = serde_json::json!({
+            "event_id": pr1_evt(&orders_path, "evt_fail_utf8"),
+            "session_id": pr1_sid(&orders_path, "cs_fail_utf8"),
+        });
+        let mut failed_bytes = b"\xff\xfe_bad\n".to_vec();
+        failed_bytes.extend_from_slice(format!("{fail_utf8_line}\n").as_bytes());
+        std::fs::write(format!("{orders_path}.failed"), &failed_bytes).unwrap();
+        let await_valid_line = serde_json::json!({
+            "session_id": pr1_sid(&orders_path, "cs_await_valid_1"),
+            "order_type": "subscription",
+            "status": "awaiting_payment",
+            "updated_at": 100,
+        });
         std::fs::write(
             format!("{orders_path}.awaiting.jsonl"),
-            b"{\"session_id\":\"cs_await_valid_1\",\"order_type\":\"subscription\",\"status\":\"awaiting_payment\",\"updated_at\":100}\n{\"session_id\":\"cs_await_cut\",\"stat",
+            format!("{await_valid_line}\n{{\"session_id\":\"cs_await_cut\",\"stat").as_bytes(),
         )
         .unwrap();
 
@@ -9069,8 +9237,8 @@ mod tests {
 
         let now = current_unix_secs();
         let valid_res = serde_json::json!({
-            "event_id": "evt_burn_1",
-            "session_id": "cs_burn_fsync_1",
+            "event_id": pr1_evt(&orders_path, "evt_burn_1"),
+            "session_id": pr1_sid(&orders_path, "cs_burn_fsync_1"),
             "order_type": "subscription",
             "tenant_id": "cus_burn_1",
             "bucket": "s3nomi-cus-burn-1",
@@ -9123,8 +9291,8 @@ mod tests {
         #[cfg(unix)]
         {
             let unburned_2 = serde_json::json!({
-                "event_id": "evt_burn_2",
-                "session_id": "cs_burn_fail_closed_2",
+                "event_id": pr1_evt(&orders_path, "evt_burn_2"),
+                "session_id": pr1_sid(&orders_path, "cs_burn_fail_closed_2"),
                 "order_type": "subscription",
                 "tenant_id": "cus_burn_2",
                 "bucket": "s3nomi-cus-burn-2",
@@ -9167,8 +9335,8 @@ mod tests {
         let mut initial_buf = String::new();
         for i in 0..200 {
             let rec = serde_json::json!({
-                "event_id": format!("evt_hist_{i}"),
-                "session_id": format!("cs_hist_{i:06}"),
+                "event_id": pr1_evt(&orders_path, &format!("evt_hist_{i}")),
+                "session_id": pr1_sid(&orders_path, &format!("cs_hist_{i:06}")),
                 "order_type": "subscription",
                 "tenant_id": format!("cus_hist_{i}"),
                 "bucket": format!("s3nomi-cus-hist-{i}"),
@@ -9226,8 +9394,8 @@ mod tests {
         // Simulate `s3nomi-onboard` appending ONE new live claimable order onto `results.jsonl`:
         // incremental tail indexing MUST parse ONLY the 1 new line (not all 201 lines)!
         let live_rec = serde_json::json!({
-            "event_id": "evt_new_live",
-            "session_id": "cs_new_live_201",
+            "event_id": pr1_evt(&orders_path, "evt_new_live"),
+            "session_id": pr1_sid(&orders_path, "cs_new_live_201"),
             "order_type": "subscription",
             "tenant_id": "cus_new_201",
             "bucket": "s3nomi-cus-new-201",
@@ -9319,8 +9487,8 @@ mod tests {
         .await
         .unwrap();
         let prov = serde_json::json!({
-            "event_id": "evt_prov_err_1",
-            "session_id": "cs_prov_err_1",
+            "event_id": pr1_evt(&orders_path, "evt_prov_err_1"),
+            "session_id": pr1_sid(&orders_path, "cs_prov_err_1"),
             "order_type": "subscription",
             "tenant_id": "cus_err_1",
             "bucket": "s3nomi-cus-err-1",
@@ -9439,8 +9607,8 @@ mod tests {
         //    AND `finalize_admin_secret_claim` MUST scrub unburned secrets even if a duplicate already had `secret_key_claimed: true`!
         let now = current_unix_secs();
         let dup_line0_live = serde_json::json!({
-            "event_id": "evt_dup_16_a",
-            "session_id": "cs_dup_16",
+            "event_id": pr1_evt(&orders_path, "evt_dup_16_a"),
+            "session_id": pr1_sid(&orders_path, "cs_dup_16"),
             "order_type": "subscription",
             "tenant_id": "cus_dup_16",
             "bucket": "s3nomi-cus-dup-16",
@@ -9449,8 +9617,8 @@ mod tests {
             "provisioned_at": now
         });
         let dup_line1_null = serde_json::json!({
-            "event_id": "evt_dup_16_b",
-            "session_id": "cs_dup_16",
+            "event_id": pr1_evt(&orders_path, "evt_dup_16_b"),
+            "session_id": pr1_sid(&orders_path, "cs_dup_16"),
             "order_type": "subscription",
             "tenant_id": "cus_dup_16",
             "bucket": "s3nomi-cus-dup-16",
@@ -9472,16 +9640,16 @@ mod tests {
         );
 
         let mixed_claimed = serde_json::json!({
-            "event_id": "evt_fin_a",
-            "session_id": "cs_fin_mixed",
+            "event_id": pr1_evt(&orders_path, "evt_fin_a"),
+            "session_id": pr1_sid(&orders_path, "cs_fin_mixed"),
             "secret_key": serde_json::Value::Null,
             "secret_key_burned": true,
             "secret_key_claimed": true,
             "provisioned_at": now
         });
         let mixed_unburned = serde_json::json!({
-            "event_id": "evt_fin_b",
-            "session_id": "cs_fin_mixed",
+            "event_id": pr1_evt(&orders_path, "evt_fin_b"),
+            "session_id": pr1_sid(&orders_path, "cs_fin_mixed"),
             "secret_key": "LEFTOVER_DUP_SECRET_MUST_BE_SCRUBBED_777",
             "provisioned_at": now
         });
@@ -9572,8 +9740,8 @@ mod tests {
             .unwrap();
             proc_buf.push_str(&format!("{eid}\n{eid}\n")); // include duplicates to verify dedup
             let res_rec = serde_json::json!({
-                "event_id": eid,
-                "session_id": sid,
+                "event_id": pr1_evt(&orders_path, &eid),
+                "session_id": pr1_sid(&orders_path, &sid),
                 "order_type": "subscription",
                 "tenant_id": format!("cus_done_{i}"),
                 "bucket": format!("s3nomi-cus-done-{i}"),
@@ -9589,8 +9757,8 @@ mod tests {
         }
         // Also include 1 LIVE unburned secret & 1 UNCLAIMED async-payment subscription (<30d): BOTH must keep full metadata!
         let live_keep = serde_json::json!({
-            "event_id": "evt_live_keep",
-            "session_id": "cs_live_keep",
+            "event_id": pr1_evt(&orders_path, "evt_live_keep"),
+            "session_id": pr1_sid(&orders_path, "cs_live_keep"),
             "order_type": "subscription",
             "tenant_id": "cus_live_keep",
             "bucket": "s3nomi-cus-live-keep",
@@ -9599,8 +9767,8 @@ mod tests {
             "provisioned_at": now
         });
         let sepa_unclaimed_keep = serde_json::json!({
-            "event_id": "evt_sepa_keep",
-            "session_id": "cs_sepa_keep",
+            "event_id": pr1_evt(&orders_path, "evt_sepa_keep"),
+            "session_id": pr1_sid(&orders_path, "cs_sepa_keep"),
             "order_type": "subscription",
             "tenant_id": "cus_sepa_keep",
             "bucket": "s3nomi-cus-sepa-keep",
@@ -9890,8 +10058,8 @@ mod tests {
         }
         let now = current_unix_secs();
         let r1 = serde_json::json!({
-            "event_id": "evt_done_1",
-            "session_id": "cs_done_1",
+            "event_id": pr1_evt(&orders_path, "evt_done_1"),
+            "session_id": pr1_sid(&orders_path, "cs_done_1"),
             "order_type": "subscription",
             "tenant_id": "cus_cs_done_1",
             "bucket": "bkt-1",
@@ -9900,8 +10068,8 @@ mod tests {
             "provisioned_at": now.saturating_sub(10)
         });
         let r2 = serde_json::json!({
-            "event_id": "evt_done_2",
-            "session_id": "cs_done_2",
+            "event_id": pr1_evt(&orders_path, "evt_done_2"),
+            "session_id": pr1_sid(&orders_path, "cs_done_2"),
             "order_type": "subscription",
             "tenant_id": "cus_cs_done_2",
             "bucket": "bkt-2",
@@ -9912,8 +10080,8 @@ mod tests {
             "provisioned_at": now.saturating_sub(10)
         });
         let r3 = serde_json::json!({
-            "event_id": "evt_topup_done",
-            "session_id": "cs_topup_done",
+            "event_id": pr1_evt(&orders_path, "evt_topup_done"),
+            "session_id": pr1_sid(&orders_path, "cs_topup_done"),
             "order_type": "topup",
             "tenant_id": "cus_cs_done_2",
             "access_key": "AKIADONE222222222222",
@@ -10116,8 +10284,8 @@ mod tests {
 
         // 1. Active unclaimed subscription (`cs_rot_unclaimed`) with live `old_secret_key` on disk
         let rec_unclaimed = serde_json::json!({
-            "event_id": "evt_rot_1",
-            "session_id": "cs_rot_unclaimed_1234",
+            "event_id": pr1_evt(&orders_path, "evt_rot_1"),
+            "session_id": pr1_sid(&orders_path, "cs_rot_unclaimed_1234"),
             "order_type": "subscription",
             "tenant_id": "cus_rot_tenant_1",
             "bucket": "s3nomi-cus-rot-1",
@@ -10132,8 +10300,8 @@ mod tests {
         //    `secret_key_claimed: false`, allowing `/welcome?session_id=cs_rot_ttl_expired` to trigger
         //    `NeedsAdminRecovery` and exfiltrate the NEWLY rotated secret key!
         let rec_ttl_window = serde_json::json!({
-            "event_id": "evt_rot_2",
-            "session_id": "cs_rot_ttl_window_5678",
+            "event_id": pr1_evt(&orders_path, "evt_rot_2"),
+            "session_id": pr1_sid(&orders_path, "cs_rot_ttl_window_5678"),
             "order_type": "subscription",
             "tenant_id": "cus_rot_tenant_1",
             "bucket": "s3nomi-cus-rot-1",
@@ -10147,8 +10315,8 @@ mod tests {
         });
         // 3. Unrelated subscriber's unclaimed secret must remain 100% untouched!
         let rec_other = serde_json::json!({
-            "event_id": "evt_other_3",
-            "session_id": "cs_other_untouched_99",
+            "event_id": pr1_evt(&orders_path, "evt_other_3"),
+            "session_id": pr1_sid(&orders_path, "cs_other_untouched_99"),
             "order_type": "subscription",
             "tenant_id": "cus_other_tenant_2",
             "bucket": "s3nomi-cus-other-2",
@@ -10306,19 +10474,26 @@ mod tests {
         write_mode_0600_atomic(&processed_path, b"evt_extra_done\n").unwrap();
 
         // Compact so `cs_live_dead_rot_000000000001` is evicted from `orders.jsonl` AND rotated into `.failed.1`!
+        let rotated_pr1_sid = pr1_sid(&orders_path, rotated_sid);
         q.compact_now().await.unwrap();
         assert!(find_pending_order(&orders_path, rotated_sid).is_none());
         assert!(
             !std::fs::read_to_string(&failed_path)
                 .unwrap()
-                .contains(rotated_sid),
+                .contains(&rotated_pr1_sid),
             "oldest failed order must have rotated out of primary .failed"
+        );
+        assert!(
+            !std::fs::read_to_string(&failed_bak_path)
+                .unwrap()
+                .contains(rotated_sid),
+            "rotated .failed.1 must never persist plaintext cs_ session_id"
         );
         assert!(
             std::fs::read_to_string(&failed_bak_path)
                 .unwrap()
-                .contains(rotated_sid),
-            "oldest failed order must reside in .failed.1"
+                .contains(&rotated_pr1_sid),
+            "oldest failed order must reside in .failed.1 as canonical pr1: token"
         );
         assert!(
             try_find_failed_order(&orders_path, rotated_sid)
@@ -10532,8 +10707,8 @@ mod tests {
             results_seed.push_str(&format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": eid,
-                    "session_id": sid,
+                    "event_id": pr1_evt(&orders_path, eid),
+                    "session_id": pr1_sid(&orders_path, sid),
                     "order_type": "subscription",
                     "provisioned_at": old_ts,
                     "secret_key_burned": true,
@@ -10575,9 +10750,10 @@ mod tests {
             .unwrap();
 
         // 1. `active_done_sid` tombstone & `.processed` marker MUST survive startup compaction!
+        let active_done_pr1_sid = pr1_sid(&orders_path, active_done_sid);
         let results_after = std::fs::read_to_string(&results_path).unwrap();
         assert!(
-            results_after.contains(active_done_sid),
+            results_after.contains(&active_done_pr1_sid),
             "startup compaction must never evict a results.jsonl tombstone still referenced in orders.jsonl"
         );
         assert_eq!(
@@ -11080,10 +11256,13 @@ mod tests {
         let sid_claimed_24h = "cs_live_claimed_25h_001";
         let sid_unclaimed_25h = "cs_live_unclaimed_25h_001";
         let sid_unclaimed_31d = "cs_live_unclaimed_31d_001";
+        let pr1_claimed_24h = pr1_sid(&orders_path, sid_claimed_24h);
+        let pr1_unclaimed_25h = pr1_sid(&orders_path, sid_unclaimed_25h);
+        let pr1_unclaimed_31d = pr1_sid(&orders_path, sid_unclaimed_31d);
         let rows = [
             serde_json::json!({
-                "event_id": "evt_c25",
-                "session_id": sid_claimed_24h,
+                "event_id": pr1_evt(&orders_path, "evt_c25"),
+                "session_id": pr1_claimed_24h,
                 "order_type": "subscription",
                 "tenant_id": "cus_c25",
                 "bucket": "sn-c250000000000001",
@@ -11094,8 +11273,8 @@ mod tests {
                 "provisioned_at": now.saturating_sub(RESULTS_CLAIMED_RETENTION_SECS + 3_600)
             }),
             serde_json::json!({
-                "event_id": "evt_u25",
-                "session_id": sid_unclaimed_25h,
+                "event_id": pr1_evt(&orders_path, "evt_u25"),
+                "session_id": pr1_unclaimed_25h,
                 "order_type": "subscription",
                 "tenant_id": "cus_u25",
                 "bucket": "sn-u250000000000001",
@@ -11106,8 +11285,8 @@ mod tests {
                 "provisioned_at": now.saturating_sub(RESULTS_CLAIMED_RETENTION_SECS + 3_600)
             }),
             serde_json::json!({
-                "event_id": "evt_u31d",
-                "session_id": sid_unclaimed_31d,
+                "event_id": pr1_evt(&orders_path, "evt_u31d"),
+                "session_id": pr1_unclaimed_31d,
                 "order_type": "subscription",
                 "tenant_id": "cus_u31d",
                 "bucket": "sn-u31d000000000001",
@@ -11144,11 +11323,11 @@ mod tests {
             .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
             .map(|v| (v["session_id"].as_str().unwrap().to_owned(), v))
             .collect();
-        assert_eq!(by_sid[sid_claimed_24h]["tombstone"], true);
-        assert!(by_sid[sid_claimed_24h].get("tenant_id").is_none());
-        assert!(by_sid[sid_unclaimed_25h].get("tombstone").is_none());
-        assert_eq!(by_sid[sid_unclaimed_25h]["tenant_id"], "cus_u25");
-        assert_eq!(by_sid[sid_unclaimed_31d]["tombstone"], true);
+        assert_eq!(by_sid[&pr1_claimed_24h]["tombstone"], true);
+        assert!(by_sid[&pr1_claimed_24h].get("tenant_id").is_none());
+        assert!(by_sid[&pr1_unclaimed_25h].get("tombstone").is_none());
+        assert_eq!(by_sid[&pr1_unclaimed_25h]["tenant_id"], "cus_u25");
+        assert_eq!(by_sid[&pr1_unclaimed_31d]["tombstone"], true);
 
         // 5. Compacted session present ONLY as `pr1:` in `.processed.1` returns `AlreadyClaimedAndCompacted`
         //    without touching Stripe or re-queuing `evt_sync_cs_*`!
@@ -11208,8 +11387,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_prim_hit",
-                    "session_id": sid_prim_hit,
+                    "event_id": pr1_evt(&orders_path, "evt_prim_hit"),
+                    "session_id": pr1_sid(&orders_path, sid_prim_hit),
                     "order_type": "subscription",
                     "tenant_id": "cus_prim_hit",
                     "bucket": "sn-primhit000000001",
@@ -11226,8 +11405,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_bak_exp",
-                    "session_id": sid_bak_exp,
+                    "event_id": pr1_evt(&orders_path, "evt_bak_exp"),
+                    "session_id": pr1_sid(&orders_path, sid_bak_exp),
                     "order_type": "subscription",
                     "tenant_id": "cus_bak_exp",
                     "bucket": "sn-bakexp0000000001",
@@ -11472,8 +11651,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_cross_rev_p",
-                    "session_id": sid_rev,
+                    "event_id": pr1_evt(&orders_path, "evt_cross_rev_p"),
+                    "session_id": pr1_sid(&orders_path, sid_rev),
                     "order_type": "subscription",
                     "tenant_id": "cus_cross_rev",
                     "bucket": "sn-crossrev0000000001",
@@ -11491,8 +11670,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_cross_rev_b",
-                    "session_id": sid_rev,
+                    "event_id": pr1_evt(&orders_path, "evt_cross_rev_b"),
+                    "session_id": pr1_sid(&orders_path, sid_rev),
                     "order_type": "subscription",
                     "revoked": true,
                     "secret_key_burned": true,
@@ -11545,8 +11724,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_cross_clm_p",
-                    "session_id": sid_claimed,
+                    "event_id": pr1_evt(&orders_path, "evt_cross_clm_p"),
+                    "session_id": pr1_sid(&orders_path, sid_claimed),
                     "order_type": "subscription",
                     "tenant_id": "cus_cross_clm",
                     "bucket": "sn-crossclm0000000001",
@@ -11564,8 +11743,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_cross_clm_b",
-                    "session_id": sid_claimed,
+                    "event_id": pr1_evt(&orders_path, "evt_cross_clm_b"),
+                    "session_id": pr1_sid(&orders_path, sid_claimed),
                     "order_type": "subscription",
                     "secret_key_burned": true,
                     "secret_key_claimed": true,
@@ -11602,8 +11781,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_cross_lse_p",
-                    "session_id": sid_lease,
+                    "event_id": pr1_evt(&orders_path, "evt_cross_lse_p"),
+                    "session_id": pr1_sid(&orders_path, sid_lease),
                     "order_type": "subscription",
                     "tenant_id": "cus_cross_lse",
                     "bucket": "sn-crosslse0000000001",
@@ -11622,8 +11801,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_cross_lse_b",
-                    "session_id": sid_lease,
+                    "event_id": pr1_evt(&orders_path, "evt_cross_lse_b"),
+                    "session_id": pr1_sid(&orders_path, sid_lease),
                     "order_type": "subscription",
                     "tenant_id": "cus_cross_lse",
                     "bucket": "sn-crosslse0000000001",
@@ -11690,8 +11869,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_baklive_p",
-                    "session_id": sid_bak_live,
+                    "event_id": pr1_evt(&orders_path, "evt_baklive_p"),
+                    "session_id": pr1_sid(&orders_path, sid_bak_live),
                     "order_type": "subscription",
                     "tenant_id": "cus_baklive",
                     "bucket": "sn-baklive0000000001",
@@ -11710,8 +11889,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_baklive_b",
-                    "session_id": sid_bak_live,
+                    "event_id": pr1_evt(&orders_path, "evt_baklive_b"),
+                    "session_id": pr1_sid(&orders_path, sid_bak_live),
                     "order_type": "subscription",
                     "tenant_id": "cus_baklive",
                     "bucket": "sn-baklive0000000001",
@@ -11749,8 +11928,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_baklease_p",
-                    "session_id": sid_bak_lease,
+                    "event_id": pr1_evt(&orders_path, "evt_baklease_p"),
+                    "session_id": pr1_sid(&orders_path, sid_bak_lease),
                     "order_type": "subscription",
                     "tenant_id": "cus_baklease",
                     "bucket": "sn-baklease000000001",
@@ -11768,8 +11947,8 @@ mod tests {
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_baklease_b",
-                    "session_id": sid_bak_lease,
+                    "event_id": pr1_evt(&orders_path, "evt_baklease_b"),
+                    "session_id": pr1_sid(&orders_path, sid_bak_lease),
                     "order_type": "subscription",
                     "tenant_id": "cus_baklease",
                     "bucket": "sn-baklease000000001",
@@ -12174,8 +12353,8 @@ mod tests {
         let results_lines = format!(
             "{}\n{}\n",
             serde_json::json!({
-                "event_id": "evt_sl_1",
-                "session_id": sid_secretless,
+                "event_id": pr1_evt(&orders_path, "evt_sl_1"),
+                "session_id": pr1_sid(&orders_path, sid_secretless),
                 "order_type": "topup",
                 "tenant_id": "cus_victim_secretless_614",
                 "bucket": "sn-victim-secretless-614",
@@ -12186,8 +12365,8 @@ mod tests {
                 "provisioned_at": now_u64,
             }),
             serde_json::json!({
-                "event_id": "evt_auth_2",
-                "session_id": sid_auth,
+                "event_id": pr1_evt(&orders_path, "evt_auth_2"),
+                "session_id": pr1_sid(&orders_path, sid_auth),
                 "order_type": "topup",
                 "tenant_id": "cus_auth_topup_614",
                 "bucket": "sn-auth-topup-614",
@@ -12947,10 +13126,13 @@ mod tests {
         let starter_sid = "cs_live_starter_pass_persist_001";
         let claimed_sid = "cs_live_claimed_old_compact_001";
         let legacy_sid = "cs_live_legacy_prepaid_fallback_001";
+        let pr1_starter_sid = pr1_sid(&orders_path, starter_sid);
+        let pr1_claimed_sid = pr1_sid(&orders_path, claimed_sid);
+        let pr1_legacy_sid = pr1_sid(&orders_path, legacy_sid);
 
         let starter_line = serde_json::json!({
-            "event_id": "evt_starter_persist_1",
-            "session_id": starter_sid,
+            "event_id": pr1_evt(&orders_path, "evt_starter_persist_1"),
+            "session_id": pr1_starter_sid,
             "order_type": "subscription",
             "tenant_id": "cus_starter_persist_1",
             "bucket": "sn-starterpass0001",
@@ -12966,8 +13148,8 @@ mod tests {
             "provisioned_at": t0
         });
         let legacy_line = serde_json::json!({
-            "event_id": "evt_legacy_prepaid_1",
-            "session_id": legacy_sid,
+            "event_id": pr1_evt(&orders_path, "evt_legacy_prepaid_1"),
+            "session_id": pr1_legacy_sid,
             "order_type": "subscription",
             "tenant_id": "cus_legacy_prepaid_1",
             "bucket": "sn-legacyprepaid001",
@@ -12982,8 +13164,8 @@ mod tests {
             "provisioned_at": t0
         });
         let claimed_line = serde_json::json!({
-            "event_id": "evt_claimed_old_1",
-            "session_id": claimed_sid,
+            "event_id": pr1_evt(&orders_path, "evt_claimed_old_1"),
+            "session_id": pr1_claimed_sid,
             "order_type": "subscription",
             "tenant_id": "cus_claimed_old_1",
             "bucket": "sn-claimedold00001",
@@ -13035,7 +13217,7 @@ mod tests {
         let starter_disk: serde_json::Value = disk_after_ttl
             .lines()
             .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-            .find(|v| v["session_id"] == starter_sid)
+            .find(|v| v["session_id"] == pr1_starter_sid)
             .unwrap();
         assert!(starter_disk["secret_key"].is_null());
         assert_eq!(starter_disk["secret_key_burned"], true);
@@ -13079,13 +13261,13 @@ mod tests {
             .collect();
         let claimed_row = rows
             .iter()
-            .find(|v| v["session_id"] == claimed_sid)
+            .find(|v| v["session_id"] == pr1_claimed_sid)
             .unwrap();
         assert_eq!(claimed_row["tombstone"], true);
 
         let starter_row = rows
             .iter()
-            .find(|v| v["session_id"] == starter_sid)
+            .find(|v| v["session_id"] == pr1_starter_sid)
             .unwrap();
         assert_ne!(starter_row["tombstone"], true);
         assert_eq!(starter_row["monthly_quota_gb"], "6.7");
@@ -13199,5 +13381,189 @@ mod tests {
             true,
         );
         assert_eq!(tomb_meta.monthly_quota_gb, "");
+    }
+
+    #[tokio::test]
+    async fn sidecars_reject_plaintext_session_ids_and_match_only_canonical_pr1_tokens() {
+        let dir = std::env::temp_dir().join(format!(
+            "s3nomi_sidecar_pr1_only_{}_{}",
+            std::process::id(),
+            current_unix_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orders_path = dir.join("orders.jsonl").to_string_lossy().into_owned();
+        let results_path = format!("{orders_path}.results.jsonl");
+        let results_bak_path = format!("{results_path}.1");
+        let awaiting_path = format!("{orders_path}.awaiting.jsonl");
+        let failed_path = format!("{orders_path}.failed");
+        let archive_path = format!("{orders_path}.archive.jsonl");
+        let now = current_unix_secs();
+
+        let _q = OrderQueue::spawn(&orders_path).await.unwrap();
+        let sid_raw = "cs_live_plaintext_sidecar_reject_01";
+        let sid_canon = "cs_live_canonical_pr1_sidecar_02";
+        let sid_inbound = "cs_live_inbound_orders_raw_03";
+
+        // 1. Plant raw unblinded session_id across every sidecar file.
+        let raw_result = serde_json::json!({
+            "event_id": "evt_raw_reject_1",
+            "session_id": sid_raw,
+            "order_type": "subscription",
+            "tenant_id": "cus_raw_reject",
+            "bucket": "sn-rawreject00000001",
+            "access_key": "AKIARAWREJECT0000001",
+            "secret_key": "RAW_PLAINTEXT_MUST_NOT_MATCH_0123456789",
+            "provisioned_at": now
+        });
+        let canon_result = serde_json::json!({
+            "event_id": pr1_evt(&orders_path, "evt_canon_ok_2"),
+            "session_id": pr1_sid(&orders_path, sid_canon),
+            "order_type": "subscription",
+            "tenant_id": "cus_canon_ok",
+            "bucket": "sn-canonok0000000001",
+            "access_key": "AKIACANONOK000000001",
+            "secret_key": "CANON_PR1_MATCHES_0123456789ABCDEFGHIJK",
+            "provisioned_at": now
+        });
+        write_mode_0600_atomic(
+            &results_path,
+            format!("{raw_result}\n{canon_result}\n").as_bytes(),
+        )
+        .unwrap();
+        write_mode_0600_atomic(&results_bak_path, format!("{raw_result}\n").as_bytes()).unwrap();
+        write_mode_0600_atomic(
+            &awaiting_path,
+            format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "session_id": sid_raw,
+                    "order_type": "subscription",
+                    "status": "awaiting_payment",
+                    "updated_at": now
+                }),
+                serde_json::json!({
+                    "session_id": sid_raw,
+                    "order_type": "topup",
+                    "status": "secretless_topup",
+                    "secret_authenticated": false,
+                    "updated_at": now
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        write_mode_0600_atomic(
+            &failed_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_raw_fail",
+                    "session_id": sid_raw,
+                    "order_type": "topup"
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        write_mode_0600_atomic(
+            &archive_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_raw_arch",
+                    "session_id": sid_raw,
+                    "order_type": "topup",
+                    "secret_authenticated": false
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        // Active uncompacted inbound orders.jsonl still carries raw session_id.
+        write_mode_0600_atomic(
+            &orders_path,
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "event_id": "evt_inbound_raw_3",
+                    "session_id": sid_inbound,
+                    "order_type": "topup",
+                    "secret_authenticated": false
+                })
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        // Every sidecar lookup must reject the raw unblinded session_id.
+        assert!(peek_provisioned_result(&orders_path, sid_raw, true).is_none());
+        assert!(matches!(
+            attempt_claim_provisioned_secret(&orders_path, sid_raw, true),
+            SecretClaimAttempt::NotFound
+        ));
+        assert!(!finalize_admin_secret_claim(&orders_path, sid_raw).unwrap());
+        assert_eq!(
+            revoke_provisioned_secrets_for_deactivation(&orders_path, None, None, Some(sid_raw))
+                .unwrap(),
+            0
+        );
+        assert_eq!(find_awaiting_async_order(&orders_path, sid_raw), None);
+        assert!(find_failed_order(&orders_path, sid_raw).is_none());
+        assert!(!try_is_secretless_topup_session(&orders_path, sid_raw).unwrap());
+
+        // Canonical pr1: in .results.jsonl still matches cleanly.
+        let peek_ok = peek_provisioned_result(&orders_path, sid_canon, false)
+            .expect("canonical pr1: row in .results.jsonl must match");
+        assert_eq!(peek_ok.tenant_id, "cus_canon_ok");
+        assert!(peek_ok.secret_claimable);
+
+        // Active uncompacted inbound orders.jsonl still matches raw session_id.
+        assert!(find_pending_order(&orders_path, sid_inbound).is_some());
+        assert!(try_is_secretless_topup_session(&orders_path, sid_inbound).unwrap());
+
+        // 2. record_awaiting_async_order writes only pr1:<64-hex> and never plaintext cs_...
+        let sid_await_new = "cs_live_await_blinded_writer_04";
+        record_awaiting_async_order(
+            &orders_path,
+            sid_await_new,
+            "subscription",
+            "awaiting_payment",
+        )
+        .unwrap();
+        let awaiting_disk = std::fs::read_to_string(&awaiting_path).unwrap();
+        assert!(
+            !awaiting_disk.contains(sid_await_new),
+            "record_awaiting_async_order must never write plaintext cs_ session_id"
+        );
+        assert!(awaiting_disk.contains(&pr1_sid(&orders_path, sid_await_new)));
+        assert_eq!(
+            find_awaiting_async_order(&orders_path, sid_await_new),
+            Some(AsyncOrderState::AwaitingPayment)
+        );
+
+        // 3. redact_secret_fields_in_order_line fails closed (nulls) oversized/malformed ID fields.
+        let bk = blind_index_key_for_path(&orders_path);
+        let oversized_sid = format!("cs_{}", "a".repeat(600));
+        let ctrl_evt = "evt_bad\u{0007}ctrl";
+        let raw_line = serde_json::json!({
+            "event_id": ctrl_evt,
+            "session_id": oversized_sid,
+            "invoice_id": "in_valid_redact_01",
+            "secret_key": "SUPER_SECRET_KEY_VALUE"
+        })
+        .to_string();
+        let redacted_bytes = redact_secret_fields_in_order_line(&bk, raw_line.as_bytes());
+        let redacted_val: serde_json::Value = serde_json::from_slice(&redacted_bytes).unwrap();
+        assert!(redacted_val["event_id"].is_null());
+        assert!(redacted_val["session_id"].is_null());
+        assert_eq!(
+            redacted_val["invoice_id"],
+            blind_kind_marker(&bk, "invoice", "in_valid_redact_01").unwrap()
+        );
+        assert_eq!(redacted_val["secret_key"], "[REDACTED]");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

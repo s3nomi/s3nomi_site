@@ -303,9 +303,10 @@ async fn dev_startup_logs_warnings_clamps_zero_secret_ttl_to_60s_and_preserves_f
     // Seed a newly provisioned subscription (`provisioned_at = now - 5s`).
     // Prior to 1.5.2, `S3NOMI_SECRET_TTL_SECS=0` immediately scrubbed this secret on first status check!
     let now = s3nomi_site::orders::current_unix_secs();
+    let blind_key = s3nomi_site::orders::default_blind_index_key();
     let rec = serde_json::json!({
-        "event_id": "evt_ttl0_boot",
-        "session_id": "cs_ttl0_boot_12345",
+        "event_id": s3nomi_site::orders::blind_index_payment_ref(&blind_key, "evt_ttl0_boot").unwrap(),
+        "session_id": s3nomi_site::orders::blind_index_payment_ref(&blind_key, "session:cs_ttl0_boot_12345").unwrap(),
         "order_type": "subscription",
         "tenant_id": "cus_ttl0_boot",
         "bucket": "s3nomi-cus-ttl0",

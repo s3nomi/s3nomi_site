@@ -9895,6 +9895,18 @@ mod server {
             format!("t={ts},v1={}", hex::encode(mac.finalize().into_bytes()))
         }
 
+        fn test_pr1_sid(sid: &str) -> String {
+            orders::blind_index_payment_ref(
+                &orders::default_blind_index_key(),
+                &format!("session:{sid}"),
+            )
+            .unwrap()
+        }
+
+        fn test_pr1_evt(evt: &str) -> String {
+            orders::blind_index_payment_ref(&orders::default_blind_index_key(), evt).unwrap()
+        }
+
         async fn make_test_state(
             orders_path: &str,
             admin_url: &str,
@@ -10219,11 +10231,20 @@ mod server {
                 "session_id": "cs_dead_821",
                 "order_type": "topup"
             });
+            let dead_failed_rec = serde_json::json!({
+                "event_id": test_pr1_evt("evt_dead_821"),
+                "session_id": test_pr1_sid("cs_dead_821"),
+                "order_type": "topup"
+            });
             st.orders
                 .append("evt_dead_821".into(), &dead_rec)
                 .await
                 .unwrap();
-            std::fs::write(format!("{orders_path}.failed"), format!("{dead_rec}\n")).unwrap();
+            std::fs::write(
+                format!("{orders_path}.failed"),
+                format!("{dead_failed_rec}\n"),
+            )
+            .unwrap();
             let resp_failed = client
                 .get(format!(
                     "http://{api_addr}/api/order-status?session_id=cs_dead_821"
@@ -10237,8 +10258,8 @@ mod server {
             // 5. Provisioned order NEVER leaks or burns `secret_key` on passive `GET` / `HEAD`,
             //    and burns `secret_key` ONLY upon same-origin `POST /welcome/claim-secret`!
             let prov_rec = serde_json::json!({
-                "event_id": "evt_prov_821",
-                "session_id": "cs_prov_821",
+                "event_id": test_pr1_evt("evt_prov_821"),
+                "session_id": test_pr1_sid("cs_prov_821"),
                 "order_type": "subscription",
                 "tenant_id": "cus_prov_821",
                 "bucket": "s3nomi-cus-prov-821",
@@ -10724,9 +10745,12 @@ mod server {
                                 axum::Json(serde_json::json!({ "error": "shutting down" })),
                             );
                         }
+                        // `payment_ref` uses unprefixed `blind_index_payment_ref(sid)` to match
+                        // `../s3nomi`'s Fjall `PaymentRefKind::Onboard` index, while
+                        // `.results.jsonl` `session_id` uses `blind_kind_marker("session", sid)`.
                         assert_eq!(req["order_type"], "subscription");
                         assert_eq!(req["tenant_id"], "cus_sepa_11");
-                        assert_eq!(req["payment_ref"], "cs_sepa_11");
+                        assert_eq!(req["payment_ref"], test_pr1_evt("cs_sepa_11"));
                         (
                             StatusCode::OK,
                             axum::Json(serde_json::json!({
@@ -10869,8 +10893,8 @@ mod server {
             //    - `GET /welcome` NEVER embeds `secret_key` anywhere in HTML or inline hydration `<script>`!
             let secret_with_shell_chars = "SEC$KEY`whoami`!\"'\\0123456789ABCDEF";
             let prov_rec = serde_json::json!({
-                "event_id": "evt_card_11",
-                "session_id": "cs_card_11",
+                "event_id": test_pr1_evt("evt_card_11"),
+                "session_id": test_pr1_sid("cs_card_11"),
                 "order_type": "subscription",
                 "tenant_id": "cus_card_11",
                 "bucket": "s3nomi-cus-card-11",
@@ -10961,8 +10985,8 @@ mod server {
             // 5. Delayed SEPA/ACH `checkout.session.async_payment_succeeded` whose disk `secret_key`
             //    was scrubbed hours ago (`provisioned_at = now - 7200`) STILL claims once via admin loopback!
             let sepa_scrubbed_rec = serde_json::json!({
-                "event_id": "evt_sepa_cleared",
-                "session_id": "cs_sepa_11",
+                "event_id": test_pr1_evt("evt_sepa_cleared"),
+                "session_id": test_pr1_sid("cs_sepa_11"),
                 "order_type": "subscription",
                 "tenant_id": "cus_sepa_11",
                 "bucket": "s3nomi-cus-sepa-11",
@@ -11135,8 +11159,8 @@ mod server {
             // 8. Regression test for 1.4.4: Compacted historical tombstone in `results.jsonl` renders
             //    cleanly on `GET /welcome` (`200 OK`, no empty `<code></code>` tags) and returns `410 Gone` on claim!
             let tomb_rec = serde_json::json!({
-                "event_id": "evt_tomb_hist_1",
-                "session_id": "cs_tomb_hist_1",
+                "event_id": test_pr1_evt("evt_tomb_hist_1"),
+                "session_id": test_pr1_sid("cs_tomb_hist_1"),
                 "order_type": "subscription",
                 "provisioned_at": orders::current_unix_secs().saturating_sub(86400 * 60),
                 "secret_key_burned": true,
@@ -11647,8 +11671,8 @@ mod server {
             // B. Seed an unclaimed subscription secret for `cus_fraud_victim_99` (`cs_fraud_99`)
             let now_u64 = orders::current_unix_secs();
             let prov_rec = serde_json::json!({
-                "event_id": "evt_prov_fraud_99",
-                "session_id": "cs_fraud_99",
+                "event_id": test_pr1_evt("evt_prov_fraud_99"),
+                "session_id": test_pr1_sid("cs_fraud_99"),
                 "order_type": "subscription",
                 "tenant_id": "cus_fraud_victim_99",
                 "bucket": "s3nomi-cus-fraud-99",
@@ -12404,8 +12428,8 @@ mod server {
                 format!(
                     "{}\n",
                     serde_json::json!({
-                        "event_id": "evt_failed_2_2",
-                        "session_id": "cs_failed_2_2",
+                        "event_id": test_pr1_evt("evt_failed_2_2"),
+                        "session_id": test_pr1_sid("cs_failed_2_2"),
                         "order_type": "subscription"
                     })
                 ),
@@ -12416,8 +12440,8 @@ mod server {
                 format!(
                     "{}\n",
                     serde_json::json!({
-                        "event_id": "evt_net_ep_2_2",
-                        "session_id": "cs_net_ep_2_2",
+                        "event_id": test_pr1_evt("evt_net_ep_2_2"),
+                        "session_id": test_pr1_sid("cs_net_ep_2_2"),
                         "order_type": "subscription",
                         "tenant_id": "cus_net_ep_2_2",
                         "bucket": "s3nomi-cus-net-ep",
@@ -12596,8 +12620,8 @@ mod server {
 
             let now_u64 = orders::current_unix_secs();
             let rec = serde_json::json!({
-                "event_id": "evt_2_3_csp",
-                "session_id": "cs_2_3_csp_claim",
+                "event_id": test_pr1_evt("evt_2_3_csp"),
+                "session_id": test_pr1_sid("cs_2_3_csp_claim"),
                 "order_type": "subscription",
                 "tenant_id": "cus_2_3_csp",
                 "bucket": "s3nomi-cus-2-3",
@@ -13606,8 +13630,8 @@ mod server {
             let results_path = format!("{orders_path}.results.jsonl");
             let now_ts = orders::current_unix_secs();
             let sub_html_rec = serde_json::json!({
-                "event_id": "evt_3_1_html",
-                "session_id": "cs_live_3_1_onboarding_html_12345",
+                "event_id": test_pr1_evt("evt_3_1_html"),
+                "session_id": test_pr1_sid("cs_live_3_1_onboarding_html_12345"),
                 "order_type": "subscription",
                 "tenant_id": "cus_CaseSensitiveSalt99",
                 "bucket": "s3nomi-cus-salt99",
@@ -13620,8 +13644,8 @@ mod server {
                 "provisioned_at": now_ts
             });
             let sub_env_rec = serde_json::json!({
-                "event_id": "evt_3_1_env",
-                "session_id": "cs_live_3_1_onboarding_env_123456",
+                "event_id": test_pr1_evt("evt_3_1_env"),
+                "session_id": test_pr1_sid("cs_live_3_1_onboarding_env_123456"),
                 "order_type": "subscription",
                 "tenant_id": "cus_EnvSalt77",
                 "bucket": "s3nomi-cus-env77",
@@ -13787,8 +13811,8 @@ mod server {
             // Also verify `sn-<16-char-base32>` provisioned accounts render zero `s3nomi-cus-` strings across
             // `/welcome` SSR, Zero-JS `POST /welcome/claim-secret` HTML, and `.env` output (`6.3`).
             let sub_sn_rec = serde_json::json!({
-                "event_id": "evt_6_3_sn_html",
-                "session_id": "cs_live_6_3_sn_bucket_000001",
+                "event_id": test_pr1_evt("evt_6_3_sn_html"),
+                "session_id": test_pr1_sid("cs_live_6_3_sn_bucket_000001"),
                 "order_type": "subscription",
                 "tenant_id": "cus_Sn63Tenant",
                 "bucket": "sn-a7k9m2p4q8r3t5v2",
@@ -13799,8 +13823,8 @@ mod server {
                 "provisioned_at": now_ts
             });
             let sub_sn_env_rec = serde_json::json!({
-                "event_id": "evt_6_3_sn_env",
-                "session_id": "cs_live_6_3_sn_env_000000002",
+                "event_id": test_pr1_evt("evt_6_3_sn_env"),
+                "session_id": test_pr1_sid("cs_live_6_3_sn_env_000000002"),
                 "order_type": "subscription",
                 "tenant_id": "cus_Sn63EnvTenant",
                 "bucket": "sn-b8m2n4p6q9r3t7v5",
@@ -14060,8 +14084,8 @@ mod server {
             //    - Hydrated JSON claim (`Content-Type: Application/JSON`, `X-S3nomi-Claim: 1`) succeeds cleanly!
             let now_ts = orders::current_unix_secs();
             let rec_html = serde_json::json!({
-                "event_id": "evt_3_2_html",
-                "session_id": "cs_live_3_2_claim_html_00000001",
+                "event_id": test_pr1_evt("evt_3_2_html"),
+                "session_id": test_pr1_sid("cs_live_3_2_claim_html_00000001"),
                 "order_type": "subscription",
                 "tenant_id": "cus_3_2_Html",
                 "bucket": "s3nomi-cus-3-2-html",
@@ -14072,8 +14096,8 @@ mod server {
                 "provisioned_at": now_ts
             });
             let rec_json = serde_json::json!({
-                "event_id": "evt_3_2_json",
-                "session_id": "cs_live_3_2_claim_json_00000002",
+                "event_id": test_pr1_evt("evt_3_2_json"),
+                "session_id": test_pr1_sid("cs_live_3_2_claim_json_00000002"),
                 "order_type": "subscription",
                 "tenant_id": "cus_3_2_Json",
                 "bucket": "s3nomi-cus-3-2-json",
@@ -14453,8 +14477,8 @@ mod server {
             // `cus_active_sub_3_3` (`AKIAACTIVE1234567890`) to test `3.9.3` `NeedsAdminRecovery` protection!
             let now_ts = orders::current_unix_secs();
             let seeded_res = serde_json::json!({
-                "event_id": "evt_3_3_seed",
-                "session_id": "cs_live_3_3_seeded_session_12345",
+                "event_id": test_pr1_evt("evt_3_3_seed"),
+                "session_id": test_pr1_sid("cs_live_3_3_seeded_session_12345"),
                 "order_type": "subscription",
                 "tenant_id": "cus_active_sub_3_3",
                 "bucket": "s3nomi-cus-3-3",
@@ -16901,8 +16925,8 @@ mod server {
             let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
             let results_path = format!("{orders_path}.results.jsonl");
             let seeded_res = serde_json::json!({
-                "event_id": "evt_6_10_seed",
-                "session_id": "cs_live_6_10_seeded_0000000001",
+                "event_id": test_pr1_evt("evt_6_10_seed"),
+                "session_id": test_pr1_sid("cs_live_6_10_seeded_0000000001"),
                 "order_type": "subscription",
                 "tenant_id": "cus_multi_key_6_10",
                 "bucket": "s3nomi-cus-6-10",
@@ -18900,8 +18924,8 @@ mod server {
             let results_body = format!(
                 "{}\n{}\n",
                 serde_json::json!({
-                    "event_id": "evt_614_sl_done",
-                    "session_id": sid_sl,
+                    "event_id": test_pr1_evt("evt_614_sl_done"),
+                    "session_id": test_pr1_sid(sid_sl),
                     "order_type": "topup",
                     "tenant_id": "cus_victim_e2e_614",
                     "bucket": "sn-victim-e2e-614",
@@ -18912,8 +18936,8 @@ mod server {
                     "provisioned_at": now_u64,
                 }),
                 serde_json::json!({
-                    "event_id": "evt_614_auth_done",
-                    "session_id": sid_auth,
+                    "event_id": test_pr1_evt("evt_614_auth_done"),
+                    "session_id": test_pr1_sid(sid_auth),
                     "order_type": "topup",
                     "tenant_id": "cus_victim_e2e_614",
                     "bucket": "sn-victim-e2e-614",
@@ -20139,8 +20163,8 @@ mod server {
             let results_path = format!("{orders_path}.results.jsonl");
             let now_ts = orders::current_unix_secs();
             let ar_unclaimed_rec = serde_json::json!({
-                "event_id": "evt_616_ar_claim",
-                "session_id": "cs_live_616_ar_claim_test_0001",
+                "event_id": test_pr1_evt("evt_616_ar_claim"),
+                "session_id": test_pr1_sid("cs_live_616_ar_claim_test_0001"),
                 "order_type": "subscription",
                 "tenant_id": "cus_616_ar_tenant",
                 "bucket": "sn-616-ar-bucket",
@@ -20767,8 +20791,8 @@ mod server {
             let results_path = format!("{orders_path}.results.jsonl");
             let now_ts = orders::current_unix_secs();
             let rec_kit = serde_json::json!({
-                "event_id": "evt_67_kit_claim",
-                "session_id": "cs_live_67_kit_claim_0001",
+                "event_id": test_pr1_evt("evt_67_kit_claim"),
+                "session_id": test_pr1_sid("cs_live_67_kit_claim_0001"),
                 "order_type": "subscription",
                 "tenant_id": "cus_67_kit1",
                 "bucket": "sn-67-kit1",
@@ -20781,8 +20805,8 @@ mod server {
                 "provisioned_at": now_ts
             });
             let rec_html = serde_json::json!({
-                "event_id": "evt_67_html_claim",
-                "session_id": "cs_live_67_html_claim_0002",
+                "event_id": test_pr1_evt("evt_67_html_claim"),
+                "session_id": test_pr1_sid("cs_live_67_html_claim_0002"),
                 "order_type": "subscription",
                 "tenant_id": "cus_67_html2",
                 "bucket": "sn-67-html2",
@@ -22785,8 +22809,8 @@ mod server {
                 let line = format!(
                     "{}\n",
                     serde_json::json!({
-                        "event_id": format!("evt_beta_claim_{idx:02}"),
-                        "session_id": sid,
+                        "event_id": test_pr1_evt(&format!("evt_beta_claim_{idx:02}")),
+                        "session_id": test_pr1_sid(&sid),
                         "order_type": "subscription",
                         "tenant_id": "cus_beta_tester_1",
                         "bucket": "sn-a7k9m2p4q8r3t5v2",
@@ -22870,8 +22894,16 @@ mod server {
                     let line = format!(
                         "{}\n",
                         serde_json::json!({
-                            "event_id": format!("evt_origin_null_6_26_{idx:02}"),
-                            "session_id": sid,
+                            "event_id": orders::blind_index_payment_ref(
+                                &blind_key,
+                                &format!("evt_origin_null_6_26_{idx:02}"),
+                            )
+                            .unwrap(),
+                            "session_id": orders::blind_index_payment_ref(
+                                &blind_key,
+                                &format!("session:{sid}"),
+                            )
+                            .unwrap(),
                             "order_type": "subscription",
                             "tenant_id": format!("cus_origin_null_{idx:02}"),
                             "bucket": format!("sn-orig-null-626-{idx:02}"),
@@ -23689,8 +23721,8 @@ mod server {
                 format!(
                     "{}\n",
                     serde_json::json!({
-                        "event_id": "evt_renew_res_1",
-                        "session_id": "cs_test_secretless_renew_123456",
+                        "event_id": test_pr1_evt("evt_renew_res_1"),
+                        "session_id": test_pr1_sid("cs_test_secretless_renew_123456"),
                         "order_type": "renewal",
                         "tenant_id": "cus_secret_renew_tid_999",
                         "bucket": "sn-secretbkt99999",
@@ -23900,9 +23932,11 @@ mod server {
             // - Unclaimed Starter Pass past 15m TTL with plaintext secret still present (must scrub in place),
             // - Unclaimed legacy 1-Year Prepaid Pass past 15m TTL with monthly_quota_bytes only (must derive "8.4"),
             // - Claimed record past 24h (must shrink to tombstone during compaction).
+            let starter_pr1_sid = test_pr1_sid(starter_sid);
+            let claimed_old_pr1_sid = test_pr1_sid(claimed_old_sid);
             let starter_rec = serde_json::json!({
-                "event_id": "evt_starter_cold_dr",
-                "session_id": starter_sid,
+                "event_id": test_pr1_evt("evt_starter_cold_dr"),
+                "session_id": starter_pr1_sid,
                 "order_type": "subscription",
                 "tenant_id": "cus_starter_cold_dr",
                 "bucket": "sn-startercolddr01",
@@ -23918,8 +23952,8 @@ mod server {
                 "provisioned_at": now_ts.saturating_sub(2 * 86_400)
             });
             let prepaid_legacy_rec = serde_json::json!({
-                "event_id": "evt_prepaid_legacy_cold_dr",
-                "session_id": prepaid_legacy_sid,
+                "event_id": test_pr1_evt("evt_prepaid_legacy_cold_dr"),
+                "session_id": test_pr1_sid(prepaid_legacy_sid),
                 "order_type": "subscription",
                 "tenant_id": "cus_prepaid_legacy_cold_dr",
                 "bucket": "sn-prepaidlegacy01",
@@ -23936,8 +23970,8 @@ mod server {
                 "provisioned_at": now_ts.saturating_sub(2 * 86_400)
             });
             let claimed_old_rec = serde_json::json!({
-                "event_id": "evt_claimed_old_cold_dr",
-                "session_id": claimed_old_sid,
+                "event_id": test_pr1_evt("evt_claimed_old_cold_dr"),
+                "session_id": claimed_old_pr1_sid,
                 "order_type": "subscription",
                 "tenant_id": "cus_claimed_old_cold_dr",
                 "bucket": "sn-claimedoldcdr01",
@@ -23977,13 +24011,13 @@ mod server {
                 .collect();
             assert_eq!(
                 rows.iter()
-                    .find(|r| r["session_id"] == claimed_old_sid)
+                    .find(|r| r["session_id"] == claimed_old_pr1_sid)
                     .unwrap()["tombstone"],
                 true
             );
             let starter_disk = rows
                 .iter()
-                .find(|r| r["session_id"] == starter_sid)
+                .find(|r| r["session_id"] == starter_pr1_sid)
                 .unwrap();
             assert!(starter_disk["secret_key"].is_null());
             assert_eq!(starter_disk["secret_key_burned"], true);
@@ -24038,8 +24072,11 @@ mod server {
             let starter_req = &payloads[0];
             assert_eq!(starter_req["order_type"], "subscription");
             assert_eq!(starter_req["tenant_id"], "cus_starter_cold_dr");
+            // `payment_ref` uses unprefixed `blind_index_payment_ref(sid)` to match
+            // `../s3nomi`'s Fjall `PaymentRefKind::Onboard` index, while `.results.jsonl`
+            // `session_id` uses `blind_kind_marker("session", sid)`.
             assert_eq!(starter_req["bucket"], "sn-startercolddr01");
-            assert_eq!(starter_req["payment_ref"], starter_sid);
+            assert_eq!(starter_req["payment_ref"], test_pr1_evt(starter_sid));
             assert_eq!(starter_req["quota_gb"], 40);
             assert_eq!(starter_req["monthly_quota_gb"], "6.7");
             assert_eq!(starter_req["duration_days"], 180);
@@ -24049,7 +24086,7 @@ mod server {
             assert_eq!(prepaid_req["order_type"], "subscription");
             assert_eq!(prepaid_req["tenant_id"], "cus_prepaid_legacy_cold_dr");
             assert_eq!(prepaid_req["bucket"], "sn-prepaidlegacy01");
-            assert_eq!(prepaid_req["payment_ref"], prepaid_legacy_sid);
+            assert_eq!(prepaid_req["payment_ref"], test_pr1_evt(prepaid_legacy_sid));
             assert_eq!(prepaid_req["quota_gb"], 100);
             assert_eq!(prepaid_req["monthly_quota_gb"], "8.4");
             assert_eq!(prepaid_req["duration_days"], 365);

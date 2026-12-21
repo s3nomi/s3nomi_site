@@ -10506,11 +10506,16 @@ mod tests {
             .unwrap();
 
         let now_u64 = crate::orders::current_unix_secs();
+        let blind_key = crate::orders::default_blind_index_key();
+        let pr1_evt = |e: &str| crate::orders::blind_index_payment_ref(&blind_key, e).unwrap();
+        let pr1_sid = |s: &str| {
+            crate::orders::blind_index_payment_ref(&blind_key, &format!("session:{s}")).unwrap()
+        };
         let results_content = format!(
             "{}\n{}\n{}\n",
             serde_json::json!({
-                "event_id": "evt_app_sl_1",
-                "session_id": sid_sl,
+                "event_id": pr1_evt("evt_app_sl_1"),
+                "session_id": pr1_sid(sid_sl),
                 "order_type": "topup",
                 "tenant_id": "cus_secretless_leak_99",
                 "bucket": "sn-secretless-leak-99",
@@ -10521,8 +10526,8 @@ mod tests {
                 "provisioned_at": now_u64,
             }),
             serde_json::json!({
-                "event_id": "evt_app_auth_2",
-                "session_id": sid_auth,
+                "event_id": pr1_evt("evt_app_auth_2"),
+                "session_id": pr1_sid(sid_auth),
                 "order_type": "topup",
                 "tenant_id": "cus_auth_ok_88",
                 "bucket": "sn-auth-ok-88",
@@ -10533,8 +10538,8 @@ mod tests {
                 "provisioned_at": now_u64,
             }),
             serde_json::json!({
-                "event_id": "evt_app_sub_6_3",
-                "session_id": sid_sub,
+                "event_id": pr1_evt("evt_app_sub_6_3"),
+                "session_id": pr1_sid(sid_sub),
                 "order_type": "subscription",
                 "tenant_id": "cus_sub_6_3_ok",
                 "bucket": "sn-a7k9m2p4q8r3t5v2",
@@ -11521,13 +11526,14 @@ mod tests {
             .await
             .unwrap();
         let now_u64 = crate::orders::current_unix_secs();
+        let blind_key = crate::orders::default_blind_index_key();
         std::fs::write(
             &results_path,
             format!(
                 "{}\n",
                 serde_json::json!({
-                    "event_id": "evt_617_claimed",
-                    "session_id": sid_claimed,
+                    "event_id": crate::orders::blind_index_payment_ref(&blind_key, "evt_617_claimed").unwrap(),
+                    "session_id": crate::orders::blind_index_payment_ref(&blind_key, &format!("session:{sid_claimed}")).unwrap(),
                     "order_type": "subscription",
                     "tenant_id": "cus_617",
                     "bucket": "sn-617claimed00001",
