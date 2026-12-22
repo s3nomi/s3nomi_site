@@ -1544,21 +1544,33 @@ mod tests {
         assert!(terms_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
         assert!(!terms_html.contains("age -pq"));
         for token in [
-            "https://s3nomi.link/s/",
-            "sealed_issuer_box",
-            "seal_box_hybrid_pq",
-            "1,200",
             "dmca@s3nomi.net",
             "dmca.copyright.gov",
             "stop@s3nomi.net",
+            "1-Year Prepaid Pass",
+            "6-Month Starter Pass",
+            "/pricing#renew-pass",
+            "revoke_renewal",
         ] {
             assert!(
                 terms_html.contains(token),
                 "/terms SSR HTML must render `{token}`"
             );
         }
-        assert!(!terms_html.contains("app.s3nomi.net/s/"));
-        assert!(!terms_html.contains("GET /_s3nomi/shares?bucket="));
+        for forbidden in [
+            "s3nomi.link",
+            "app.s3nomi.net/s/",
+            "/_s3nomi/shares",
+            "sealed_issuer_box",
+            "seal_box_hybrid_pq",
+            "S3S\\x01",
+            "open-share",
+        ] {
+            assert!(
+                !terms_html.contains(forbidden),
+                "/terms SSR HTML must not render link-sharing token `{forbidden}`"
+            );
+        }
 
         let checked_terms_anchors = assert_all_toc_anchors_resolve(&terms_html, "/terms");
         assert_eq!(
@@ -1601,7 +1613,8 @@ mod tests {
         assert!(priv_html.contains("S3G\\x01"));
         assert!(priv_html.contains("HEL1"));
         assert!(priv_html.contains("Tuusula, Finland"));
-        assert!(priv_html.contains("s3nomi-cli open-share"));
+        assert!(priv_html.contains("s3nomi-cli"));
+        assert!(!priv_html.contains("open-share"));
         assert!(priv_html.contains("href=\"/law-enforcement\""));
         assert!(!priv_html.contains("file://"));
         assert!(!priv_html.contains("s3nomi.com"));
@@ -1617,22 +1630,21 @@ mod tests {
         assert!(priv_html.contains("/24"));
         assert!(priv_html.contains("/48"));
         assert!(priv_html.contains("s3nomi.db"));
-        for token in [
-            "https://s3nomi.link/s/",
+        for forbidden in [
+            "s3nomi.link",
+            "app.s3nomi.net/s/",
+            "/_s3nomi/shares",
             "sealed_issuer_box",
             "seal_box_hybrid_pq",
-            "1,200",
-            "dmca@s3nomi.net",
-            "dmca.copyright.gov",
-            "stop@s3nomi.net",
+            "S3S\\x01",
+            "open-share",
+            "share_cap",
         ] {
             assert!(
-                priv_html.contains(token),
-                "/privacy SSR HTML must render `{token}`"
+                !priv_html.contains(forbidden),
+                "/privacy SSR HTML must not render link-sharing token `{forbidden}`"
             );
         }
-        assert!(!priv_html.contains("app.s3nomi.net/s/"));
-        assert!(!priv_html.contains("GET /_s3nomi/shares?bucket="));
 
         let checked_priv_anchors = assert_all_toc_anchors_resolve(&priv_html, "/privacy");
         assert_eq!(
@@ -1723,22 +1735,21 @@ mod tests {
         assert!(!html.contains("file://"));
         assert!(!html.contains("s3nomi.com"));
         assert!(!html.contains("s3nomi.io"));
-        for token in [
-            "https://s3nomi.link/s/",
+        for forbidden in [
+            "s3nomi.link",
+            "app.s3nomi.net/s/",
+            "/_s3nomi/shares",
             "sealed_issuer_box",
             "seal_box_hybrid_pq",
-            "1,200",
-            "dmca@s3nomi.net",
-            "dmca.copyright.gov",
-            "stop@s3nomi.net",
+            "S3S\\x01",
+            "open-share",
+            "share_cap",
         ] {
             assert!(
-                html.contains(token),
-                "/law-enforcement SSR HTML must render `{token}`"
+                !html.contains(forbidden),
+                "/law-enforcement SSR HTML must not render link-sharing token `{forbidden}`"
             );
         }
-        assert!(!html.contains("app.s3nomi.net/s/"));
-        assert!(!html.contains("GET /_s3nomi/shares?bucket="));
 
         let ts_idx = html
             .find("class=\"table-scroll\"")

@@ -7304,17 +7304,7 @@ mod server {
                         }
                         None => String::new(),
                     };
-                    let share_row = match n.share_id.as_deref() {
-                        Some(s) => {
-                            let s_esc = escape_html_zeroizing(s);
-                            format!(
-                                "<dt>{}</dt><dd><code dir=\"ltr\">/s/{}</code></dd>",
-                                escape_html_zeroizing(p.notice_share_label).as_str(),
-                                s_esc.as_str()
-                            )
-                        }
-                        None => String::new(),
-                    };
+                    let _ = &n.share_id;
                     let reason_row = match n.reason_code.as_deref() {
                         Some(rc) => {
                             let rc_esc = escape_html_zeroizing(rc);
@@ -7354,7 +7344,7 @@ mod server {
                     items.push_str(&format!(
                         "<li class=\"card status-notice-card\">\
                              <p><strong>{}</strong> — <code>{}</code></p>\
-                             <dl class=\"creds-grid\">{nid_row}<dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>{bkt_n_row}{share_row}{reason_row}{restore_row}</dl>\
+                             <dl class=\"creds-grid\">{nid_row}<dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>{bkt_n_row}{reason_row}{restore_row}</dl>\
                              {dmca_warn}\
                          </li>",
                         kind_esc.as_str(),
@@ -15841,36 +15831,28 @@ mod server {
                     );
                 }
             }
-            for name in [
-                "PRIVACY.md",
-                "LAW_ENFORCEMENT.md",
-                "TERMS_OF_SERVICE.md",
-                "COMPLIANCE.md",
-                "SPECIFICATION.md",
-                "SECURITY.md",
-                "SETUP.md",
-                "LAUNCH.md",
-            ] {
-                let body = doc(name);
-                assert!(
-                    body.contains("s3nomi.link"),
-                    "{name} must document dedicated s3nomi.link share-drop domain"
-                );
-            }
-            for name in [
-                "PRIVACY.md",
-                "LAW_ENFORCEMENT.md",
-                "TERMS_OF_SERVICE.md",
-                "SPECIFICATION.md",
-                "SECURITY.md",
-            ] {
-                let body = doc(name);
-                for needle in ["sealed_issuer_box", "dmca@s3nomi.net", "stop@s3nomi.net"] {
+            for (name, body) in FOURTEEN_DOC_SUITE {
+                for forbidden in [
+                    "s3nomi.link",
+                    "sealed_issuer_box",
+                    "seal_box_hybrid_pq",
+                    "/_s3nomi/shares",
+                    "open-share",
+                    "S3S\\x01",
+                    "share_cap",
+                    "s3nomi_oob_wasm",
+                ] {
                     assert!(
-                        body.contains(needle),
-                        "{name} must document offline hybrid-PQ abuse escrow `{needle}`"
+                        !body.contains(forbidden),
+                        "{name} must not advertise or document link-sharing token `{forbidden}`"
                     );
                 }
+            }
+            for needle in ["dmca@s3nomi.net", "dmca.copyright.gov", "stop@s3nomi.net"] {
+                assert!(
+                    doc("TERMS_OF_SERVICE.md").contains(needle),
+                    "TERMS_OF_SERVICE.md must document statutory DMCA/AUP contact `{needle}`"
+                );
             }
             for name in ["README.md", "SETUP.md", "SPECIFICATION.md"] {
                 let body = doc(name);
@@ -19564,8 +19546,8 @@ mod server {
                                         "pending_notices": [{
                                             "notice_id": "ntc_<script>615</script>",
                                             "created_at_ms": 1_709_251_199_000_i64,
-                                            "kind": "dmca_share_takedown",
-                                            "share_id": "shr_615_dmca",
+                                            "kind": "dmca_takedown",
+                                            "share_id": null,
                                             "bucket": "sn-lapsed-615",
                                             "reason_code": "dmca_512c",
                                             "restore_eligible_after_ms": 1_710_460_799_000_i64,
@@ -19994,7 +19976,7 @@ mod server {
             assert!(lapsed_html.contains("LapsedNaturalExpiry"));
             assert!(lapsed_html.contains("https://s3.s3nomi.net/_s3nomi/manifest/sn-lapsed-615"));
             assert!(lapsed_html.contains("17 U.S.C. § 512(g)(3)"));
-            assert!(lapsed_html.contains("/s/shr_615_dmca"));
+            assert!(!lapsed_html.contains("/s/"));
 
             // 6. `PaymentRevoked` and `SuspendedAbuse` HTML outputs explicitly block gateway manifest rescue
             for (ak, sk, expected_reason) in [
@@ -22430,25 +22412,28 @@ mod server {
                         .unwrap();
                     assert_eq!(resp.status(), reqwest::StatusCode::OK);
                     let html = resp.text().await.unwrap();
-                    assert!(
-                        !html.contains("app.s3nomi.net/s/")
-                            && !html.contains("GET /_s3nomi/shares?"),
-                        "{prefix}{route} must not render stale app.s3nomi.net/s/ or GET /_s3nomi/shares? URLs"
-                    );
-                    assert!(
-                        html.contains("s3nomi.link/s/") && html.contains("sealed_issuer_box"),
-                        "{prefix}{route} must render statutory s3nomi.link/s/ and offline-PQ sealed_issuer_box disclosures"
-                    );
-                    for needle in [
+                    for forbidden in [
+                        "s3nomi.link",
+                        "app.s3nomi.net/s/",
+                        "/_s3nomi/shares",
+                        "sealed_issuer_box",
                         "seal_box_hybrid_pq",
-                        "dmca@s3nomi.net",
-                        "dmca.copyright.gov",
-                        "stop@s3nomi.net",
+                        "open-share",
+                        "S3S\\x01",
+                        "share_cap",
                     ] {
                         assert!(
-                            html.contains(needle),
-                            "{prefix}{route} must render statutory DMCA/abuse escrow contract `{needle}`"
+                            !html.contains(forbidden),
+                            "{prefix}{route} must not render link-sharing token `{forbidden}`"
                         );
+                    }
+                    if route == "/terms" {
+                        for needle in ["dmca@s3nomi.net", "dmca.copyright.gov", "stop@s3nomi.net"] {
+                            assert!(
+                                html.contains(needle),
+                                "{prefix}{route} must render statutory DMCA/AUP contact `{needle}`"
+                            );
+                        }
                     }
                 }
             }

@@ -59,7 +59,7 @@ const EN: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "Only you hold the keys",
-            "Files are encrypted on your device before upload—and never silently written to the OS Keychain unless you opt in. The gateway inspects AWS CSE headers, every-`64 KiB` full-stream sliding-window Q32.32 Shannon entropy (≥ 7.9 bits/byte), and `151`-node magic bytes—rejecting unencrypted uploads with `AccessDenied`.",
+            "Files are encrypted on your device before upload—and secrets are never written to the OS Keychain. The gateway inspects AWS CSE headers, every-`64 KiB` full-stream sliding-window Q32.32 Shannon entropy (≥ 7.9 bits/byte), and `151`-node magic bytes—rejecting unencrypted uploads with `AccessDenied`.",
         ),
         (
             "Full S3 with economic versioning",
@@ -90,7 +90,7 @@ const EN: HomeCopy = HomeCopy {
     how_s3_docs_link_label: "out-of-band reads and the manifest API",
     how_s3_fine_after_link: ".",
     how_app_h3: "2. The S3nomi app",
-    how_app_body: "An open-source (`MIT OR Apache-2.0`) cross-platform Flutter + Rust client for Linux, macOS, Windows, Web, Android, and iOS—paired with shared-core `s3nomi-cli` (`audit-web`, `self-verify`). Start with 3-way keyless onboarding: a 256-bit Vault Key (`.s3nomi-kit` / 24-word BIP-39 Recovery Kit / QR), 12-character `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) `X-Wing` pairing (`X25519 + ML-KEM-768`) or a 64 MiB Argon2id v0x13 (`s3nomi-v3-argon2id-tenant-salt`) Master Passphrase. Choose 1 of 3 local vault postures—RAM-only session unlock, local passphrase/PIN-encrypted vault profile, or explicit opt-in OS Keychain / hardware keystore (zero silent OS Keychain writes)—with 8 MiB STREAM ChaCha20-Poly1305 (`S3N\\x03`) and prefix-preserving SIV path encryption (zero GUI/CLI path collisions).",
+    how_app_body: "An open-source (`MIT OR Apache-2.0`) cross-platform Flutter + Rust client for Linux, macOS, Windows, Web, Android, and iOS—paired with shared-core `s3nomi-cli` (`audit-web`, `self-verify`). Start with 3-way keyless onboarding: a 256-bit Vault Key (`.s3nomi-kit` / 24-word BIP-39 Recovery Kit / QR), 12-character `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) `X-Wing` pairing (`X25519 + ML-KEM-768`) or a 64 MiB Argon2id v0x13 (`s3nomi-v3-argon2id-tenant-salt`) Master Passphrase. Choose 1 of 3 local vault postures—Cold Recovery Kit unlock (`mlock`-backed RAM only), local passphrase/PIN-sealed `.s3nomi-profile.v3` profile, or Ephemeral Amnesic session (zero OS Keychain writes)—with 8 MiB STREAM ChaCha20-Poly1305 (`S3N\\x03`) and default prefix-preserving SIV path encryption (`\"pm\": \"siv\"`, zero GUI/CLI path collisions).",
     how_app_fine: "Default Out-of-Band Autonomi P2P reads (`QUIC` natively, `WebRTC Direct` in WebAssembly) stream in `< 1.2 MiB` RAM with zero gateway egress. Export `.s3nomi-manifest.v3` for gateway-offline sovereign recovery, configure `S3G\\x01` 2-of-3 Shamir Family Guardian Recovery (Grandparent Preset: Fridge Safety Card, remote `SLOT4-SAS4-PIN4` `X-Wing` phone rescue, or 2-scan optical rescue with 0 server custody), and verify 2-of-2 `Ed25519 + ML-DSA-65` releases.",
     cta_download_app: "Download the app",
     cta_launch_web_vault: "Launch Web Vault",
@@ -125,7 +125,7 @@ const ES: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "Solo tú tienes las llaves",
-            "Los archivos se cifran en tu dispositivo antes de subirse—y nunca se guardan en silencio en el llavero del sistema operativo salvo que lo autorices. La puerta de enlace inspecciona encabezados AWS CSE, entropía de Shannon Q32.32 en ventana deslizante de cada `64 KiB` (≥ 7.9 bits/byte) y bytes mágicos de `151` nodos, rechazando cargas sin cifrar con `AccessDenied`.",
+            "Los archivos se cifran en tu dispositivo antes de subirse—y los secretos nunca se escriben en el llavero del sistema operativo. La puerta de enlace inspecciona encabezados AWS CSE, entropía de Shannon Q32.32 en ventana deslizante de cada `64 KiB` (≥ 7.9 bits/byte) y bytes mágicos de `151` nodos, rechazando cargas sin cifrar con `AccessDenied`.",
         ),
         (
             "S3 completo con versionado económico",
@@ -156,7 +156,7 @@ const ES: HomeCopy = HomeCopy {
     how_s3_docs_link_label: "lecturas fuera de banda y la API de manifiestos",
     how_s3_fine_after_link: ".",
     how_app_h3: "2. La aplicación S3nomi",
-    how_app_body: "Un cliente multiplataforma de código abierto (`MIT OR Apache-2.0`) en Flutter + Rust para Linux, macOS, Windows, Web, Android e iOS—junto con `s3nomi-cli` de núcleo compartido (`audit-web`, `self-verify`). Comienza con incorporación sin clave en 3 modalidades: una Clave de bóveda de 256 bits (`.s3nomi-kit` / Kit de recuperación BIP-39 de 24 palabras / QR), emparejamiento `X-Wing` (`X25519 + ML-KEM-768`) de 12 caracteres `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) o una Frase de contraseña maestra Argon2id v0x13 de 64 MiB (`s3nomi-v3-argon2id-tenant-salt`). Elige 1 de 3 modos de bóveda local—desbloqueo de sesión solo en RAM, perfil de bóveda cifrado con frase de contraseña/PIN local, o integración explícita opcional con el llavero del sistema operativo / almacén de claves por hardware (cero escrituras silenciosas en el llavero)—con STREAM ChaCha20-Poly1305 de 8 MiB (`S3N\\x03`) y cifrado de rutas SIV que preserva prefijos (cero colisiones entre interfaz gráfica y CLI).",
+    how_app_body: "Un cliente multiplataforma de código abierto (`MIT OR Apache-2.0`) en Flutter + Rust para Linux, macOS, Windows, Web, Android e iOS—junto con `s3nomi-cli` de núcleo compartido (`audit-web`, `self-verify`). Comienza con incorporación sin clave en 3 modalidades: una Clave de bóveda de 256 bits (`.s3nomi-kit` / Kit de recuperación BIP-39 de 24 palabras / QR), emparejamiento `X-Wing` (`X25519 + ML-KEM-768`) de 12 caracteres `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) o una Frase de contraseña maestra Argon2id v0x13 de 64 MiB (`s3nomi-v3-argon2id-tenant-salt`). Elige 1 de 3 modos de bóveda local—desbloqueo con Kit de recuperación en frío (`mlock` solo en RAM), perfil local `.s3nomi-profile.v3` sellado con frase de contraseña/PIN, o sesión efímera amnésica (cero escrituras en el llavero del sistema operativo)—con STREAM ChaCha20-Poly1305 de 8 MiB (`S3N\\x03`) y cifrado de rutas SIV predeterminado (`\"pm\": \"siv\"`, cero colisiones entre interfaz gráfica y CLI).",
     how_app_fine: "Las lecturas P2P en Autonomi fuera de banda predeterminadas (`QUIC` nativo, `WebRTC Direct` en WebAssembly) transmiten en `< 1.2 MiB` de RAM con cero egreso por la puerta de enlace. Exporta `.s3nomi-manifest.v3` para recuperación soberana sin puerta de enlace, configura recuperación de Guardianes Familiares Shamir 2 de 3 `S3G\\x01` (Preajuste Abuelos: Tarjeta de Seguridad para el Refrigerador, rescate telefónico remoto `SLOT4-SAS4-PIN4` `X-Wing` o rescate óptico en 2 escaneos sin custodia del servidor) y verifica versiones 2 de 2 `Ed25519 + ML-DSA-65`.",
     cta_download_app: "Descargar la app",
     cta_launch_web_vault: "Abrir Web Vault",
@@ -191,7 +191,7 @@ const AR: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "أنت وحدك من يملك المفاتيح",
-            "تُشفَّر الملفات على جهازك قبل الرفع—ولا تُكتب أبدًا بصمت في سلسلة مفاتيح نظام التشغيل إلا بموافقتك الصريحة. تفحص البوابة ترويسات AWS CSE، وإنتروبيا شانون Q32.32 بنافذة منزلقة لكل `64 KiB` عبر التدفق الكامل (≥ 7.9 بت/بايت)، والبايتات السحرية عبر `151` عقدة، وترفض أي رفع غير مشفر برمز `AccessDenied`.",
+            "تُشفَّر الملفات على جهازك قبل الرفع—ولا تُكتب الأسرار أبداً في سلسلة مفاتيح نظام التشغيل. تفحص البوابة ترويسات AWS CSE، وإنتروبيا شانون Q32.32 بنافذة منزلقة لكل `64 KiB` عبر التدفق الكامل (≥ 7.9 بت/بايت)، والبايتات السحرية عبر `151` عقدة، وترفض أي رفع غير مشفر برمز `AccessDenied`.",
         ),
         (
             "S3 كامل مع إصدارات اقتصادية",
@@ -222,7 +222,7 @@ const AR: HomeCopy = HomeCopy {
     how_s3_docs_link_label: "القراءات خارج النطاق وواجهة البيان البرمجية",
     how_s3_fine_after_link: ".",
     how_app_h3: "2. تطبيق S3nomi",
-    how_app_body: "عميل مفتوح المصدر (`MIT OR Apache-2.0`) متعدد المنصات بـ Flutter + Rust لأنظمة Linux وmacOS وWindows والويب وAndroid وiOS—مقترنًا بأداة `s3nomi-cli` ذات النواة المشتركة (`audit-web` و`self-verify`). ابدأ بإعداد ثلاثي الطرق بدون مفاتيح: مفتاح خزنة 256-بت (`.s3nomi-kit` / حزمة الاسترداد BIP-39 من 24 كلمة / QR)، أو إقران `X-Wing` (`X25519 + ML-KEM-768`) من 12 محرفًا `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`)، أو عبارة مرور رئيسية Argon2id v0x13 بحجم 64 MiB (`s3nomi-v3-argon2id-tenant-salt`). اختر واحدًا من 3 أوضاع للخزنة المحلية—فتح جلسة في RAM فقط، أو ملف خزنة مشفر بعبارة مرور/PIN محلية، أو اختيار صريح لسلسلة مفاتيح النظام / مخزن المفاتيح العتادي (صفر كتابات صامتة في سلسلة مفاتيح النظام)—مع تشفير STREAM ChaCha20-Poly1305 بحجم 8 MiB (`S3N\\x03`) وتشفير مسارات SIV الحافظ للبادئة (دون أي تعارض مسارات بين الواجهة الرسومية وسطر الأوامر).",
+    how_app_body: "عميل مفتوح المصدر (`MIT OR Apache-2.0`) متعدد المنصات بـ Flutter + Rust لأنظمة Linux وmacOS وWindows والويب وAndroid وiOS—مقترنًا بأداة `s3nomi-cli` ذات النواة المشتركة (`audit-web` و`self-verify`). ابدأ بإعداد ثلاثي الطرق بدون مفاتيح: مفتاح خزنة 256-بت (`.s3nomi-kit` / حزمة الاسترداد BIP-39 من 24 كلمة / QR)، أو إقران `X-Wing` (`X25519 + ML-KEM-768`) من 12 محرفًا `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`)، أو عبارة مرور رئيسية Argon2id v0x13 بحجم 64 MiB (`s3nomi-v3-argon2id-tenant-salt`). اختر واحدًا من 3 أوضاع للخزنة المحلية—فتح بحزمة استرداد باردة (`mlock` في RAM فقط)، أو ملف `.s3nomi-profile.v3` محلي مختوم بعبارة مرور/PIN، أو جلسة مؤقتة فاقدة للأثر (صفر كتابات في سلسلة مفاتيح النظام)—مع تشفير STREAM ChaCha20-Poly1305 بحجم 8 MiB (`S3N\\x03`) وتشفير مسارات SIV الافتراضي الحافظ للبادئة (`\"pm\": \"siv\"`، دون أي تعارض مسارات بين الواجهة الرسومية وسطر الأوامر).",
     how_app_fine: "تتدفق قراءات Autonomi P2P خارج النطاق الافتراضية (`QUIC` أصليًا، و`WebRTC Direct` في WebAssembly) باستهلاك `< 1.2 MiB` من ذاكرة RAM ودون أي خروج عبر البوابة. صدّر `.s3nomi-manifest.v3` للاسترداد السيادي دون البوابة، وأعدّ استرداد وصيّ العائلة شامير 2 من 3 `S3G\\x01` (إعداد الأجداد المسبق: بطاقة الأمان للثلاجة، أو الإنقاذ الهاتفي عن بُعد `SLOT4-SAS4-PIN4` `X-Wing`، أو الإنقاذ البصري بمسحتين دون وصاية الخادم)، وتحقق من إصدارات 2 من 2 `Ed25519 + ML-DSA-65`.",
     cta_download_app: "تنزيل التطبيق",
     cta_launch_web_vault: "فتح Web Vault",
@@ -257,7 +257,7 @@ const ZH: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "只有您掌握密钥",
-            "文件在上传前即在您的设备上加密—除非您主动选择启用，否则绝不会静默写入系统钥匙串。网关会检查 AWS CSE 请求头、每 `64 KiB` 全流滑动窗口 Q32.32 香农熵（≥ 7.9 bits/byte）以及 `151` 节点魔数—未加密的上传会被 `AccessDenied` 拒绝。",
+            "文件在上传前即在您的设备上加密—密钥绝不会写入系统钥匙串。网关会检查 AWS CSE 请求头、每 `64 KiB` 全流滑动窗口 Q32.32 香农熵（≥ 7.9 bits/byte）以及 `151` 节点魔数—未加密的上传会被 `AccessDenied` 拒绝。",
         ),
         (
             "完整 S3 与经济型版本控制",
@@ -288,7 +288,7 @@ const ZH: HomeCopy = HomeCopy {
     how_s3_docs_link_label: "带外读取与清单 API 说明",
     how_s3_fine_after_link: "。",
     how_app_h3: "2. S3nomi 应用",
-    how_app_body: "一款开源（`MIT OR Apache-2.0`）的跨平台 Flutter + Rust 客户端，支持 Linux、macOS、Windows、Web、Android 与 iOS—并附带共享核心的 `s3nomi-cli`（`audit-web`、`self-verify`）。支持 3 种无密钥初始化方式：256 位保险库密钥（`.s3nomi-kit` / 24 词 BIP-39 恢复套件 / 二维码）、12 字符 `SLOT4-SAS4-PIN4`（`K7M4-9R2W-T8X3`）`X-Wing` 配对（`X25519 + ML-KEM-768`），或 64 MiB Argon2id v0x13（`s3nomi-v3-argon2id-tenant-salt`）主密码短语。提供 3 种本地保险库安全模式—仅 RAM 会话解锁、本地密码短语/PIN 加密配置文件，或显式授权的系统钥匙串/硬件密钥库（绝不静默写入系统钥匙串）—采用 8 MiB STREAM ChaCha20-Poly1305（`S3N\\x03`）与保前缀 SIV 路径加密（GUI 与 CLI 路径零冲突）。",
+    how_app_body: "一款开源（`MIT OR Apache-2.0`）的跨平台 Flutter + Rust 客户端，支持 Linux、macOS、Windows、Web、Android 与 iOS—并附带共享核心的 `s3nomi-cli`（`audit-web`、`self-verify`）。支持 3 种无密钥初始化方式：256 位保险库密钥（`.s3nomi-kit` / 24 词 BIP-39 恢复套件 / 二维码）、12 字符 `SLOT4-SAS4-PIN4`（`K7M4-9R2W-T8X3`）`X-Wing` 配对（`X25519 + ML-KEM-768`），或 64 MiB Argon2id v0x13（`s3nomi-v3-argon2id-tenant-salt`）主密码短语。提供 3 种本地保险库安全模式—冷恢复套件解锁（`mlock` 仅驻留 RAM）、本地密码短语/PIN 密封 `.s3nomi-profile.v3` 配置文件，或无痕临时会话（零系统钥匙串写入）—采用 8 MiB STREAM ChaCha20-Poly1305（`S3N\\x03`）与默认启用的保前缀 SIV 路径加密（`\"pm\": \"siv\"`，GUI 与 CLI 路径零冲突）。",
     how_app_fine: "默认启用带外 Autonomi P2P 读取（原生 `QUIC`，WebAssembly 中为 `WebRTC Direct`），仅需 `< 1.2 MiB` 内存且零网关出口流量。导出 `.s3nomi-manifest.v3` 进行脱离网关的主权恢复，配置 `S3G\\x01` 2-of-3 Shamir 家庭守护者恢复（长辈预设：冰箱安全卡、远程 `SLOT4-SAS4-PIN4` `X-Wing` 手机救援，或零服务端托管的 2 次扫码光学救援），并验证 2-of-2 `Ed25519 + ML-DSA-65` 发布版本。",
     cta_download_app: "下载应用",
     cta_launch_web_vault: "启动 Web Vault",
@@ -323,7 +323,7 @@ const RU: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "Ключи хранятся только у вас",
-            "Файлы шифруются на вашем устройстве до загрузки и никогда не сохраняются в системную связку ключей без вашего явного согласия. Шлюз проверяет заголовки AWS CSE, скользящую энтропию Шеннона Q32.32 по каждому блоку `64 KiB` (≥ 7.9 бит/байт) и сигнатуры `151` узла, отклоняя незашифрованные загрузки ошибкой `AccessDenied`.",
+            "Файлы шифруются на вашем устройстве до загрузки, а секреты никогда не записываются в системную связку ключей. Шлюз проверяет заголовки AWS CSE, скользящую энтропию Шеннона Q32.32 по каждому блоку `64 KiB` (≥ 7.9 бит/байт) и сигнатуры `151` узла, отклоняя незашифрованные загрузки ошибкой `AccessDenied`.",
         ),
         (
             "Полный S3 с экономичным версионированием",
@@ -354,7 +354,7 @@ const RU: HomeCopy = HomeCopy {
     how_s3_docs_link_label: "внеполосном чтении и API манифестов",
     how_s3_fine_after_link: ".",
     how_app_h3: "2. Приложение S3nomi",
-    how_app_body: "Открытый (`MIT OR Apache-2.0`) кроссплатформенный клиент на Flutter + Rust для Linux, macOS, Windows, веба, Android и iOS — в паре с консольной утилитой `s3nomi-cli` на общем ядре (`audit-web`, `self-verify`). Начните с 3 способов подключения без ключей: 256-битного ключа хранилища (`.s3nomi-kit` / 24-словный набор восстановления BIP-39 / QR), 12-символьного сопряжения `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) по `X-Wing` (`X25519 + ML-KEM-768`) или мастер-парольной фразы Argon2id v0x13 на 64 MiB (`s3nomi-v3-argon2id-tenant-salt`). Выберите 1 из 3 режимов локального хранилища — разблокировка сессии только в RAM, локальный профиль под паролем/PIN или явное подключение системного хранилища ключей / аппаратного модуля (без скрытой записи в связку ключей ОС) — с потоковым шифрованием 8 MiB STREAM ChaCha20-Poly1305 (`S3N\\x03`) и сохраняющим префиксы SIV-шифрованием путей (ноль коллизий между GUI и CLI).",
+    how_app_body: "Открытый (`MIT OR Apache-2.0`) кроссплатформенный клиент на Flutter + Rust для Linux, macOS, Windows, веба, Android и iOS — в паре с консольной утилитой `s3nomi-cli` на общем ядре (`audit-web`, `self-verify`). Начните с 3 способов подключения без ключей: 256-битного ключа хранилища (`.s3nomi-kit` / 24-словный набор восстановления BIP-39 / QR), 12-символьного сопряжения `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) по `X-Wing` (`X25519 + ML-KEM-768`) или мастер-парольной фразы Argon2id v0x13 на 64 MiB (`s3nomi-v3-argon2id-tenant-salt`). Выберите 1 из 3 режимов локального хранилища — разблокировка холодным набором восстановления (`mlock` только в RAM), локальный профиль `.s3nomi-profile.v3` под паролем/PIN или амнезическая временная сессия (ноль записей в связку ключей ОС) — с потоковым шифрованием 8 MiB STREAM ChaCha20-Poly1305 (`S3N\\x03`) и включённым по умолчанию сохраняющим префиксы SIV-шифрованием путей (`\"pm\": \"siv\"`, ноль коллизий между GUI и CLI).",
     how_app_fine: "По умолчанию внеполосное P2P-чтение в Autonomi (`QUIC` нативно, `WebRTC Direct` в WebAssembly) работает в потоковом режиме в `< 1.2 MiB` ОЗУ с нулевым трафиком через шлюз. Экспортируйте `.s3nomi-manifest.v3` для суверенного восстановления без шлюза, настраивайте восстановление Шамира 2 из 3 `S3G\\x01` с семейными хранителями (пресет «Для старших»: карточка безопасности на холодильник, удалённое спасение по телефону `SLOT4-SAS4-PIN4` `X-Wing` или оптическое восстановление за 2 сканирования без хранения на сервере) и проверяйте релизы 2 из 2 `Ed25519 + ML-DSA-65`.",
     cta_download_app: "Скачать приложение",
     cta_launch_web_vault: "Открыть Web Vault",
@@ -389,7 +389,7 @@ const HI: HomeCopy = HomeCopy {
     feature_cards: [
         (
             "कुंजियाँ केवल आपके पास रहती हैं",
-            "फ़ाइलें अपलोड होने से पहले आपके डिवाइस पर एन्क्रिप्ट होती हैं—और आपकी स्पष्ट अनुमति के बिना OS कीचेन में कभी चुपचाप नहीं लिखी जातीं। गेटवे AWS CSE हेडर, प्रत्येक `64 KiB` पर पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी (≥ 7.9 बिट/बाइट) और `151`-नोड मैजिक बाइट्स की जाँच करता है—और बिना एन्क्रिप्ट किए अपलोड को `AccessDenied` से अस्वीकार करता है।",
+            "फ़ाइलें अपलोड होने से पहले आपके डिवाइस पर एन्क्रिप्ट होती हैं—और गुप्त कुंजियाँ कभी भी OS कीचेन में नहीं लिखी जातीं। गेटवे AWS CSE हेडर, प्रत्येक `64 KiB` पर पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी (≥ 7.9 बिट/बाइट) और `151`-नोड मैजिक बाइट्स की जाँच करता है—और बिना एन्क्रिप्ट किए अपलोड को `AccessDenied` से अस्वीकार करता है।",
         ),
         (
             "किफ़ायती वर्ज़निंग के साथ पूर्ण S3",
@@ -420,7 +420,7 @@ const HI: HomeCopy = HomeCopy {
     how_s3_docs_link_label: "आउट-ऑफ़-बैंड रीड तथा मैनिफ़ेस्ट API",
     how_s3_fine_after_link: " के बारे में पढ़ें।",
     how_app_h3: "2. S3nomi ऐप",
-    how_app_body: "Linux, macOS, Windows, Web, Android और iOS के लिए एक ओपन-सोर्स (`MIT OR Apache-2.0`) क्रॉस-प्लेटफ़ॉर्म Flutter + Rust क्लाइंट—साझा-कोर `s3nomi-cli` (`audit-web`, `self-verify`) के साथ। 3-तरफ़ा बिना-कुंजी ऑनबोर्डिंग से शुरू करें: 256-बिट वॉल्ट कुंजी (`.s3nomi-kit` / 24-शब्द BIP-39 रिकवरी किट / QR), 12-अक्षरों की `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) `X-Wing` पेयरिंग (`X25519 + ML-KEM-768`), या 64 MiB Argon2id v0x13 (`s3nomi-v3-argon2id-tenant-salt`) मास्टर पासफ़्रेज़। 3 स्थानीय वॉल्ट मोड में से 1 चुनें—केवल-RAM सत्र अनलॉक, स्थानीय पासफ़्रेज़/PIN-एन्क्रिप्टेड वॉल्ट प्रोफ़ाइल, या स्पष्ट सहमति से OS कीचेन / हार्डवेयर कीस्टोर (कोई चुपचाप OS कीचेन लेखन नहीं)—8 MiB STREAM ChaCha20-Poly1305 (`S3N\\x03`) और प्रीफ़िक्स-संरक्षित SIV पथ एन्क्रिप्शन (शून्य GUI/CLI पथ टकराव) के साथ।",
+    how_app_body: "Linux, macOS, Windows, Web, Android और iOS के लिए एक ओपन-सोर्स (`MIT OR Apache-2.0`) क्रॉस-प्लेटफ़ॉर्म Flutter + Rust क्लाइंट—साझा-कोर `s3nomi-cli` (`audit-web`, `self-verify`) के साथ। 3-तरफ़ा बिना-कुंजी ऑनबोर्डिंग से शुरू करें: 256-बिट वॉल्ट कुंजी (`.s3nomi-kit` / 24-शब्द BIP-39 रिकवरी किट / QR), 12-अक्षरों की `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) `X-Wing` पेयरिंग (`X25519 + ML-KEM-768`), या 64 MiB Argon2id v0x13 (`s3nomi-v3-argon2id-tenant-salt`) मास्टर पासफ़्रेज़। 3 स्थानीय वॉल्ट मोड में से 1 चुनें—कोल्ड रिकवरी किट अनलॉक (`mlock` केवल-RAM), स्थानीय पासफ़्रेज़/PIN-सीलबंद `.s3nomi-profile.v3` प्रोफ़ाइल, या अस्थायी एम्नेसिक सत्र (शून्य OS कीचेन लेखन)—8 MiB STREAM ChaCha20-Poly1305 (`S3N\\x03`) और डिफ़ॉल्ट प्रीफ़िक्स-संरक्षित SIV पथ एन्क्रिप्शन (`\"pm\": \"siv\"`, शून्य GUI/CLI पथ टकराव) के साथ।",
     how_app_fine: "डिफ़ॉल्ट आउट-ऑफ़-बैंड Autonomi P2P रीड (नेटिव में `QUIC`, WebAssembly में `WebRTC Direct`) शून्य गेटवे निकास के साथ `< 1.2 MiB` RAM में स्ट्रीम होते हैं। गेटवे-ऑफ़लाइन संप्रभु रिकवरी के लिए `.s3nomi-manifest.v3` निर्यात करें, `S3G\\x01` 2-ऑफ़-3 शमीर पारिवारिक संरक्षक रिकवरी कॉन्फ़िगर करें (बुज़ुर्ग प्रीसेट: फ़्रिज सुरक्षा कार्ड, दूरस्थ `SLOT4-SAS4-PIN4` `X-Wing` फ़ोन बचाव, या बिना सर्वर कस्टडी के 2-स्कैन ऑप्टिकल बचाव), और 2-ऑफ़-2 `Ed25519 + ML-DSA-65` रिलीज़ सत्यापित करें।",
     cta_download_app: "ऐप डाउनलोड करें",
     cta_launch_web_vault: "Web Vault खोलें",

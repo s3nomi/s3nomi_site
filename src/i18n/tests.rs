@@ -1399,50 +1399,76 @@ fn all_six_locales_disclose_differentially_private_macro_zone_capacity_planning(
 }
 
 #[test]
-fn all_six_locales_disclose_s3nomi_link_object_blind_shares_and_offline_pq_abuse_escrow() {
-    let required_tokens = [
-        "https://s3nomi.link/s/",
-        "sealed_issuer_box",
-        "seal_box_hybrid_pq",
-        "1,200",
+fn all_six_locales_enforce_zero_link_sharing_advertising_and_statutory_dmca_contacts() {
+    let required_terms_dmca_tokens = [
         "dmca@s3nomi.net",
         "dmca.copyright.gov",
         "stop@s3nomi.net",
+        "/_s3nomi/notices",
     ];
-    let forbidden_tokens = ["app.s3nomi.net/s/", "GET /_s3nomi/shares?bucket="];
+    let forbidden_share_tokens = [
+        "s3nomi.link",
+        "app.s3nomi.net/s/",
+        "/_s3nomi/shares",
+        "sealed_issuer_box",
+        "seal_box_hybrid_pq",
+        "S3S\\x01",
+        "open-share",
+        "share_cap",
+        "s3nomi_oob_wasm",
+        "/s/<share_id>",
+    ];
 
     for loc in ALL_LOCALES {
         let code = loc.code();
         let t = legal::terms_copy(loc);
-        let terms_dmca = [t.c9_1, t.c9_2_after_email, t.c9_4_strong, t.c9_4_body].join("\n");
+        let terms_all = [
+            t.c3_1,
+            t.c3_4,
+            t.c4_1_before_link,
+            t.c4_2_after_link,
+            t.c4_5,
+            t.c5_2,
+            t.s8_responsibility,
+            t.c9_1,
+            t.c9_2_after_email,
+            t.c9_3_body,
+            t.c9_4_strong,
+            t.c9_4_body,
+        ]
+        .join("\n");
+
+        for token in required_terms_dmca_tokens {
+            assert!(
+                terms_all.contains(token),
+                "[{code}] terms must disclose statutory DMCA/AUP contact `{token}`"
+            );
+        }
+        assert!(
+            terms_all.contains("/pricing#renew-pass") && terms_all.contains("revoke_renewal"),
+            "[{code}] terms must disclose pass renewal and revoke_renewal"
+        );
 
         let p = legal::privacy_copy(loc);
-        let priv_shares = [p.s3_p, p.s4_alert_body].join("\n");
+        let priv_all = [p.s3_p, p.s4_alert_body].join("\n");
 
         let le = legal::law_enforcement_copy(loc);
-        let le_shares = le.s8_p;
+        let le_all = [le.s3_holds_body, le.s8_p].join("\n");
+
+        let d = docs::docs_copy(loc);
 
         for (page, text) in [
-            ("terms", terms_dmca.as_str()),
-            ("privacy", priv_shares.as_str()),
-            ("law_enforcement", le_shares),
+            ("terms", terms_all.as_str()),
+            ("privacy", priv_all.as_str()),
+            ("law_enforcement", le_all.as_str()),
+            ("docs.coord_standalone_desc", d.coord_standalone_desc),
         ] {
-            for token in required_tokens {
-                assert!(
-                    text.contains(token),
-                    "[{code}] {page} must disclose `{token}`"
-                );
-            }
-            for bad in forbidden_tokens {
+            for bad in forbidden_share_tokens {
                 assert!(
                     !text.contains(bad),
-                    "[{code}] {page} must not contain stale `{bad}`"
+                    "[{code}] {page} must not advertise or reference link-sharing token `{bad}`"
                 );
             }
-            assert!(
-                !text.contains("`/s/<share_id>`"),
-                "[{code}] {page} must not contain unprefixed `/s/<share_id>`"
-            );
         }
     }
 }

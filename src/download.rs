@@ -1519,8 +1519,8 @@ mod tests {
         assert!(html.contains("3 local vault postures"));
         assert!(html.contains("OS Keychain"));
         assert!(
-            html.contains("zero silent OS Keychain writes")
-                || html.contains("never writes secrets silently to the OS Keychain")
+            html.contains("zero OS Keychain writes")
+                || html.contains("never writes secrets to the OS Keychain")
         );
         assert!(html.contains("QUIC"));
         assert!(html.contains("WebRTC Direct"));

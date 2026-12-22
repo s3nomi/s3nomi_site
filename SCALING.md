@@ -32,7 +32,7 @@ Operator capacity guide for **`s3nomi_site`** (`https://s3nomi.net`), detailing 
 
 When you want complete CPU, network, and disk-I/O fault isolation between public web/checkout/pairing traffic (`https://s3nomi.net`) and heavy S3 object uploads (`https://s3.s3nomi.net`):
 
-1. Provision a small dedicated Linux server (`2–4` vCPU, `4–8 GiB` RAM, local NVMe) for **`s3nomi.net`** (and optionally `app.s3nomi.net` / `s3nomi.link` / `releases.s3nomi.net`).
+1. Provision a small dedicated Linux server (`2–4` vCPU, `4–8 GiB` RAM, local NVMe) for **`s3nomi.net`** (and optionally `app.s3nomi.net` / `releases.s3nomi.net`).
 2. Run `caddy`, `s3nomi_site`, `/var/lib/s3nomi_site/orders.jsonl`, `/etc/s3nomi/blind_index.key`, and `s3nomi_provisioner` together on the web host.
 3. Configure an encrypted WireGuard point-to-point link (`wg0`, e.g., `100.64.0.1` web host `<->` `100.64.0.2` `s3nomi` storage host).
 4. Set `S3NOMI_ADMIN_URL="http://100.64.0.2:8080"` in `/etc/s3nomi/s3nomi_site.env` and pass `--admin-url http://100.64.0.2:8080` to `s3nomi_provisioner` (`validate_local_admin_base_url` and `s3nomi`'s `verify_admin_http_request` natively allow direct `100.64.0.0/10` WireGuard traffic while rejecting proxy-forwarded headers).

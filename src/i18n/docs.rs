@@ -117,7 +117,7 @@ const EN: DocsCopy = DocsCopy {
     coord_datamap_desc: "The Autonomi DataMap (`self_encryption::DataMap`, re-exported as `ant_core::data::DataMap`) for the stored container: the pointer that lets a client locate and fetch the chunks. In HTTP headers it is prefixed with `autonomi://` followed by JSON. In the manifest it is plain JSON (alongside parsed `datamap_json`).",
     coord_batch_offset_desc: "Byte offset of your object inside that container. Small files (≤ 18 MB) are batched together into ~18 MiB containers in async mode, so this is often non-zero. It is `0` for a standalone object.",
     coord_file_length_desc: "Length in bytes of your object. Your object is the slice `[batch-offset, batch-offset + file-length)` of the downloaded container.",
-    coord_standalone_desc: "Boolean isolation marker (`true` or `false`). Set to `true` when an object was uploaded into its own isolated 1-object Autonomi container via `x-s3nomi-standalone: true` (or `x-amz-meta-s3nomi-standalone: true`, carrying the 12 MiB standalone minimum billable quota floor) so sharing its DataMap never exposes sibling objects in a shared ~18 MiB batch container (`false` for multi-object batched containers).",
+    coord_standalone_desc: "Boolean isolation marker (`true` or `false`). Set to `true` when an object was uploaded into its own isolated 1-object Autonomi container via `x-s3nomi-standalone: true` (or `x-amz-meta-s3nomi-standalone: true`, carrying the 12 MiB standalone minimum billable quota floor) so Out-of-Band P2P range reads address a dedicated single-object container (`batch_offset == 0`) without downloading a multi-object ~18 MiB batch container (`false` for multi-object batched containers).",
 
     sources_h2: "Where to get them",
     s1_h3: "1. At write time: synchronous PutObject, CopyObject, or CompleteMultipartUpload",
@@ -166,7 +166,7 @@ const EN: DocsCopy = DocsCopy {
         ),
         (
             "Ciphertext in, ciphertext out — plus client-side SIV filename privacy.",
-            "Every object must be encrypted client-side before upload (unencrypted or compressed-plaintext uploads are rejected with `403 AccessDenied`). `s3nomi_app` and `s3nomi-cli` handle payload encryption and prefix-preserving SIV filename encryption automatically; with external tools, use `rclone crypt` (`filename_encryption = standard`) and optional `--require-opaque-keys`.",
+            "Every object must be encrypted client-side before upload (unencrypted or compressed-plaintext uploads are rejected with `403 AccessDenied`). `s3nomi_app` and `s3nomi-cli` enable payload encryption and prefix-preserving SIV filename encryption (`pm: siv`) automatically by default; with external tools, use `rclone crypt` (`filename_encryption = standard`) and optional `--require-opaque-keys`.",
         ),
         (
             "Overwrites, versioning, and quota.",
@@ -223,7 +223,7 @@ const ES: DocsCopy = DocsCopy {
     coord_datamap_desc: "El DataMap de Autonomi (`self_encryption::DataMap`, reexportado como `ant_core::data::DataMap`) del contenedor almacenado: el puntero que permite a un cliente localizar y descargar los fragmentos. En encabezados HTTP lleva el prefijo `autonomi://` seguido de JSON. En el manifiesto es JSON plano (junto con `datamap_json` ya analizado).",
     coord_batch_offset_desc: "Desplazamiento en bytes de su objeto dentro de ese contenedor. Los archivos pequeños (≤ 18 MB) se agrupan en contenedores de ~18 MiB en modo asíncrono, por lo que suele ser distinto de cero. Es `0` para un objeto aislado.",
     coord_file_length_desc: "Longitud en bytes de su objeto. Su objeto corresponde al segmento `[batch-offset, batch-offset + file-length)` del contenedor descargado.",
-    coord_standalone_desc: "Marcador booleano de aislamiento (`true` o `false`). Vale `true` cuando un objeto se subió a su propio contenedor Autonomi aislado de 1 objeto mediante `x-s3nomi-standalone: true` (o `x-amz-meta-s3nomi-standalone: true`, con el piso mínimo facturable de cuota de 12 MiB para objetos aislados), de modo que compartir su DataMap nunca exponga objetos vecinos en un contenedor por lotes de ~18 MiB (`false` para contenedores por lotes de múltiples objetos).",
+    coord_standalone_desc: "Marcador booleano de aislamiento (`true` o `false`). Vale `true` cuando un objeto se subió a su propio contenedor Autonomi aislado de 1 objeto mediante `x-s3nomi-standalone: true` (o `x-amz-meta-s3nomi-standalone: true`, con el piso mínimo facturable de cuota de 12 MiB para objetos aislados), de modo que las lecturas P2P fuera de banda por rango apunten a un contenedor dedicado de un solo objeto (`batch_offset == 0`) sin descargar un contenedor por lotes de ~18 MiB (`false` para contenedores por lotes de múltiples objetos).",
 
     sources_h2: "Dónde obtenerlas",
     s1_h3: "1. Al escribir: PutObject, CopyObject o CompleteMultipartUpload síncrono",
@@ -272,7 +272,7 @@ const ES: DocsCopy = DocsCopy {
         ),
         (
             "Texto cifrado entra, texto cifrado sale — más privacidad SIV de nombres de archivo en el cliente.",
-            "Lo que recuperan es exactamente lo que subieron: ya cifrado en el cliente (y verificado en cada bloque de `64 KiB` mediante entropía de Shannon Q32.32 en ventana deslizante sobre todo el flujo e inspección de `151` nodos). Tanto `s3nomi_app` como `s3nomi-cli` de núcleo compartido (`audit-web`, `self-verify`) cifran los nombres de archivo usando cifrado de rutas SIV que preserva prefijos con cero colisiones entre GUI y CLI. Para herramientas S3 de terceros, combinen `rclone crypt` (`filename_encryption = standard` EME) y `--require-opaque-keys` opcional para mantener opacos también los nombres sensibles. Conserven sus claves, porque nadie más puede descifrarlo.",
+            "Lo que recuperan es exactamente lo que subieron: ya cifrado en el cliente (y verificado en cada bloque de `64 KiB` mediante entropía de Shannon Q32.32 en ventana deslizante sobre todo el flujo e inspección de `151` nodos). Tanto `s3nomi_app` como `s3nomi-cli` de núcleo compartido (`audit-web`, `self-verify`) cifran los nombres de archivo por defecto usando cifrado de rutas SIV que preserva prefijos (`pm: siv`) con cero colisiones entre GUI y CLI. Para herramientas S3 de terceros, combinen `rclone crypt` (`filename_encryption = standard` EME) y `--require-opaque-keys` opcional para mantener opacos también los nombres sensibles. Conserven sus claves, porque nadie más puede descifrarlo.",
         ),
         (
             "Sobrescrituras, versionado y cuota.",
@@ -329,7 +329,7 @@ const AR: DocsCopy = DocsCopy {
     coord_datamap_desc: "خريطة بيانات Autonomi (`self_encryption::DataMap`، المُعاد تصديرها كـ `ant_core::data::DataMap`) للحاوية المخزنة: المؤشر الذي يمكّن العميل من تحديد موقع الأجزاء وجلبها. في ترويسات HTTP تسبقه البادئة `autonomi://` متبوعة بـ JSON. وفي بيان القائمة يكون JSON صريحًا (إلى جانب `datamap_json` المحلَّل).",
     coord_batch_offset_desc: "إزاحة البايت الخاصة بكائنك داخل تلك الحاوية. تُجمَّع الملفات الصغيرة (≤ 18 MB) معًا في حاويات بحجم ~18 MiB في الوضع غير المتزامن، لذا غالبًا ما تكون غير صفرية. وتكون `0` للكائن المستقل.",
     coord_file_length_desc: "طول كائنك بالبايت. كائنك هو الشريحة `[batch-offset, batch-offset + file-length)` من الحاوية المنزَّلة.",
-    coord_standalone_desc: "مؤشر عزل منطقي (`true` أو `false`). يُضبط على `true` عند رفع الكائن في حاوية Autonomi معزولة لكائن واحد عبر `x-s3nomi-standalone: true` (أو `x-amz-meta-s3nomi-standalone: true`، مع حد أدنى قابل للفوترة قدره 12 MiB للحصة المستقلة) بحيث لا يكشف مشاركة DataMap الخاص به عن أي كائنات شقيقة في حاوية دفعات مشتركة بحجم ~18 MiB (`false` للحاويات المجمّعة متعددة الكائنات).",
+    coord_standalone_desc: "مؤشر عزل منطقي (`true` أو `false`). يُضبط على `true` عند رفع الكائن في حاوية Autonomi معزولة لكائن واحد عبر `x-s3nomi-standalone: true` (أو `x-amz-meta-s3nomi-standalone: true`، مع حد أدنى قابل للفوترة قدره 12 MiB للحصة المستقلة) بحيث تخاطب قراءات النطاق P2P خارج النطاق حاوية مخصصة لكائن واحد (`batch_offset == 0`) دون تنزيل حاوية دفعات متعددة الكائنات بحجم ~18 MiB (`false` للحاويات المجمّعة متعددة الكائنات).",
 
     sources_h2: "من أين تحصل عليها",
     s1_h3: "1. وقت الكتابة: PutObject أو CopyObject أو CompleteMultipartUpload متزامن",
@@ -435,7 +435,7 @@ const ZH: DocsCopy = DocsCopy {
     coord_datamap_desc: "已存储容器的 Autonomi DataMap（`self_encryption::DataMap`，重导出为 `ant_core::data::DataMap`）：客户端用于定位并拉取分块的指针。在 HTTP 响应头中以 `autonomi://` 为前缀后接 JSON；在清单中则为纯 JSON（同时附带已解析的 `datamap_json`）。",
     coord_batch_offset_desc: "您的对象在该容器内的字节偏移量。异步模式下小文件（≤ 18 MB）会被打包进约 ~18 MiB 的容器中，因此该值通常非零；独立对象则为 `0`。",
     coord_file_length_desc: "您的对象的字节长度。您的对象即为所下载容器的 `[batch-offset, batch-offset + file-length)` 切片。",
-    coord_standalone_desc: "布尔隔离标记（`true` 或 `false`）。当对象通过 `x-s3nomi-standalone: true`（或 `x-amz-meta-s3nomi-standalone: true`，附带 12 MiB 独立最小计费配额下限）上传到独立的单对象 Autonomi 容器时，该值为 `true`，从而确保分享其 DataMap 时绝不会暴露共享 ~18 MiB 批处理容器中的同批对象（多对象批处理容器则为 `false`）。",
+    coord_standalone_desc: "布尔隔离标记（`true` 或 `false`）。当对象通过 `x-s3nomi-standalone: true`（或 `x-amz-meta-s3nomi-standalone: true`，附带 12 MiB 独立最小计费配额下限）上传到独立的单对象 Autonomi 容器时，该值为 `true`，从而使带外 P2P 范围读取直接定位单对象专属容器（`batch_offset == 0`），无需下载 ~18 MiB 多对象批处理容器（多对象批处理容器则为 `false`）。",
 
     sources_h2: "如何获取坐标",
     s1_h3: "1. 写入时：同步 PutObject、CopyObject 或 CompleteMultipartUpload",
@@ -484,7 +484,7 @@ const ZH: DocsCopy = DocsCopy {
         ),
         (
             "密文进、密文出——外加客户端 SIV 文件名隐私。",
-            "您取回的数据与上传的完全一致：已在客户端完成加密（并在每 `64 KiB` 块上通过全流滑动窗口 Q32.32 香农熵及 `151` 节点格式检查验证）。`s3nomi_app` 与共享核心 `s3nomi-cli`（`audit-web`、`self-verify`）均使用保留前缀的 SIV 路径加密且零 GUI/CLI 路径冲突。若使用第三方 S3 工具，请搭配 `rclone crypt`（`filename_encryption = standard` EME）和可选参数 `--require-opaque-keys` 以确保敏感文件名同样保持不透明。请妥善保管您的密钥，因为没有任何其他人能够解密。",
+            "您取回的数据与上传的完全一致：已在客户端完成加密（并在每 `64 KiB` 块上通过全流滑动窗口 Q32.32 香农熵及 `151` 节点格式检查验证）。`s3nomi_app` 与共享核心 `s3nomi-cli`（`audit-web`、`self-verify`）均默认启用保留前缀的 SIV 路径加密（`pm: siv`），且零 GUI/CLI 路径冲突。若使用第三方 S3 工具，请搭配 `rclone crypt`（`filename_encryption = standard` EME）和可选参数 `--require-opaque-keys` 以确保敏感文件名同样保持不透明。请妥善保管您的密钥，因为没有任何其他人能够解密。",
         ),
         (
             "覆盖、版本控制与配额。",
@@ -541,7 +541,7 @@ const RU: DocsCopy = DocsCopy {
     coord_datamap_desc: "Autonomi DataMap (`self_encryption::DataMap`, реэкспортируется как `ant_core::data::DataMap`) сохранённого контейнера: указатель, позволяющий клиенту найти и скачать фрагменты. В HTTP-заголовках начинается с префикса `autonomi://`, за которым следует JSON. В манифесте передаётся как обычный JSON (наряду с разобранным `datamap_json`).",
     coord_batch_offset_desc: "Смещение вашего объекта в байтах внутри контейнера. Небольшие файлы (≤ 18 MB) в асинхронном режиме объединяются в пакетные контейнеры размером ~18 MiB, поэтому это значение часто ненулевое. Для изолированного объекта равно `0`.",
     coord_file_length_desc: "Длина вашего объекта в байтах. Ваш объект — это срез `[batch-offset, batch-offset + file-length)` загруженного контейнера.",
-    coord_standalone_desc: "Логический маркер изоляции (`true` или `false`). Имеет значение `true`, если объект был загружен в собственный изолированный однообъектный контейнер Autonomi с заголовком `x-s3nomi-standalone: true` (или `x-amz-meta-s3nomi-standalone: true` с минимальным тарифицируемым порогом квоты 12 MiB для изолированных объектов), благодаря чему передача его DataMap никогда не раскроет соседние объекты в общем пакетном контейнере ~18 MiB (`false` для многообъектных пакетных контейнеров).",
+    coord_standalone_desc: "Логический маркер изоляции (`true` или `false`). Имеет значение `true`, если объект был загружен в собственный изолированный однообъектный контейнер Autonomi с заголовком `x-s3nomi-standalone: true` (или `x-amz-meta-s3nomi-standalone: true` с минимальным тарифицируемым порогом квоты 12 MiB для изолированных объектов), благодаря чему внеполосные диапазонные P2P-чтения обращаются к выделенному однообъектному контейнеру (`batch_offset == 0`) без загрузки многообъектного пакетного контейнера ~18 MiB (`false` для многообъектных пакетных контейнеров).",
 
     sources_h2: "Где их получить",
     s1_h3: "1. При записи: синхронный PutObject, CopyObject или CompleteMultipartUpload",
@@ -590,7 +590,7 @@ const RU: DocsCopy = DocsCopy {
         ),
         (
             "Шифротекст на входе, шифротекст на выходе — плюс клиентская приватность имён файлов через SIV.",
-            "Вы получаете ровно то, что загрузили: данные уже зашифрованы на стороне клиента (и проверены по каждому блоку `64 KiB` скользящим окном энтропии Шеннона Q32.32 по всему потоку и анализом `151` узла). И `s3nomi_app`, и `s3nomi-cli` с общим ядром (`audit-web`, `self-verify`) шифруют имена файлов с помощью SIV-шифрования путей с сохранением префиксов без коллизий между GUI и CLI. Для сторонних S3-инструментов используйте `rclone crypt` (`filename_encryption = standard` EME) и опцию `--require-opaque-keys`, чтобы чувствительные имена файлов оставались непрозрачными. Берегите свои ключи: никто другой не сможет их расшифровать.",
+            "Вы получаете ровно то, что загрузили: данные уже зашифрованы на стороне клиента (и проверены по каждому блоку `64 KiB` скользящим окном энтропии Шеннона Q32.32 по всему потоку и анализом `151` узла). И `s3nomi_app`, и `s3nomi-cli` с общим ядром (`audit-web`, `self-verify`) по умолчанию шифруют имена файлов с помощью SIV-шифрования путей с сохранением префиксов (`pm: siv`) без коллизий между GUI и CLI. Для сторонних S3-инструментов используйте `rclone crypt` (`filename_encryption = standard` EME) и опцию `--require-opaque-keys`, чтобы чувствительные имена файлов оставались непрозрачными. Берегите свои ключи: никто другой не сможет их расшифровать.",
         ),
         (
             "Перезапись, версионирование и квота.",
@@ -647,7 +647,7 @@ const HI: DocsCopy = DocsCopy {
     coord_datamap_desc: "संग्रहीत कंटेनर के लिए Autonomi DataMap (`self_encryption::DataMap`, जिसे `ant_core::data::DataMap` के रूप में पुनः निर्यात किया गया है): वह पॉइंटर जो क्लाइंट को चंक्स खोजने और लाने देता है। HTTP हेडर में इसके आगे `autonomi://` और फिर JSON होता है। मैनिफ़ेस्ट में यह सामान्य JSON होता है (पार्स किए गए `datamap_json` के साथ)।",
     coord_batch_offset_desc: "उस कंटेनर के भीतर आपके ऑब्जेक्ट का बाइट ऑफ़सेट। एसिंक मोड में छोटी फ़ाइलें (≤ 18 MB) ~18 MiB कंटेनरों में एक साथ बैच की जाती हैं, इसलिए यह अक्सर शून्येतर होता है। स्टैंडअलोन ऑब्जेक्ट के लिए यह `0` होता है।",
     coord_file_length_desc: "बाइट्स में आपके ऑब्जेक्ट की लंबाई। आपका ऑब्जेक्ट डाउनलोड किए गए कंटेनर का `[batch-offset, batch-offset + file-length)` स्लाइस होता है।",
-    coord_standalone_desc: "बूलियन आइसोलेशन मार्कर (`true` या `false`)। जब किसी ऑब्जेक्ट को `x-s3nomi-standalone: true` (या `x-amz-meta-s3nomi-standalone: true`, जिस पर 12 MiB स्टैंडअलोन न्यूनतम बिल योग्य कोटा फ़्लोर लागू होता है) के माध्यम से उसके अपने अलग 1-ऑब्जेक्ट Autonomi कंटेनर में अपलोड किया जाता है, तो यह `true` सेट होता है ताकि उसका DataMap साझा करने से साझा ~18 MiB बैच कंटेनर में अन्य सहोदर ऑब्जेक्ट कभी उजागर न हों (बहु-ऑब्जेक्ट बैच कंटेनरों के लिए `false`)।",
+    coord_standalone_desc: "बूलियन आइसोलेशन मार्कर (`true` या `false`)। जब किसी ऑब्जेक्ट को `x-s3nomi-standalone: true` (या `x-amz-meta-s3nomi-standalone: true`, जिस पर 12 MiB स्टैंडअलोन न्यूनतम बिल योग्य कोटा फ़्लोर लागू होता है) के माध्यम से उसके अपने अलग 1-ऑब्जेक्ट Autonomi कंटेनर में अपलोड किया जाता है, तो यह `true` सेट होता है ताकि आउट-ऑफ़-बैंड P2P रेंज रीड्स बहु-ऑब्जेक्ट ~18 MiB बैच कंटेनर डाउनलोड किए बिना समर्पित एकल-ऑब्जेक्ट कंटेनर (`batch_offset == 0`) को सीधे पढ़ सकें (बहु-ऑब्जेक्ट बैच कंटेनरों के लिए `false`)।",
 
     sources_h2: "इन्हें कहाँ से प्राप्त करें",
     s1_h3: "1. लिखते समय: सिंक्रोनस PutObject, CopyObject, या CompleteMultipartUpload",
@@ -696,7 +696,7 @@ const HI: DocsCopy = DocsCopy {
         ),
         (
             "सिफ़रटेक्स्ट अंदर, सिफ़रटेक्स्ट बाहर — साथ ही क्लाइंट-साइड SIV फ़ाइल नाम गोपनीयता।",
-            "आप जो वापस लाते हैं वह ठीक वही है जो आपने अपलोड किया था: क्लाइंट-साइड पर पहले से एन्क्रिप्टेड (और पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी और `151` नोड निरीक्षण द्वारा प्रत्येक `64 KiB` ब्लॉक पर सत्यापित)। `s3nomi_app` और साझा-कोर `s3nomi-cli` (`audit-web`, `self-verify`) दोनों शून्य GUI/CLI पथ टकराव के साथ प्रीफ़िक्स-संरक्षण SIV पथ एन्क्रिप्शन से फ़ाइल नाम एन्क्रिप्ट करते हैं। तृतीय-पक्ष S3 टूल के लिए `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` जोड़ें ताकि संवेदनशील फ़ाइल नाम अपारदर्शी रहें। अपनी कुंजियाँ सुरक्षित रखें, क्योंकि कोई और इसे डिक्रिप्ट नहीं कर सकता।",
+            "आप जो वापस लाते हैं वह ठीक वही है जो आपने अपलोड किया था: क्लाइंट-साइड पर पहले से एन्क्रिप्टेड (और पूर्ण-स्ट्रीम स्लाइडिंग-विंडो Q32.32 शैनन एन्ट्रॉपी और `151` नोड निरीक्षण द्वारा प्रत्येक `64 KiB` ब्लॉक पर सत्यापित)। `s3nomi_app` और साझा-कोर `s3nomi-cli` (`audit-web`, `self-verify`) दोनों डिफ़ॉल्ट रूप से शून्य GUI/CLI पथ टकराव के साथ प्रीफ़िक्स-संरक्षण SIV पथ एन्क्रिप्शन (`pm: siv`) से फ़ाइल नाम एन्क्रिप्ट करते हैं। तृतीय-पक्ष S3 टूल के लिए `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` जोड़ें ताकि संवेदनशील फ़ाइल नाम अपारदर्शी रहें। अपनी कुंजियाँ सुरक्षित रखें, क्योंकि कोई और इसे डिक्रिप्ट नहीं कर सकता।",
         ),
         (
             "ओवरराइट, वर्ज़निंग और कोटा।",

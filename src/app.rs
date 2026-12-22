@@ -5312,6 +5312,7 @@ fn AccountStatusNoticesSection(notices: Vec<AccountNoticeView>) -> impl IntoView
                                     .created_at_utc
                                     .clone()
                                     .unwrap_or_else(|| format!("{} ms", n.created_at_ms));
+                                let _ = &n.share_id;
                                 let restore_str = n
                                     .restore_eligible_after_utc
                                     .clone()
@@ -5331,10 +5332,6 @@ fn AccountStatusNoticesSection(notices: Vec<AccountNoticeView>) -> impl IntoView
                                             {n.bucket.map(|b| view! {
                                                 <dt>{p.notice_bucket_label}</dt>
                                                 <dd><code dir="ltr">{b}</code></dd>
-                                            })}
-                                            {n.share_id.map(|sid| view! {
-                                                <dt>{p.notice_share_label}</dt>
-                                                <dd><code dir="ltr">{format!("/s/{sid}")}</code></dd>
                                             })}
                                             {n.reason_code.map(|rc| view! {
                                                 <dt>{p.notice_reason_label}</dt>
@@ -10718,8 +10715,8 @@ mod tests {
             "ntc_dmca_1",
             "1709251199000",
             "2024-02-29 23:59:59 UTC",
-            "dmca_share_takedown",
-            "shr_abc123",
+            "dmca_takedown",
+            "",
             "sn-bkt615",
             "dmca_512c",
             "1710460799000",

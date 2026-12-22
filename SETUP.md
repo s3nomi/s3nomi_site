@@ -78,6 +78,8 @@ S3NOMI_SHA256_ANDROID="<64-hex>"
 STRIPE_SECRET_KEY_FILE="/run/s3nomi-secrets-site/stripe_secret_key.key"
 STRIPE_WEBHOOK_SECRET_FILE="/run/s3nomi-secrets-site/stripe_webhook_secret.key"
 STRIPE_PRICE_ID="price_REPLACE_ANNUAL_100_USD"
+# STRIPE_PASS_PRICE_ID="price_REPLACE_PASS_100_USD"
+# STRIPE_STARTER_PASS_PRICE_ID="price_REPLACE_STARTER_40_USD"
 STRIPE_TOPUP_PRICE_ID="price_REPLACE_TOPUP_10_USD"
 STRIPE_AUTOMATIC_TAX="true"
 # Optional Billing Portal config & custom portal CSP origin allowlist:
@@ -118,7 +120,7 @@ RUST_LOG="warn,s3nomi_site=info"
 - Logs zero PII/IPs to `/var/log/s3nomi_site` -> `/var/log/s3nomi-volatile/s3nomi_site` (`32 MiB` RAM `tmpfs`, `svlogd` `2 × 1 MiB` ring, `<= 24h` retention, never touching NVMe flash).
 
 ### 4.2 Caddy TLS 1.3 (`X25519MLKEM768`) Multi-Vhost Requirements
-In production, Caddy terminates hybrid post-quantum TLS 1.3 (`X25519MLKEM768`, `0x11ec`) across the five production vhosts (`s3nomi.net`, `app.s3nomi.net`, `s3nomi.link`, `releases.s3nomi.net`, and `s3.s3nomi.net`) with HTTP access logging disabled:
+In production, Caddy terminates hybrid post-quantum TLS 1.3 (`X25519MLKEM768`, `0x11ec`) across the four public production vhosts (`s3nomi.net`, `app.s3nomi.net`, `releases.s3nomi.net`, and `s3.s3nomi.net`) with HTTP access logging disabled:
 
 1. **`s3nomi.net` & `www.s3nomi.net` (`reverse_proxy 127.0.0.1:3000`):**
    - Configure `protocols tls1.3`, `trusted_proxies static 127.0.0.1/8 ::1`, `trusted_proxies_strict`, and `header_up X-Real-IP {client_ip}` so `extract_canonical_client_ip` / `extract_request_rate_key` and `EndpointRateLimiter::check_ssr_get` enforce accurate `/32` IPv4 and `/64` IPv6 hourly-rotated keyed-BLAKE3 digest limits.
@@ -136,15 +138,12 @@ In production, Caddy terminates hybrid post-quantum TLS 1.3 (`X25519MLKEM768`, `
      }
      ```
    - Set `flush_interval -1` and `response_header_timeout 30s` (`> 25s` internal `TimeoutLayer`, distinct from `s3.s3nomi.net`'s `300s` timeout for `240s` `?sync=true` S3 commits).
-2. **`app.s3nomi.net` (`s3nomi_app` WebAssembly Zero-Knowledge Vault — `/s/*` Disabled):**
+2. **`app.s3nomi.net` (`s3nomi_app` WebAssembly Zero-Knowledge Vault):**
    - Serves static WASM/JS vault assets under a hash-free `Content-Security-Policy` (`script-src 'self' 'wasm-unsafe-eval'`, `web/coi_bootstrap.js`) with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` so WebAssembly multi-threading (`SharedArrayBuffer` Argon2id / STREAM workers) runs at full native speed.
-   - Explicitly disables `/s/*` share-drop routes (`404` / no `/share.html` or `/_s3nomi/shares/*` served on `app.s3nomi.net`) to insulate the Web Vault and `s3nomi.net` from third-party URL blocklists.
-3. **`s3nomi.link` (Dedicated Share-Drop eTLD+1, Year-2 Post-Refund Tenure Eligible):**
-   - Serves share drops (silently unlocked only in a subscriber's second year past the refund period) strictly at **`https://s3nomi.link/s/<share_id>#<capsule_key>`**, rewriting `/s/*` to `/share.html` (`< 15 KiB` Flutter-free `s3nomi_oob_wasm` WebRTC Direct viewer) and reverse-proxying strictly unauthenticated read-only `GET`/`HEAD` `/_s3nomi/shares/{share_id}` (`405` on mutating methods, `HTTP 451 Unavailable For Legal Reasons` on DMCA/abuse-wiped shares, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`) to `127.0.0.1:8080`.
-4. **`releases.s3nomi.net` (Optional Mirror — `s3nomi_app` Signed Binaries, `SHA256SUMS` & 2-of-2 PQ `release-manifest.v1.json`):**
+3. **`releases.s3nomi.net` (Optional Mirror — `s3nomi_app` Signed Binaries, `SHA256SUMS` & 2-of-2 PQ `release-manifest.v1.json`):**
    - Optional self-hosted mirror for immutable versioned desktop/mobile/CLI binaries (`.AppImage`, `.dmg`, portable single-file `.exe`, `.apk`), `SHA256SUMS`, and `release-manifest.v1.json` (`Ed25519 + ML-DSA-65`); by default `/download` links directly to version-pinned GitHub Releases binaries (`https://github.com/s3nomi/s3nomi_app/releases/download/v<app_version>/<artifact>`) unless `S3NOMI_RELEASES_BASE_URL` is overridden.
-5. **`s3.s3nomi.net` (`s3nomi` S3 Storage Gateway):**
-   - Proxies `127.0.0.1:8080` (`response_header_timeout 300s`), blocks non-loopback `?secret_key=` query strings (`403 Forbidden`), routes capability-authenticated share endpoints (`POST /_s3nomi/shares` `{ capsule_id_token_b64, revoke_verifier_b64, capsule_b64, ttl_secs, max_opens }` with zero `bucket` or `key` persisted, `POST /_s3nomi/shares/status` batch probing, `DELETE /_s3nomi/shares/{share_id}` via `X-S3nomi-Share-Revoke-Token`, read-only `GET`/`HEAD /_s3nomi/shares/{share_id}`, and `GET /_s3nomi/notices` for `§ 512(g)` in-band notices), and applies browser CORS preflight + `Access-Control-Expose-Headers` (`ETag`, `Content-Length`, `Content-Range`, `x-amz-request-id`, `x-amz-version-id`, `x-amz-meta-s3nomi-cipher`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-amz-meta-standalone`, `x-s3nomi-has-more`, `x-s3nomi-next-cursor`, `x-s3nomi-stream`, `x-s3nomi-tenant-*`, `x-s3nomi-pending-notices`) scoped strictly to `https://app.s3nomi.net` (with read-only share-capsule CORS/serving on `https://s3nomi.link`).
+4. **`s3.s3nomi.net` (`s3nomi` S3 Storage Gateway):**
+   - Proxies `127.0.0.1:8080` (`response_header_timeout 300s`), blocks non-loopback `?secret_key=` query strings (`403 Forbidden`), serves authenticated `GET /_s3nomi/notices` for `§ 512(g)` and billing/terms in-band notices, and applies browser CORS preflight + `Access-Control-Expose-Headers` (`ETag`, `Content-Length`, `Content-Range`, `x-amz-request-id`, `x-amz-version-id`, `x-amz-meta-s3nomi-cipher`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-amz-meta-standalone`, `x-s3nomi-has-more`, `x-s3nomi-next-cursor`, `x-s3nomi-stream`, `x-s3nomi-tenant-*`, `x-s3nomi-pending-notices`) scoped strictly to `https://app.s3nomi.net`.
 
 ### 4.3 Split-Host Deployment Over WireGuard (Optional)
 If isolating `s3nomi_site` on a dedicated web host separate from the bare-metal `s3nomi` storage gateway:
@@ -162,7 +161,7 @@ External S3 tools default to virtual-hosted-style URLs (`{bucket}.s3.s3nomi.net`
 - **rclone (`~/.config/rclone/rclone.conf`):** Set `force_path_style = true` alongside `endpoint = https://s3.s3nomi.net` and `region = us-east-1`.
 - **restic:** Pass `-o s3.bucket-lookup=path` (e.g., `restic -r s3:https://s3.s3nomi.net/$S3NOMI_BUCKET -o s3.bucket-lookup=path snapshots`).
 - **Python `boto3`:** Configure `Config(s3={"addressing_style": "path"}, read_timeout=300)` against `endpoint_url="https://s3.s3nomi.net"` and `region_name="us-east-1"`.
-- **`s3nomi-cli`:** Uses path-style addressing against `https://s3.s3nomi.net` natively out of the box (with client-side `S3N\x03` encryption and prefix-preserving SIV paths).
+- **`s3nomi-cli`:** Uses path-style addressing against `https://s3.s3nomi.net` natively out of the box (with client-side `S3N\x03` encryption and prefix-preserving SIV paths enabled by default).
 
 ---
 
