@@ -41,9 +41,19 @@ fn i18n_sources_zero_wildcard_matches_and_deny_unreachable() {
         ("welcome.rs", include_str!("welcome.rs")),
         ("download.rs", include_str!("download.rs")),
         ("docs.rs", include_str!("docs.rs")),
+        ("docs_faq_simple.rs", include_str!("docs_faq_simple.rs")),
         ("mission.rs", include_str!("mission.rs")),
+        (
+            "home_mission_simple.rs",
+            include_str!("home_mission_simple.rs"),
+        ),
         ("faq.rs", include_str!("faq.rs")),
         ("legal.rs", include_str!("legal.rs")),
+        ("legal_simple.rs", include_str!("legal_simple.rs")),
+        (
+            "pricing_download_simple.rs",
+            include_str!("pricing_download_simple.rs"),
+        ),
         ("tests.rs", include_str!("tests.rs")),
     ] {
         assert!(
@@ -897,10 +907,20 @@ fn exhaustive_all_i18n_catalog_string_literals_non_empty_and_balanced() {
         ("pricing.rs", include_str!("pricing.rs")),
         ("download.rs", include_str!("download.rs")),
         ("docs.rs", include_str!("docs.rs")),
+        ("docs_faq_simple.rs", include_str!("docs_faq_simple.rs")),
         ("mission.rs", include_str!("mission.rs")),
+        (
+            "home_mission_simple.rs",
+            include_str!("home_mission_simple.rs"),
+        ),
         ("faq.rs", include_str!("faq.rs")),
         ("welcome.rs", include_str!("welcome.rs")),
         ("legal.rs", include_str!("legal.rs")),
+        ("legal_simple.rs", include_str!("legal_simple.rs")),
+        (
+            "pricing_download_simple.rs",
+            include_str!("pricing_download_simple.rs"),
+        ),
     ] {
         let literals = scan_rust_string_literals(src);
         assert!(
@@ -962,10 +982,20 @@ fn download_and_home_terminology_harmonized_with_s3nomi_app() {
         ("pricing.rs", include_str!("pricing.rs")),
         ("download.rs", include_str!("download.rs")),
         ("docs.rs", include_str!("docs.rs")),
+        ("docs_faq_simple.rs", include_str!("docs_faq_simple.rs")),
         ("mission.rs", include_str!("mission.rs")),
+        (
+            "home_mission_simple.rs",
+            include_str!("home_mission_simple.rs"),
+        ),
         ("faq.rs", include_str!("faq.rs")),
         ("welcome.rs", include_str!("welcome.rs")),
         ("legal.rs", include_str!("legal.rs")),
+        ("legal_simple.rs", include_str!("legal_simple.rs")),
+        (
+            "pricing_download_simple.rs",
+            include_str!("pricing_download_simple.rs"),
+        ),
     ] {
         assert!(
             !src.contains("守护人"),
@@ -1151,12 +1181,16 @@ async fn ssr_six_locale_meta_switcher_aria_and_legal_precedence_callout() {
         }
     }
 
-    // 4. Q10 on `/faq` and `/es/faq` renders Paragraph 1 before Paragraph 2 without duplicating
+    // 4. Q10 on `/faq?view=advanced` and `/es/faq?view=advanced` renders Paragraph 1 before Paragraph 2 without duplicating
     //    the unclaimed-Welcome-tab instruction.
     for (faq_path, p1_marker, p2_marker) in [
-        ("/faq", "Rotate S3 Access Credentials", "reopen your saved"),
         (
-            "/es/faq",
+            "/faq?view=advanced",
+            "Rotate S3 Access Credentials",
+            "reopen your saved",
+        ),
+        (
+            "/es/faq?view=advanced",
             "Rotar credenciales de acceso S3",
             "vuelva a abrir su URL guardada del Ticket de Reclamo",
         ),
@@ -1194,9 +1228,19 @@ fn all_six_locales_enforce_zero_email_copy_and_retire_em2_email_index_claims() {
         ("welcome.rs", include_str!("welcome.rs")),
         ("download.rs", include_str!("download.rs")),
         ("docs.rs", include_str!("docs.rs")),
+        ("docs_faq_simple.rs", include_str!("docs_faq_simple.rs")),
         ("mission.rs", include_str!("mission.rs")),
+        (
+            "home_mission_simple.rs",
+            include_str!("home_mission_simple.rs"),
+        ),
         ("faq.rs", include_str!("faq.rs")),
         ("legal.rs", include_str!("legal.rs")),
+        ("legal_simple.rs", include_str!("legal_simple.rs")),
+        (
+            "pricing_download_simple.rs",
+            include_str!("pricing_download_simple.rs"),
+        ),
         ("tests.rs", include_str!("tests.rs")),
     ] {
         assert!(
@@ -1627,6 +1671,298 @@ fn download_copy_uses_canonical_bundle_id_and_binary_formats_across_all_locales(
         assert!(
             dl.dt_github.contains("GitHub"),
             "[{code}] dt_github must mention GitHub"
+        );
+    }
+}
+
+#[test]
+fn detail_mode_query_parsing_href_preservation_and_inline_switch_urls_are_safe() {
+    assert_eq!(resolve_detail_mode_from_query(None), DetailMode::Simple);
+    assert_eq!(resolve_detail_mode_from_query(Some("")), DetailMode::Simple);
+    assert_eq!(
+        resolve_detail_mode_from_query(Some("view=simple")),
+        DetailMode::Simple
+    );
+    assert_eq!(
+        resolve_detail_mode_from_query(Some("view=unknown")),
+        DetailMode::Simple
+    );
+    assert_eq!(
+        resolve_detail_mode_from_query(Some("view=advanced")),
+        DetailMode::Advanced
+    );
+    assert_eq!(
+        resolve_detail_mode_from_query(Some("ak=AKIATEST1234567890&view=ADVANCED")),
+        DetailMode::Advanced
+    );
+    assert_eq!(
+        DetailMode::from_code("advanced"),
+        Some(DetailMode::Advanced)
+    );
+    assert_eq!(DetailMode::from_code("SIMPLE"), Some(DetailMode::Simple));
+    assert_eq!(DetailMode::from_code("other"), None);
+
+    // Simple mode leaves all internal and external links untouched.
+    assert_eq!(
+        preserve_view_mode_href("/es/docs#coords", DetailMode::Simple),
+        "/es/docs#coords"
+    );
+
+    // Advanced mode inserts `view=advanced` strictly before `#fragment`, is idempotent,
+    // and never mutates external URLs, `mailto:`, or in-page `#anchor` links.
+    assert_eq!(
+        preserve_view_mode_href("/es/docs#coords", DetailMode::Advanced),
+        "/es/docs?view=advanced#coords"
+    );
+    assert_eq!(
+        preserve_view_mode_href("/pricing?ak=AKIATEST12345678#topup", DetailMode::Advanced),
+        "/pricing?ak=AKIATEST12345678&view=advanced#topup"
+    );
+    assert_eq!(
+        preserve_view_mode_href("/pricing?view=advanced#topup", DetailMode::Advanced),
+        "/pricing?view=advanced#topup"
+    );
+    assert_eq!(
+        preserve_view_mode_href("#coords", DetailMode::Advanced),
+        "#coords"
+    );
+    assert_eq!(
+        preserve_view_mode_href("https://app.s3nomi.net", DetailMode::Advanced),
+        "https://app.s3nomi.net"
+    );
+    assert_eq!(
+        preserve_view_mode_href("mailto:info@s3nomi.net", DetailMode::Advanced),
+        "mailto:info@s3nomi.net"
+    );
+
+    // `build_inline_advanced_href` preserves whitelisted params only and strips attacker/error params.
+    assert_eq!(
+        build_inline_advanced_href(
+            "/ar/pricing",
+            Some("ak=akia1234567890abcdef&qty=3&topup_error=invalid_key&evil=1"),
+            Some("plans"),
+        ),
+        "/ar/pricing?ak=AKIA1234567890ABCDEF&qty=3&view=advanced#plans"
+    );
+    assert_eq!(
+        build_inline_advanced_href(
+            "/zh/welcome",
+            Some("session_id=cs_live_1234567890abcdef&poll=4"),
+            Some("#app-quickstart"),
+        ),
+        "/zh/welcome?session_id=cs_live_1234567890abcdef&view=advanced#app-quickstart"
+    );
+
+    // `build_safe_switcher_href_with_mode` clears stale `view=advanced` when toggled back to Simple
+    // and adds `view=advanced` when toggled to Advanced (even when `raw_query` is `None`).
+    assert_eq!(
+        SiteLocale::Es.build_safe_switcher_href_with_mode(
+            "/docs",
+            Some("view=advanced"),
+            DetailMode::Simple,
+        ),
+        "/es/docs"
+    );
+    assert_eq!(
+        SiteLocale::Ru.build_safe_switcher_href_with_mode("/welcome", None, DetailMode::Advanced,),
+        "/ru/welcome?view=advanced"
+    );
+
+    // Open-redirect & cross-origin `<form action>` defense on unmatched 404 / protocol-relative /
+    // WHATWG backslash-authority paths (`//evil.com`, `/\evil.com`, `//checkout.stripe.com/...`).
+    for hostile_path in [
+        "//evil.com/phish",
+        "/\\evil.com/phish",
+        "//checkout.stripe.com/c/pay/cs_live_attacker",
+        "/es//evil.com/phish",
+        "/nonexistent-404-scanner-probe",
+    ] {
+        assert_eq!(
+            SiteLocale::En.localize_known_pathname(hostile_path),
+            "/",
+            "En.localize_known_pathname must clamp {hostile_path:?} to /"
+        );
+        assert_eq!(
+            SiteLocale::Es.localize_known_pathname(hostile_path),
+            "/es",
+            "Es.localize_known_pathname must clamp {hostile_path:?} to /es"
+        );
+        assert_eq!(
+            SiteLocale::En.build_safe_switcher_href_with_mode(
+                hostile_path,
+                Some("view=advanced"),
+                DetailMode::Advanced,
+            ),
+            "/",
+            "En.build_safe_switcher_href_with_mode must clamp {hostile_path:?} to /"
+        );
+        assert_eq!(
+            SiteLocale::Ar.build_safe_switcher_href_with_mode(
+                hostile_path,
+                Some("view=advanced"),
+                DetailMode::Advanced,
+            ),
+            "/ar",
+            "Ar.build_safe_switcher_href_with_mode must clamp {hostile_path:?} to /ar"
+        );
+        let expected_clamped =
+            resolve_locale_from_path_and_query(hostile_path, None).localize_path("/");
+        assert_eq!(
+            build_inline_advanced_href(hostile_path, None, None),
+            expected_clamped,
+            "build_inline_advanced_href must clamp {hostile_path:?} to {expected_clamped}"
+        );
+    }
+    assert_eq!(
+        preserve_view_mode_href("//evil.com/phish", DetailMode::Advanced),
+        "//evil.com/phish"
+    );
+    assert_eq!(
+        preserve_view_mode_href("/\\evil.com/phish", DetailMode::Advanced),
+        "/\\evil.com/phish"
+    );
+    assert_eq!(
+        SiteLocale::En.localize_path("//evil.com/phish"),
+        "/evil.com/phish"
+    );
+    assert_eq!(
+        SiteLocale::En.localize_path("/\\evil.com/phish"),
+        "/evil.com/phish"
+    );
+}
+
+#[cfg(feature = "ssr")]
+#[tokio::test]
+async fn ssr_six_locale_abridged_default_and_advanced_toggle_parity() {
+    let legal = crate::legal::LegalConfig::default();
+    let origin = "https://s3nomi.net";
+
+    for loc in ALL_LOCALES {
+        let ch = chrome::chrome_copy(loc);
+
+        // 1. Content pages default to Abridged (`s3nomi-view-mode=simple`, `aria-pressed="false"`,
+        //    zero `<pre>` blocks on `/`, `/download`, `/docs`, `/mission`, `/faq`) and switch to
+        //    Advanced on `?view=advanced` (`s3nomi-view-mode=advanced`, `aria-pressed="true"`).
+        for base in ["/", "/download", "/docs", "/mission", "/faq"] {
+            let simple_uri = loc.localize_path(base);
+            let (st_s, html_s) =
+                crate::app::render_ssr_for_test(&simple_uri, legal.clone(), origin).await;
+            assert_eq!(st_s, axum::http::StatusCode::OK, "uri={simple_uri}");
+            assert!(
+                html_s.contains("name=\"s3nomi-view-mode\" content=\"simple\""),
+                "missing simple view meta on {simple_uri}"
+            );
+            assert_eq!(
+                html_s.matches("aria-pressed=\"false\"").count(),
+                2,
+                "header + footer DetailLevelToggle must render aria-pressed=false on {simple_uri}"
+            );
+            assert!(
+                html_s.contains("name=\"view\" value=\"advanced\""),
+                "Simple DetailLevelToggle form must carry hidden view=advanced input on {simple_uri}"
+            );
+            assert!(
+                html_s.contains(ch.view_mode_toggle_label),
+                "missing localized toggle label on {simple_uri}"
+            );
+            assert_eq!(
+                html_s.matches("<pre").count(),
+                0,
+                "Abridged {simple_uri} must render zero <pre> code blocks"
+            );
+            for mislabelled in ["8.4 GB", "100 GB", "10 GB", "50 GB"] {
+                assert!(
+                    !html_s.contains(mislabelled),
+                    "Abridged {simple_uri} must not contain decimal-mislabelled {mislabelled:?}"
+                );
+            }
+
+            let adv_uri = format!("{simple_uri}?view=advanced");
+            let (st_a, html_a) =
+                crate::app::render_ssr_for_test(&adv_uri, legal.clone(), origin).await;
+            assert_eq!(st_a, axum::http::StatusCode::OK, "uri={adv_uri}");
+            assert!(
+                html_a.contains("name=\"s3nomi-view-mode\" content=\"advanced\""),
+                "missing advanced view meta on {adv_uri}"
+            );
+            assert_eq!(
+                html_a.matches("aria-pressed=\"true\"").count(),
+                2,
+                "header + footer DetailLevelToggle must render aria-pressed=true on {adv_uri}"
+            );
+            assert!(
+                !html_a.contains("name=\"view\" value=\"advanced\""),
+                "Advanced DetailLevelToggle form must omit view=advanced input so submit returns to Simple on {adv_uri}"
+            );
+            assert!(
+                !html_a.contains("data-s3nomi-view-switch=\"1\""),
+                "Advanced {adv_uri} must not render InlineAdvancedSwitch prompts"
+            );
+        }
+
+        // 2. Legal pages (`/terms`, `/privacy`, `/law-enforcement`) prepend `<LegalPlainSummaryCard />`
+        //    above the full binding legal document in Abridged mode and omit the summary card in Advanced mode.
+        for (base_legal, summary) in [
+            ("/terms", legal_simple::terms_plain_summary(loc)),
+            ("/privacy", legal_simple::privacy_plain_summary(loc)),
+            (
+                "/law-enforcement",
+                legal_simple::law_enforcement_plain_summary(loc),
+            ),
+        ] {
+            let simple_uri = loc.localize_path(base_legal);
+            let (st_s, html_s) =
+                crate::app::render_ssr_for_test(&simple_uri, legal.clone(), origin).await;
+            assert_eq!(st_s, axum::http::StatusCode::OK, "uri={simple_uri}");
+            assert!(
+                html_s.contains("class=\"panel legal-summary-panel\"")
+                    && html_s.contains(summary.heading)
+                    && html_s.contains("class=\"toc\""),
+                "Abridged {simple_uri} must render LegalPlainSummaryCard above full legal TOC/clauses"
+            );
+
+            let adv_uri = format!("{simple_uri}?view=advanced");
+            let (st_a, html_a) =
+                crate::app::render_ssr_for_test(&adv_uri, legal.clone(), origin).await;
+            assert_eq!(st_a, axum::http::StatusCode::OK, "uri={adv_uri}");
+            assert!(
+                !html_a.contains("legal-summary-panel") && html_a.contains("class=\"toc\""),
+                "Advanced {adv_uri} must omit LegalPlainSummaryCard while keeping full binding legal text"
+            );
+            if loc != SiteLocale::En {
+                assert!(
+                    html_a.contains(&format!(
+                        "href=\"{base_legal}?view=advanced\" lang=\"en\" dir=\"ltr\" hreflang=\"en\""
+                    )),
+                    "Advanced non-English {adv_uri} LegalPrecedenceCallout must preserve ?view=advanced"
+                );
+            }
+        }
+    }
+
+    // 3. Unmatched 404 paths starting with `//` or `%5C` (`/\`) must render `404 Not Found` with
+    //    header/footer `<DetailLevelToggle />` (`action="/"`) and `<LanguageSwitcher />` (`href="/"`)
+    //    clamped strictly to internal root paths—never reflecting protocol-relative external hosts.
+    for hostile_uri in [
+        "//evil.com/phish",
+        "//checkout.stripe.com/c/pay/cs_live_attacker",
+        "/%5Cevil.com/phish",
+    ] {
+        let (st_404, html_404) =
+            crate::app::render_ssr_for_test(hostile_uri, legal.clone(), origin).await;
+        assert_eq!(
+            st_404,
+            axum::http::StatusCode::NOT_FOUND,
+            "uri={hostile_uri}"
+        );
+        assert!(
+            !html_404.contains("evil.com") && !html_404.contains("cs_live_attacker"),
+            "404 SSR HTML for {hostile_uri} must never reflect attacker host/path into switcher href or form action"
+        );
+        assert!(
+            html_404.contains("action=\"/\" class=\"view-mode-form\"")
+                || html_404.contains("class=\"view-mode-form\" action=\"/\""),
+            "404 DetailLevelToggle form must clamp action to / on {hostile_uri}"
         );
     }
 }

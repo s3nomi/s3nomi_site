@@ -2,9 +2,13 @@
 //! the S3nomi gateway returns. Derived from the s3nomi gateway source
 //! (`gateway.rs`, `manifest.rs`).
 
-use crate::app::PageMeta;
+use crate::app::{InlineAdvancedSwitch, PageMeta};
 use crate::i18n::docs::docs_copy;
-use crate::i18n::{SiteLocale, active_locale, render_prose_with_ltr_code};
+use crate::i18n::docs_faq_simple::docs_simple_copy;
+use crate::i18n::{
+    SiteLocale, active_detail_mode, active_locale, preserve_view_mode_href,
+    render_prose_with_ltr_code,
+};
 use leptos::prelude::*;
 use leptos_router::components::A;
 
@@ -249,11 +253,12 @@ fn DocsReadSection(loc: SiteLocale) -> impl IntoView {
 #[component]
 fn DocsNoticesSection(loc: SiteLocale) -> impl IntoView {
     let d = docs_copy(loc);
+    let mode = active_detail_mode();
     view! {
         <h2 id="notices">{d.notices_h2}</h2>
         <p>
             {render_prose_with_ltr_code(d.shares_notices_before_link)}
-            <A href=loc.localize_path("/pricing#manage-account")>{d.shares_manage_account_label}</A>
+            <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-account"), mode)>{d.shares_manage_account_label}</A>
             {render_prose_with_ltr_code(d.shares_notices_after_link)}
         </p>
         <Code label=d.code_notices_aria code=NOTICES_ONLY />
@@ -263,6 +268,7 @@ fn DocsNoticesSection(loc: SiteLocale) -> impl IntoView {
 #[component]
 fn DocsNotesAndSecuritySection(loc: SiteLocale) -> impl IntoView {
     let d = docs_copy(loc);
+    let mode = active_detail_mode();
     let legal = crate::legal::active_legal_config();
     let mailto_href = format!("mailto:{}", legal.contact_email);
     let gotchas_list = d
@@ -287,17 +293,195 @@ fn DocsNotesAndSecuritySection(loc: SiteLocale) -> impl IntoView {
         <p>{render_prose_with_ltr_code(d.security_datamap_body)}</p>
         <p>
             {render_prose_with_ltr_code(d.security_faq_before_link)}
-            <A href=loc.localize_path("/faq")>{d.security_faq_link_label}</A>
+            <A href=preserve_view_mode_href(&loc.localize_path("/faq"), mode)>{d.security_faq_link_label}</A>
             {render_prose_with_ltr_code(d.security_faq_after_link)}
         </p>
         <p>
             {d.questions_before_email}
             <a href=mailto_href>{legal.contact_email}</a>
             {d.questions_mid_terms}
-            <A href=loc.localize_path("/terms#changes")>{d.terms_link_label}</A>
+            <A href=preserve_view_mode_href(&loc.localize_path("/terms#changes"), mode)>{d.terms_link_label}</A>
             {d.questions_after_terms}
         </p>
-        <p><A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{d.cta_get_endpoint}</A></p>
+        <p><A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode) {..} class="btn btn-primary">{d.cta_get_endpoint}</A></p>
+    }
+}
+
+#[component]
+fn DocsSimpleIntroAndToc(loc: SiteLocale) -> impl IntoView {
+    let ds = docs_simple_copy(loc);
+    let mode = active_detail_mode();
+    view! {
+        <>
+            <p class="eyebrow">{ds.eyebrow}</p>
+            <h1>{ds.h1}</h1>
+            <p class="lead">{ds.lead}</p>
+            <p class="fine">
+                {ds.early_access_before_link}
+                <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{ds.download_link_label}</A>
+                {ds.early_access_after_link}
+            </p>
+            <aside class="panel adv-banner" aria-label=ds.adv_banner_link_label>
+                <p>{ds.adv_banner_prompt}</p>
+                <InlineAdvancedSwitch label=ds.adv_banner_link_label />
+            </aside>
+
+            <nav aria-label=ds.toc_nav_aria class="toc">
+                <ul>
+                    <li><a href="#why">{ds.toc_why}</a></li>
+                    <li><a href="#coords">{ds.toc_coords}</a></li>
+                    <li><a href="#sources">{ds.toc_sources}</a></li>
+                    <li><a href="#read">{ds.toc_read}</a></li>
+                    <li><a href="#notices">{ds.toc_notices}</a></li>
+                    <li><a href="#notes">{ds.toc_notes}</a></li>
+                    <li><a href="#security">{ds.toc_security}</a></li>
+                </ul>
+            </nav>
+        </>
+    }
+}
+
+#[component]
+fn DocsSimpleWhyCoordsAndSources(loc: SiteLocale) -> impl IntoView {
+    let ds = docs_simple_copy(loc);
+    let coord_rows = ds
+        .coord_rows
+        .into_iter()
+        .map(|(item, meaning)| {
+            view! {
+                <tr>
+                    <th scope="row">{item}</th>
+                    <td>{meaning}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    view! {
+        <>
+            <h2 id="why">{ds.why_h2}</h2>
+            <p>{ds.why_body}</p>
+
+            <h2 id="coords">{ds.coords_h2}</h2>
+            <p>{ds.coords_intro}</p>
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="coords">
+                <table>
+                    <caption class="visually-hidden">{ds.table_caption}</caption>
+                    <thead>
+                        <tr><th scope="col">{ds.th_item}</th><th scope="col">{ds.th_meaning}</th></tr>
+                    </thead>
+                    <tbody>{coord_rows}</tbody>
+                </table>
+            </div>
+            <p class="adv-prompt-row">
+                <InlineAdvancedSwitch label=ds.adv_prompt_coords anchor="coords" />
+            </p>
+        </>
+    }
+}
+
+#[component]
+fn DocsSimpleSourcesSection(loc: SiteLocale) -> impl IntoView {
+    let ds = docs_simple_copy(loc);
+    view! {
+        <>
+            <h2 id="sources">{ds.sources_h2}</h2>
+            <h3>{ds.s1_h3}</h3>
+            <p>{ds.s1_body}</p>
+            <p class="adv-prompt-row">
+                <InlineAdvancedSwitch label=ds.adv_prompt_quickstart anchor="sources" />
+            </p>
+            <h3>{ds.s2_h3}</h3>
+            <p>{ds.s2_body}</p>
+            <h3>{ds.s3_h3}</h3>
+            <p>{ds.s3_body}</p>
+            <p class="fine">{ds.s3_rescue_note}</p>
+            <p class="adv-prompt-row">
+                <InlineAdvancedSwitch label=ds.adv_prompt_manifest anchor="sources" />
+            </p>
+        </>
+    }
+}
+
+#[component]
+fn DocsSimpleReadNoticesNotesSecurity(loc: SiteLocale) -> impl IntoView {
+    let ds = docs_simple_copy(loc);
+    let mode = active_detail_mode();
+    let legal = crate::legal::active_legal_config();
+    let mailto_href = format!("mailto:{}", legal.contact_email);
+    let read_steps = ds
+        .read_steps
+        .into_iter()
+        .map(|step| view! { <li>{step}</li> })
+        .collect_view();
+    let notes_items = ds
+        .notes_items
+        .into_iter()
+        .map(|(heading, body)| {
+            view! {
+                <li>
+                    <strong>{heading}</strong>
+                    " "
+                    {body}
+                </li>
+            }
+        })
+        .collect_view();
+    view! {
+        <>
+            <section>
+                <h2 id="read">{ds.read_h2}</h2>
+                <ol>{read_steps}</ol>
+                <p>{ds.read_outro}</p>
+                <p class="adv-prompt-row">
+                    <InlineAdvancedSwitch label=ds.adv_prompt_read anchor="read" />
+                </p>
+
+                <h2 id="notices">{ds.notices_h2}</h2>
+                <p>
+                    {ds.notices_before_link}
+                    <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-account"), mode)>{ds.notices_manage_link_label}</A>
+                    {ds.notices_after_link}
+                </p>
+
+                <h2 id="notes">{ds.notes_h2}</h2>
+                <ul>{notes_items}</ul>
+                <p class="adv-prompt-row">
+                    <InlineAdvancedSwitch label=ds.adv_prompt_notes anchor="notes" />
+                </p>
+            </section>
+            <section>
+                <h2 id="security">{ds.security_h2}</h2>
+                <p>{ds.security_map_body}</p>
+                <p>
+                    {ds.security_faq_before_link}
+                    <A href=preserve_view_mode_href(&loc.localize_path("/faq"), mode)>{ds.security_faq_link_label}</A>
+                    {ds.security_faq_after_link}
+                </p>
+                <p class="adv-prompt-row">
+                    <InlineAdvancedSwitch label=ds.adv_prompt_security anchor="security" />
+                </p>
+                <p>
+                    {ds.questions_before_email}
+                    <a href=mailto_href>{legal.contact_email}</a>
+                    {ds.questions_mid_terms}
+                    <A href=preserve_view_mode_href(&loc.localize_path("/terms#changes"), mode)>{ds.terms_link_label}</A>
+                    {ds.questions_after_terms}
+                </p>
+                <p><A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode) {..} class="btn btn-primary">{ds.cta_get_endpoint}</A></p>
+            </section>
+        </>
+    }
+}
+
+#[component]
+fn DocsSimpleView(loc: SiteLocale) -> impl IntoView {
+    view! {
+        <article class="wrap section narrow prose docs">
+            <DocsSimpleIntroAndToc loc=loc />
+            <DocsSimpleWhyCoordsAndSources loc=loc />
+            <DocsSimpleSourcesSection loc=loc />
+            <DocsSimpleReadNoticesNotesSecurity loc=loc />
+        </article>
     }
 }
 
@@ -305,12 +489,30 @@ fn DocsNotesAndSecuritySection(loc: SiteLocale) -> impl IntoView {
 pub fn Docs() -> impl IntoView {
     view! {
         <PageMeta
-            title=move || docs_copy(active_locale()).meta_title
-            description=move || docs_copy(active_locale()).meta_description
+            title=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    docs_copy(loc).meta_title
+                } else {
+                    docs_simple_copy(loc).meta_title
+                }
+            }
+            description=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    docs_copy(loc).meta_description
+                } else {
+                    docs_simple_copy(loc).meta_description
+                }
+            }
             canonical_path="/docs"
         />
         {move || {
             let loc = active_locale();
+            let mode = active_detail_mode();
+            if !mode.is_advanced() {
+                return view! { <DocsSimpleView loc=loc /> }.into_any();
+            }
             let d = docs_copy(loc);
             view! {
                 <article class="wrap section narrow prose docs">
@@ -319,7 +521,7 @@ pub fn Docs() -> impl IntoView {
                     <p class="lead">{render_prose_with_ltr_code(d.lead)}</p>
                     <p class="fine">
                         {d.early_access_before_link}
-                        <A href=loc.localize_path("/download")>{d.download_link_label}</A>
+                        <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{d.download_link_label}</A>
                         {d.early_access_after_link}
                     </p>
 
@@ -342,6 +544,7 @@ pub fn Docs() -> impl IntoView {
                     <DocsNotesAndSecuritySection loc=loc />
                 </article>
             }
+            .into_any()
         }}
     }
 }
@@ -529,11 +732,43 @@ mod tests {
 
     #[tokio::test]
     async fn docs_ssr_renders_canonical_opengraph_code_blocks_and_valid_toc_anchors() {
-        let (status, html) =
+        // 1. Default Abridged (`/docs`) renders plain-language overview, clean canonical/OG URL,
+        //    all 7 TOC anchors, zero `<pre>` CLI blocks, and contextual Advanced switches.
+        let (simple_status, simple_html) =
             crate::app::render_ssr_for_test("/docs", LegalConfig::default(), "https://s3nomi.net")
                 .await;
+        assert_eq!(simple_status, axum::http::StatusCode::OK);
+        assert!(simple_html.contains("<title>How it works — S3nomi</title>"));
+        assert!(simple_html.contains("href=\"https://s3nomi.net/docs\""));
+        assert!(simple_html.contains("property=\"og:url\" content=\"https://s3nomi.net/docs\""));
+        assert!(simple_html.contains("name=\"s3nomi-view-mode\" content=\"simple\""));
+        assert!(!simple_html.contains("<pre"));
+        assert!(simple_html.contains("href=\"/docs?view=advanced\""));
+        assert!(simple_html.contains("href=\"/docs?view=advanced#coords\""));
+        assert!(simple_html.contains("href=\"/pricing#manage-account\""));
+        assert!(simple_html.contains("href=\"/faq\""));
+        assert!(simple_html.contains("href=\"/terms#changes\""));
+        for anchor in [
+            "why", "coords", "sources", "read", "notices", "notes", "security",
+        ] {
+            assert!(
+                simple_html.contains(&format!("href=\"#{anchor}\""))
+                    && simple_html.contains(&format!("id=\"{anchor}\"")),
+                "Abridged /docs missing TOC anchor #{anchor}"
+            );
+        }
+
+        // 2. Advanced (`/docs?view=advanced`) renders full developer reference while keeping
+        //    canonical & OpenGraph URLs free of query-parameter pollution.
+        let (status, html) = crate::app::render_ssr_for_test(
+            "/docs?view=advanced",
+            LegalConfig::default(),
+            "https://s3nomi.net",
+        )
+        .await;
         assert_eq!(status, axum::http::StatusCode::OK);
         assert!(html.contains("<title>Developer docs: out-of-band reads — S3nomi</title>"));
+        assert!(html.contains("name=\"s3nomi-view-mode\" content=\"advanced\""));
         assert!(html.contains("href=\"https://s3nomi.net/docs\""));
         assert!(html.contains("property=\"og:url\" content=\"https://s3nomi.net/docs\""));
         assert!(html.contains("Out-of-band reads"));
@@ -569,7 +804,7 @@ mod tests {
         assert!(html.contains("--require-opaque-keys"));
         assert!(!html.contains("YOUR-ENDPOINT"));
         assert!(html.contains("mailto:info@s3nomi.net"));
-        assert!(html.contains("href=\"/terms#changes\""));
+        assert!(html.contains("href=\"/terms?view=advanced#changes\""));
 
         // 6.4 & 6.5 negative assertions: stale 3-coordinate text, stale non-loopback ?access_key= claim,
         // stale 146-format/pricing strings removed, zero `-H "x-api-key:` argv secret leaks anywhere in rendered HTML
@@ -590,12 +825,12 @@ mod tests {
         assert!(!html.contains("s3nomi_oob_wasm"));
         assert!(html.contains("x-s3nomi-pending-notices"));
         assert!(html.contains("/_s3nomi/notices"));
-        assert!(html.contains("href=\"/pricing#manage-account\""));
+        assert!(html.contains("href=\"/pricing?view=advanced#manage-account\""));
         assert!(html.contains("64 MiB/month Sovereign Manifest Rescue Reserve"));
         assert!(html.contains("LapsedNaturalExpiry"));
         assert!(html.contains("PaymentRevoked"));
         assert!(html.contains("SuspendedAbuse"));
-        assert!(html.contains("href=\"/faq\""));
+        assert!(html.contains("href=\"/faq?view=advanced\""));
 
         // Verify all 5 code blocks are keyboard-focusable (`<pre tabindex="0" aria-label=...>`).
         assert_eq!(html.matches("<pre tabindex=\"0\" aria-label=\"").count(), 5);

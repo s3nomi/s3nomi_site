@@ -1,8 +1,12 @@
 use crate::docs::Docs;
 use crate::download::{Download, WelcomeAppQuickstart};
+#[cfg(feature = "hydrate")]
+use crate::i18n::DetailMode;
 use crate::i18n::chrome::{chrome_copy, route_announced_parts};
+use crate::i18n::docs_faq_simple::faq_simple_copy;
 use crate::i18n::faq::{faq_copy, format_faq_web_vault_paragraph};
 use crate::i18n::home::{format_price_sr_annual, home_copy};
+use crate::i18n::home_mission_simple::{home_simple_copy, mission_simple_copy};
 use crate::i18n::mission::{format_mission_web_vault_clause, mission_copy};
 use crate::i18n::pricing::{
     account_status_state_label, format_annual_price_sr, format_annual_submit_label,
@@ -13,6 +17,7 @@ use crate::i18n::pricing::{
     format_topup_pack_option, format_topup_per_pack, format_topup_price_sr, format_topup_qty_label,
     format_topup_secret_mismatch, format_topup_submit_label, pricing_copy,
 };
+use crate::i18n::pricing_download_simple::pricing_simple_copy;
 use crate::i18n::welcome::{
     WelcomePollMilestone, format_added_topup_value, format_claim_err_rate_limited,
     format_gib_localized, format_kit_bip39_meta_reminder, format_pair_rate_limited,
@@ -21,8 +26,10 @@ use crate::i18n::welcome::{
     welcome_copy,
 };
 use crate::i18n::{
-    ALL_LOCALES, InMemoryLocaleOverride, META_SITE_LOCALE, OneTimeSecretLiveFlag, SiteLocale,
-    active_locale, render_prose_with_ltr_code, shell_locale,
+    ALL_LOCALES, InMemoryDetailModeOverride, InMemoryLocaleOverride, META_SITE_LOCALE,
+    META_VIEW_MODE, OneTimeSecretLiveFlag, SiteLocale, active_detail_mode, active_locale,
+    build_inline_advanced_href, preserve_view_mode_href, render_prose_with_ltr_code,
+    shell_detail_mode, shell_locale,
 };
 use crate::legal::{LawEnforcement, Privacy, Terms};
 #[cfg(any(feature = "hydrate", test))]
@@ -191,13 +198,14 @@ fn NoIndexPageMeta(
     }
 }
 
-/// Emits legal, locale, public-origin, and non-secret closed-beta gate SSR-to-WASM hydration
-/// `<meta>` tags (`8` children `< 16`).
+/// Emits legal, locale, view-mode, public-origin, and non-secret closed-beta gate SSR-to-WASM
+/// hydration `<meta>` tags (`9` children `< 16`).
 #[component]
 fn HydrationLegalMetas() -> impl IntoView {
     let legal = crate::legal::active_legal_config();
     let site_origin = crate::legal::active_site_origin();
     let locale_code = shell_locale().code();
+    let view_mode_code = shell_detail_mode().code();
     let gate = crate::legal::active_checkout_gate_config();
     view! {
         <meta name=crate::legal::META_LEGAL_COMPANY content=legal.company_name />
@@ -206,6 +214,7 @@ fn HydrationLegalMetas() -> impl IntoView {
         <meta name=crate::legal::META_LEGAL_EMAIL content=legal.contact_email />
         <meta name=crate::legal::META_SITE_URL content=site_origin />
         <meta name=META_SITE_LOCALE content=locale_code />
+        <meta name=META_VIEW_MODE content=view_mode_code />
         <meta
             name=crate::legal::META_CHECKOUT_PAUSED
             content=if gate.checkout_paused { "1" } else { "0" }
@@ -309,6 +318,29 @@ fn RouteHashSync() -> impl IntoView {
         });
         let location = leptos_router::hooks::use_location();
         let in_mem = use_context::<InMemoryLocaleOverride>();
+        let in_mem_detail = use_context::<InMemoryDetailModeOverride>();
+        let popstate_handle: StoredValue<JsTimerHandle, LocalStorage> =
+            StoredValue::new_local(None);
+        let pop_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
+            if let Some(ovr) = in_mem_detail {
+                let mode = if s3nomi_current_url_is_advanced() {
+                    DetailMode::Advanced
+                } else {
+                    DetailMode::Simple
+                };
+                ovr.0.set(Some(mode));
+            }
+        }) as Box<dyn FnMut()>);
+        let pop_id = s3nomi_on_popstate(&pop_cb);
+        let _ = popstate_handle.try_update_value(|slot| *slot = Some((pop_id, pop_cb)));
+        on_cleanup(move || {
+            if let Some((pid, _)) = popstate_handle
+                .try_update_value(|slot| slot.take())
+                .flatten()
+            {
+                s3nomi_off_popstate(pid);
+            }
+        });
         let prev_path: StoredValue<Option<String>> = StoredValue::new(None);
         let prev_hash: StoredValue<Option<String>> = StoredValue::new(None);
         Effect::new(move |_| {
@@ -318,8 +350,13 @@ fn RouteHashSync() -> impl IntoView {
                 Some(p) => (false, p != &path),
             });
             prev_path.set_value(Some(path.clone()));
-            if changed && let Some(ovr) = in_mem {
-                ovr.0.set(None);
+            if changed {
+                if let Some(ovr) = in_mem {
+                    ovr.0.set(None);
+                }
+                if let Some(d_ovr) = in_mem_detail {
+                    d_ovr.0.set(None);
+                }
             }
             let hash = location.hash.get();
             let is_initial_or_path_change = is_initial || changed;
@@ -401,6 +438,7 @@ where
 pub fn App() -> impl IntoView {
     provide_meta_context();
     provide_context(InMemoryLocaleOverride(RwSignal::new(None)));
+    provide_context(InMemoryDetailModeOverride(RwSignal::new(None)));
     provide_context(OneTimeSecretLiveFlag(RwSignal::new(false)));
 
     let on_skip_link_click = move |_ev: leptos::ev::MouseEvent| {
@@ -579,6 +617,7 @@ fn LanguageSwitcher(menu_id: &'static str) -> impl IntoView {
 
     move || {
         let curr_loc = active_locale();
+        let mode = active_detail_mode();
         let ch = chrome_copy(curr_loc);
         let pathname = location
             .as_ref()
@@ -601,7 +640,8 @@ fn LanguageSwitcher(menu_id: &'static str) -> impl IntoView {
         let list_items = ALL_LOCALES
             .into_iter()
             .map(|opt| {
-                let href = opt.build_safe_switcher_href(&pathname, search_opt.as_deref());
+                let href =
+                    opt.build_safe_switcher_href_with_mode(&pathname, search_opt.as_deref(), mode);
                 let href_click = href.clone();
                 let is_active = opt == curr_loc;
                 let on_opt_click = move |ev: leptos::ev::MouseEvent| {
@@ -659,25 +699,221 @@ fn LanguageSwitcher(menu_id: &'static str) -> impl IntoView {
     }
 }
 
+/// Progressive-enhancement inline link that switches into `DetailMode::Advanced`
+/// (`?view=advanced[#anchor]`), navigating cleanly without JS and flipping in-memory
+/// without reloading or discarding revealed secrets when hydrated.
+#[component]
+pub(crate) fn InlineAdvancedSwitch(
+    label: &'static str,
+    #[prop(optional)] anchor: Option<&'static str>,
+) -> impl IntoView {
+    let location = use_context::<leptos_router::location::Location>();
+    let in_mem_detail = use_context::<InMemoryDetailModeOverride>();
+    let hydrated = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        hydrated.set(true);
+    });
+
+    move || {
+        let loc = active_locale();
+        let raw_pathname = location
+            .as_ref()
+            .map(|l| l.pathname.get())
+            .unwrap_or_else(|| loc.localize_path("/"));
+        let pathname = loc.localize_known_pathname(&raw_pathname);
+        let is_welcome_path = crate::i18n::strip_locale_prefix(&pathname)
+            .0
+            .trim_end_matches('/')
+            == "/welcome";
+        let allow_query = !is_welcome_path || hydrated.get();
+        let search_opt = allow_query
+            .then(|| {
+                location
+                    .as_ref()
+                    .map(|l| l.search.get())
+                    .filter(|s| !s.is_empty())
+            })
+            .flatten();
+        let href = build_inline_advanced_href(&pathname, search_opt.as_deref(), anchor);
+        let anchor_str = anchor.unwrap_or("");
+        let on_click = move |ev: leptos::ev::MouseEvent| {
+            #[cfg(feature = "hydrate")]
+            {
+                ev.prevent_default();
+                if let Some(d_ovr) = in_mem_detail {
+                    d_ovr.0.set(Some(DetailMode::Advanced));
+                }
+                let announced = chrome_copy(active_locale()).view_mode_announced_advanced;
+                s3nomi_set_view_mode_url_and_announce(true, anchor_str, announced, "");
+            }
+            #[cfg(not(feature = "hydrate"))]
+            {
+                let _ = (&ev, &in_mem_detail, anchor_str);
+            }
+        };
+
+        view! {
+            <a
+                class="inline-advanced-switch"
+                href=href
+                data-s3nomi-view-switch="1"
+                on:click=on_click
+            >
+                {label}
+            </a>
+        }
+    }
+}
+
+/// Progressive-enhancement `"Advanced"` toggle rendered as a native `<form method="get">`
+/// in both header and footer (zero cookies, zero `localStorage`, zero `aria-current` collision).
+#[component]
+fn DetailLevelToggle(toggle_id: &'static str) -> impl IntoView {
+    let location = use_context::<leptos_router::location::Location>();
+    let in_mem_detail = use_context::<InMemoryDetailModeOverride>();
+    let hydrated = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        hydrated.set(true);
+    });
+
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            ev.prevent_default();
+            let next_adv = !active_detail_mode().is_advanced();
+            let next_mode = if next_adv {
+                DetailMode::Advanced
+            } else {
+                DetailMode::Simple
+            };
+            if let Some(d_ovr) = in_mem_detail {
+                d_ovr.0.set(Some(next_mode));
+            }
+            let ch = chrome_copy(active_locale());
+            let announced = if next_adv {
+                ch.view_mode_announced_advanced
+            } else {
+                ch.view_mode_announced_simple
+            };
+            s3nomi_set_view_mode_url_and_announce(next_adv, "", announced, toggle_id);
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&ev, &in_mem_detail, toggle_id);
+        }
+    };
+
+    move || {
+        let loc = active_locale();
+        let ch = chrome_copy(loc);
+        let is_adv = active_detail_mode().is_advanced();
+        let raw_pathname = location
+            .as_ref()
+            .map(|l| l.pathname.get())
+            .unwrap_or_else(|| loc.localize_path("/"));
+        let pathname = loc.localize_known_pathname(&raw_pathname);
+        let base_path = crate::i18n::strip_locale_prefix(&pathname)
+            .0
+            .trim_end_matches('/');
+        let is_welcome_path = base_path == "/welcome";
+        let is_pricing_path = base_path == "/pricing";
+        let allow_query = !is_welcome_path || hydrated.get();
+        let search_opt = allow_query
+            .then(|| {
+                location
+                    .as_ref()
+                    .map(|l| l.search.get())
+                    .filter(|s| !s.is_empty())
+            })
+            .flatten();
+
+        let kept_session_id = if is_welcome_path && hydrated.get() {
+            search_opt
+                .as_deref()
+                .and_then(|q| crate::i18n::extract_raw_query_value(q, "session_id"))
+                .filter(|sid| is_safe_session_id_for_url(sid))
+        } else {
+            None
+        };
+        let kept_ak = if is_pricing_path {
+            search_opt
+                .as_deref()
+                .and_then(|q| crate::i18n::extract_raw_query_value(q, "ak"))
+                .map(|raw| sanitize_prefill_access_key(&raw))
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        let kept_qty = if is_pricing_path {
+            search_opt
+                .as_deref()
+                .and_then(|q| {
+                    crate::i18n::extract_raw_query_value(q, "qty")
+                        .or_else(|| crate::i18n::extract_raw_query_value(q, "quantity"))
+                })
+                .and_then(|raw| raw.trim().parse::<u32>().ok())
+                .filter(|q| (1..=MAX_TOPUP_QUANTITY).contains(q))
+                .map(|q| q.to_string())
+        } else {
+            None
+        };
+
+        let action_path = pathname;
+        view! {
+            <form method="get" action=action_path class="view-mode-form" on:submit=on_submit>
+                {kept_session_id.map(|sid| view! {
+                    <input type="hidden" name="session_id" value=sid />
+                })}
+                {kept_ak.map(|ak| view! {
+                    <input type="hidden" name="ak" value=ak />
+                })}
+                {kept_qty.map(|qty| view! {
+                    <input type="hidden" name="qty" value=qty />
+                })}
+                {(!is_adv).then(|| view! {
+                    <input type="hidden" name="view" value="advanced" />
+                })}
+                <button
+                    type="submit"
+                    id=toggle_id
+                    class="view-mode-toggle"
+                    aria-pressed=if is_adv { "true" } else { "false" }
+                >
+                    {ch.view_mode_toggle_label}
+                </button>
+            </form>
+        }
+    }
+}
+
 #[component]
 fn SiteHeader() -> impl IntoView {
     move || {
         let loc = active_locale();
+        let mode = active_detail_mode();
         let ch = chrome_copy(loc);
         view! {
             <header class="site-header">
                 <div class="wrap header-row">
-                    <A href=loc.localize_path("/") exact=true {..} class="brand" aria-label=ch.brand_home_aria>
+                    <A
+                        href=preserve_view_mode_href(&loc.localize_path("/"), mode)
+                        exact=true
+                        {..}
+                        class="brand"
+                        aria-label=ch.brand_home_aria
+                    >
                         <S3nomiSnakeIcon />
                         <span>"S3nomi"</span>
                     </A>
                     <nav aria-label=ch.nav_main_aria>
                         <ul class="nav-list">
-                            <li><A href=loc.localize_path("/pricing")>{ch.nav_pricing}</A></li>
-                            <li><A href=loc.localize_path("/download")>{ch.nav_download}</A></li>
-                            <li><A href=loc.localize_path("/docs")>{ch.nav_developers}</A></li>
-                            <li><A href=loc.localize_path("/mission")>{ch.nav_mission}</A></li>
-                            <li><A href=loc.localize_path("/faq")>{ch.nav_faq}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode)>{ch.nav_pricing}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{ch.nav_download}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/docs"), mode)>{ch.nav_developers}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/mission"), mode)>{ch.nav_mission}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/faq"), mode)>{ch.nav_faq}</A></li>
                             <li>
                                 <a
                                     href=crate::download::S3NOMI_APP_GITHUB_URL
@@ -690,7 +926,10 @@ fn SiteHeader() -> impl IntoView {
                             </li>
                         </ul>
                     </nav>
-                    <LanguageSwitcher menu_id="lang-menu-header" />
+                    <div class="header-controls">
+                        <DetailLevelToggle toggle_id="view-mode-header" />
+                        <LanguageSwitcher menu_id="lang-menu-header" />
+                    </div>
                 </div>
             </header>
         }
@@ -701,6 +940,7 @@ fn SiteHeader() -> impl IntoView {
 fn SiteFooter() -> impl IntoView {
     move || {
         let loc = active_locale();
+        let mode = active_detail_mode();
         let ch = chrome_copy(loc);
         let legal = crate::legal::active_legal_config();
         let mailto_href = format!("mailto:{}", legal.contact_email);
@@ -714,14 +954,14 @@ fn SiteFooter() -> impl IntoView {
                     </p>
                     <nav aria-label=ch.nav_footer_aria>
                         <ul class="nav-list">
-                            <li><A href=loc.localize_path("/pricing")>{ch.nav_pricing}</A></li>
-                            <li><A href=loc.localize_path("/download")>{ch.nav_download}</A></li>
-                            <li><A href=loc.localize_path("/docs")>{ch.nav_developers}</A></li>
-                            <li><A href=loc.localize_path("/mission")>{ch.nav_mission}</A></li>
-                            <li><A href=loc.localize_path("/faq")>{ch.nav_faq}</A></li>
-                            <li><A href=loc.localize_path("/terms")>{ch.nav_terms}</A></li>
-                            <li><A href=loc.localize_path("/privacy")>{ch.nav_privacy}</A></li>
-                            <li><A href=loc.localize_path("/law-enforcement")>{ch.nav_law_enforcement}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode)>{ch.nav_pricing}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{ch.nav_download}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/docs"), mode)>{ch.nav_developers}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/mission"), mode)>{ch.nav_mission}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/faq"), mode)>{ch.nav_faq}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/terms"), mode)>{ch.nav_terms}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/privacy"), mode)>{ch.nav_privacy}</A></li>
+                            <li><A href=preserve_view_mode_href(&loc.localize_path("/law-enforcement"), mode)>{ch.nav_law_enforcement}</A></li>
                             <li>
                                 <a
                                     href=crate::download::S3NOMI_APP_GITHUB_URL
@@ -734,7 +974,10 @@ fn SiteFooter() -> impl IntoView {
                             </li>
                         </ul>
                     </nav>
-                    <LanguageSwitcher menu_id="lang-menu-footer" />
+                    <div class="footer-controls">
+                        <DetailLevelToggle toggle_id="view-mode-footer" />
+                        <LanguageSwitcher menu_id="lang-menu-footer" />
+                    </div>
                 </div>
             </footer>
         }
@@ -1352,9 +1595,9 @@ fn CheckoutForm(
                         };
                         view! {
                             {before_terms}
-                            <A href=loc.localize_path("/terms")>{p.terms_label}</A>
+                            <A href=preserve_view_mode_href(&loc.localize_path("/terms"), active_detail_mode())>{p.terms_label}</A>
                             {p.fine_and}
-                            <A href=loc.localize_path("/privacy")>{p.privacy_label}</A>
+                            <A href=preserve_view_mode_href(&loc.localize_path("/privacy"), active_detail_mode())>{p.privacy_label}</A>
                             {p.fine_after_privacy}
                         }
                     }}
@@ -1629,9 +1872,9 @@ fn TopupCheckoutForm(
                     let fine_txt = format_topup_fine(loc, gb);
                     view! {
                         {render_prose_with_ltr_code(&fine_txt)}
-                        <A href=loc.localize_path("/terms")>{p.terms_label}</A>
+                        <A href=preserve_view_mode_href(&loc.localize_path("/terms"), active_detail_mode())>{p.terms_label}</A>
                         {p.fine_and}
-                        <A href=loc.localize_path("/privacy")>{p.privacy_label}</A>
+                        <A href=preserve_view_mode_href(&loc.localize_path("/privacy"), active_detail_mode())>{p.privacy_label}</A>
                         {p.fine_after_privacy}
                     }
                 }}
@@ -1644,14 +1887,133 @@ fn TopupCheckoutForm(
 fn Home() -> impl IntoView {
     view! {
         <PageMeta
-            title=move || home_copy(active_locale()).meta_title
-            description=move || home_copy(active_locale()).meta_description
+            title=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    home_copy(loc).meta_title
+                } else {
+                    home_simple_copy(loc).meta_title
+                }
+            }
+            description=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    home_copy(loc).meta_description
+                } else {
+                    home_simple_copy(loc).meta_description
+                }
+            }
             canonical_path="/"
         />
         {move || {
             let loc = active_locale();
-            let h = home_copy(loc);
+            let mode = active_detail_mode();
             let web_url = crate::download::active_app_release_config().web_app_url;
+
+            if !mode.is_advanced() {
+                let hs = home_simple_copy(loc);
+                let ticks_list = hs
+                    .plan_ticks
+                    .into_iter()
+                    .map(|item| view! { <li>{item}</li> })
+                    .collect_view();
+                let cards_list = hs
+                    .feature_cards
+                    .into_iter()
+                    .map(|(title, body)| {
+                        view! {
+                            <li class="card">
+                                <h3>{title}</h3>
+                                <p>{body}</p>
+                            </li>
+                        }
+                    })
+                    .collect_view();
+
+                return view! {
+                    <section class="hero">
+                        <div class="wrap hero-grid">
+                            <div>
+                                <p class="eyebrow">{hs.hero_eyebrow}</p>
+                                <h1>{hs.hero_h1_before_em}<em>{hs.hero_h1_em}</em>{hs.hero_h1_after_em}</h1>
+                                <p class="lead">{hs.hero_lead}</p>
+                                <div class="cta-row">
+                                    <CheckoutForm />
+                                    <a class="btn btn-ghost" href="#how">{hs.cta_how_it_works}</a>
+                                </div>
+                                <p class="adv-prompt-row">
+                                    <InlineAdvancedSwitch label=hs.adv_prompt_hero />
+                                </p>
+                            </div>
+                            <aside class="price-card" aria-labelledby="price-card-title">
+                                <h2 id="price-card-title" class="visually-hidden">{hs.plan_summary_sr_h2}</h2>
+                                <p class="price">
+                                    <span class="visually-hidden">{format_price_sr_annual(loc, PRICE_USD)}</span>
+                                    <span class="currency" aria-hidden="true">"$"</span>
+                                    <span class="amount" aria-hidden="true">{PRICE_USD}</span>
+                                    <span class="per" aria-hidden="true">{hs.price_per_year}</span>
+                                </p>
+                                <ul class="ticks">{ticks_list}</ul>
+                                <p class="fine">{hs.plan_fine_print}</p>
+                            </aside>
+                        </div>
+                    </section>
+
+                    <section class="band" id="features" aria-labelledby="features-title">
+                        <div class="wrap">
+                            <h2 id="features-title">{hs.features_h2}</h2>
+                            <ul class="cards feature-cards">{cards_list}</ul>
+                            <p class="adv-prompt-row">
+                                <InlineAdvancedSwitch label=hs.adv_prompt_features anchor="features-title" />
+                            </p>
+                        </div>
+                    </section>
+
+                    <section class="wrap section" id="how" aria-labelledby="how-title">
+                        <h2 id="how-title">{hs.how_h2}</h2>
+                        <div class="two-col">
+                            <article class="panel">
+                                <h3>{hs.how_app_h3}</h3>
+                                <p>{hs.how_app_body}</p>
+                                <p class="fine">{hs.how_app_fine}</p>
+                                <div class="cta-row">
+                                    <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode) {..} class="btn btn-primary">{hs.cta_download_app}</A>
+                                    <a
+                                        class="btn btn-ghost"
+                                        href=web_url
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                    >
+                                        {hs.cta_launch_web_vault}
+                                    </a>
+                                </div>
+                            </article>
+                            <article class="panel">
+                                <h3>{hs.how_tools_h3}</h3>
+                                <p>{hs.how_tools_body}</p>
+                                <p class="fine">{hs.how_tools_fine}</p>
+                                <p class="adv-prompt-row">
+                                    <InlineAdvancedSwitch label=hs.adv_prompt_tools anchor="how" />
+                                </p>
+                            </article>
+                        </div>
+                    </section>
+
+                    <section class="band mission-band" aria-labelledby="mission-teaser">
+                        <div class="wrap narrow">
+                            <h2 id="mission-teaser">{hs.mission_h2}</h2>
+                            <p class="lead">{hs.mission_body}</p>
+                            <A href=preserve_view_mode_href(&loc.localize_path("/mission"), mode) {..} class="btn btn-ghost">{hs.cta_read_mission}</A>
+                            <p class="adv-prompt-row">
+                                <InlineAdvancedSwitch label=hs.adv_prompt_mission anchor="mission-teaser" />
+                            </p>
+                        </div>
+                    </section>
+                }
+                .into_any();
+            }
+
+            let h = home_copy(loc);
             let ticks_list = h
                 .plan_ticks
                 .into_iter()
@@ -1712,7 +2074,7 @@ fn Home() -> impl IntoView {
                             <pre tabindex="0" aria-label=h.how_s3_pre_aria lang="en" dir="ltr"><code>{HOME_CLI_SNIPPET}</code></pre>
                             <p class="fine">
                                 {render_prose_with_ltr_code(h.how_s3_fine_before_link)}
-                                <A href=loc.localize_path("/docs")>{h.how_s3_docs_link_label}</A>
+                                <A href=preserve_view_mode_href(&loc.localize_path("/docs"), mode)>{h.how_s3_docs_link_label}</A>
                                 {h.how_s3_fine_after_link}
                             </p>
                         </article>
@@ -1721,7 +2083,7 @@ fn Home() -> impl IntoView {
                             <p>{render_prose_with_ltr_code(h.how_app_body)}</p>
                             <p class="fine">{render_prose_with_ltr_code(h.how_app_fine)}</p>
                             <div class="cta-row">
-                                <A href=loc.localize_path("/download") {..} class="btn btn-primary">{h.cta_download_app}</A>
+                                <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode) {..} class="btn btn-primary">{h.cta_download_app}</A>
                                 <a
                                     class="btn btn-ghost"
                                     href=web_url
@@ -1739,10 +2101,11 @@ fn Home() -> impl IntoView {
                     <div class="wrap narrow">
                         <h2 id="mission-teaser">{h.mission_h2}</h2>
                         <p class="lead">{render_prose_with_ltr_code(h.mission_body)}</p>
-                        <A href=loc.localize_path("/mission") {..} class="btn btn-ghost">{h.cta_read_mission}</A>
+                        <A href=preserve_view_mode_href(&loc.localize_path("/mission"), mode) {..} class="btn btn-ghost">{h.cta_read_mission}</A>
                     </div>
                 </section>
             }
+            .into_any()
         }}
     }
 }
@@ -1989,11 +2352,28 @@ fn Pricing() -> impl IntoView {
     view! {
         <PageMeta
             title=move || pricing_copy(active_locale()).meta_title
-            description=move || pricing_copy(active_locale()).meta_description
+            description=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    pricing_copy(loc).meta_description
+                } else {
+                    pricing_simple_copy(loc).meta_description
+                }
+            }
             canonical_path="/pricing"
         />
         <section class="wrap section">
             <h1>{move || pricing_copy(active_locale()).h1}</h1>
+            {move || {
+                let loc = active_locale();
+                (!active_detail_mode().is_advanced()).then(|| {
+                    let ps = pricing_simple_copy(loc);
+                    view! {
+                        <p class="lead">{ps.hero_lead}</p>
+                        <p class="eligibility-note" role="note">{ps.eea_note_body}</p>
+                    }
+                })
+            }}
             <nav aria-label=move || pricing_copy(active_locale()).toc_nav_aria class="toc">
                 <ul>
                     <li><a href="#plans">{move || pricing_copy(active_locale()).toc_plans}</a></li>
@@ -2107,9 +2487,36 @@ fn Pricing() -> impl IntoView {
             </div>
 
             <div class="panel pricing-shared-features">
-                <h3>{move || pricing_copy(active_locale()).shared_features_h3}</h3>
+                <h3>
+                    {move || {
+                        let loc = active_locale();
+                        if active_detail_mode().is_advanced() {
+                            pricing_copy(loc).shared_features_h3
+                        } else {
+                            pricing_simple_copy(loc).shared_features_h3
+                        }
+                    }}
+                </h3>
                 {move || {
                     let loc = active_locale();
+                    let mode = active_detail_mode();
+                    if !mode.is_advanced() {
+                        let ps = pricing_simple_copy(loc);
+                        let ticks = ps
+                            .shared_ticks
+                            .into_iter()
+                            .map(|t| view! { <li>{t}</li> })
+                            .collect_view();
+                        return view! {
+                            <ul class="ticks">{ticks}</ul>
+                            <p class="fine">{ps.binary_gib_note}</p>
+                            <p class="fine">{ps.annual_fine_print}</p>
+                            <p class="adv-prompt-row">
+                                <InlineAdvancedSwitch label=ps.adv_prompt_features anchor="plans" />
+                            </p>
+                        }
+                        .into_any();
+                    }
                     let p = pricing_copy(loc);
                     let before_ticks = p
                         .annual_ticks_before_app
@@ -2126,7 +2533,7 @@ fn Pricing() -> impl IntoView {
                             {before_ticks}
                             <li>
                                 <span>
-                                    <A href=loc.localize_path("/download")>{p.annual_app_link_label}</A>
+                                    <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{p.annual_app_link_label}</A>
                                     {render_prose_with_ltr_code(p.annual_app_after_link)}
                                 </span>
                             </li>
@@ -2134,13 +2541,23 @@ fn Pricing() -> impl IntoView {
                         </ul>
                         <p class="fine">{p.annual_fine_print}</p>
                     }
+                    .into_any()
                 }}
             </div>
 
             <div class="pricing-grid-2">
             <div class="price-card standalone" id="renew-pass">
                 <h2>{move || pricing_copy(active_locale()).renew_h2}</h2>
-                <p class="fine">{move || render_prose_with_ltr_code(pricing_copy(active_locale()).renew_lead)}</p>
+                <p class="fine">
+                    {move || {
+                        let loc = active_locale();
+                        if active_detail_mode().is_advanced() {
+                            render_prose_with_ltr_code(pricing_copy(loc).renew_lead)
+                        } else {
+                            pricing_simple_copy(loc).renew_desc.into_any()
+                        }
+                    }}
+                </p>
                 {
                     move || {
                     let loc = active_locale();
@@ -2206,11 +2623,20 @@ fn Pricing() -> impl IntoView {
                 </p>
                 <ul class="ticks">
                     {move || {
-                        pricing_copy(active_locale())
-                            .topup_ticks
-                            .into_iter()
-                            .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
-                            .collect_view()
+                        let loc = active_locale();
+                        if active_detail_mode().is_advanced() {
+                            pricing_copy(loc)
+                                .topup_ticks
+                                .into_iter()
+                                .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
+                                .collect_view()
+                        } else {
+                            pricing_simple_copy(loc)
+                                .topup_ticks
+                                .into_iter()
+                                .map(|t| view! { <li>{t.into_any()}</li> })
+                                .collect_view()
+                        }
                     }}
                 </ul>
                 {move || {
@@ -2321,7 +2747,7 @@ fn MissionGatewayAndClientSection(loc: SiteLocale) -> impl IntoView {
                 <li>{render_prose_with_ltr_code(m.s1_gateway_bullet)}</li>
                 <li>
                     {render_prose_with_ltr_code(m.s1_client_before_link)}
-                    <A href=loc.localize_path("/download")>{m.s1_download_link_label}</A>
+                    <A href=preserve_view_mode_href(&loc.localize_path("/download"), active_detail_mode())>{m.s1_download_link_label}</A>
                     {render_prose_with_ltr_code(m.s1_client_after_link)}
                 </li>
                 <li>
@@ -2407,11 +2833,111 @@ fn MissionFundingAndNetworkSection(loc: SiteLocale) -> impl IntoView {
             <h2>{m.s5_funding_h2}</h2>
             <p>
                 {render_prose_with_ltr_code(m.s5_funding_disclaimer_before_terms)}
-                <A href=loc.localize_path("/terms#funding")>{m.s5_terms_link_label}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/terms#funding"), active_detail_mode())>{m.s5_terms_link_label}</A>
                 {render_prose_with_ltr_code(m.s5_funding_disclaimer_after_terms)}
             </p>
             <p>
-                <A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{m.cta_subscribe_pricing}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), active_detail_mode()) {..} class="btn btn-primary">{m.cta_subscribe_pricing}</A>
+            </p>
+        </>
+    }
+}
+
+#[component]
+fn MissionSimpleIntroAndToday(loc: SiteLocale) -> impl IntoView {
+    let ms = mission_simple_copy(loc);
+    let mode = active_detail_mode();
+    let s1_items = ms
+        .s1_bullets
+        .into_iter()
+        .map(|it| view! { <li>{it}</li> })
+        .collect_view();
+    view! {
+        <>
+            <p class="eyebrow">{ms.eyebrow}</p>
+            <h1>{ms.h1}</h1>
+            <p class="lead">{ms.lead}</p>
+            <nav class="toc" aria-label=ms.toc_aria_label>
+                <ul>
+                    <li><a href="#today">{ms.toc_today}</a></li>
+                    <li><a href="#audit">{ms.toc_audit}</a></li>
+                    <li><a href="#proved">{ms.toc_proved}</a></li>
+                    <li><a href="#remaining">{ms.toc_remaining}</a></li>
+                    <li><a href="#funding">{ms.toc_funding}</a></li>
+                </ul>
+            </nav>
+
+            <h2 id="today">{ms.s1_h2}</h2>
+            <p>{ms.s1_intro}</p>
+            <ul class="ticks">{s1_items}</ul>
+            <p>
+                <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{ms.s1_download_link_label}</A>
+            </p>
+            <p class="adv-prompt-row">
+                <InlineAdvancedSwitch label=ms.adv_prompt_today anchor="today" />
+            </p>
+        </>
+    }
+}
+
+#[component]
+fn MissionSimpleAuditAndProved(loc: SiteLocale) -> impl IntoView {
+    let ms = mission_simple_copy(loc);
+    let s3_items = ms
+        .s3_bullets
+        .into_iter()
+        .map(|it| view! { <li>{it}</li> })
+        .collect_view();
+    view! {
+        <>
+            <h2 id="audit">{ms.s2_h2}</h2>
+            <p>{ms.s2_body}</p>
+            <p>{ms.s2_note}</p>
+            <p class="adv-prompt-row">
+                <InlineAdvancedSwitch label=ms.adv_prompt_audit anchor="audit" />
+            </p>
+
+            <h2 id="proved">{ms.s3_h2}</h2>
+            <p>{ms.s3_intro}</p>
+            <ul class="ticks">{s3_items}</ul>
+            <p class="adv-prompt-row">
+                <InlineAdvancedSwitch label=ms.adv_prompt_proved anchor="proved" />
+            </p>
+        </>
+    }
+}
+
+#[component]
+fn MissionSimpleRemainingAndFunding(loc: SiteLocale) -> impl IntoView {
+    let ms = mission_simple_copy(loc);
+    let mode = active_detail_mode();
+    let s4_items = ms
+        .s4_bullets
+        .into_iter()
+        .map(|it| view! { <li>{it}</li> })
+        .collect_view();
+    view! {
+        <>
+            <h2 id="remaining">{ms.s4_h2}</h2>
+            <p>{ms.s4_intro}</p>
+            <ul class="ticks">{s4_items}</ul>
+            <p class="adv-prompt-row">
+                <InlineAdvancedSwitch label=ms.adv_prompt_remaining anchor="remaining" />
+            </p>
+
+            <h2 id="funding">{ms.s5_h2}</h2>
+            <p>{ms.s5_body}</p>
+            <h2>{ms.s5_funding_h2}</h2>
+            <p>
+                {ms.s5_funding_before_terms}
+                <A href=preserve_view_mode_href(&loc.localize_path("/terms#funding"), mode)>{ms.s5_terms_link_label}</A>
+                {ms.s5_funding_after_terms}
+            </p>
+            <p class="adv-prompt-row">
+                <InlineAdvancedSwitch label=ms.adv_prompt_funding anchor="funding" />
+            </p>
+            <p>
+                <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode) {..} class="btn btn-primary">{ms.cta_subscribe_pricing}</A>
             </p>
         </>
     }
@@ -2421,12 +2947,38 @@ fn MissionFundingAndNetworkSection(loc: SiteLocale) -> impl IntoView {
 fn Mission() -> impl IntoView {
     view! {
         <PageMeta
-            title=move || mission_copy(active_locale()).meta_title
-            description=move || mission_copy(active_locale()).meta_description
+            title=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    mission_copy(loc).meta_title
+                } else {
+                    mission_simple_copy(loc).meta_title
+                }
+            }
+            description=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    mission_copy(loc).meta_description
+                } else {
+                    mission_simple_copy(loc).meta_description
+                }
+            }
             canonical_path="/mission"
         />
         {move || {
             let loc = active_locale();
+            let mode = active_detail_mode();
+            if !mode.is_advanced() {
+                return view! {
+                    <section class="wrap section narrow prose">
+                        <MissionSimpleIntroAndToday loc=loc />
+                        <MissionSimpleAuditAndProved loc=loc />
+                        <MissionSimpleRemainingAndFunding loc=loc />
+                    </section>
+                }
+                .into_any();
+            }
+
             let m = mission_copy(loc);
             view! {
                 <section class="wrap section narrow prose">
@@ -2449,6 +3001,7 @@ fn Mission() -> impl IntoView {
                     <MissionFundingAndNetworkSection loc=loc />
                 </section>
             }
+            .into_any()
         }}
     }
 }
@@ -2469,12 +3022,88 @@ fn Faq() -> impl IntoView {
 
     view! {
         <PageMeta
-            title=move || faq_copy(active_locale()).meta_title
-            description=move || faq_copy(active_locale()).meta_description
+            title=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    faq_copy(loc).meta_title
+                } else {
+                    faq_simple_copy(loc).meta_title
+                }
+            }
+            description=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    faq_copy(loc).meta_description
+                } else {
+                    faq_simple_copy(loc).meta_description
+                }
+            }
             canonical_path="/faq"
         />
         {move || {
             let loc = active_locale();
+            let mode = active_detail_mode();
+            if !mode.is_advanced() {
+                let fs = faq_simple_copy(loc);
+                let items = fs
+                    .items
+                    .into_iter()
+                    .map(|item| {
+                        let id_attr = item.anchor_id;
+                        let is_billing = id_attr == Some("manage-billing");
+                        let is_rotate = id_attr == Some("rotate-keys");
+                        let open_sig = move || {
+                            if is_billing {
+                                manage_billing_open.get()
+                            } else if is_rotate {
+                                rotate_keys_open.get()
+                            } else {
+                                false
+                            }
+                        };
+                        let link_view = match (item.link_href, item.link_label) {
+                            (Some(href), Some(lbl)) => Some(view! {
+                                <p>
+                                    <A href=preserve_view_mode_href(&loc.localize_path(href), mode)>{lbl}</A>
+                                </p>
+                            }),
+                            _ => None,
+                        };
+                        let note_view = item.answer_note.map(|n| view! { <p class="fine">{n}</p> });
+                        let adv_view = item.adv_prompt.map(|prompt| {
+                            view! {
+                                <p class="adv-prompt-row">
+                                    <InlineAdvancedSwitch label=prompt anchor=id_attr.unwrap_or("") />
+                                </p>
+                            }
+                        });
+                        view! {
+                            <details id=id_attr prop:open=open_sig>
+                                <summary>{item.question}</summary>
+                                <p>{item.answer}</p>
+                                {note_view}
+                                {link_view}
+                                {adv_view}
+                            </details>
+                        }
+                    })
+                    .collect_view();
+
+                return view! {
+                    <section class="wrap section narrow prose">
+                        <h1>{fs.h1}</h1>
+                        <aside class="panel adv-banner" aria-label=fs.adv_banner_link_label>
+                            <p>{fs.adv_banner_prompt}</p>
+                            <InlineAdvancedSwitch label=fs.adv_banner_link_label />
+                        </aside>
+                        <div class="faq">
+                            {items}
+                        </div>
+                    </section>
+                }
+                .into_any();
+            }
+
             let f = faq_copy(loc);
             let rel = crate::download::active_app_release_config();
             let web_vault_para = format_faq_web_vault_paragraph(loc, &rel.web_app_url);
@@ -2491,7 +3120,7 @@ fn Faq() -> impl IntoView {
                             <summary>{f.q2_tools_q}</summary>
                             <p>
                                 {render_prose_with_ltr_code(f.q2_tools_before_link)}
-                                <A href=loc.localize_path("/download")>{render_prose_with_ltr_code(f.q2_download_link_label)}</A>
+                                <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{render_prose_with_ltr_code(f.q2_download_link_label)}</A>
                                 {render_prose_with_ltr_code(f.q2_tools_after_link)}
                             </p>
                         </details>
@@ -2503,7 +3132,7 @@ fn Faq() -> impl IntoView {
                             <summary>{f.q4_recover_q}</summary>
                             <p>
                                 {render_prose_with_ltr_code(f.q4_recover_p1_before_setup_link)}
-                                <A href=loc.localize_path("/download#setup")>{f.q4_setup_link_label}</A>
+                                <A href=preserve_view_mode_href(&loc.localize_path("/download#setup"), mode)>{f.q4_setup_link_label}</A>
                                 {render_prose_with_ltr_code(f.q4_recover_p1_after_setup_link)}
                             </p>
                             <p>{render_prose_with_ltr_code(f.q4_recover_p2_guardian_s3g)}</p>
@@ -2512,7 +3141,7 @@ fn Faq() -> impl IntoView {
                             <summary>{f.q5_visibility_q}</summary>
                             <p>
                                 {render_prose_with_ltr_code(f.q5_visibility_before_privacy)}
-                                <A href=loc.localize_path("/privacy")>{f.q5_privacy_link_label}</A>
+                                <A href=preserve_view_mode_href(&loc.localize_path("/privacy"), mode)>{f.q5_privacy_link_label}</A>
                                 {render_prose_with_ltr_code(f.q5_visibility_after_privacy)}
                             </p>
                         </details>
@@ -2524,7 +3153,7 @@ fn Faq() -> impl IntoView {
                             <summary>{f.q7_quotas_q}</summary>
                             <p>
                                 {render_prose_with_ltr_code(f.q7_quotas_p1_before_topup_link)}
-                                <A href=loc.localize_path("/pricing#topup")>{f.q7_topup_link_label}</A>
+                                <A href=preserve_view_mode_href(&loc.localize_path("/pricing#topup"), mode)>{f.q7_topup_link_label}</A>
                                 {render_prose_with_ltr_code(f.q7_quotas_p1_after_topup_link)}
                             </p>
                             <p>{render_prose_with_ltr_code(f.q7_quotas_p2_binary_gib_and_cycle_math)}</p>
@@ -2538,7 +3167,7 @@ fn Faq() -> impl IntoView {
                             <p>{render_prose_with_ltr_code(f.q9_billing_p1)}</p>
                             <p>
                                 {render_prose_with_ltr_code(f.q9_billing_p2_before_link)}
-                                <A href=loc.localize_path("/pricing#manage-billing")>{f.q9_manage_billing_link_label}</A>
+                                <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-billing"), mode)>{f.q9_manage_billing_link_label}</A>
                                 {render_prose_with_ltr_code(f.q9_billing_p2_after_link)}
                             </p>
                             <p>{render_prose_with_ltr_code(f.q9_zero_email_keys_note)}</p>
@@ -2547,7 +3176,7 @@ fn Faq() -> impl IntoView {
                             <summary>{f.q10_rotate_q}</summary>
                             <p>
                                 {render_prose_with_ltr_code(f.q10_rotate_p1_before_link)}
-                                <A href=loc.localize_path("/pricing#rotate-keys")>{f.q10_rotate_link_label}</A>
+                                <A href=preserve_view_mode_href(&loc.localize_path("/pricing#rotate-keys"), mode)>{f.q10_rotate_link_label}</A>
                                 {render_prose_with_ltr_code(f.q10_rotate_p1_after_link)}
                             </p>
                             <p>{render_prose_with_ltr_code(f.q10_rotate_p2_zero_email)}</p>
@@ -2556,7 +3185,7 @@ fn Faq() -> impl IntoView {
                             <summary>{f.q11_open_source_q}</summary>
                             <p>
                                 {render_prose_with_ltr_code(f.q11_open_source_before_mission)}
-                                <A href=loc.localize_path("/mission")>{f.q11_mission_link_label}</A>
+                                <A href=preserve_view_mode_href(&loc.localize_path("/mission"), mode)>{f.q11_mission_link_label}</A>
                                 {render_prose_with_ltr_code(f.q11_open_source_after_mission)}
                             </p>
                         </details>
@@ -2574,6 +3203,7 @@ fn Faq() -> impl IntoView {
                     </div>
                 </section>
             }
+            .into_any()
         }}
     }
 }
@@ -3085,6 +3715,7 @@ function s3nomiOnDocClickCapture(ev) {
   }
   if (!el) return;
   if (el.getAttribute('data-s3nomi-lang-switch') === '1' && s3nomiOneTimeSecretLive) return;
+  if (el.getAttribute('data-s3nomi-view-switch') === '1') return;
   if (el.hasAttribute('download')) return;
   const target = (el.getAttribute('target') || '').toLowerCase();
   if (target === '_blank') return;
@@ -3134,6 +3765,84 @@ export function s3nomi_close_lang_menu(menuId, focusSummary) {
     if (focusSummary) {
       const summary = el.querySelector('summary');
       if (summary && typeof summary.focus === 'function') summary.focus();
+    }
+  } catch (_) {}
+}
+
+let s3nomiPopstateNextId = 1;
+const s3nomiPopstateListeners = new Map();
+
+export function s3nomi_on_popstate(cb) {
+  if (typeof window === 'undefined') return 0;
+  const id = s3nomiPopstateNextId++;
+  const fn = () => cb();
+  s3nomiPopstateListeners.set(id, fn);
+  window.addEventListener('popstate', fn);
+  return id;
+}
+
+export function s3nomi_off_popstate(id) {
+  if (typeof window === 'undefined') return;
+  const fn = s3nomiPopstateListeners.get(id);
+  if (fn) {
+    window.removeEventListener('popstate', fn);
+    s3nomiPopstateListeners.delete(id);
+  }
+}
+
+export function s3nomi_current_url_is_advanced() {
+  try {
+    if (typeof window === 'undefined' || !window.location) return false;
+    const params = new URLSearchParams(window.location.search || '');
+    return (params.get('view') || '').toLowerCase() === 'advanced';
+  } catch (_) {
+    return false;
+  }
+}
+
+export function s3nomi_set_view_mode_url_and_announce(isAdv, anchor, announcement, focusBtnId) {
+  try {
+    if (typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function' && window.location) {
+      const url = new URL(window.location.href);
+      if (isAdv) {
+        url.searchParams.set('view', 'advanced');
+      } else {
+        url.searchParams.delete('view');
+      }
+      const cleanAnchor = (anchor || '').replace(/^#+/, '');
+      if (cleanAnchor) {
+        url.hash = '#' + cleanAnchor;
+      }
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    }
+    if (typeof document !== 'undefined') {
+      const live = document.getElementById('s3nomi-route-announcer');
+      if (live) {
+        live.textContent = '';
+        const msg = String(announcement || '').trim();
+        if (msg) {
+          const writeMsg = () => { live.textContent = msg; };
+          if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(writeMsg);
+          } else {
+            writeMsg();
+          }
+        }
+      }
+      const cleanAnchor = (anchor || '').replace(/^#+/, '');
+      if (cleanAnchor) {
+        s3nomi_sync_hash_target('#' + cleanAnchor, true);
+      } else if (focusBtnId) {
+        const btn = document.getElementById(focusBtnId);
+        if (btn && typeof btn.focus === 'function') {
+          try { btn.focus({ preventScroll: true }); } catch (_) { try { btn.focus(); } catch (__) {} }
+        }
+      } else {
+        const main = document.getElementById('main');
+        if (main && typeof main.focus === 'function') {
+          try { main.focus({ preventScroll: true }); } catch (_) { try { main.focus(); } catch (__) {} }
+        }
+      }
     }
   } catch (_) {}
 }
@@ -3693,6 +4402,15 @@ extern "C" {
     fn s3nomi_set_one_time_secret_live(live: bool);
     fn s3nomi_replace_url_and_html_lang_dir(new_href: &str, lang: &str, dir: &str);
     fn s3nomi_close_lang_menu(menu_id: &str, focus_summary: bool);
+    fn s3nomi_on_popstate(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>) -> i32;
+    fn s3nomi_off_popstate(id: i32);
+    fn s3nomi_current_url_is_advanced() -> bool;
+    fn s3nomi_set_view_mode_url_and_announce(
+        is_adv: bool,
+        anchor: &str,
+        announcement: &str,
+        focus_btn_id: &str,
+    );
     fn s3nomi_set_timeout(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>, delay_ms: u32) -> i32;
     fn s3nomi_clear_timeout(id: i32);
     fn s3nomi_on_pageshow(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>) -> i32;
@@ -4804,7 +5522,13 @@ fn RotatedCredentialsReveal(
                         </dd>
                     })}
                 </dl>
-                <p class="fine">{render_prose_with_ltr_code(p.rotated_unchanged_note)}</p>
+                <p class="fine">
+                    {if active_detail_mode().is_advanced() {
+                        render_prose_with_ltr_code(p.rotated_unchanged_note)
+                    } else {
+                        pricing_simple_copy(loc).rotate_unchanged_note.into_any()
+                    }}
+                </p>
                 <div class="cta-row">
                     <button type="button" class="btn btn-primary" on:click=on_download_env>
                         {p.rotated_download_env_btn}
@@ -5122,9 +5846,9 @@ fn AccountStatusRescueSection(snapshot: AccountStatusSnapshot) -> impl IntoView 
                     </pre>
                     <p class="fine">
                         {render_prose_with_ltr_code(p.rescue_fine_before)}
-                        <A href=loc.localize_path("/download#setup")>{p.rescue_fine_app_link}</A>
+                        <A href=preserve_view_mode_href(&loc.localize_path("/download#setup"), active_detail_mode())>{p.rescue_fine_app_link}</A>
                         {p.rescue_fine_mid}
-                        <A href=loc.localize_path("/docs#sources")>{p.rescue_fine_docs_link}</A>
+                        <A href=preserve_view_mode_href(&loc.localize_path("/docs#sources"), active_detail_mode())>{p.rescue_fine_docs_link}</A>
                         {p.rescue_fine_after}
                     </p>
                 </div>
@@ -5345,7 +6069,7 @@ fn AccountStatusNoticesSection(notices: Vec<AccountNoticeView>) -> impl IntoView
                                         {dmca.then(|| view! {
                                             <p class="alert" role="alert">
                                                 {render_prose_with_ltr_code(p.dmca_opsec_before_link)}
-                                                <A href=loc.localize_path("/terms#dmca")>{p.dmca_opsec_link}</A>
+                                                <A href=preserve_view_mode_href(&loc.localize_path("/terms#dmca"), active_detail_mode())>{p.dmca_opsec_link}</A>
                                                 {p.dmca_opsec_after_link}
                                             </p>
                                         })}
@@ -5599,7 +6323,25 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
     view! {
         <div class="price-card standalone" id="account-status">
             <h2>{move || pricing_copy(active_locale()).status_h3}</h2>
-            <p>{move || render_prose_with_ltr_code(pricing_copy(active_locale()).status_body)}</p>
+            {move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    view! {
+                        <p>{render_prose_with_ltr_code(pricing_copy(loc).status_body)}</p>
+                    }
+                    .into_any()
+                } else {
+                    let ps = pricing_simple_copy(loc);
+                    view! {
+                        <p>{ps.status_desc}</p>
+                        <p class="alert" role="note">{ps.zero_email_warning}</p>
+                        <p class="adv-prompt-row">
+                            <InlineAdvancedSwitch label=ps.adv_prompt_zero_email anchor="account-status" />
+                        </p>
+                    }
+                    .into_any()
+                }
+            }}
             {move || {
                 let loc = active_locale();
                 let p = pricing_copy(loc);
@@ -6005,10 +6747,31 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
 
     view! {
         <div id="manage-account">
+            {move || {
+                let loc = active_locale();
+                (!active_detail_mode().is_advanced()).then(|| {
+                    let ps = pricing_simple_copy(loc);
+                    view! {
+                        <div class="panel adv-banner">
+                            <p>{ps.manage_lead}</p>
+                            <InlineAdvancedSwitch label=ps.adv_prompt_manage anchor="manage-account" />
+                        </div>
+                    }
+                })
+            }}
             <AccountStatusPanel hydrated=hydrated />
             <div class="price-card standalone" id="manage-billing">
                 <h2>{move || pricing_copy(active_locale()).billing_h3}</h2>
-                <p>{move || pricing_copy(active_locale()).billing_body}</p>
+                <p>
+                    {move || {
+                        let loc = active_locale();
+                        if active_detail_mode().is_advanced() {
+                            pricing_copy(loc).billing_body
+                        } else {
+                            pricing_simple_copy(loc).billing_desc
+                        }
+                    }}
+                </p>
                 {move || {
                     let p = pricing_copy(active_locale());
                     billing_error().map(|code| {
@@ -6143,14 +6906,38 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         </button>
                     </div>
                     <p class="fine">
-                        {move || render_prose_with_ltr_code(pricing_copy(active_locale()).billing_zero_email_notice)}
+                        {move || {
+                            let loc = active_locale();
+                            if active_detail_mode().is_advanced() {
+                                render_prose_with_ltr_code(pricing_copy(loc).billing_zero_email_notice)
+                            } else {
+                                pricing_simple_copy(loc).billing_zero_email_note.into_any()
+                            }
+                        }}
                     </p>
                 </form>
             </div>
 
             <div class="price-card standalone" id="rotate-keys">
                 <h2>{move || pricing_copy(active_locale()).rotate_h3}</h2>
-                <p>{move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotate_body)}</p>
+                {move || {
+                    let loc = active_locale();
+                    if active_detail_mode().is_advanced() {
+                        view! {
+                            <p>{render_prose_with_ltr_code(pricing_copy(loc).rotate_body)}</p>
+                        }
+                        .into_any()
+                    } else {
+                        let ps = pricing_simple_copy(loc);
+                        view! {
+                            <p>{ps.rotate_desc}</p>
+                            <p class="adv-prompt-row">
+                                <InlineAdvancedSwitch label=ps.adv_prompt_rotate anchor="rotate-keys" />
+                            </p>
+                        }
+                        .into_any()
+                    }
+                }}
                 {move || {
                     if let Some(creds) = rotated_creds.get() {
                         return view! {
@@ -6332,7 +7119,14 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                     </button>
                                 </div>
                                 <p class="fine">
-                                    {move || render_prose_with_ltr_code(pricing_copy(active_locale()).rotate_zero_email_fine)}
+                                    {move || {
+                                        let loc = active_locale();
+                                        if active_detail_mode().is_advanced() {
+                                            render_prose_with_ltr_code(pricing_copy(loc).rotate_zero_email_fine)
+                                        } else {
+                                            pricing_simple_copy(loc).rotate_zero_email_note.into_any()
+                                        }
+                                    }}
                                 </p>
                             </form>
                         </div>
@@ -7343,7 +8137,7 @@ fn WelcomeRevealedCredentials(
             let ch = chrome_copy(loc);
             if saved_confirmed.get() {
                 view! {
-                    <p><A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{ch.back_to_home}</A></p>
+                    <p><A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{ch.back_to_home}</A></p>
                 }
                 .into_any()
             } else {
@@ -7742,11 +8536,11 @@ fn Welcome() -> impl IntoView {
                                         <p class="fine">{w.topup_carryover_fine}</p>
                                     </div>
                                     <p>
-                                        <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/download"), active_detail_mode()) {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
                                         " "
-                                        <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-account"), active_detail_mode()) {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
                                         " "
-                                        <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                     </p>
                                 }.into_any()
                             } else {
@@ -7813,11 +8607,11 @@ fn Welcome() -> impl IntoView {
                                         <p class="fine">{w.topup_carryover_fine}</p>
                                     </div>
                                     <p>
-                                        <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/download"), active_detail_mode()) {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
                                         " "
-                                        <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-account"), active_detail_mode()) {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
                                         " "
-                                        <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                     </p>
                                 }.into_any()
                             }
@@ -7857,11 +8651,11 @@ fn Welcome() -> impl IntoView {
                                         <p class="fine">{w.renewal_fine}</p>
                                     </div>
                                     <p>
-                                        <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/download"), active_detail_mode()) {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
                                         " "
-                                        <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-account"), active_detail_mode()) {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
                                         " "
-                                        <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                     </p>
                                 }.into_any()
                             } else {
@@ -7920,11 +8714,11 @@ fn Welcome() -> impl IntoView {
                                         <p class="fine">{w.renewal_fine}</p>
                                     </div>
                                     <p>
-                                        <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/download"), active_detail_mode()) {..} class="btn btn-primary">{w.open_app_vault_btn}</A>
                                         " "
-                                        <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-account"), active_detail_mode()) {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
                                         " "
-                                        <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                     </p>
                                 }.into_any()
                             }
@@ -8185,7 +8979,7 @@ fn Welcome() -> impl IntoView {
                                     secret_claimable=true
                                     hydrated=hydrated
                                 />
-                                <p><A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A></p>
+                                <p><A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A></p>
                             }.into_any()
                         }
                         Some(order) if order.status == "provisioned" => {
@@ -8298,13 +9092,13 @@ fn Welcome() -> impl IntoView {
                                 <p>
                                     {(!has_full_meta).then(|| view! {
                                         <span>
-                                            <A href=loc.localize_path("/download") {..} class="btn btn-primary">{w.download_app_vault_btn}</A>
+                                            <A href=preserve_view_mode_href(&loc.localize_path("/download"), active_detail_mode()) {..} class="btn btn-primary">{w.download_app_vault_btn}</A>
                                             " "
                                         </span>
                                     })}
-                                    <A href=loc.localize_path("/pricing#manage-account") {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
+                                    <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-account"), active_detail_mode()) {..} class="btn btn-ghost">{w.manage_billing_rotate_btn}</A>
                                     " "
-                                    <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
+                                    <A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                 </p>
                             }.into_any()
                         }
@@ -8343,7 +9137,7 @@ fn Welcome() -> impl IntoView {
                                             }}
                                         </button>
                                     </form>
-                                    <A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
+                                    <A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A>
                                 </div>
                             }.into_any()
                         }
@@ -8362,7 +9156,7 @@ fn Welcome() -> impl IntoView {
                                         <a href=mailto_btn.clone()>{email_label}</a>"."
                                     </p>
                                     <div class="cta-row">
-                                        <A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{w.return_pricing_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), active_detail_mode()) {..} class="btn btn-primary">{w.return_pricing_btn}</A>
                                         <a class="btn btn-ghost" href=mailto_btn>{w.contact_support_btn}</a>
                                     </div>
                                 </div>
@@ -8383,7 +9177,7 @@ fn Welcome() -> impl IntoView {
                                         <a href=mailto_btn.clone()>{email_label}</a>"."
                                     </p>
                                     <div class="cta-row">
-                                        <A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{w.return_pricing_btn}</A>
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), active_detail_mode()) {..} class="btn btn-primary">{w.return_pricing_btn}</A>
                                         <a class="btn btn-ghost" href=mailto_btn>{w.contact_support_btn}</a>
                                     </div>
                                 </div>
@@ -8404,7 +9198,7 @@ fn Welcome() -> impl IntoView {
                                     {w.failed_after_sid}
                                 </p>
                                 <p>
-                                    <A href=loc.localize_path("/pricing") {..} class="btn btn-primary">{w.return_pricing_btn}</A>
+                                    <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), active_detail_mode()) {..} class="btn btn-primary">{w.return_pricing_btn}</A>
                                     " "
                                     <a class="btn btn-ghost" href=mailto_btn>{w.contact_support_btn}</a>
                                 </p>
@@ -8581,10 +9375,10 @@ fn Welcome() -> impl IntoView {
                                 }}
                                 <p>
                                     {render_prose_with_ltr_code(w.missing_pricing_before_link)}
-                                    <A href=loc.localize_path("/pricing#topup")>{w.missing_pricing_link}</A>
+                                    <A href=preserve_view_mode_href(&loc.localize_path("/pricing#topup"), active_detail_mode())>{w.missing_pricing_link}</A>
                                     {w.missing_pricing_after_link}
                                 </p>
-                                <p><A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A></p>
+                                <p><A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{w.back_to_home_btn}</A></p>
                             }.into_any()
                         }
                     }
@@ -8614,7 +9408,7 @@ fn NotFound() -> impl IntoView {
                 <section class="wrap section narrow prose">
                     <h1>{ch.not_found_h1}</h1>
                     <p>{ch.not_found_lead}</p>
-                    <p><A href=loc.localize_path("/") exact=true {..} class="btn btn-ghost">{ch.back_to_home}</A></p>
+                    <p><A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{ch.back_to_home}</A></p>
                 </section>
             }
         }}
@@ -8687,6 +9481,7 @@ pub(crate) async fn render_ssr_for_test_with_release_and_gate(
     let parsed_uri: axum::http::Uri = uri.parse().unwrap();
     let req_locale =
         crate::i18n::resolve_locale_from_path_and_query(parsed_uri.path(), parsed_uri.query());
+    let req_detail_mode = crate::i18n::resolve_detail_mode_from_query(parsed_uri.query());
     let origin = crate::legal::SiteOrigin(crate::legal::sanitize_public_site_origin(site_url));
     let handler = leptos_axum::render_app_to_stream_in_order_with_context(
         move || {
@@ -8695,6 +9490,7 @@ pub(crate) async fn render_ssr_for_test_with_release_and_gate(
             provide_context(checkout_gate_cfg);
             provide_context(origin.clone());
             provide_context(req_locale);
+            provide_context(req_detail_mode);
         },
         move || shell(options.clone()),
     );
@@ -8951,9 +9747,37 @@ mod tests {
     async fn home_pricing_mission_faq_and_not_found_ssr_render_expected_html_forms_and_metadata() {
         let legal = crate::legal::LegalConfig::default();
 
-        // 1. Home (`/`)
-        let (home_status, home_html) =
+        // 0. Default Abridged (`/`, `/pricing`, `/mission`, `/faq`) renders plain-language copy,
+        //    `<meta name="s3nomi-view-mode" content="simple">`, `<DetailLevelToggle />`, and `<InlineAdvancedSwitch />`.
+        let (simple_home_st, simple_home_html) =
             render_ssr_for_test("/", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(simple_home_st, axum::http::StatusCode::OK);
+        assert!(
+            simple_home_html
+                .contains("<title>S3nomi — private cloud storage that only you can read</title>")
+        );
+        assert!(simple_home_html.contains("name=\"s3nomi-view-mode\" content=\"simple\""));
+        assert!(simple_home_html.contains("aria-pressed=\"false\""));
+        assert!(!simple_home_html.contains("<pre"));
+        assert!(simple_home_html.contains("href=\"/?view=advanced\""));
+
+        let (simple_mission_st, simple_mission_html) =
+            render_ssr_for_test("/mission", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(simple_mission_st, axum::http::StatusCode::OK);
+        assert!(simple_mission_html.contains("<title>Mission — S3nomi</title>"));
+        assert!(simple_mission_html.contains("href=\"/mission?view=advanced#today\""));
+        assert!(!simple_mission_html.contains("pureMultikernelOSLTS"));
+
+        let (simple_faq_st, simple_faq_html) =
+            render_ssr_for_test("/faq", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(simple_faq_st, axum::http::StatusCode::OK);
+        assert!(simple_faq_html.contains("<title>FAQ — S3nomi</title>"));
+        assert!(simple_faq_html.contains("href=\"/faq?view=advanced\""));
+        assert!(!simple_faq_html.contains("rclone crypt"));
+
+        // 1. Home (`/?view=advanced`)
+        let (home_status, home_html) =
+            render_ssr_for_test("/?view=advanced", legal.clone(), "https://s3nomi.net").await;
         assert_eq!(home_status, axum::http::StatusCode::OK);
         assert!(home_html.contains(
             "<title>S3nomi — private S3 storage that funds verifiable infrastructure</title>"
@@ -8999,7 +9823,7 @@ mod tests {
         assert!(home_html.contains("filename_encryption = standard"));
         assert!(home_html.contains("--require-opaque-keys"));
         assert!(home_html.contains("force_path_style"));
-        assert!(home_html.contains("href=\"/download\""));
+        assert!(home_html.contains("href=\"/download?view=advanced\""));
         assert!(home_html.contains("https://app.s3nomi.net"));
         assert!(home_html.contains("s3nomi-v3-argon2id-tenant-salt"));
         assert!(home_html.contains("id=\"main\""));
@@ -9011,9 +9835,13 @@ mod tests {
         assert!(!home_html.contains("DRM"));
         assert!(!home_html.contains("2,000"));
 
-        // 2. Pricing (`/pricing`, `?error=1&ref=...`, malicious `ref` filtering, and `?topup_error=invalid_key`)
-        let (pr_status, pr_html) =
-            render_ssr_for_test("/pricing", legal.clone(), "https://s3nomi.net").await;
+        // 2. Pricing (`/pricing?view=advanced`, `?error=1&ref=...`, malicious `ref` filtering, and `?topup_error=invalid_key`)
+        let (pr_status, pr_html) = render_ssr_for_test(
+            "/pricing?view=advanced",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
         assert_eq!(pr_status, axum::http::StatusCode::OK);
         assert!(pr_html.contains("<title>Pricing — S3nomi</title>"));
         assert_eq!(pr_html.matches("name=\"description\"").count(), 1);
@@ -9057,9 +9885,13 @@ mod tests {
         .await;
         assert!(pr_topup_err_html.contains("valid, active S3 Access Key ID"));
 
-        // 3. Mission (`/mission`) and FAQ (`/faq`)
-        let (mission_status, mission_html) =
-            render_ssr_for_test("/mission", legal.clone(), "https://s3nomi.net").await;
+        // 3. Mission (`/mission?view=advanced`) and FAQ (`/faq?view=advanced`)
+        let (mission_status, mission_html) = render_ssr_for_test(
+            "/mission?view=advanced",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
         assert_eq!(mission_status, axum::http::StatusCode::OK);
         assert!(mission_html.contains("<title>Mission — S3nomi</title>"));
         assert!(mission_html.contains("href=\"https://s3nomi.net/mission\""));
@@ -9101,7 +9933,7 @@ mod tests {
         assert!(!mission_html.contains("2,000"));
 
         let (faq_status, faq_html) =
-            render_ssr_for_test("/faq", legal.clone(), "https://s3nomi.net").await;
+            render_ssr_for_test("/faq?view=advanced", legal.clone(), "https://s3nomi.net").await;
         assert_eq!(faq_status, axum::http::StatusCode::OK);
         assert!(faq_html.contains("<title>FAQ — S3nomi</title>"));
         assert!(faq_html.contains("href=\"https://s3nomi.net/faq\""));
@@ -9299,7 +10131,21 @@ mod tests {
             web_app_url: "https://vault.s3nomi.net".into(),
             ..Default::default()
         };
-        for custom_path in ["/mission", "/faq"] {
+        for simple_custom_path in ["/mission", "/faq"] {
+            let (sc_st, sc_html) = render_ssr_for_test_with_release(
+                simple_custom_path,
+                legal.clone(),
+                custom_rel.clone(),
+                "https://s3nomi.net",
+            )
+            .await;
+            assert_eq!(sc_st, axum::http::StatusCode::OK);
+            assert!(
+                !sc_html.contains("https://app.s3nomi.net"),
+                "{simple_custom_path} must not leak hardcoded https://app.s3nomi.net under custom S3NOMI_WEB_APP_URL"
+            );
+        }
+        for custom_path in ["/mission?view=advanced", "/faq?view=advanced"] {
             let (cst_status, cst_html) = render_ssr_for_test_with_release(
                 custom_path,
                 legal.clone(),
@@ -9873,25 +10719,47 @@ mod tests {
             );
         }
 
-        // 3. `/docs` wraps `<table>` in keyboard-focusable `<div class="table-scroll" tabindex="0" role="region" aria-labelledby="coords">`
+        // 3. `/docs` (Simple & `?view=advanced`) wraps `<table>` in keyboard-focusable
+        //    `<div class="table-scroll" tabindex="0" role="region" aria-labelledby="coords">`
         //    with intact `<th scope="col">` & `<th scope="row">`
-        let (_, docs_html) =
-            render_ssr_for_test("/docs", legal.clone(), "https://s3nomi.net").await;
-        let wrap_attr_idx = docs_html
-            .find("class=\"table-scroll\"")
-            .expect("/docs table must be wrapped in .table-scroll");
-        let wrap_idx = docs_html[..wrap_attr_idx].rfind("<div ").unwrap();
-        let wrap_end = docs_html[wrap_idx..].find('>').unwrap() + wrap_idx;
-        let wrap_tag = &docs_html[wrap_idx..=wrap_end];
-        assert!(wrap_tag.contains("tabindex=\"0\""));
-        assert!(wrap_tag.contains("role=\"region\""));
-        assert!(wrap_tag.contains("aria-labelledby=\"coords\""));
-        let table_idx = docs_html[wrap_idx..]
-            .find("<table>")
-            .expect("<table> inside .table-scroll");
-        assert!(table_idx < 128);
-        assert!(docs_html.contains("<th scope=\"col\">Field</th><th scope=\"col\">Meaning</th>"));
-        assert_eq!(docs_html.matches("<th scope=\"row\">").count(), 4);
+        for (docs_uri, expected_cols) in [
+            (
+                "/docs",
+                "<th scope=\"col\">Detail</th><th scope=\"col\">What it tells you</th>",
+            ),
+            (
+                "/docs?view=advanced",
+                "<th scope=\"col\">Field</th><th scope=\"col\">Meaning</th>",
+            ),
+        ] {
+            let (_, docs_html) =
+                render_ssr_for_test(docs_uri, legal.clone(), "https://s3nomi.net").await;
+            let wrap_attr_idx = docs_html
+                .find("class=\"table-scroll\"")
+                .expect("/docs table must be wrapped in .table-scroll");
+            let wrap_idx = docs_html[..wrap_attr_idx].rfind("<div ").unwrap();
+            let wrap_end = docs_html[wrap_idx..].find('>').unwrap() + wrap_idx;
+            let wrap_tag = &docs_html[wrap_idx..=wrap_end];
+            assert!(wrap_tag.contains("tabindex=\"0\""));
+            assert!(wrap_tag.contains("role=\"region\""));
+            assert!(wrap_tag.contains("aria-labelledby=\"coords\""));
+            let table_idx = docs_html[wrap_idx..]
+                .find("<table>")
+                .expect("<table> inside .table-scroll");
+            assert!(table_idx < 128);
+            assert!(docs_html.contains(expected_cols), "uri={docs_uri}");
+            assert_eq!(docs_html.matches("<th scope=\"row\">").count(), 4);
+        }
+
+        // Also verify `aria-current="page"` remains exact when `?view=advanced` is preserved on nav `<A>` links
+        let (_, adv_pricing_html) = render_ssr_for_test(
+            "/pricing?view=advanced",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert_eq!(adv_pricing_html.matches("aria-current=\"page\"").count(), 2);
+        assert!(!adv_pricing_html.contains("href=\"/?view=advanced\" aria-current=\"page\""));
     }
 
     #[cfg(feature = "ssr")]
@@ -10548,22 +11416,30 @@ mod tests {
             .build();
         // `/welcome` uses `ssr=SsrMode::Async` (`leptos_routes_with_context` dispatches it to
         // `render_app_async_with_context`), never `InOrder` streaming.
-        let handler = leptos_axum::render_app_async_with_context(
-            move || {
-                provide_context(stripe_cfg.clone());
-                provide_context(queue.clone());
-                provide_context(lookup_guard.clone());
-                provide_context(crate::orders::WelcomeAdminRecoveryCap(false));
-                provide_context(legal_cfg.clone());
-                provide_context(app_release_cfg.clone());
-                provide_context(origin.clone());
-            },
-            move || shell(options.clone()),
-        );
-
         let render = |uri: String| {
-            let h = &handler;
+            let stripe_c = stripe_cfg.clone();
+            let queue_c = queue.clone();
+            let guard_c = lookup_guard.clone();
+            let legal_c = legal_cfg.clone();
+            let rel_c = app_release_cfg.clone();
+            let orig_c = origin.clone();
+            let opts_c = options.clone();
             async move {
+                let parsed: axum::http::Uri = uri.parse().unwrap();
+                let req_detail_mode = crate::i18n::resolve_detail_mode_from_query(parsed.query());
+                let h = leptos_axum::render_app_async_with_context(
+                    move || {
+                        provide_context(stripe_c.clone());
+                        provide_context(queue_c.clone());
+                        provide_context(guard_c.clone());
+                        provide_context(crate::orders::WelcomeAdminRecoveryCap(false));
+                        provide_context(legal_c.clone());
+                        provide_context(rel_c.clone());
+                        provide_context(orig_c.clone());
+                        provide_context(req_detail_mode);
+                    },
+                    move || shell(opts_c.clone()),
+                );
                 let req = axum::http::Request::builder()
                     .method("GET")
                     .uri(uri)
@@ -10603,9 +11479,31 @@ mod tests {
         assert!(html_auth.contains("Annual Quota Cap"));
         assert!(!html_auth.contains("s3nomi-cus-"));
 
-        // 3. Subscription Welcome SSR (`WelcomeAppQuickstart`) surfaces `s3nomi-cli`, SIV path encryption,
-        //    `rclone crypt`, `--require-opaque-keys`, and opaque `sn-<16-char-base32>` buckets (`6.3`).
-        let html_sub = render(format!("/welcome?session_id={sid_sub}")).await;
+        // 3a. Default Abridged Subscription Welcome SSR (`WelcomeAppQuickstart`) renders plain-language
+        //     guidance without CLI jargon and never echoes `session_id` into SSR `<header>`/`<footer>` controls.
+        let html_sub_simple = render(format!("/welcome?session_id={sid_sub}")).await;
+        assert!(html_sub_simple.contains("Connect the S3nomi App in Minutes"));
+        assert!(html_sub_simple.contains("sn-a7k9m2p4q8r3t5v2"));
+        assert!(!html_sub_simple.contains("rclone crypt"));
+        assert!(
+            !html_sub_simple
+                .split("<main")
+                .next()
+                .unwrap_or("")
+                .contains("session_id")
+                && !html_sub_simple
+                    .split("</main>")
+                    .nth(1)
+                    .unwrap_or("")
+                    .contains("session_id"),
+            "SSR <header>/<footer> controls must never echo unverified session_id tokens"
+        );
+        assert!(html_sub_simple.contains("href=\"/welcome?view=advanced#app-quickstart\""));
+
+        // 3b. Advanced Subscription Welcome SSR (`WelcomeAppQuickstart`, `?view=advanced`) surfaces
+        //     `s3nomi-cli`, SIV path encryption, `rclone crypt`, `--require-opaque-keys`, and opaque
+        //     `sn-<16-char-base32>` buckets.
+        let html_sub = render(format!("/welcome?session_id={sid_sub}&view=advanced")).await;
         assert!(html_sub.contains("sn-a7k9m2p4q8r3t5v2"));
         assert!(!html_sub.contains("s3nomi-cus-"));
         assert!(html_sub.contains("s3nomi-cli"));
@@ -10654,13 +11552,14 @@ mod tests {
                 provide_context(custom_welcome_legal.clone());
                 provide_context(custom_welcome_rel.clone());
                 provide_context(custom_welcome_origin.clone());
+                provide_context(crate::i18n::DetailMode::Advanced);
             },
             move || shell(custom_welcome_options.clone()),
         );
         let custom_resp = custom_handler(
             axum::http::Request::builder()
                 .method("GET")
-                .uri(format!("/welcome?session_id={sid_sub}"))
+                .uri(format!("/welcome?session_id={sid_sub}&view=advanced"))
                 .header("accept", "text/html")
                 .body(axum::body::Body::empty())
                 .unwrap(),
@@ -11078,6 +11977,145 @@ mod tests {
         });
     }
 
+    #[test]
+    fn detail_mode_in_memory_override_preserves_live_secrets_and_updates_rotated_note() {
+        use leptos::prelude::{Memo, Owner, RwSignal};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let owner = Owner::new();
+        owner.with(|| {
+            let in_mem_loc = InMemoryLocaleOverride(RwSignal::new(None));
+            let in_mem_detail = InMemoryDetailModeOverride(RwSignal::new(None));
+            let one_time_live = OneTimeSecretLiveFlag(RwSignal::new(false));
+            provide_context(in_mem_loc);
+            provide_context(in_mem_detail);
+            provide_context(one_time_live);
+            provide_context(SiteLocale::En);
+            provide_context(crate::i18n::DetailMode::Simple);
+            provide_context(crate::legal::LegalConfig::default());
+            provide_context(crate::legal::SiteOrigin("https://s3nomi.net".to_string()));
+            provide_context(crate::download::AppReleaseConfig::default());
+
+            let cleanup_runs = Arc::new(AtomicUsize::new(0));
+            let saved_confirmed = RwSignal::new(false);
+            let hydrated = RwSignal::new(true);
+
+            let rot_child = Owner::current().map(|p| p.child()).unwrap_or_default();
+            let cleanup_c = Arc::clone(&cleanup_runs);
+            let _mounted = rot_child.with(|| {
+                on_cleanup(move || {
+                    cleanup_c.fetch_add(1, Ordering::SeqCst);
+                });
+                view! {
+                    <RotatedCredentialsReveal
+                        creds=HydratedRotatedCredentials {
+                            tenant_id: "cus_detail_toggle".to_string(),
+                            bucket: "sn-a7k9m2p4q8r3t5v2".to_string(),
+                            old_access_key: "AKIADETAILOLD0000001".to_string(),
+                            access_key: "AKIADETAILNEW0000002".to_string(),
+                            secret_key: Zeroizing::new(
+                                "DETAIL_TOGGLE_SECRET_0123456789ABCDEFGHIJK".to_string(),
+                            ),
+                            endpoint_url: "https://s3.s3nomi.net".to_string(),
+                            monthly_quota_bytes: 9_019_431_322,
+                            yearly_quota_bytes: 107_374_182_400,
+                        }
+                        saved_confirmed=saved_confirmed
+                        hydrated=hydrated
+                    />
+                }
+            });
+            let mode_probe = Memo::new(move |_| active_detail_mode());
+            assert_eq!(mode_probe.get(), crate::i18n::DetailMode::Simple);
+            assert!(one_time_live.0.get_untracked());
+            assert_eq!(cleanup_runs.load(Ordering::SeqCst), 0);
+
+            for next_mode in [
+                crate::i18n::DetailMode::Advanced,
+                crate::i18n::DetailMode::Simple,
+                crate::i18n::DetailMode::Advanced,
+            ] {
+                in_mem_detail.0.set(Some(next_mode));
+                assert_eq!(mode_probe.get(), next_mode);
+                assert_eq!(
+                    cleanup_runs.load(Ordering::SeqCst),
+                    0,
+                    "toggling InMemoryDetailModeOverride({next_mode:?}) must never unmount live secret view"
+                );
+                assert!(one_time_live.0.get_untracked());
+            }
+
+            // Render in Simple vs Advanced to verify `rotate_unchanged_note` vs `rotated_unchanged_note`.
+            in_mem_detail
+                .0
+                .set(Some(crate::i18n::DetailMode::Simple));
+            let simple_html = Owner::current()
+                .map(|p| p.child())
+                .unwrap_or_default()
+                .with(|| {
+                    view! {
+                        <RotatedCredentialsReveal
+                            creds=HydratedRotatedCredentials {
+                                tenant_id: "cus_detail_toggle".to_string(),
+                                bucket: "sn-a7k9m2p4q8r3t5v2".to_string(),
+                                old_access_key: "AKIADETAILOLD0000001".to_string(),
+                                access_key: "AKIADETAILNEW0000002".to_string(),
+                                secret_key: Zeroizing::new(
+                                    "DETAIL_TOGGLE_SECRET_0123456789ABCDEFGHIJK".to_string(),
+                                ),
+                                endpoint_url: "https://s3.s3nomi.net".to_string(),
+                                monthly_quota_bytes: 9_019_431_322,
+                                yearly_quota_bytes: 107_374_182_400,
+                            }
+                            saved_confirmed=saved_confirmed
+                            hydrated=hydrated
+                        />
+                    }
+                    .to_html()
+                });
+            assert!(
+                simple_html.contains(
+                    crate::i18n::pricing_download_simple::pricing_simple_copy(SiteLocale::En)
+                        .rotate_unchanged_note
+                )
+            );
+
+            in_mem_detail
+                .0
+                .set(Some(crate::i18n::DetailMode::Advanced));
+            let adv_html = Owner::current()
+                .map(|p| p.child())
+                .unwrap_or_default()
+                .with(|| {
+                    view! {
+                        <RotatedCredentialsReveal
+                            creds=HydratedRotatedCredentials {
+                                tenant_id: "cus_detail_toggle".to_string(),
+                                bucket: "sn-a7k9m2p4q8r3t5v2".to_string(),
+                                old_access_key: "AKIADETAILOLD0000001".to_string(),
+                                access_key: "AKIADETAILNEW0000002".to_string(),
+                                secret_key: Zeroizing::new(
+                                    "DETAIL_TOGGLE_SECRET_0123456789ABCDEFGHIJK".to_string(),
+                                ),
+                                endpoint_url: "https://s3.s3nomi.net".to_string(),
+                                monthly_quota_bytes: 9_019_431_322,
+                                yearly_quota_bytes: 107_374_182_400,
+                            }
+                            saved_confirmed=saved_confirmed
+                            hydrated=hydrated
+                        />
+                    }
+                    .to_html()
+                });
+            assert!(adv_html.contains("Master Passphrase"));
+            assert!(adv_html.contains("prefix-preserving SIV path encryption"));
+            drop(rot_child);
+        });
+    }
+
     #[cfg(feature = "ssr")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wcag_2_1_aaa_screen_reader_hardening_suite() {
@@ -11170,7 +12208,15 @@ mod tests {
             assert!(announcer_tag.contains("aria-atomic=\"true\""));
             let expected_home_price = format_price_sr_annual(loc, PRICE_USD);
             assert_price_blocks_accessible(&home_html, &home_path, &[&expected_home_price]);
-            assert!(home_html.contains("lang=\"en\" dir=\"ltr\""));
+            assert!(home_html.contains("id=\"view-mode-header\""));
+            assert!(home_html.contains("id=\"view-mode-footer\""));
+            assert!(home_html.contains("aria-pressed=\"false\""));
+
+            let adv_home_path = format!("{home_path}?view=advanced");
+            let (_, adv_home_html) =
+                render_ssr_for_test(&adv_home_path, legal.clone(), "https://s3nomi.net").await;
+            assert!(adv_home_html.contains("aria-pressed=\"true\""));
+            assert!(adv_home_html.contains("lang=\"en\" dir=\"ltr\""));
 
             let pricing_path = loc.localize_path("/pricing");
             let (_, pricing_html) =
@@ -11216,13 +12262,26 @@ mod tests {
                     assert!(ts_tag.contains("tabindex=\"0\""));
                     assert!(ts_tag.contains("role=\"region\""));
                     assert!(ts_tag.contains("aria-labelledby=\"coords\""));
+                    assert_eq!(page_html.matches("<pre").count(), 0);
+
+                    let adv_docs_uri = format!("{localized}?view=advanced");
+                    let (_, adv_docs_html) =
+                        render_ssr_for_test(&adv_docs_uri, legal.clone(), "https://s3nomi.net")
+                            .await;
+                    let adv_ts_tag = find_opening_tag(&adv_docs_html, "class=\"table-scroll\"");
+                    assert!(adv_ts_tag.contains("tabindex=\"0\""));
+                    assert!(adv_ts_tag.contains("role=\"region\""));
+                    assert!(adv_ts_tag.contains("aria-labelledby=\"coords\""));
                     assert_eq!(
-                        page_html
+                        adv_docs_html
                             .matches("<pre tabindex=\"0\" aria-label=\"")
                             .count(),
                         5
                     );
-                    assert_eq!(page_html.matches("\" lang=\"en\" dir=\"ltr\">").count(), 5);
+                    assert_eq!(
+                        adv_docs_html.matches("\" lang=\"en\" dir=\"ltr\">").count(),
+                        5
+                    );
                 }
                 if sub_path == "/law-enforcement" {
                     let ts_tag = find_opening_tag(&page_html, "class=\"table-scroll\"");
@@ -11233,9 +12292,16 @@ mod tests {
             }
         }
 
-        // Verify English exact phrases & `/download` `<pre>` `lang="en" dir="ltr"`
-        let (_, dl_html) =
+        // Verify English exact phrases & `/download` `<pre>` `lang="en" dir="ltr"` (0 in Abridged, 3 in Advanced)
+        let (_, dl_simple_html) =
             render_ssr_for_test("/download", legal.clone(), "https://s3nomi.net").await;
+        assert_eq!(dl_simple_html.matches("<pre").count(), 0);
+        let (_, dl_html) = render_ssr_for_test(
+            "/download?view=advanced",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
         assert_eq!(dl_html.matches("\" lang=\"en\" dir=\"ltr\">").count(), 3);
         let (_, en_home) = render_ssr_for_test("/", legal.clone(), "https://s3nomi.net").await;
         assert!(en_home.contains("<span class=\"visually-hidden\">$100 USD per year</span>"));
@@ -11926,8 +12992,9 @@ mod tests {
             assert_eq!(parsed_rot.path_mode, ProfilePathMode::Siv);
             assert!(!rot_html.contains("your-existing-bucket"));
 
-            // 6. WelcomeAppQuickstart renders the 2-of-3 Family Safety Net (`S3G\x01`) callout.
-            let quickstart_html = view! {
+            // 6. WelcomeAppQuickstart renders plain-language app instructions in default Abridged mode
+            //    and the 2-of-3 Family Safety Net (`S3G\x01`) callout in Advanced mode.
+            let simple_quickstart_html = view! {
                 <crate::download::WelcomeAppQuickstart
                     endpoint_url="https://s3.s3nomi.net".to_string()
                     tenant_id="cus_67_welcome".to_string()
@@ -11939,6 +13006,25 @@ mod tests {
                 />
             }
             .to_html();
+            assert!(simple_quickstart_html.contains("Connect the S3nomi App in Minutes"));
+            assert!(!simple_quickstart_html.contains("S3G\\x01"));
+
+            let adv_child = Owner::current().map(|p| p.child()).unwrap_or_default();
+            let quickstart_html = adv_child.with(|| {
+                provide_context(crate::i18n::DetailMode::Advanced);
+                view! {
+                    <crate::download::WelcomeAppQuickstart
+                        endpoint_url="https://s3.s3nomi.net".to_string()
+                        tenant_id="cus_67_welcome".to_string()
+                        bucket="sn-67-welcome".to_string()
+                        access_key="AKIA67WELCOME0000001".to_string()
+                        secret_claimable=false
+                        revealed_secret=Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string())
+                        hydrated=hydrated
+                    />
+                }
+                .to_html()
+            });
             assert!(quickstart_html.contains("Set Up 2-of-3 Family Safety Net"));
             assert!(quickstart_html.contains("S3G\\x01"));
 

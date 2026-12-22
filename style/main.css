@@ -114,6 +114,47 @@ pre, code, .ltr-token, input[name="access_key_id"], input[name="secret_access_ke
 .site-footer { border-top: 1px solid var(--border); background: var(--surface-2); margin-top: 2rem; font-size: 1rem; color: var(--muted); }
 .site-footer p { margin: 0; max-width: none; flex: 1 1 100%; }
 
+/* Header/footer control clusters & Abridged/Advanced toggle */
+.header-controls, .footer-controls {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.65rem;
+}
+.view-mode-form { display: inline-block; margin: 0; }
+.view-mode-toggle {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 3rem; min-width: 3rem; padding: 0.5rem 0.95rem;
+  border: 1.5px solid var(--ui-border); border-radius: 999px;
+  background: var(--surface); color: var(--text);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.view-mode-toggle:hover { border-color: var(--accent); background: var(--surface-2); }
+.view-mode-toggle[aria-pressed="true"] {
+  background: var(--accent); color: var(--on-accent); border-color: var(--accent);
+}
+.view-mode-toggle[aria-pressed="true"]:hover {
+  background: var(--accent-hover); border-color: var(--accent-hover);
+}
+.adv-prompt-row { margin-block: 0.85rem 0; }
+.inline-advanced-switch {
+  display: inline-flex; align-items: center; min-height: 2.75rem;
+  padding-block: 0.25rem; font-size: 0.98rem; font-weight: 600;
+  color: var(--link); text-decoration: underline; text-underline-offset: 0.18em;
+}
+.inline-advanced-switch:hover { text-decoration-thickness: 2px; }
+.adv-banner {
+  margin-block: 1.25rem 1.5rem;
+  border-color: var(--accent);
+}
+.adv-banner p { margin-bottom: 0.35rem; }
+.legal-summary-panel {
+  margin-block: 1.5rem;
+  border: 1.5px solid var(--accent);
+}
+.legal-summary-panel h2 { margin-top: 0; }
+.legal-summary-panel .ticks { margin-bottom: 0.75rem; }
+@media (max-width: 40rem) {
+  .header-controls, .footer-controls { width: 100%; justify-content: flex-start; }
+}
+
 /* Language switcher & i18n RTL/script typography */
 details.lang-menu { position: relative; background: transparent; border: 0; padding: 0; margin: 0; }
 details.lang-menu > summary {
@@ -374,6 +415,8 @@ details p:last-child { margin-bottom: 1rem; }
   .kit-mode-fieldset, .kit-disclosure-panel, .kit-safety-callout, .kit-pair-panel { border: 1px solid CanvasText; }
   .docs th, .docs td, .legal th, .legal td { border-color: CanvasText; }
   details.lang-menu > summary, .lang-menu-list, .lang-menu-list a[aria-current="true"] { border: 1px solid CanvasText; }
+  .view-mode-toggle, .adv-banner, .legal-summary-panel { border: 1.5px solid CanvasText; }
+  .view-mode-toggle[aria-pressed="true"] { background: Highlight; color: HighlightText; border-color: HighlightText; }
 }
 
 /* Legal pages */

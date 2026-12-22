@@ -9144,6 +9144,10 @@ mod server {
                     )
                 })
                 .unwrap_or_default();
+            let req_detail_mode = req_parts
+                .as_ref()
+                .map(|p| s3nomi_site::i18n::resolve_detail_mode_from_query(p.uri.query()))
+                .unwrap_or_default();
             if let Some(req_nonce) = req_parts
                 .as_ref()
                 .and_then(|p| p.extensions.get::<leptos::nonce::Nonce>().cloned())
@@ -9151,6 +9155,7 @@ mod server {
                 provide_context(req_nonce);
             }
             provide_context(req_locale);
+            provide_context(req_detail_mode);
             provide_context(orders_ctx.clone());
             provide_context(stripe_ctx.clone());
             provide_context(lookup_guard_ctx.clone());
@@ -13469,6 +13474,10 @@ mod server {
                         "missing s3nomi-site-url hydration meta on {path}"
                     );
                     assert!(
+                        html.contains("name=\"s3nomi-view-mode\" content=\"simple\""),
+                        "missing s3nomi-view-mode=simple hydration meta on {path}"
+                    );
+                    assert!(
                         !html.contains("noindex"),
                         "public route {path} must be indexable"
                     );
@@ -13484,7 +13493,9 @@ mod server {
                 "expected 6 locales * 9 public routes = 54 rendered pages"
             );
 
-            // 4. Cross-page internal link & `#fragment` integrity check across all public SSR pages!
+            // 4. Cross-page internal link & `#fragment` integrity check across all public SSR pages
+            //    (including live verification of `?view=advanced#anchor` switches against rendered Advanced HTML)!
+            let mut rendered_advanced_pages: HashMap<String, String> = HashMap::new();
             let mut verified_links = 0usize;
             for (src_path, html) in &rendered_pages {
                 let mut scan = html.as_str();
@@ -13511,25 +13522,65 @@ mod server {
                         );
                         verified_links += 1;
                     } else if href.starts_with('/') {
-                        let (target_path, frag_opt) = match href.split_once('#') {
+                        let (target_with_query, frag_opt) = match href.split_once('#') {
                             Some((p, f)) => (if p.is_empty() { "/" } else { p }, Some(f)),
                             None => (href, None),
                         };
-                        let target_html = rendered_pages.get(target_path).unwrap_or_else(|| {
-                            panic!(
-                                "page {src_path} contains internal link '{href}' to unrendered/unknown public route '{target_path}'"
-                            )
-                        });
+                        let (target_path, query_opt) = match target_with_query.split_once('?') {
+                            Some((p, q)) => (if p.is_empty() { "/" } else { p }, Some(q)),
+                            None => (target_with_query, None),
+                        };
+                        assert!(
+                            rendered_pages.contains_key(target_path),
+                            "page {src_path} contains internal link '{href}' to unrendered/unknown public route '{target_path}'"
+                        );
+                        let target_html: &str = if query_opt == Some("view=advanced") {
+                            if !rendered_advanced_pages.contains_key(target_with_query) {
+                                let adv_resp = client
+                                    .get(format!("http://{addr}{target_with_query}"))
+                                    .header("x-real-ip", "198.51.100.98")
+                                    .send()
+                                    .await
+                                    .unwrap();
+                                assert_eq!(
+                                    adv_resp.status(),
+                                    reqwest::StatusCode::OK,
+                                    "GET {target_with_query} linked from {src_path} failed"
+                                );
+                                let adv_body = adv_resp.text().await.unwrap();
+                                assert!(
+                                    adv_body
+                                        .contains("name=\"s3nomi-view-mode\" content=\"advanced\""),
+                                    "missing s3nomi-view-mode=advanced meta on {target_with_query}"
+                                );
+                                rendered_advanced_pages
+                                    .insert(target_with_query.to_string(), adv_body);
+                            }
+                            rendered_advanced_pages
+                                .get(target_with_query)
+                                .unwrap()
+                                .as_str()
+                        } else {
+                            assert!(
+                                query_opt.is_none(),
+                                "unexpected query string on public SSR link '{href}' from {src_path}"
+                            );
+                            rendered_pages.get(target_path).unwrap().as_str()
+                        };
                         if let Some(frag) = frag_opt {
                             assert!(
                                 target_html.contains(&format!("id=\"{frag}\"")),
-                                "page {src_path} links to '{href}', but target page '{target_path}' has no id=\"{frag}\""
+                                "page {src_path} links to '{href}', but target '{target_with_query}' has no id=\"{frag}\""
                             );
                         }
                         verified_links += 1;
                     }
                 }
             }
+            assert!(
+                !rendered_advanced_pages.is_empty(),
+                "expected to verify ?view=advanced targets across public SSR pages"
+            );
             assert!(
                 verified_links >= 360,
                 "expected to verify >= 360 internal nav/switcher/body/TOC links across 54 SSR pages, got {verified_links}"
@@ -13636,14 +13687,24 @@ mod server {
             assert!(dl_html.contains("s3nomi-app-1.0.0-macos-universal.dmg"));
             assert!(dl_html.contains("s3nomi-app-1.0.0-windows-x86_64.exe"));
             assert!(dl_html.contains("s3nomi-app-1.0.0-android-universal.apk"));
-            assert!(dl_html.contains("release-manifest.v1.json"));
-            assert!(!dl_html.contains("SHA256SUMS.asc"));
-            assert!(dl_html.contains(RELEASE_ROOT_COMPOSITE_FINGERPRINT));
-            assert!(dl_html.contains(RELEASE_AUTONOMI_POINTER_WITNESS));
-            assert!(dl_html.contains(CODEBERG_RELEASES_MIRROR_URL));
-            assert!(dl_html.contains("s3nomi-cli self-verify"));
-            assert!(dl_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
-            assert!(dl_html.contains("s3nomi-v3-argon2id-tenant-salt"));
+            assert!(!dl_html.contains("<pre"));
+
+            let dl_adv_html = client
+                .get(format!("http://{addr}/download?view=advanced"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(dl_adv_html.contains("release-manifest.v1.json"));
+            assert!(!dl_adv_html.contains("SHA256SUMS.asc"));
+            assert!(dl_adv_html.contains(RELEASE_ROOT_COMPOSITE_FINGERPRINT));
+            assert!(dl_adv_html.contains(RELEASE_AUTONOMI_POINTER_WITNESS));
+            assert!(dl_adv_html.contains(CODEBERG_RELEASES_MIRROR_URL));
+            assert!(dl_adv_html.contains("s3nomi-cli self-verify"));
+            assert!(dl_adv_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+            assert!(dl_adv_html.contains("s3nomi-v3-argon2id-tenant-salt"));
 
             let results_path = format!("{orders_path}.results.jsonl");
             let now_ts = orders::current_unix_secs();
@@ -13675,9 +13736,29 @@ mod server {
             });
             std::fs::write(&results_path, format!("{sub_html_rec}\n{sub_env_rec}\n")).unwrap();
 
-            let pre_claim_welcome = client
+            let pre_claim_welcome_simple = client
                 .get(format!(
                     "http://{addr}/welcome?session_id=cs_live_3_1_onboarding_html_12345"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(pre_claim_welcome_simple.contains("id=\"app-quickstart\""));
+            assert!(pre_claim_welcome_simple.contains("Connect the S3nomi App in Minutes"));
+            assert!(pre_claim_welcome_simple.contains("cus_CaseSensitiveSalt99"));
+            assert!(pre_claim_welcome_simple.contains(
+                "href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
+            ));
+            assert!(pre_claim_welcome_simple.contains(
+                "href=\"https://app.s3nomi.net\" target=\"_blank\" rel=\"noopener noreferrer\""
+            ));
+
+            let pre_claim_welcome = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_1_onboarding_html_12345&view=advanced"
                 ))
                 .send()
                 .await
@@ -13691,7 +13772,7 @@ mod server {
             assert!(pre_claim_welcome.contains("s3nomi-v3-argon2id-tenant-salt"));
             assert!(pre_claim_welcome.contains("Connect to Gateway"));
             assert!(pre_claim_welcome.contains(
-                "href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
+                "href=\"/download?view=advanced#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
             ));
             assert!(pre_claim_welcome.contains(
                 "href=\"https://app.s3nomi.net\" target=\"_blank\" rel=\"noopener noreferrer\""
@@ -13794,9 +13875,23 @@ mod server {
             assert!(custom_zerojs_html.contains("href=\"https://vault.s3nomi.net\""));
             assert!(!custom_zerojs_html.contains("https://app.s3nomi.net"));
 
-            let post_claim_welcome = client
+            let post_claim_welcome_simple = client
                 .get(format!(
                     "http://{addr}/welcome?session_id=cs_live_3_1_onboarding_html_12345"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(post_claim_welcome_simple.contains("Your S3nomi Account Is Active"));
+            assert!(post_claim_welcome_simple.contains("id=\"app-quickstart\""));
+            assert!(post_claim_welcome_simple.contains("Connect the S3nomi App in Minutes"));
+
+            let post_claim_welcome = client
+                .get(format!(
+                    "http://{addr}/welcome?session_id=cs_live_3_1_onboarding_html_12345&view=advanced"
                 ))
                 .send()
                 .await
@@ -22278,10 +22373,16 @@ mod server {
                 );
             }
 
-            // 3. All 6 locales render updated zero-email `/pricing`, `/privacy`, and `/law-enforcement`
-            //    copy with zero remaining `em2:` or `em1:` claims.
+            // 3. All 6 locales render updated zero-email `/pricing` (both Abridged and Advanced),
+            //    `/privacy`, and `/law-enforcement` copy with zero remaining `em2:` or `em1:` claims,
+            //    and `pr1:` blind-index disclosures on `/pricing?view=advanced`, `/privacy`, and `/law-enforcement`.
             for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
-                for route in ["/pricing", "/privacy", "/law-enforcement"] {
+                for (route, must_contain_pr1) in [
+                    ("/pricing", false),
+                    ("/pricing?view=advanced", true),
+                    ("/privacy", true),
+                    ("/law-enforcement", true),
+                ] {
                     let resp = client
                         .get(format!("http://{site_addr}{prefix}{route}"))
                         .send()
@@ -22296,10 +22397,12 @@ mod server {
                             && !html.contains("name=\"anonymous\""),
                         "{prefix}{route} must not render retired em2:/em1: or @no-email.s3nomi.net claims"
                     );
-                    assert!(
-                        html.contains("pr1:"),
-                        "{prefix}{route} must document pr1: payment-reference blind digests"
-                    );
+                    if must_contain_pr1 {
+                        assert!(
+                            html.contains("pr1:"),
+                            "{prefix}{route} must document pr1: payment-reference blind digests"
+                        );
+                    }
                 }
             }
 
@@ -22626,8 +22729,16 @@ mod server {
                 assert!(pr_html.contains("name=\"invite_code\""));
                 assert!(pr_html.contains("autocomplete=\"off\""));
 
-                let dc = client
+                let dc_simple = client
                     .get(format!("http://{invite_addr}{prefix}/docs"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(dc_simple.status(), reqwest::StatusCode::OK);
+                assert!(!dc_simple.text().await.unwrap().contains("<pre"));
+
+                let dc = client
+                    .get(format!("http://{invite_addr}{prefix}/docs?view=advanced"))
                     .send()
                     .await
                     .unwrap();
@@ -22640,7 +22751,7 @@ mod server {
                 ] {
                     assert!(
                         dc_html.contains(flag),
-                        "{prefix}/docs must render path-style S3 CLI flag `{flag}`"
+                        "{prefix}/docs?view=advanced must render path-style S3 CLI flag `{flag}`"
                     );
                 }
             }

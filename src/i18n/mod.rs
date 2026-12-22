@@ -6,12 +6,16 @@ use leptos::prelude::*;
 
 pub mod chrome;
 pub mod docs;
+pub mod docs_faq_simple;
 pub mod download;
 pub mod faq;
 pub mod home;
+pub mod home_mission_simple;
 pub mod legal;
+pub mod legal_simple;
 pub mod mission;
 pub mod pricing;
+pub mod pricing_download_simple;
 pub mod welcome;
 
 #[cfg(test)]
@@ -19,6 +23,123 @@ mod tests;
 
 /// `<head>` hydration `<meta>` tag name carrying the initial SSR `SiteLocale::code()`.
 pub const META_SITE_LOCALE: &str = "s3nomi-locale";
+
+/// `<head>` hydration `<meta>` tag name carrying the initial SSR `DetailMode::code()`.
+pub const META_VIEW_MODE: &str = "s3nomi-view-mode";
+
+/// Progressive-enhancement presentation density controlled strictly by `?view=advanced`
+/// (zero cookies, zero `localStorage`). Defaults to [`DetailMode::Simple`] (Abridged).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum DetailMode {
+    #[default]
+    Simple,
+    Advanced,
+}
+
+impl DetailMode {
+    /// Wire/meta tag string value (`"simple"` or `"advanced"`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            DetailMode::Simple => "simple",
+            DetailMode::Advanced => "advanced",
+        }
+    }
+
+    pub const fn is_advanced(self) -> bool {
+        match self {
+            DetailMode::Simple => false,
+            DetailMode::Advanced => true,
+        }
+    }
+
+    pub fn from_code(raw: &str) -> Option<Self> {
+        let t = raw.trim();
+        if t.eq_ignore_ascii_case("advanced") {
+            Some(DetailMode::Advanced)
+        } else if t.eq_ignore_ascii_case("simple") {
+            Some(DetailMode::Simple)
+        } else {
+            None
+        }
+    }
+}
+
+/// Resolves [`DetailMode`] strictly from a URL query string: only `?view=advanced`
+/// (case-insensitive) activates [`DetailMode::Advanced`]; absent or unknown values
+/// safely default to [`DetailMode::Simple`].
+pub fn resolve_detail_mode_from_query(raw_query: Option<&str>) -> DetailMode {
+    if let Some(q) = raw_query
+        && let Some(val) = extract_raw_query_value(q, "view")
+        && val.eq_ignore_ascii_case("advanced")
+    {
+        return DetailMode::Advanced;
+    }
+    DetailMode::Simple
+}
+
+/// Preserves `?view=advanced` across internal relative links when `mode` is
+/// [`DetailMode::Advanced`], placing query parameters strictly before `#fragment`.
+/// External URLs, `mailto:`, pure `#anchor` links, and [`DetailMode::Simple`] links
+/// are returned unchanged.
+pub fn preserve_view_mode_href(href: &str, mode: DetailMode) -> String {
+    if !mode.is_advanced() {
+        return href.to_string();
+    }
+    let trimmed = href.trim();
+    if trimmed.is_empty()
+        || !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/\\")
+    {
+        return href.to_string();
+    }
+    let (before_hash, hash_opt) = match trimmed.split_once('#') {
+        Some((p, h)) => (p, Some(h)),
+        None => (trimmed, None),
+    };
+    let (path_part, query_opt) = match before_hash.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (before_hash, None),
+    };
+    let has_adv = query_opt.is_some_and(|q| {
+        extract_raw_query_value(q, "view").is_some_and(|v| v.eq_ignore_ascii_case("advanced"))
+    });
+    let updated_before_hash = if has_adv {
+        before_hash.to_string()
+    } else if let Some(q) = query_opt.filter(|s| !s.is_empty()) {
+        format!("{path_part}?{q}&view=advanced")
+    } else {
+        format!("{path_part}?view=advanced")
+    };
+    match hash_opt {
+        Some(h) if !h.is_empty() => format!("{updated_before_hash}#{h}"),
+        Some(_) | None => updated_before_hash,
+    }
+}
+
+/// Builds a safe inline switch URL targeting `current_pathname` with `view=advanced`
+/// (preserving whitelisted `ak`/`qty` on `/pricing` and validated `session_id` on `/welcome`
+/// strictly when callers pass `raw_query`), plus an optional `#anchor` fragment.
+pub fn build_inline_advanced_href(
+    current_pathname: &str,
+    raw_query: Option<&str>,
+    anchor: Option<&str>,
+) -> String {
+    let loc = resolve_locale_from_path_and_query(current_pathname, raw_query);
+    let base_href =
+        loc.build_safe_switcher_href_with_mode(current_pathname, raw_query, DetailMode::Advanced);
+    match anchor.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(a) => {
+            let clean = a.trim_start_matches('#');
+            if clean.is_empty() {
+                base_href
+            } else {
+                format!("{base_href}#{clean}")
+            }
+        }
+        None => base_href,
+    }
+}
 
 /// Supported site locales aligned 1-for-1 with `s3nomi_app` (`app_{en,es,ar,zh,ru,hi}.arb`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -186,15 +307,13 @@ impl SiteLocale {
             Some((p, h)) => (p, Some(h)),
             None => (trimmed, None),
         };
-        let normalized_input = if path_part.is_empty() {
+        let clean_rel = path_part.trim_start_matches(['/', '\\']);
+        let normalized_buf;
+        let normalized_input = if clean_rel.is_empty() {
             "/"
-        } else if path_part.starts_with('/') {
-            path_part
         } else {
-            return match hash_opt {
-                Some(h) => format!("{}/{path_part}#{h}", self.path_prefix()),
-                None => format!("{}/{path_part}", self.path_prefix()),
-            };
+            normalized_buf = format!("/{clean_rel}");
+            normalized_buf.as_str()
         };
         let (base, _prev_loc) = strip_locale_prefix(normalized_input);
         let localized_base = match self.route_segment() {
@@ -222,52 +341,87 @@ impl SiteLocale {
     /// Builds a safe `<LanguageSwitcher />` `href` for `current_pathname` + optional raw query string,
     /// preserving strictly whitelisted, validated parameters (`?session_id=cs_...` on `/welcome`,
     /// sanitized `?ak=...&qty=...` on `/pricing`) and dropping any untrusted or error parameters.
+    /// Re-localizes `current_pathname` into `self` when it maps to a known localizable route,
+    /// clamping unknown, protocol-relative (`//...`), or backslash-authority (`/\...`) 404 paths
+    /// safely to `self.localize_path("/")` so `<form action>` and `<a>` hrefs never reflect
+    /// attacker-controlled paths.
+    pub fn localize_known_pathname(self, current_pathname: &str) -> String {
+        let (base_raw, _prev) = strip_locale_prefix(current_pathname);
+        let base_trimmed = base_raw.trim_end_matches('/');
+        if base_trimmed.is_empty() || !is_known_localizable_page(base_trimmed) {
+            self.localize_path("/")
+        } else {
+            self.localize_path(base_trimmed)
+        }
+    }
+
     pub fn build_safe_switcher_href(
         self,
         current_pathname: &str,
         raw_query: Option<&str>,
     ) -> String {
+        self.build_safe_switcher_href_with_mode(
+            current_pathname,
+            raw_query,
+            resolve_detail_mode_from_query(raw_query),
+        )
+    }
+
+    /// Variant of [`SiteLocale::build_safe_switcher_href`] accepting an explicit reactive
+    /// [`DetailMode`] (so in-memory detail-mode toggles and `/welcome` pre-hydration SSR
+    /// preserve or clear `?view=advanced` deterministically without echoing unverified `session_id`s,
+    /// while clamping unmatched/404 paths safely to `self.localize_path("/")`).
+    pub fn build_safe_switcher_href_with_mode(
+        self,
+        current_pathname: &str,
+        raw_query: Option<&str>,
+        mode: DetailMode,
+    ) -> String {
         let (base_raw, _prev) = strip_locale_prefix(current_pathname);
         let base_trimmed = base_raw.trim_end_matches('/');
-        let base = if base_trimmed.is_empty() {
+        let is_known = base_trimmed.is_empty() || is_known_localizable_page(base_trimmed);
+        let base = if base_trimmed.is_empty() || !is_known {
             "/"
-        } else if is_known_localizable_page(base_trimmed) {
-            base_trimmed
         } else {
-            base_raw
+            base_trimmed
         };
         let localized = self.localize_path(base);
-        let Some(q) = raw_query
+        if !is_known {
+            return localized;
+        }
+        let keep_advanced = is_known_localizable_page(base) && mode.is_advanced();
+        let mut kept: Vec<String> = Vec::new();
+        if let Some(q) = raw_query
             .map(|s| s.trim_start_matches('?').trim())
             .filter(|s| !s.is_empty())
-        else {
-            return localized;
-        };
-
-        if base == "/welcome" {
-            if let Some(sid) = extract_raw_query_value(q, "session_id")
-                && crate::app::is_safe_session_id_for_url(&sid)
-            {
-                return format!("{localized}?session_id={sid}");
-            }
-        } else if base == "/pricing" {
-            let mut kept: Vec<String> = Vec::new();
-            if let Some(raw_ak) = extract_raw_query_value(q, "ak") {
-                let clean_ak = crate::app::sanitize_prefill_access_key(&raw_ak);
-                if !clean_ak.is_empty() {
-                    kept.push(format!("ak={clean_ak}"));
+        {
+            if base == "/welcome" {
+                if let Some(sid) = extract_raw_query_value(q, "session_id")
+                    && crate::app::is_safe_session_id_for_url(&sid)
+                {
+                    kept.push(format!("session_id={sid}"));
+                }
+            } else if base == "/pricing" {
+                if let Some(raw_ak) = extract_raw_query_value(q, "ak") {
+                    let clean_ak = crate::app::sanitize_prefill_access_key(&raw_ak);
+                    if !clean_ak.is_empty() {
+                        kept.push(format!("ak={clean_ak}"));
+                    }
+                }
+                if let Some(raw_qty) = extract_raw_query_value(q, "qty")
+                    .or_else(|| extract_raw_query_value(q, "quantity"))
+                    && let Ok(parsed_q) = raw_qty.trim().parse::<u32>()
+                    && (1..=crate::app::MAX_TOPUP_QUANTITY).contains(&parsed_q)
+                {
+                    kept.push(format!("qty={parsed_q}"));
                 }
             }
-            if let Some(raw_qty) =
-                extract_raw_query_value(q, "qty").or_else(|| extract_raw_query_value(q, "quantity"))
-                && let Ok(parsed_q) = raw_qty.trim().parse::<u32>()
-                && (1..=crate::app::MAX_TOPUP_QUANTITY).contains(&parsed_q)
-            {
-                kept.push(format!("qty={parsed_q}"));
-            }
-            if !kept.is_empty() {
-                return format!("{localized}?{}", kept.join("&"));
-            }
+        }
+        if keep_advanced {
+            kept.push("view=advanced".to_string());
+        }
+        if !kept.is_empty() {
+            return format!("{localized}?{}", kept.join("&"));
         }
         localized
     }
@@ -349,6 +503,12 @@ pub fn extract_raw_query_value(raw_query: &str, key: &str) -> Option<String> {
 #[derive(Clone, Copy)]
 pub struct InMemoryLocaleOverride(pub RwSignal<Option<SiteLocale>>);
 
+/// In-memory detail-mode override enabling instant zero-reload toggles between Abridged
+/// (`DetailMode::Simple`) and `DetailMode::Advanced` without discarding form input or
+/// revealed one-time secrets (`OneTimeSecretLiveFlag`).
+#[derive(Clone, Copy)]
+pub struct InMemoryDetailModeOverride(pub RwSignal<Option<DetailMode>>);
+
 /// Tracks whether a one-time burned secret is currently mounted in the live DOM.
 #[derive(Clone, Copy)]
 pub struct OneTimeSecretLiveFlag(pub RwSignal<bool>);
@@ -357,16 +517,71 @@ pub struct OneTimeSecretLiveFlag(pub RwSignal<bool>);
 static HYDRATED_INITIAL_LOCALE: std::sync::OnceLock<SiteLocale> = std::sync::OnceLock::new();
 
 #[cfg(feature = "hydrate")]
+static HYDRATED_INITIAL_DETAIL_MODE: std::sync::OnceLock<DetailMode> = std::sync::OnceLock::new();
+
+#[cfg(feature = "hydrate")]
 fn read_locale_from_dom_meta() -> SiteLocale {
     crate::legal::read_dom_meta_content(META_SITE_LOCALE)
         .and_then(|s| SiteLocale::from_code(&s))
         .unwrap_or(SiteLocale::En)
 }
 
+#[cfg(feature = "hydrate")]
+fn read_detail_mode_from_dom_meta() -> DetailMode {
+    crate::legal::read_dom_meta_content(META_VIEW_MODE)
+        .and_then(|s| DetailMode::from_code(&s))
+        .unwrap_or(DetailMode::Simple)
+}
+
 /// Synchronously caches `<meta name="s3nomi-locale">` before `hydrate_body(App)`.
 #[cfg(feature = "hydrate")]
 pub fn init_hydrated_locale_from_dom() {
     let _ = HYDRATED_INITIAL_LOCALE.get_or_init(read_locale_from_dom_meta);
+}
+
+/// Synchronously caches `<meta name="s3nomi-view-mode">` before `hydrate_body(App)`.
+#[cfg(feature = "hydrate")]
+pub fn init_hydrated_detail_mode_from_dom() {
+    let _ = HYDRATED_INITIAL_DETAIL_MODE.get_or_init(read_detail_mode_from_dom_meta);
+}
+
+/// Resolves the initial/shell `DetailMode` outside `<Router>` (e.g. `HydrationLegalMetas`).
+pub fn shell_detail_mode() -> DetailMode {
+    if let Some(mode) = use_context::<DetailMode>() {
+        return mode;
+    }
+    #[cfg(feature = "hydrate")]
+    {
+        *HYDRATED_INITIAL_DETAIL_MODE.get_or_init(read_detail_mode_from_dom_meta)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        DetailMode::Simple
+    }
+}
+
+/// Resolves the reactive `DetailMode` inside `<Router>` (honoring in-memory overrides first,
+/// then SSR context, then the reactive `?view=advanced` query string, falling back to `Simple`).
+pub fn active_detail_mode() -> DetailMode {
+    #[cfg(any(not(feature = "ssr"), test))]
+    {
+        if let Some(ovr) = use_context::<InMemoryDetailModeOverride>()
+            && let Some(mode) = ovr.0.get()
+        {
+            return mode;
+        }
+    }
+    #[cfg(feature = "ssr")]
+    {
+        if let Some(mode) = use_context::<DetailMode>() {
+            return mode;
+        }
+    }
+    if let Some(location) = use_context::<leptos_router::location::Location>() {
+        let search = location.search.get();
+        return resolve_detail_mode_from_query(Some(&search));
+    }
+    shell_detail_mode()
 }
 
 /// Resolves the initial/shell `SiteLocale` outside `<Router>` (e.g. `shell(options)` `<html lang dir>`).

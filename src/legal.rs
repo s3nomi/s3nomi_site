@@ -10,12 +10,19 @@
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::app::{PageMeta, TOPUP_QUOTA_GB};
+use crate::app::{InlineAdvancedSwitch, PageMeta, TOPUP_QUOTA_GB};
 use crate::i18n::legal::{
     format_privacy_web_vault_bullet, format_terms_topup_price, format_terms_web_vault_clause,
     law_enforcement_copy, legal_precedence_notice, privacy_copy, terms_copy,
 };
-use crate::i18n::{SiteLocale, active_locale, render_prose_with_ltr_code};
+use crate::i18n::legal_simple::{
+    LegalPlainSummaryCopy, law_enforcement_plain_summary, privacy_plain_summary,
+    terms_plain_summary,
+};
+use crate::i18n::{
+    SiteLocale, active_detail_mode, active_locale, preserve_view_mode_href,
+    render_prose_with_ltr_code,
+};
 
 pub const DEFAULT_COMPANY_NAME: &str = "s3nomi LLC";
 pub const DEFAULT_COMPANY_ADDRESS: &str = "Bremerton, WA";
@@ -649,14 +656,35 @@ fn LegalPrecedenceCallout(loc: SiteLocale, en_path: &'static str) -> impl IntoVi
         None
     } else {
         let notice = legal_precedence_notice(loc);
+        let en_href = preserve_view_mode_href(en_path, active_detail_mode());
         Some(view! {
             <p class="legal-precedence-note eligibility-note" role="note">
                 <strong>{notice.strong_prefix}</strong>
                 {notice.before_link}
-                <a href=en_path lang="en" dir="ltr" hreflang="en">{notice.english_link_label}</a>
+                <a href=en_href lang="en" dir="ltr" hreflang="en">{notice.english_link_label}</a>
                 {notice.after_link}
             </p>
         })
+    }
+}
+
+#[component]
+fn LegalPlainSummaryCard(summary: &'static LegalPlainSummaryCopy) -> impl IntoView {
+    let bullet_items = summary
+        .bullets
+        .into_iter()
+        .map(|b| view! { <li>{b}</li> })
+        .collect_view();
+    view! {
+        <section class="panel legal-summary-panel" aria-label=summary.badge>
+            <p class="eyebrow">{summary.badge}</p>
+            <h2>{summary.heading}</h2>
+            <p class="fine">{summary.disclaimer}</p>
+            <ul class="ticks">{bullet_items}</ul>
+            <p class="adv-prompt-row">
+                <InlineAdvancedSwitch label=summary.adv_prompt />
+            </p>
+        </section>
     }
 }
 
@@ -694,7 +722,7 @@ fn TermsServiceAndAccounts(loc: SiteLocale, contact_email: String) -> impl IntoV
             <Clause n="2.2">{render_prose_with_ltr_code(t.c2_2)}</Clause>
             <Clause n="2.3">
                 {render_prose_with_ltr_code(t.c2_3_before_link)}
-                <A href=loc.localize_path("/pricing#rotate-keys")>{t.c2_3_link_label}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/pricing#rotate-keys"), active_detail_mode())>{t.c2_3_link_label}</A>
                 {render_prose_with_ltr_code(t.c2_3_between_link_and_email)}
                 <a href=mailto_clause>{contact_email}</a>
                 {t.c2_3_after_email}
@@ -736,12 +764,12 @@ fn TermsBillingSection(loc: SiteLocale) -> impl IntoView {
             <h2 id="billing">{t.h2_4}</h2>
             <Clause n="4.1">
                 {render_prose_with_ltr_code(t.c4_1_before_link)}
-                <A href=loc.localize_path("/pricing#manage-account")>{t.c4_1_link_label}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-account"), active_detail_mode())>{t.c4_1_link_label}</A>
                 {render_prose_with_ltr_code(t.c4_1_after_link)}
             </Clause>
             <Clause n="4.2">
                 {render_prose_with_ltr_code(t.c4_2_before_link)}
-                <A href=loc.localize_path("/pricing#manage-billing")>{t.c4_2_link_label}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-billing"), active_detail_mode())>{t.c4_2_link_label}</A>
                 {render_prose_with_ltr_code(t.c4_2_after_link)}
             </Clause>
             <Clause n="4.3">{render_prose_with_ltr_code(t.c4_3)}</Clause>
@@ -848,7 +876,7 @@ fn TermsTerminationDisputesChanges(
             <h2 id="termination">{t.h2_10}</h2>
             <p>
                 {render_prose_with_ltr_code(t.s10_before_link)}
-                <A href=loc.localize_path("/law-enforcement")>{t.law_enforcement_link_label}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/law-enforcement"), active_detail_mode())>{t.law_enforcement_link_label}</A>
                 {render_prose_with_ltr_code(t.s10_after_link)}
             </p>
 
@@ -866,7 +894,7 @@ fn TermsTerminationDisputesChanges(
             <h2 id="changes">{t.h2_12}</h2>
             <p>
                 {render_prose_with_ltr_code(t.s12_before_link)}
-                <A href=loc.localize_path("/pricing#manage-account")>{t.s12_link_label}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/pricing#manage-account"), active_detail_mode())>{t.s12_link_label}</A>
                 {render_prose_with_ltr_code(t.s12_after_link)}
             </p>
             <LegalAddressBlock
@@ -901,6 +929,9 @@ pub fn Terms() -> impl IntoView {
                         <strong>{company_intro}</strong>
                         {render_prose_with_ltr_code(t.intro_after_company)}
                     </p>
+                    {(!active_detail_mode().is_advanced()).then(|| view! {
+                        <LegalPlainSummaryCard summary=terms_plain_summary(loc) />
+                    })}
                     <TermsToc loc=loc />
                     <TermsServiceAndAccounts loc=loc contact_email=legal.contact_email.clone() />
                     <TermsEncryptionSection loc=loc />
@@ -1031,7 +1062,7 @@ fn PrivacySharingRightsAndContact(
             <h2 id="sharing-and-law">{p.h2_6}</h2>
             <p>
                 {render_prose_with_ltr_code(p.s6_before_link)}
-                <A href=loc.localize_path("/law-enforcement")>{p.s6_link_label}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/law-enforcement"), active_detail_mode())>{p.s6_link_label}</A>
                 {render_prose_with_ltr_code(p.s6_after_link)}
             </p>
 
@@ -1075,6 +1106,9 @@ pub fn Privacy() -> impl IntoView {
                         <strong>{company_lead}</strong>
                         {render_prose_with_ltr_code(p.intro_after_company)}
                     </p>
+                    {(!active_detail_mode().is_advanced()).then(|| view! {
+                        <LegalPlainSummaryCard summary=privacy_plain_summary(loc) />
+                    })}
                     <PrivacyToc loc=loc />
                     <PrivacyCollectionAndRamSections loc=loc />
                     <PrivacyZeroCustodyAndOpsecSections loc=loc />
@@ -1227,9 +1261,9 @@ fn LeProcessContact(
                 {le.s9_between_company_and_state}
                 {governing_state}
                 {le.s9_between_state_and_links}
-                <A href=loc.localize_path("/terms")>{le.terms_link_label}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/terms"), active_detail_mode())>{le.terms_link_label}</A>
                 {le.s9_between_links}
-                <A href=loc.localize_path("/privacy")>{le.privacy_link_label}</A>
+                <A href=preserve_view_mode_href(&loc.localize_path("/privacy"), active_detail_mode())>{le.privacy_link_label}</A>
                 {le.s9_after_links}
             </p>
             <LegalAddressBlock
@@ -1265,11 +1299,14 @@ pub fn LawEnforcement() -> impl IntoView {
                         <strong>{company_intro}</strong>
                         " ("{company_addr}
                         {le.intro_between_addr_and_links}
-                        <A href=loc.localize_path("/terms")>{le.terms_link_label}</A>
+                        <A href=preserve_view_mode_href(&loc.localize_path("/terms"), active_detail_mode())>{le.terms_link_label}</A>
                         {le.intro_between_links}
-                        <A href=loc.localize_path("/privacy")>{le.privacy_link_label}</A>
+                        <A href=preserve_view_mode_href(&loc.localize_path("/privacy"), active_detail_mode())>{le.privacy_link_label}</A>
                         {le.intro_after_links}
                     </p>
+                    {(!active_detail_mode().is_advanced()).then(|| view! {
+                        <LegalPlainSummaryCard summary=law_enforcement_plain_summary(loc) />
+                    })}
                     <LawEnforcementToc loc=loc />
                     <LeArchitectureAndSelectors loc=loc />
                     <LeScaSection loc=loc />

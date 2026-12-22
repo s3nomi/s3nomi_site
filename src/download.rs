@@ -6,12 +6,16 @@
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::app::{CopyButton, PageMeta};
+use crate::app::{CopyButton, InlineAdvancedSwitch, PageMeta};
 use crate::i18n::download::{
     download_copy, format_eyebrow, format_platforms_h2, format_web_vault_trust_notice,
 };
+use crate::i18n::pricing_download_simple::{download_simple_copy, welcome_simple_copy};
 use crate::i18n::welcome::{format_app_quickstart_grover_note, format_app_quickstart_salt_warning};
-use crate::i18n::{SiteLocale, active_locale, render_prose_with_ltr_code};
+use crate::i18n::{
+    SiteLocale, active_detail_mode, active_locale, preserve_view_mode_href,
+    render_prose_with_ltr_code,
+};
 use crate::legal::{
     contains_placeholder_or_template_marker, is_reserved_or_disallowed_production_domain,
 };
@@ -694,7 +698,9 @@ pub fn WelcomeAppQuickstart(
 
     move || {
         let loc = active_locale();
+        let mode = active_detail_mode();
         let dl = download_copy(loc);
+        let ws = welcome_simple_copy(loc);
         let tid_warn = tenant_id.clone();
         let ep_val = endpoint_url.clone();
         let tid_val = tenant_id.clone();
@@ -702,6 +708,131 @@ pub fn WelcomeAppQuickstart(
         let ak_val = access_key.clone();
         let web_url_btn = web_url.clone();
         let web_url_note = web_url.clone();
+
+        let sk_dd = match revealed_secret.clone() {
+            Some(sk) => {
+                let sk_display = sk.as_str().to_owned();
+                view! {
+                    <span class="cred-dd-row">
+                        <code dir="ltr">{sk_display}</code>
+                        <CopyButton
+                            value=sk
+                            aria_label=move || download_copy(active_locale()).copy_aria_sk
+                            hydrated=hydrated_sig
+                        />
+                    </span>
+                }
+                .into_any()
+            }
+            None if secret_claimable => {
+                if mode.is_advanced() {
+                    dl.sk_click_reveal_msg.into_any()
+                } else {
+                    ws.sk_click_reveal_msg.into_any()
+                }
+            }
+            None => {
+                if mode.is_advanced() {
+                    render_prose_with_ltr_code(dl.sk_paste_saved_msg)
+                } else {
+                    ws.sk_paste_saved_msg.into_any()
+                }
+            }
+        };
+
+        if !mode.is_advanced() {
+            return view! {
+                <div class="creds-card" id="app-quickstart">
+                    <h2>{ws.h2}</h2>
+                    <p class="alert" role="note">{ws.backup_warning}</p>
+                    <p>{ws.open_app_intro}</p>
+                    <dl class="creds-grid">
+                        {(!ep_val.is_empty()).then(|| view! {
+                            <dt>{ws.field_endpoint_label}</dt>
+                            <dd>
+                                <span class="cred-dd-row">
+                                    <code dir="ltr">{ep_val}</code>
+                                    <CopyButton
+                                        value=ep_copy.clone()
+                                        aria_label=move || download_copy(active_locale()).copy_aria_endpoint
+                                        hydrated=hydrated_sig
+                                    />
+                                </span>
+                            </dd>
+                        })}
+                        {(!tid_val.is_empty()).then(|| view! {
+                            <dt>{ws.field_account_id_label}</dt>
+                            <dd>
+                                <span class="cred-dd-row">
+                                    <code dir="ltr">{tid_val}</code>
+                                    <CopyButton
+                                        value=tid_copy.clone()
+                                        aria_label=move || download_copy(active_locale()).copy_aria_tenant
+                                        hydrated=hydrated_sig
+                                    />
+                                </span>
+                            </dd>
+                        })}
+                        {(!bkt_val.is_empty()).then(|| view! {
+                            <dt>{ws.field_space_label}</dt>
+                            <dd>
+                                <span class="cred-dd-row">
+                                    <code dir="ltr">{bkt_val}</code>
+                                    <CopyButton
+                                        value=bkt_copy.clone()
+                                        aria_label=move || download_copy(active_locale()).copy_aria_bucket
+                                        hydrated=hydrated_sig
+                                    />
+                                </span>
+                            </dd>
+                        })}
+                        {(!ak_val.is_empty()).then(|| view! {
+                            <dt>{ws.field_access_key_label}</dt>
+                            <dd>
+                                <span class="cred-dd-row">
+                                    <code dir="ltr">{ak_val}</code>
+                                    <CopyButton
+                                        value=ak_copy.clone()
+                                        aria_label=move || download_copy(active_locale()).copy_aria_ak
+                                        hydrated=hydrated_sig
+                                    />
+                                </span>
+                            </dd>
+                        })}
+                        <dt>{ws.field_secret_key_label}</dt>
+                        <dd>{sk_dd}</dd>
+                        <dt>{ws.field_password_label}</dt>
+                        <dd>{ws.field_password_hint}</dd>
+                    </dl>
+                    <p class="fine">{ws.auto_encrypt_note}</p>
+                    <p class="fine">{ws.family_safety_note}</p>
+                    <p class="fine">{ws.web_vault_note}</p>
+                    <p class="adv-prompt-row">
+                        <InlineAdvancedSwitch label=ws.adv_prompt_quickstart anchor="app-quickstart" />
+                    </p>
+                    <div class="cta-row">
+                        <a
+                            class="btn btn-primary"
+                            href=preserve_view_mode_href(&loc.localize_path("/download#platforms"), mode)
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            {ws.download_app_btn}
+                        </a>
+                        <a
+                            class="btn btn-ghost"
+                            href=web_url_btn
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            {ws.launch_web_btn}
+                        </a>
+                    </div>
+                </div>
+            }
+            .into_any();
+        }
+
         let salt_warning = format_app_quickstart_salt_warning(loc, &tid_warn);
         let grover_view = if loc == SiteLocale::En {
             let audit_cmd = format!("s3nomi-cli audit-web {web_url_note}");
@@ -732,25 +863,6 @@ pub fn WelcomeAppQuickstart(
         } else {
             let formatted = format_app_quickstart_grover_note(loc, &web_url_note);
             render_prose_with_ltr_code(&formatted)
-        };
-
-        let sk_dd = match revealed_secret.clone() {
-            Some(sk) => {
-                let sk_display = sk.as_str().to_owned();
-                view! {
-                    <span class="cred-dd-row">
-                        <code dir="ltr">{sk_display}</code>
-                        <CopyButton
-                            value=sk
-                            aria_label=move || download_copy(active_locale()).copy_aria_sk
-                            hydrated=hydrated_sig
-                        />
-                    </span>
-                }
-                .into_any()
-            }
-            None if secret_claimable => dl.sk_click_reveal_msg.into_any(),
-            None => render_prose_with_ltr_code(dl.sk_paste_saved_msg),
         };
 
         view! {
@@ -826,7 +938,7 @@ pub fn WelcomeAppQuickstart(
                 <div class="cta-row">
                     <a
                         class="btn btn-primary"
-                        href=loc.localize_path("/download#platforms")
+                        href=preserve_view_mode_href(&loc.localize_path("/download#platforms"), mode)
                         target="_blank"
                         rel="noopener noreferrer"
                     >
@@ -843,6 +955,7 @@ pub fn WelcomeAppQuickstart(
                 </div>
             </div>
         }
+        .into_any()
     }
 }
 
@@ -851,12 +964,22 @@ pub fn Download() -> impl IntoView {
     view! {
         <PageMeta
             title=move || download_copy(active_locale()).meta_title
-            description=move || download_copy(active_locale()).meta_description
+            description=move || {
+                let loc = active_locale();
+                if active_detail_mode().is_advanced() {
+                    download_copy(loc).meta_description
+                } else {
+                    download_simple_copy(loc).meta_description
+                }
+            }
             canonical_path="/download"
         />
         {move || {
             let loc = active_locale();
+            let mode = active_detail_mode();
+            let is_adv = mode.is_advanced();
             let dl = download_copy(loc);
+            let dls = download_simple_copy(loc);
             let cfg = active_app_release_config();
             let ver = cfg.app_version.clone();
             let web_hero_url = cfg.web_app_url.clone();
@@ -914,13 +1037,29 @@ pub fn Download() -> impl IntoView {
                 .into_iter()
                 .map(|step| view! { <li>{render_prose_with_ltr_code(step)}</li> })
                 .collect_view();
+            let simple_verify_bullets = dls
+                .verify_bullets
+                .into_iter()
+                .map(|it| view! { <li>{it}</li> })
+                .collect_view();
+            let simple_setup_steps = dls
+                .setup_steps
+                .into_iter()
+                .map(|it| view! { <li>{it}</li> })
+                .collect_view();
 
             view! {
                 <section class="hero">
                     <div class="wrap">
-                        <p class="eyebrow">{eyebrow_text}</p>
-                        <h1>{dl.h1_before_em}<em>{dl.h1_em}</em>{dl.h1_after_em}</h1>
-                        <p class="lead">{render_prose_with_ltr_code(dl.lead)}</p>
+                        <p class="eyebrow">{if is_adv { eyebrow_text } else { dls.eyebrow.to_string() }}</p>
+                        {if is_adv {
+                            view! { <h1>{dl.h1_before_em}<em>{dl.h1_em}</em>{dl.h1_after_em}</h1> }.into_any()
+                        } else {
+                            view! { <h1>{dls.hero_h1_before_em}<em>{dls.hero_h1_em}</em>{dls.hero_h1_after_em}</h1> }.into_any()
+                        }}
+                        <p class="lead">
+                            {if is_adv { render_prose_with_ltr_code(dl.lead) } else { dls.hero_lead.into_any() }}
+                        </p>
                         <div class="cta-row">
                             <a class="btn btn-primary btn-lg" href="#platforms">{dl.cta_platforms}</a>
                             <a
@@ -931,8 +1070,8 @@ pub fn Download() -> impl IntoView {
                             >
                                 {dl.cta_launch_web}
                             </a>
-                            <a class="btn btn-ghost" href="#verify">{dl.cta_verify_pq}</a>
-                            <a class="btn btn-ghost" href="#setup">{dl.cta_setup}</a>
+                            <a class="btn btn-ghost" href="#verify">{if is_adv { dl.cta_verify_pq } else { dls.cta_verify }}</a>
+                            <a class="btn btn-ghost" href="#setup">{if is_adv { dl.cta_setup } else { dls.cta_setup }}</a>
                             <a
                                 class="btn btn-ghost"
                                 href=S3NOMI_APP_GITHUB_URL
@@ -947,16 +1086,19 @@ pub fn Download() -> impl IntoView {
 
                 <section class="wrap section" id="platforms" aria-labelledby="platforms-title">
                     <h2 id="platforms-title">{platforms_h2_text}</h2>
+                    {(!is_adv).then(|| view! { <p class="lead">{dls.platforms_lead}</p> })}
                     <ul class="cards platform-cards">
                         <li class="card">
                             <h3>{dl.linux_h3}</h3>
-                            <p>{render_prose_with_ltr_code(dl.linux_desc)}</p>
-                            <p class="fine">
-                                {dl.artifact_label}<code dir="ltr">{linux_file}</code>
-                                {cfg.sha256_linux.map(|h| view! {
-                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
-                                })}
-                            </p>
+                            <p>{if is_adv { render_prose_with_ltr_code(dl.linux_desc) } else { dls.linux_desc.into_any() }}</p>
+                            {is_adv.then(|| view! {
+                                <p class="fine">
+                                    {dl.artifact_label}<code dir="ltr">{linux_file.clone()}</code>
+                                    {cfg.sha256_linux.clone().map(|h| view! {
+                                        <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                    })}
+                                </p>
+                            })}
                             <div class="cta-row">
                                 <a class="btn btn-primary" href=linux_url rel="noopener noreferrer">
                                     {dl.linux_btn}
@@ -969,13 +1111,15 @@ pub fn Download() -> impl IntoView {
 
                         <li class="card">
                             <h3>{dl.macos_h3}</h3>
-                            <p>{render_prose_with_ltr_code(dl.macos_desc)}</p>
-                            <p class="fine">
-                                {dl.artifact_label}<code dir="ltr">{macos_file}</code>
-                                {cfg.sha256_macos.map(|h| view! {
-                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
-                                })}
-                            </p>
+                            <p>{if is_adv { render_prose_with_ltr_code(dl.macos_desc) } else { dls.macos_desc.into_any() }}</p>
+                            {is_adv.then(|| view! {
+                                <p class="fine">
+                                    {dl.artifact_label}<code dir="ltr">{macos_file.clone()}</code>
+                                    {cfg.sha256_macos.clone().map(|h| view! {
+                                        <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                    })}
+                                </p>
+                            })}
                             <div class="cta-row">
                                 <a class="btn btn-primary" href=macos_url rel="noopener noreferrer">
                                     {dl.macos_btn}
@@ -988,13 +1132,15 @@ pub fn Download() -> impl IntoView {
 
                         <li class="card">
                             <h3>{dl.windows_h3}</h3>
-                            <p>{render_prose_with_ltr_code(dl.windows_desc)}</p>
-                            <p class="fine">
-                                {dl.artifact_label}<code dir="ltr">{windows_file}</code>
-                                {cfg.sha256_windows.map(|h| view! {
-                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
-                                })}
-                            </p>
+                            <p>{if is_adv { render_prose_with_ltr_code(dl.windows_desc) } else { dls.windows_desc.into_any() }}</p>
+                            {is_adv.then(|| view! {
+                                <p class="fine">
+                                    {dl.artifact_label}<code dir="ltr">{windows_file.clone()}</code>
+                                    {cfg.sha256_windows.clone().map(|h| view! {
+                                        <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                    })}
+                                </p>
+                            })}
                             <div class="cta-row">
                                 <a class="btn btn-primary" href=windows_url rel="noopener noreferrer">
                                     {dl.windows_btn}
@@ -1007,10 +1153,12 @@ pub fn Download() -> impl IntoView {
 
                         <li class="card">
                             <h3>{dl.web_h3}</h3>
-                            <p>{render_prose_with_ltr_code(dl.web_desc)}</p>
-                            <p class="fine">
-                                {dl.origin_label}<code dir="ltr">{web_card_url.clone()}</code>
-                            </p>
+                            <p>{if is_adv { render_prose_with_ltr_code(dl.web_desc) } else { dls.web_desc.into_any() }}</p>
+                            {is_adv.then(|| view! {
+                                <p class="fine">
+                                    {dl.origin_label}<code dir="ltr">{web_card_url.clone()}</code>
+                                </p>
+                            })}
                             <div class="cta-row">
                                 <a
                                     class="btn btn-ghost"
@@ -1025,13 +1173,15 @@ pub fn Download() -> impl IntoView {
 
                         <li class="card">
                             <h3>{dl.android_h3}</h3>
-                            <p>{render_prose_with_ltr_code(dl.android_desc)}</p>
-                            <p class="fine">
-                                {dl.artifact_label}<code dir="ltr">{android_file}</code>
-                                {cfg.sha256_android.map(|h| view! {
-                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
-                                })}
-                            </p>
+                            <p>{if is_adv { render_prose_with_ltr_code(dl.android_desc) } else { dls.android_desc.into_any() }}</p>
+                            {is_adv.then(|| view! {
+                                <p class="fine">
+                                    {dl.artifact_label}<code dir="ltr">{android_file.clone()}</code>
+                                    {cfg.sha256_android.clone().map(|h| view! {
+                                        <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                    })}
+                                </p>
+                            })}
                             <div class="cta-row">
                                 <a class="btn btn-primary" href=android_url rel="noopener noreferrer">
                                     {dl.android_btn}
@@ -1044,7 +1194,7 @@ pub fn Download() -> impl IntoView {
 
                         <li class="card">
                             <h3>{dl.ios_h3}</h3>
-                            <p>{render_prose_with_ltr_code(dl.ios_desc)}</p>
+                            <p>{if is_adv { render_prose_with_ltr_code(dl.ios_desc) } else { dls.ios_desc.into_any() }}</p>
                             <div class="cta-row">
                                 {match cfg.ios_app_url {
                                     Some(ios_href) => view! {
@@ -1075,101 +1225,140 @@ pub fn Download() -> impl IntoView {
 
                 <section class="band" id="verify" aria-labelledby="verify-title">
                     <div class="wrap narrow prose">
-                        <h2 id="verify-title">{dl.verify_h2}</h2>
-                        <p>
-                            {render_prose_with_ltr_code(dl.intro_before_manifest)}
-                            <a href=manifest_url.clone() rel="noopener noreferrer">
-                                <code dir="ltr">"release-manifest.v1.json"</code>
-                            </a>
-                            {render_prose_with_ltr_code(dl.intro_mid_pointer)}
-                            <a href=sums_url.clone() rel="noopener noreferrer"><code dir="ltr">"SHA256SUMS"</code></a>
-                            {dl.intro_before_sums}
-                            <a href=manifest_url.clone() rel="noopener noreferrer">
-                                <code dir="ltr">"release-manifest.v1.json"</code>
-                            </a>
-                            {dl.intro_before_mirror}
-                            <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
-                                {dl.mirror_link_label}
-                            </a>
-                            {dl.intro_after_mirror}
-                        </p>
-                        <dl class="creds-grid">
-                            <dt>{dl.dt_root_fp}</dt>
-                            <dd><code dir="ltr">{RELEASE_ROOT_COMPOSITE_FINGERPRINT}</code></dd>
-                            <dt>{dl.dt_pointer_witness}</dt>
-                            <dd><code dir="ltr">{RELEASE_AUTONOMI_POINTER_WITNESS}</code></dd>
-                            <dt>{dl.dt_manifest}</dt>
-                            <dd>
-                                <a href=manifest_url.clone() rel="noopener noreferrer">
-                                    <code dir="ltr">"release-manifest.v1.json"</code>
-                                </a>
-                            </dd>
-                            <dt>{dl.dt_sha256sums}</dt>
-                            <dd>
-                                <a href=sums_url.clone() rel="noopener noreferrer">
-                                    <code dir="ltr">"SHA256SUMS"</code>
-                                </a>
-                            </dd>
-                            <dt>{dl.dt_codeberg}</dt>
-                            <dd>
-                                <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
-                                    {CODEBERG_RELEASES_MIRROR_URL}
-                                </a>
-                            </dd>
-                            <dt>{dl.dt_github}</dt>
-                            <dd>
-                                <a href=S3NOMI_APP_GITHUB_URL target="_blank" rel="noopener noreferrer">
-                                    {S3NOMI_APP_GITHUB_URL}
-                                </a>
-                            </dd>
-                            {cfg.sha256_cli.map(|h| view! {
-                                <dt>{dl.dt_cli_linux}</dt>
-                                <dd>
-                                    <a href=cli_url rel="noopener noreferrer">
-                                        <code dir="ltr">{cli_file}</code>
+                        {if !is_adv {
+                            view! {
+                                <h2 id="verify-title">{dls.verify_h2}</h2>
+                                <p>{dls.verify_lead}</p>
+                                <ul class="ticks">{simple_verify_bullets}</ul>
+                                <p class="fine">{dls.verify_note}</p>
+                                <p class="adv-prompt-row">
+                                    <InlineAdvancedSwitch label=dls.adv_prompt_verify anchor="verify" />
+                                </p>
+                            }
+                            .into_any()
+                        } else {
+                            view! {
+                                <h2 id="verify-title">{dl.verify_h2}</h2>
+                                <p>
+                                    {render_prose_with_ltr_code(dl.intro_before_manifest)}
+                                    <a href=manifest_url.clone() rel="noopener noreferrer">
+                                        <code dir="ltr">"release-manifest.v1.json"</code>
                                     </a>
-                                    <br />{dl.sha256_label}<code dir="ltr">{h}</code>
-                                </dd>
-                            })}
-                        </dl>
-                        <h3>{dl.h3_pq_cli}</h3>
-                        <pre tabindex="0" aria-label=dl.pre_pq_cli_aria lang="en" dir="ltr">
-                            <code>{verify_pq_cli_snippet}</code>
-                        </pre>
-                        <h3>{dl.h3_posix}</h3>
-                        <pre tabindex="0" aria-label=dl.pre_posix_aria lang="en" dir="ltr">
-                            <code>{verify_posix_snippet}</code>
-                        </pre>
-                        <h3>{dl.h3_windows}</h3>
-                        <pre tabindex="0" aria-label=dl.pre_windows_aria lang="en" dir="ltr">
-                            <code>{verify_windows_snippet}</code>
-                        </pre>
-                        <p class="fine">{render_prose_with_ltr_code(&trust_notice)}</p>
+                                    {render_prose_with_ltr_code(dl.intro_mid_pointer)}
+                                    <a href=sums_url.clone() rel="noopener noreferrer"><code dir="ltr">"SHA256SUMS"</code></a>
+                                    {dl.intro_before_sums}
+                                    <a href=manifest_url.clone() rel="noopener noreferrer">
+                                        <code dir="ltr">"release-manifest.v1.json"</code>
+                                    </a>
+                                    {dl.intro_before_mirror}
+                                    <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
+                                        {dl.mirror_link_label}
+                                    </a>
+                                    {dl.intro_after_mirror}
+                                </p>
+                                <dl class="creds-grid">
+                                    <dt>{dl.dt_root_fp}</dt>
+                                    <dd><code dir="ltr">{RELEASE_ROOT_COMPOSITE_FINGERPRINT}</code></dd>
+                                    <dt>{dl.dt_pointer_witness}</dt>
+                                    <dd><code dir="ltr">{RELEASE_AUTONOMI_POINTER_WITNESS}</code></dd>
+                                    <dt>{dl.dt_manifest}</dt>
+                                    <dd>
+                                        <a href=manifest_url.clone() rel="noopener noreferrer">
+                                            <code dir="ltr">"release-manifest.v1.json"</code>
+                                        </a>
+                                    </dd>
+                                    <dt>{dl.dt_sha256sums}</dt>
+                                    <dd>
+                                        <a href=sums_url.clone() rel="noopener noreferrer">
+                                            <code dir="ltr">"SHA256SUMS"</code>
+                                        </a>
+                                    </dd>
+                                    <dt>{dl.dt_codeberg}</dt>
+                                    <dd>
+                                        <a href=CODEBERG_RELEASES_MIRROR_URL target="_blank" rel="noopener noreferrer">
+                                            {CODEBERG_RELEASES_MIRROR_URL}
+                                        </a>
+                                    </dd>
+                                    <dt>{dl.dt_github}</dt>
+                                    <dd>
+                                        <a href=S3NOMI_APP_GITHUB_URL target="_blank" rel="noopener noreferrer">
+                                            {S3NOMI_APP_GITHUB_URL}
+                                        </a>
+                                    </dd>
+                                    {cfg.sha256_cli.map(|h| view! {
+                                        <dt>{dl.dt_cli_linux}</dt>
+                                        <dd>
+                                            <a href=cli_url rel="noopener noreferrer">
+                                                <code dir="ltr">{cli_file}</code>
+                                            </a>
+                                            <br />{dl.sha256_label}<code dir="ltr">{h}</code>
+                                        </dd>
+                                    })}
+                                </dl>
+                                <h3>{dl.h3_pq_cli}</h3>
+                                <pre tabindex="0" aria-label=dl.pre_pq_cli_aria lang="en" dir="ltr">
+                                    <code>{verify_pq_cli_snippet}</code>
+                                </pre>
+                                <h3>{dl.h3_posix}</h3>
+                                <pre tabindex="0" aria-label=dl.pre_posix_aria lang="en" dir="ltr">
+                                    <code>{verify_posix_snippet}</code>
+                                </pre>
+                                <h3>{dl.h3_windows}</h3>
+                                <pre tabindex="0" aria-label=dl.pre_windows_aria lang="en" dir="ltr">
+                                    <code>{verify_windows_snippet}</code>
+                                </pre>
+                                <p class="fine">{render_prose_with_ltr_code(&trust_notice)}</p>
+                            }
+                            .into_any()
+                        }}
                     </div>
                 </section>
 
                 <section class="wrap section narrow prose" id="setup" aria-labelledby="setup-title">
-                    <h2 id="setup-title">{render_prose_with_ltr_code(dl.setup_h2)}</h2>
-                    <p>
-                        {render_prose_with_ltr_code(dl.intro_before_pricing)}
-                        <A href=loc.localize_path("/pricing")>{dl.pricing_link_label}</A>
-                        {render_prose_with_ltr_code(dl.intro_after_pricing)}
-                    </p>
+                    {if !is_adv {
+                        view! {
+                            <h2 id="setup-title">{dls.setup_h2}</h2>
+                            <p>{dls.setup_intro}</p>
+                            <p class="alert" role="note">{dls.setup_backup_alert}</p>
+                            <ol>{simple_setup_steps}</ol>
+                            <p>{dls.setup_connect_note}</p>
+                            <p>{dls.setup_family_note}</p>
+                            <p class="adv-prompt-row">
+                                <InlineAdvancedSwitch label=dls.adv_prompt_setup anchor="setup" />
+                            </p>
+                            <p>
+                                {dl.dev_docs_before_link}
+                                <A href=preserve_view_mode_href(&loc.localize_path("/docs"), mode)>{dl.dev_docs_link_label}</A>
+                                {dl.dev_docs_after_link}
+                            </p>
+                        }
+                        .into_any()
+                    } else {
+                        view! {
+                            <h2 id="setup-title">{render_prose_with_ltr_code(dl.setup_h2)}</h2>
+                            <p>
+                                {render_prose_with_ltr_code(dl.intro_before_pricing)}
+                                <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode)>{dl.pricing_link_label}</A>
+                                {render_prose_with_ltr_code(dl.intro_after_pricing)}
+                            </p>
 
-                    <p class="alert" role="note">
-                        {render_prose_with_ltr_code(dl.backup_rule_alert)}
-                    </p>
+                            <p class="alert" role="note">
+                                {render_prose_with_ltr_code(dl.backup_rule_alert)}
+                            </p>
 
-                    <ol>{setup_step_items}</ol>
-                    <p>{render_prose_with_ltr_code(dl.connect_note)}</p>
-                    <p>{render_prose_with_ltr_code(dl.onboarding_postures_note)}</p>
-                    <p>{render_prose_with_ltr_code(dl.p2p_guardian_note)}</p>
-                    <p class="fine">{render_prose_with_ltr_code(dl.third_party_tools_note)}</p>
-                    <p>
-                        {dl.dev_docs_before_link}
-                        <A href=loc.localize_path("/docs")>{dl.dev_docs_link_label}</A>
-                        {dl.dev_docs_after_link}
-                    </p>
+                            <ol>{setup_step_items}</ol>
+                            <p>{render_prose_with_ltr_code(dl.connect_note)}</p>
+                            <p>{render_prose_with_ltr_code(dl.onboarding_postures_note)}</p>
+                            <p>{render_prose_with_ltr_code(dl.p2p_guardian_note)}</p>
+                            <p class="fine">{render_prose_with_ltr_code(dl.third_party_tools_note)}</p>
+                            <p>
+                                {dl.dev_docs_before_link}
+                                <A href=preserve_view_mode_href(&loc.localize_path("/docs"), mode)>{dl.dev_docs_link_label}</A>
+                                {dl.dev_docs_after_link}
+                            </p>
+                        }
+                        .into_any()
+                    }}
                 </section>
             }
         }}
@@ -1404,8 +1593,32 @@ mod tests {
             sha256_cli: Some(sha_cli.clone()),
             ..Default::default()
         };
-        let (status, html) = crate::app::render_ssr_for_test_with_release(
+        // 1. Default Abridged (`/download`) keeps direct platform binaries, custom Web Vault URL,
+        //    and plain-language setup/verification with zero `<pre>` CLI blocks.
+        let (simple_st, simple_html) = crate::app::render_ssr_for_test_with_release(
             "/download",
+            crate::legal::LegalConfig::default(),
+            custom_rel.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert_eq!(simple_st, axum::http::StatusCode::OK);
+        assert!(simple_html.contains("name=\"s3nomi-view-mode\" content=\"simple\""));
+        assert!(simple_html.contains("href=\"https://s3nomi.net/download\""));
+        assert!(!simple_html.contains("<pre"));
+        assert!(
+            simple_html.contains(
+                "https://releases.s3nomi.net/v1.4.2/s3nomi-app-1.4.2-linux-x86_64.AppImage"
+            )
+        );
+        assert!(simple_html.contains("href=\"https://vault.s3nomi.net\""));
+        assert!(simple_html.contains("href=\"/download?view=advanced#verify\""));
+        assert!(simple_html.contains("href=\"/download?view=advanced#setup\""));
+
+        // 2. Advanced (`/download?view=advanced`) renders SHA-256 digests, 2-of-2 PQ verification
+        //    CLI blocks, and full onboarding posture technical details.
+        let (status, html) = crate::app::render_ssr_for_test_with_release(
+            "/download?view=advanced",
             crate::legal::LegalConfig::default(),
             custom_rel,
             "https://s3nomi.net",
@@ -1551,7 +1764,7 @@ mod tests {
         assert!(!html.contains("age -pq"));
 
         let (def_status, def_html) = crate::app::render_ssr_for_test(
-            "/download",
+            "/download?view=advanced",
             crate::legal::LegalConfig::default(),
             "https://s3nomi.net",
         )
@@ -1699,55 +1912,69 @@ mod tests {
             !html.contains("href=\"https://github.com/s3nomi/s3nomi_app/releases\""),
             "platform download links must target direct release binaries, not the HTML releases page"
         );
-        assert!(html.contains("com.s3nomi.app"));
         assert!(!html.contains("com.autonomi.s3nomi"));
-        assert!(html.contains("downloaded binary or archive"));
+
+        let (adv_status, adv_html) = crate::app::render_ssr_for_test(
+            "/download?view=advanced",
+            crate::legal::LegalConfig::default(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert_eq!(adv_status, axum::http::StatusCode::OK);
+        assert!(adv_html.contains("com.s3nomi.app"));
+        assert!(!adv_html.contains("com.autonomi.s3nomi"));
+        assert!(adv_html.contains("downloaded binary or archive"));
 
         for loc in crate::i18n::ALL_LOCALES {
-            let path = loc.localize_path("/download");
-            let (loc_status, loc_html) = crate::app::render_ssr_for_test(
-                &path,
-                crate::legal::LegalConfig::default(),
-                "https://s3nomi.net",
-            )
-            .await;
-            assert_eq!(loc_status, axum::http::StatusCode::OK, "path={path}");
-            let gh_href_attr = format!("href=\"{S3NOMI_APP_GITHUB_URL}\"");
-            let gh_anchor_tags: Vec<&str> = loc_html
-                .match_indices(&gh_href_attr)
-                .map(|(idx, _)| {
-                    let start = loc_html[..idx].rfind("<a ").unwrap_or_else(|| {
-                        panic!(
-                            "[{}] missing opening <a tag before {gh_href_attr}",
-                            loc.code()
-                        )
-                    });
-                    let end_rel = loc_html[idx..].find('>').unwrap_or_else(|| {
-                        panic!("[{}] missing closing > for {gh_href_attr}", loc.code())
-                    });
-                    &loc_html[start..=idx + end_rel]
-                })
-                .collect();
-            assert_eq!(
-                gh_anchor_tags.len(),
-                4,
-                "[{code}] expected GitHub repo link in header, hero CTA, #verify grid, and footer (found {})",
-                gh_anchor_tags.len(),
-                code = loc.code()
-            );
-            for tag in gh_anchor_tags {
+            let base_dl = loc.localize_path("/download");
+            for (path, expected_gh_count) in [
+                (base_dl.clone(), 3usize),
+                (format!("{base_dl}?view=advanced"), 4usize),
+            ] {
+                let (loc_status, loc_html) = crate::app::render_ssr_for_test(
+                    &path,
+                    crate::legal::LegalConfig::default(),
+                    "https://s3nomi.net",
+                )
+                .await;
+                assert_eq!(loc_status, axum::http::StatusCode::OK, "path={path}");
+                let gh_href_attr = format!("href=\"{S3NOMI_APP_GITHUB_URL}\"");
+                let gh_anchor_tags: Vec<&str> = loc_html
+                    .match_indices(&gh_href_attr)
+                    .map(|(idx, _)| {
+                        let start = loc_html[..idx].rfind("<a ").unwrap_or_else(|| {
+                            panic!(
+                                "[{}] missing opening <a tag before {gh_href_attr}",
+                                loc.code()
+                            )
+                        });
+                        let end_rel = loc_html[idx..].find('>').unwrap_or_else(|| {
+                            panic!("[{}] missing closing > for {gh_href_attr}", loc.code())
+                        });
+                        &loc_html[start..=idx + end_rel]
+                    })
+                    .collect();
+                assert_eq!(
+                    gh_anchor_tags.len(),
+                    expected_gh_count,
+                    "[{code}] unexpected GitHub repo link count on {path} (found {})",
+                    gh_anchor_tags.len(),
+                    code = loc.code()
+                );
+                for tag in gh_anchor_tags {
+                    assert!(
+                        tag.contains("target=\"_blank\"")
+                            && tag.contains("rel=\"noopener noreferrer\""),
+                        "[{code}] GitHub anchor tag must include both target=\"_blank\" and rel=\"noopener noreferrer\": {tag}",
+                        code = loc.code()
+                    );
+                }
                 assert!(
-                    tag.contains("target=\"_blank\"")
-                        && tag.contains("rel=\"noopener noreferrer\""),
-                    "[{code}] GitHub anchor tag must include both target=\"_blank\" and rel=\"noopener noreferrer\": {tag}",
+                    !loc_html.contains("com.autonomi.s3nomi"),
+                    "[{code}] stale bundle ID com.autonomi.s3nomi leaked into {path}",
                     code = loc.code()
                 );
             }
-            assert!(
-                !loc_html.contains("com.autonomi.s3nomi"),
-                "[{code}] stale bundle ID com.autonomi.s3nomi leaked into {path}",
-                code = loc.code()
-            );
         }
     }
 }
