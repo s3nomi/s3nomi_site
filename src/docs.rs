@@ -509,6 +509,18 @@ pub fn Docs() -> impl IntoView {
         />
         {move || {
             let loc = active_locale();
+            let (headline, desc) = if active_detail_mode().is_advanced() {
+                let d = docs_copy(loc);
+                (d.meta_title, d.meta_description)
+            } else {
+                let ds = docs_simple_copy(loc);
+                (ds.meta_title, ds.meta_description)
+            };
+            let json = crate::app::build_docs_json_ld(loc, headline, desc);
+            view! { <crate::app::PageJsonLd json=json /> }
+        }}
+        {move || {
+            let loc = active_locale();
             let mode = active_detail_mode();
             if !mode.is_advanced() {
                 return view! { <DocsSimpleView loc=loc /> }.into_any();

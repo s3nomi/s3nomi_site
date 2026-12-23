@@ -1200,10 +1200,24 @@ async fn ssr_six_locale_meta_switcher_aria_and_legal_precedence_callout() {
     ] {
         let (faq_st, faq_html) = render_ssr_for_test(faq_path, legal.clone(), origin).await;
         assert_eq!(faq_st, axum::http::StatusCode::OK, "path={faq_path}");
-        let p1_pos = faq_html
+        // Strip `<script type="application/ld+json">...</script>` so duplicate checks inspect the visible DOM.
+        let mut faq_visible = String::with_capacity(faq_html.len());
+        let mut scan = faq_html.as_str();
+        while let Some(idx) = scan.find("<script type=\"application/ld+json\"") {
+            faq_visible.push_str(&scan[..idx]);
+            match scan[idx..].find("</script>") {
+                Some(end) => scan = &scan[idx + end + "</script>".len()..],
+                None => {
+                    scan = "";
+                    break;
+                }
+            }
+        }
+        faq_visible.push_str(scan);
+        let p1_pos = faq_visible
             .find(p1_marker)
             .unwrap_or_else(|| panic!("{faq_path} missing Q10 Paragraph 1 marker {p1_marker:?}"));
-        let p2_pos = faq_html
+        let p2_pos = faq_visible
             .find(p2_marker)
             .unwrap_or_else(|| panic!("{faq_path} missing Q10 Paragraph 2 marker {p2_marker:?}"));
         assert!(
@@ -1211,7 +1225,7 @@ async fn ssr_six_locale_meta_switcher_aria_and_legal_precedence_callout() {
             "{faq_path} Q10 Paragraph 1 ({p1_pos}) must render before Paragraph 2 ({p2_pos})"
         );
         assert_eq!(
-            faq_html.matches(p2_marker).count(),
+            faq_visible.matches(p2_marker).count(),
             1,
             "{faq_path} Q10 must not duplicate unclaimed-Welcome-tab instruction {p2_marker:?}"
         );

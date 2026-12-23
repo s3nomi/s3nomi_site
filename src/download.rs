@@ -1405,6 +1405,10 @@ pub fn Download() -> impl IntoView {
             canonical_path="/download"
         />
         {move || {
+            let json = crate::app::build_offer_json_ld(active_locale(), "/download");
+            view! { <crate::app::PageJsonLd json=json /> }
+        }}
+        {move || {
             let loc = active_locale();
             let mode = active_detail_mode();
             let is_adv = mode.is_advanced();

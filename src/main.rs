@@ -84,6 +84,8 @@ mod server {
         s3nomi_site::vault_kit::MAX_PAIR_SEALED_CIPHERTEXT_BYTES;
     const MAX_PAIR_TOMBSTONES: usize = 2_048;
     pub(crate) const FAVICON_SVG: &str = include_str!("../public/favicon.svg");
+    pub(crate) const OG_CARD_PNG: &[u8] = include_bytes!("../public/og-card.png");
+    pub(crate) const APPLE_TOUCH_ICON_PNG: &[u8] = include_bytes!("../public/apple-touch-icon.png");
     pub(crate) const ROBOTS_TXT: &str = include_str!("../public/robots.txt");
     pub(crate) const MAIN_CSS: &str = include_str!("../style/main.css");
     pub(crate) const DEFAULT_LEPTOS_OUTPUT_NAME: &str = "s3nomi_site";
@@ -5566,7 +5568,11 @@ mod server {
                 | "/api/order-status"
                 | "/api/pair/lookup"
                 | "/favicon.svg"
+                | "/og-card.png"
+                | "/apple-touch-icon.png"
                 | "/robots.txt"
+                | "/sitemap.xml"
+                | "/llms.txt"
         ) || is_safe_pkg_asset_path(normalized)
     }
 
@@ -5582,7 +5588,14 @@ mod server {
         let is_api = path == "/api" || path.starts_with("/api/");
         let is_non_html_asset = matches!(
             path,
-            "/healthz" | "/healthz/" | "/favicon.svg" | "/robots.txt"
+            "/healthz"
+                | "/healthz/"
+                | "/favicon.svg"
+                | "/og-card.png"
+                | "/apple-touch-icon.png"
+                | "/robots.txt"
+                | "/sitemap.xml"
+                | "/llms.txt"
         ) || path.starts_with("/pkg/");
 
         let mut resp = if is_api || prefers_json_response(req_headers) {
@@ -5723,6 +5736,10 @@ mod server {
         let web_app_norm =
             normalize_origin_scheme_authority(&resolve_effective_web_app_url(&st, req.headers()));
         let origin_is_web_app = single_origin.is_some() && single_origin == web_app_norm;
+        let is_public_seo_asset = matches!(
+            trimmed_path,
+            "/favicon.svg" | "/og-card.png" | "/apple-touch-icon.png"
+        );
         let allow_cross_origin_resource = is_pair_route
             || (is_rotate_route
                 && (req_method == axum::http::Method::OPTIONS || is_json_req || origin_is_web_app));
@@ -5756,12 +5773,13 @@ mod server {
         headers
             .entry(HeaderName::from_static("cross-origin-opener-policy"))
             .or_insert(HeaderValue::from_static("same-origin"));
-        if allow_cross_origin_resource {
+        if allow_cross_origin_resource || is_public_seo_asset {
             headers.insert(
                 HeaderName::from_static("cross-origin-resource-policy"),
                 HeaderValue::from_static("cross-origin"),
             );
-            if let Some(ref allow_orig) = matched_cors_origin
+            if allow_cross_origin_resource
+                && let Some(ref allow_orig) = matched_cors_origin
                 && let Ok(hv) = HeaderValue::from_str(allow_orig)
             {
                 headers
@@ -6003,7 +6021,142 @@ mod server {
             .unwrap()
     }
 
-    async fn serve_robots_txt() -> Response {
+    async fn serve_og_card_png() -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "image/png")
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(OG_CARD_PNG))
+            .unwrap()
+    }
+
+    async fn serve_apple_touch_icon_png() -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "image/png")
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(APPLE_TOUCH_ICON_PNG))
+            .unwrap()
+    }
+
+    fn xml_escape(input: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        for ch in input.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                '\'' => out.push_str("&apos;"),
+                _ => out.push(ch),
+            }
+        }
+        out
+    }
+
+    pub(crate) fn build_sitemap_xml(site_url: &str) -> String {
+        let origin = s3nomi_site::legal::sanitize_public_site_origin(site_url);
+        const INDEXABLE_PATHS: &[(&str, &str, &str)] = &[
+            ("/", "weekly", "1.0"),
+            ("/pricing", "weekly", "0.9"),
+            ("/download", "weekly", "0.9"),
+            ("/docs", "weekly", "0.8"),
+            ("/mission", "weekly", "0.8"),
+            ("/faq", "weekly", "0.8"),
+            ("/terms", "monthly", "0.5"),
+            ("/privacy", "monthly", "0.5"),
+            ("/law-enforcement", "monthly", "0.5"),
+        ];
+        let mut xml = String::with_capacity(28_000);
+        xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        xml.push_str("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">\n");
+        for &(canonical_path, changefreq, priority) in INDEXABLE_PATHS {
+            let en_href = xml_escape(&format!(
+                "{origin}{}",
+                s3nomi_site::i18n::SiteLocale::En.localize_path(canonical_path)
+            ));
+            let zh_href = xml_escape(&format!(
+                "{origin}{}",
+                s3nomi_site::i18n::SiteLocale::Zh.localize_path(canonical_path)
+            ));
+            for loc in s3nomi_site::i18n::ALL_LOCALES {
+                let loc_href =
+                    xml_escape(&format!("{origin}{}", loc.localize_path(canonical_path)));
+                xml.push_str("  <url>\n");
+                xml.push_str(&format!("    <loc>{loc_href}</loc>\n"));
+                xml.push_str(&format!("    <changefreq>{changefreq}</changefreq>\n"));
+                xml.push_str(&format!("    <priority>{priority}</priority>\n"));
+                for alt_loc in s3nomi_site::i18n::ALL_LOCALES {
+                    let alt_href = xml_escape(&format!(
+                        "{origin}{}",
+                        alt_loc.localize_path(canonical_path)
+                    ));
+                    xml.push_str(&format!(
+                        "    <xhtml:link rel=\"alternate\" hreflang=\"{}\" href=\"{alt_href}\" />\n",
+                        alt_loc.code()
+                    ));
+                    if alt_loc == s3nomi_site::i18n::SiteLocale::Zh {
+                        xml.push_str(&format!(
+                            "    <xhtml:link rel=\"alternate\" hreflang=\"zh-Hans\" href=\"{zh_href}\" />\n"
+                        ));
+                        xml.push_str(&format!(
+                            "    <xhtml:link rel=\"alternate\" hreflang=\"zh-CN\" href=\"{zh_href}\" />\n"
+                        ));
+                    }
+                }
+                xml.push_str(&format!(
+                    "    <xhtml:link rel=\"alternate\" hreflang=\"x-default\" href=\"{en_href}\" />\n"
+                ));
+                xml.push_str("  </url>\n");
+            }
+        }
+        xml.push_str("</urlset>\n");
+        xml
+    }
+
+    pub(crate) fn build_llms_txt(site_url: &str) -> String {
+        let origin = s3nomi_site::legal::sanitize_public_site_origin(site_url);
+        format!(
+            "# s3nomi\n\n\
+> Zero-knowledge, client-side encrypted S3-compatible cloud storage on the decentralized Autonomi network.\n\n\
+## Technical Overview\n\
+- **Encryption:** Client-side `S3N\\x03` 8 MiB STREAM ChaCha20-Poly1305 AEAD, prefix-preserving SIV filename encryption (`pm: siv`) by default in `s3nomi_app` and `s3nomi-cli`, and hybrid post-quantum `X25519 + ML-KEM-768` (`age1pq1...`) CLI workflows. Keys never leave the client device.\n\
+- **Zero-Email Architecture:** s3nomi stores zero customer email addresses and zero permanent visitor IP logs.\n\
+- **Compatibility:** Works with `s3nomi_app` (Linux, macOS, Windows, Android, Web Vault), `s3nomi-cli`, `aws-cli`, `rclone`, `restic`, and standard path-style S3 SDKs.\n\
+- **Disaster Recovery:** Supports out-of-band P2P manifest export (`.s3nomi-manifest.v3`) so files remain recoverable from public Autonomi nodes independently of the gateway.\n\
+- **Pricing (USD, non-EEA, final non-refundable sale):**\n\
+  - Annual Auto-Renew: $100/year (100 GiB/year, 8.4 GiB per 30-day cycle)\n\
+  - 1-Year Prepaid Pass: $100 one-time (100 GiB, 365 days, no auto-renew)\n\
+  - 6-Month Starter Pass: $40 one-time (40 GiB, 180 days, 6.7 GiB per 30-day cycle)\n\
+  - Storage Top-Ups: $10 per 10 GiB pack (1-10 packs)\n\n\
+## Canonical Pages\n\
+- [Home]({origin}/)\n\
+- [Pricing]({origin}/pricing)\n\
+- [Download]({origin}/download)\n\
+- [Documentation]({origin}/docs)\n\
+- [Mission]({origin}/mission)\n\
+- [FAQ]({origin}/faq)\n\
+- [Privacy Policy]({origin}/privacy)\n\
+- [Terms of Service]({origin}/terms)\n\
+- [Law Enforcement Guidelines]({origin}/law-enforcement)\n\n\
+## Localized Editions\n\
+Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{origin}/zh` (zh / zh-Hans / zh-CN), `{origin}/ru` (ru), and `{origin}/hi` (hi).\n"
+        )
+    }
+
+    async fn serve_sitemap_xml(State(st): State<AppState>) -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                "application/xml; charset=utf-8",
+            )
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=3600")
+            .body(Body::from(build_sitemap_xml(&st.stripe.site_url)))
+            .unwrap()
+    }
+
+    async fn serve_llms_txt(State(st): State<AppState>) -> Response {
         Response::builder()
             .status(StatusCode::OK)
             .header(
@@ -6011,7 +6164,21 @@ mod server {
                 "text/plain; charset=utf-8",
             )
             .header(axum::http::header::CACHE_CONTROL, "public, max-age=3600")
-            .body(Body::from(ROBOTS_TXT))
+            .body(Body::from(build_llms_txt(&st.stripe.site_url)))
+            .unwrap()
+    }
+
+    async fn serve_robots_txt(State(st): State<AppState>) -> Response {
+        let origin = s3nomi_site::legal::sanitize_public_site_origin(&st.stripe.site_url);
+        let body = format!("{}\nSitemap: {origin}/sitemap.xml\n", ROBOTS_TXT.trim_end());
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            )
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=3600")
+            .body(Body::from(body))
             .unwrap()
     }
 
@@ -10219,7 +10386,11 @@ mod server {
 
         let mut router = Router::new()
             .route("/favicon.svg", get(serve_favicon_svg))
+            .route("/og-card.png", get(serve_og_card_png))
+            .route("/apple-touch-icon.png", get(serve_apple_touch_icon_png))
             .route("/robots.txt", get(serve_robots_txt))
+            .route("/sitemap.xml", get(serve_sitemap_xml))
+            .route("/llms.txt", get(serve_llms_txt))
             .route("/pkg/s3nomi_site.css", get(serve_main_css))
             .route("/checkout", post(checkout))
             .route("/checkout/pass", post(checkout_pass))
@@ -14354,6 +14525,93 @@ mod server {
             assert!(robots_body.contains("Disallow: /api/"));
             assert!(robots_body.contains("Disallow: /checkout"));
             assert!(robots_body.contains("Disallow: /stripe/"));
+            assert!(
+                robots_body.contains("Sitemap: https://s3nomi.net/sitemap.xml"),
+                "robots.txt must declare dynamic Sitemap URL"
+            );
+
+            // SEO endpoints: `/sitemap.xml`, `/llms.txt`, `/og-card.png`, `/apple-touch-icon.png`
+            let sm_resp = client
+                .get(format!("http://{addr}/sitemap.xml"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sm_resp.status(), StatusCode::OK);
+            let sm_ct = sm_resp
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            assert!(sm_ct.contains("application/xml"), "got {sm_ct}");
+            let sm_body = sm_resp.text().await.unwrap();
+            assert_eq!(
+                sm_body.matches("<url>").count(),
+                54,
+                "sitemap.xml must emit 9 canonical paths x 6 locales = 54 <url> entries"
+            );
+            assert!(sm_body.contains("hreflang=\"zh-Hans\""));
+            assert!(sm_body.contains("hreflang=\"zh-CN\""));
+            assert!(sm_body.contains("<loc>https://s3nomi.net/zh/pricing</loc>"));
+            assert!(!sm_body.contains("autonomi.com"));
+
+            let llms_resp = client
+                .get(format!("http://{addr}/llms.txt"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(llms_resp.status(), StatusCode::OK);
+            let llms_body = llms_resp.text().await.unwrap();
+            assert!(llms_body.contains("# s3nomi"));
+            assert!(llms_body.contains("https://s3nomi.net/pricing"));
+            assert!(!llms_body.contains("autonomi.com"));
+
+            for icon_path in ["/og-card.png", "/apple-touch-icon.png"] {
+                let resp = client
+                    .get(format!("http://{addr}{icon_path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK, "{icon_path}");
+                assert_eq!(
+                    resp.headers()
+                        .get(axum::http::header::CONTENT_TYPE)
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
+                    "image/png"
+                );
+                assert_eq!(
+                    resp.headers()
+                        .get("cross-origin-resource-policy")
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
+                    "cross-origin",
+                    "{icon_path} must allow cross-origin embedding for social previewers"
+                );
+                let png_bytes = resp.bytes().await.unwrap();
+                assert!(
+                    png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                    "{icon_path} must be a valid PNG"
+                );
+            }
+            let fav_corp_resp = client
+                .get(format!("http://{addr}/favicon.svg"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                fav_corp_resp
+                    .headers()
+                    .get("cross-origin-resource-policy")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "cross-origin",
+                "/favicon.svg must allow cross-origin SERP icon rendering"
+            );
 
             let fav_head = client
                 .head(format!("http://{addr}/favicon.svg"))
@@ -14612,6 +14870,8 @@ mod server {
                         || href.starts_with("mailto:")
                         || href.starts_with("/pkg/")
                         || href == "/favicon.svg"
+                        || href == "/apple-touch-icon.png"
+                        || href == "/og-card.png"
                     {
                         continue;
                     }

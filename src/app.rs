@@ -120,7 +120,8 @@ aws --endpoint-url "$AWS_ENDPOINT_URL" s3api put-bucket-versioning --bucket "$S3
   --versioning-configuration Status=Enabled
 aws --endpoint-url "$AWS_ENDPOINT_URL" s3 ls "s3://$S3NOMI_BUCKET/""#;
 
-/// Alternate `<link rel="alternate" hreflang="...">` tags for all 6 locales + `x-default` (`7` children `< 16`).
+/// Alternate `<link rel="alternate" hreflang="...">` tags for all 6 locales, Simplified Chinese
+/// aliases (`zh-Hans`, `zh-CN` for Baidu/Sogou/360/Bing/Yandex), and `x-default` (`9` children `< 16`).
 #[component]
 fn HreflangLinks(canonical_path: &'static str) -> impl IntoView {
     let origin = crate::legal::active_site_origin();
@@ -128,6 +129,8 @@ fn HreflangLinks(canonical_path: &'static str) -> impl IntoView {
     let es_href = format!("{origin}{}", SiteLocale::Es.localize_path(canonical_path));
     let ar_href = format!("{origin}{}", SiteLocale::Ar.localize_path(canonical_path));
     let zh_href = format!("{origin}{}", SiteLocale::Zh.localize_path(canonical_path));
+    let zh_hans_href = zh_href.clone();
+    let zh_cn_href = zh_href.clone();
     let ru_href = format!("{origin}{}", SiteLocale::Ru.localize_path(canonical_path));
     let hi_href = format!("{origin}{}", SiteLocale::Hi.localize_path(canonical_path));
     let x_default_href = en_href.clone();
@@ -136,13 +139,252 @@ fn HreflangLinks(canonical_path: &'static str) -> impl IntoView {
         <Link rel="alternate" hreflang="es" href=es_href />
         <Link rel="alternate" hreflang="ar" href=ar_href />
         <Link rel="alternate" hreflang="zh" href=zh_href />
+        <Link rel="alternate" hreflang="zh-Hans" href=zh_hans_href />
+        <Link rel="alternate" hreflang="zh-CN" href=zh_cn_href />
         <Link rel="alternate" hreflang="ru" href=ru_href />
         <Link rel="alternate" hreflang="hi" href=hi_href />
         <Link rel="alternate" hreflang="x-default" href=x_default_href />
     }
 }
 
-/// Per-route SEO, canonical URL, hreflang alternates, and OpenGraph `<head>` metadata (`11` children `< 16`).
+/// Search-engine crawler directives for indexable pages (`2` children `< 16`).
+#[component]
+fn CrawlerDirectiveMeta() -> impl IntoView {
+    view! {
+        <Meta
+            name="robots"
+            content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+        />
+        <Meta name="applicable-device" content="pc,mobile" />
+    }
+}
+
+/// OpenGraph raster PNG image and Twitter/X large-image card tags (`10` children `< 16`).
+#[component]
+fn SocialCardMeta(title: TextProp, description: TextProp, origin: String) -> impl IntoView {
+    let og_image_url = format!("{origin}/og-card.png");
+    let twitter_image_url = og_image_url.clone();
+    let og_alt = title.clone();
+    let twitter_title = title;
+    let twitter_desc = description;
+    let twitter_alt = og_alt.clone();
+    view! {
+        <Meta property="og:image" content=og_image_url />
+        <Meta property="og:image:type" content="image/png" />
+        <Meta property="og:image:width" content="1200" />
+        <Meta property="og:image:height" content="630" />
+        <Meta property="og:image:alt" content=og_alt />
+        <Meta name="twitter:card" content="summary_large_image" />
+        <Meta name="twitter:title" content=twitter_title />
+        <Meta name="twitter:description" content=twitter_desc />
+        <Meta name="twitter:image" content=twitter_image_url />
+        <Meta name="twitter:image:alt" content=twitter_alt />
+    }
+}
+
+/// `og:locale:alternate` tags for the 5 locales other than the active locale.
+#[component]
+fn OgLocaleAlternates(active: SiteLocale) -> impl IntoView {
+    crate::i18n::ALL_LOCALES
+        .into_iter()
+        .filter(|&l| l != active)
+        .map(|l| view! { <Meta property="og:locale:alternate" content=l.og_locale() /> })
+        .collect_view()
+}
+
+/// Emits a CSP-nonce-signed `<script type="application/ld+json">` structured-data block with `</`
+/// escaped as `<\/` so embedded text can never terminate the `<script>` tag early.
+#[component]
+pub(crate) fn PageJsonLd(json: String) -> impl IntoView {
+    let nonce = leptos::nonce::use_nonce().map(|n| n.to_string());
+    let safe_json = json.replace("</", "<\\/");
+    view! {
+        <script type="application/ld+json" nonce=nonce inner_html=safe_json></script>
+    }
+}
+
+pub(crate) fn build_home_json_ld(loc: SiteLocale) -> String {
+    let origin = crate::legal::active_site_origin();
+    let legal = crate::legal::active_legal_config();
+    let page_url = format!("{origin}{}", loc.localize_path("/"));
+    serde_json::json!({
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Organization",
+                "name": "s3nomi",
+                "legalName": legal.company_name,
+                "url": origin,
+                "logo": format!("{origin}/apple-touch-icon.png")
+            },
+            {
+                "@type": "WebSite",
+                "name": "s3nomi",
+                "url": page_url,
+                "inLanguage": loc.code()
+            },
+            {
+                "@type": "SoftwareApplication",
+                "name": "s3nomi",
+                "applicationCategory": "SecurityApplication",
+                "operatingSystem": "Linux, Windows, macOS, Android, iOS, Web",
+                "url": page_url
+            }
+        ]
+    })
+    .to_string()
+}
+
+pub(crate) fn build_offer_json_ld(loc: SiteLocale, canonical_path: &str) -> String {
+    let origin = crate::legal::active_site_origin();
+    let page_url = format!("{origin}{}", loc.localize_path(canonical_path));
+    serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "s3nomi",
+        "applicationCategory": "SecurityApplication",
+        "operatingSystem": "Linux, Windows, macOS, Android, iOS, Web",
+        "url": page_url,
+        "inLanguage": loc.code(),
+        "offers": {
+            "@type": "AggregateOffer",
+            "lowPrice": "40.00",
+            "highPrice": "100.00",
+            "priceCurrency": "USD",
+            "offerCount": 3
+        }
+    })
+    .to_string()
+}
+
+pub(crate) fn build_faq_json_ld(loc: SiteLocale, is_adv: bool) -> String {
+    let pairs: Vec<(&str, String)> = if !is_adv {
+        faq_simple_copy(loc)
+            .items
+            .iter()
+            .map(|item| (item.question, item.answer.to_owned()))
+            .collect()
+    } else {
+        let f = faq_copy(loc);
+        vec![
+            (f.q1_autonomi_q, f.q1_autonomi_a.to_owned()),
+            (
+                f.q2_tools_q,
+                format!(
+                    "{}{}{}",
+                    f.q2_tools_before_link, f.q2_download_link_label, f.q2_tools_after_link
+                ),
+            ),
+            (f.q3_plaintext_q, f.q3_plaintext_a.to_owned()),
+            (
+                f.q4_recover_q,
+                format!(
+                    "{}{}{} {}",
+                    f.q4_recover_p1_before_setup_link,
+                    f.q4_setup_link_label,
+                    f.q4_recover_p1_after_setup_link,
+                    f.q4_recover_p2_guardian_s3g
+                ),
+            ),
+            (
+                f.q5_visibility_q,
+                format!(
+                    "{}{}{}",
+                    f.q5_visibility_before_privacy,
+                    f.q5_privacy_link_label,
+                    f.q5_visibility_after_privacy
+                ),
+            ),
+            (f.q6_durable_q, f.q6_durable_a.to_owned()),
+            (
+                f.q7_quotas_q,
+                format!(
+                    "{}{}{} {}",
+                    f.q7_quotas_p1_before_topup_link,
+                    f.q7_topup_link_label,
+                    f.q7_quotas_p1_after_topup_link,
+                    f.q7_quotas_p2_binary_gib_and_cycle_math
+                ),
+            ),
+            (f.q8_delete_copy_q, f.q8_delete_copy_a.to_owned()),
+            (
+                f.q9_billing_q,
+                format!(
+                    "{} {}{}{} {}",
+                    f.q9_billing_p1,
+                    f.q9_billing_p2_before_link,
+                    f.q9_manage_billing_link_label,
+                    f.q9_billing_p2_after_link,
+                    f.q9_zero_email_keys_note
+                ),
+            ),
+            (
+                f.q10_rotate_q,
+                format!(
+                    "{}{}{} {}",
+                    f.q10_rotate_p1_before_link,
+                    f.q10_rotate_link_label,
+                    f.q10_rotate_p1_after_link,
+                    f.q10_rotate_p2_zero_email
+                ),
+            ),
+            (
+                f.q11_open_source_q,
+                format!(
+                    "{}{}{}",
+                    f.q11_open_source_before_mission,
+                    f.q11_mission_link_label,
+                    f.q11_open_source_after_mission
+                ),
+            ),
+            (
+                f.q12_pq_q,
+                format!(
+                    "{} {} {}",
+                    f.q12_pq_protected_p1, f.q12_pq_grover_p2, f.q12_pq_boundaries_p3
+                ),
+            ),
+            (f.q13_giftcard_tor_q, f.q13_giftcard_tor_a.to_owned()),
+        ]
+    };
+    let entities: Vec<serde_json::Value> = pairs
+        .into_iter()
+        .map(|(q, a)| {
+            serde_json::json!({
+                "@type": "Question",
+                "name": q,
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": a
+                }
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "inLanguage": loc.code(),
+        "mainEntity": entities
+    })
+    .to_string()
+}
+
+pub(crate) fn build_docs_json_ld(loc: SiteLocale, headline: &str, description: &str) -> String {
+    let origin = crate::legal::active_site_origin();
+    let page_url = format!("{origin}{}", loc.localize_path("/docs"));
+    serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "TechArticle",
+        "headline": headline,
+        "description": description,
+        "url": page_url,
+        "inLanguage": loc.code()
+    })
+    .to_string()
+}
+
+/// Per-route SEO, canonical URL, hreflang alternates, crawler directives, OpenGraph, and Twitter
+/// Card `<head>` metadata (`13` children `< 16`).
 #[component]
 pub(crate) fn PageMeta(
     #[prop(into)] title: TextProp,
@@ -160,12 +402,23 @@ pub(crate) fn PageMeta(
         loc.og_locale().into(),
     );
     #[cfg(not(feature = "ssr"))]
-    let (og_url, og_locale_prop): (TextProp, TextProp) = (
-        (move || format!("{origin}{}", active_locale().localize_path(canonical_path))).into(),
-        (move || active_locale().og_locale()).into(),
-    );
+    let (og_url, og_locale_prop): (TextProp, TextProp) = {
+        let origin_og = origin.clone();
+        (
+            (move || {
+                format!(
+                    "{origin_og}{}",
+                    active_locale().localize_path(canonical_path)
+                )
+            })
+            .into(),
+            (move || active_locale().og_locale()).into(),
+        )
+    };
     let title_og = title.clone();
     let desc_og = description.clone();
+    let title_social = title.clone();
+    let desc_social = description.clone();
 
     view! {
         <Title text=title />
@@ -177,7 +430,9 @@ pub(crate) fn PageMeta(
         <Meta property="og:title" content=title_og />
         <Meta property="og:description" content=desc_og />
         <Meta property="og:url" content=og_url />
-        <Meta name="twitter:card" content="summary" />
+        <CrawlerDirectiveMeta />
+        <SocialCardMeta title=title_social description=desc_social origin=origin />
+        <OgLocaleAlternates active=loc />
         <HreflangLinks canonical_path=canonical_path />
     }
 }
@@ -304,6 +559,8 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
                 <meta name="color-scheme" content="light dark" />
+                <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+                <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
                 <HydrationConfigMetas />
                 <AutoReload options=options.clone() />
                 <HydrationScripts options=options.clone() />
@@ -3563,6 +3820,10 @@ fn Home() -> impl IntoView {
             canonical_path="/"
         />
         {move || {
+            let json = build_home_json_ld(active_locale());
+            view! { <PageJsonLd json=json /> }
+        }}
+        {move || {
             let loc = active_locale();
             let mode = active_detail_mode();
             let web_url = crate::download::active_app_release_config().web_app_url;
@@ -4206,6 +4467,10 @@ fn Pricing() -> impl IntoView {
             }
             canonical_path="/pricing"
         />
+        {move || {
+            let json = build_offer_json_ld(active_locale(), "/pricing");
+            view! { <PageJsonLd json=json /> }
+        }}
         <section class="wrap section pricing-page">
             <h1>{move || pricing_copy(active_locale()).h1}</h1>
             <nav aria-label=move || pricing_copy(active_locale()).toc_nav_aria class="toc">
@@ -4879,6 +5144,10 @@ fn Faq() -> impl IntoView {
             }
             canonical_path="/faq"
         />
+        {move || {
+            let json = build_faq_json_ld(active_locale(), active_detail_mode().is_advanced());
+            view! { <PageJsonLd json=json /> }
+        }}
         {move || {
             let loc = active_locale();
             let mode = active_detail_mode();
@@ -16839,4 +17108,66 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn page_meta_emits_social_cards_zh_aliases_crawler_directives_and_nonce_json_ld() {
+        let legal = crate::legal::LegalConfig::default();
+        let rel = crate::download::AppReleaseConfig::default();
+        let gate = crate::legal::CheckoutGatePublicConfig::default();
+        for (path, expect_schema) in [
+            ("/", "\"@type\":\"Organization\""),
+            ("/pricing", "\"@type\":\"AggregateOffer\""),
+            ("/download", "\"@type\":\"AggregateOffer\""),
+            ("/faq", "\"@type\":\"FAQPage\""),
+            ("/zh/docs", "\"@type\":\"TechArticle\""),
+        ] {
+            let (st, html) = render_ssr_for_test_with_release_and_gate(
+                path,
+                legal.clone(),
+                rel.clone(),
+                gate,
+                "https://s3nomi.net",
+            )
+            .await;
+            assert_eq!(st, 200, "{path} must return 200 OK");
+            assert!(
+                html.contains(
+                    "rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon.png\""
+                ),
+                "{path} must emit apple-touch-icon PNG link"
+            );
+            assert!(
+                html.contains("name=\"robots\" content=\"index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1\""),
+                "{path} must emit max-image-preview robots directive"
+            );
+            assert!(
+                html.contains("name=\"applicable-device\" content=\"pc,mobile\""),
+                "{path} must emit applicable-device meta"
+            );
+            assert!(
+                html.contains("property=\"og:image\" content=\"https://s3nomi.net/og-card.png\""),
+                "{path} must emit og:image PNG"
+            );
+            assert!(
+                html.contains("name=\"twitter:card\" content=\"summary_large_image\""),
+                "{path} must emit summary_large_image"
+            );
+            assert!(
+                html.contains("hreflang=\"zh-Hans\"") && html.contains("hreflang=\"zh-CN\""),
+                "{path} must emit zh-Hans and zh-CN hreflang aliases"
+            );
+            assert!(
+                html.contains("type=\"application/ld+json\""),
+                "{path} must emit application/ld+json"
+            );
+            assert!(
+                html.contains(expect_schema),
+                "{path} JSON-LD must contain {expect_schema}"
+            );
+            assert!(
+                !html.contains("autonomi.com"),
+                "{path} SEO metadata must remain independent of autonomi.com"
+            );
+        }
+    }
 }
