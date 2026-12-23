@@ -74,6 +74,8 @@ pub struct DownloadCopy {
     pub ios_desc: &'static str,
     pub ios_store_btn: &'static str,
     pub ios_web_fallback_btn: &'static str,
+    pub platform_unavailable_note: &'static str,
+    pub use_web_vault_instead_btn: &'static str,
 
     // #verify
     pub verify_h2: &'static str,
@@ -180,6 +182,8 @@ const EN: DownloadCopy = DownloadCopy {
     ios_desc: "Native Cupertino vault (`com.s3nomi.app`) with VoiceOver rotors and Dynamic Type up to 2.0×. Instant access is also available in mobile Safari via the Web Vault.",
     ios_store_btn: "Open on App Store / TestFlight",
     ios_web_fallback_btn: "Open Web Vault on iOS",
+    platform_unavailable_note: "Not yet published for this release — use the browser Web Vault instead.",
+    use_web_vault_instead_btn: "Use Web Vault instead",
 
     verify_h2: "Verify 2-of-2 post-quantum release attestation & SHA-256 checksums",
     intro_before_manifest: "Releases use a 2-of-2 split-trust hybrid post-quantum attestation—requiring both our air-gapped offline composite `Ed25519 + FIPS 204 ML-DSA-65` signature in ",
@@ -291,6 +295,8 @@ const ES: DownloadCopy = DownloadCopy {
     ios_desc: "Bóveda nativa de Cupertino (`com.s3nomi.app`) con rotores de VoiceOver y Texto Dinámico hasta 2.0×. También disponible al instante en Safari móvil mediante la Bóveda Web.",
     ios_store_btn: "Abrir en App Store / TestFlight",
     ios_web_fallback_btn: "Abrir Bóveda Web en iOS",
+    platform_unavailable_note: "Aún no publicado para esta versión: usa la Bóveda Web en el navegador.",
+    use_web_vault_instead_btn: "Usar Bóveda Web",
 
     verify_h2: "Verificar atestación poscuántica 2 de 2 y sumas de verificación SHA-256",
     intro_before_manifest: "Las versiones usan una atestación híbrida poscuántica de confianza dividida 2 de 2 —que exige tanto nuestra firma compuesta fuera de línea `Ed25519 + FIPS 204 ML-DSA-65` en ",
@@ -402,6 +408,8 @@ const AR: DownloadCopy = DownloadCopy {
     ios_desc: "خزنة Cupertino أصلية (`com.s3nomi.app`) مع دوارات VoiceOver والخط الديناميكي حتى 2.0×. يتوفر الوصول الفوري أيضًا في Safari للجوال عبر خزنة الويب.",
     ios_store_btn: "فتح في App Store / TestFlight",
     ios_web_fallback_btn: "فتح خزنة الويب على iOS",
+    platform_unavailable_note: "غير متاح لهذا الإصدار بعد — استخدم خزنة الويب عبر المتصفح بدلاً من ذلك.",
+    use_web_vault_instead_btn: "استخدم خزنة الويب",
 
     verify_h2: "التحقق من تصديق الإصدار ما بعد الكم 2 من 2 ومجاميع SHA-256",
     intro_before_manifest: "تستخدم الإصدارات تصديقًا هجينًا ما بعد الكم مقسّم الثقة 2 من 2 — يتطلب كلًا من توقيعنا المركب المعزول عن الشبكة `Ed25519 + FIPS 204 ML-DSA-65` في ",
@@ -513,6 +521,8 @@ const ZH: DownloadCopy = DownloadCopy {
     ios_desc: "原生 Cupertino 保险库（`com.s3nomi.app`），支持 VoiceOver 转子与高达 2.0× 的动态字体。也可通过移动 Safari 中的 Web 保险库即时访问。",
     ios_store_btn: "在 App Store / TestFlight 中打开",
     ios_web_fallback_btn: "在 iOS 上打开 Web 保险库",
+    platform_unavailable_note: "当前版本暂未发布此平台安装包，请先使用浏览器 Web 保险库。",
+    use_web_vault_instead_btn: "改用 Web 保险库",
 
     verify_h2: "验证 2-of-2 后量子发布认证与 SHA-256 校验和",
     intro_before_manifest: "各发布版本采用 2-of-2 分割信任混合后量子认证——同时要求我们在离线气隙环境中签署的组合签名 `Ed25519 + FIPS 204 ML-DSA-65`（位于 ",
@@ -624,6 +634,8 @@ const RU: DownloadCopy = DownloadCopy {
     ios_desc: "Нативное хранилище Cupertino (`com.s3nomi.app`) с роторами VoiceOver и Dynamic Type до 2.0×. Мгновенный доступ также открыт в мобильном Safari через Веб-хранилище.",
     ios_store_btn: "Открыть в App Store / TestFlight",
     ios_web_fallback_btn: "Открыть Веб-хранилище на iOS",
+    platform_unavailable_note: "Сборка для этой платформы ещё не опубликована для данного релиза — используйте Веб-хранилище в браузере.",
+    use_web_vault_instead_btn: "Открыть Веб-хранилище",
 
     verify_h2: "Проверка постквантовой аттестации 2-из-2 и контрольных сумм SHA-256",
     intro_before_manifest: "Релизы используют гибридную постквантовую аттестацию с разделённым доверием 2-из-2 — требующую одновременно нашу офлайн-подпись из изолированной среды `Ed25519 + FIPS 204 ML-DSA-65` в ",
@@ -735,6 +747,8 @@ const HI: DownloadCopy = DownloadCopy {
     ios_desc: "VoiceOver रोटर्स और 2.0× तक Dynamic Type वाला नेटिव क्यूपर्टिनो वॉल्ट (`com.s3nomi.app`)। मोबाइल Safari में वेब वॉल्ट के ज़रिए भी तुरंत उपलब्ध।",
     ios_store_btn: "App Store / TestFlight पर खोलें",
     ios_web_fallback_btn: "iOS पर वेब वॉल्ट खोलें",
+    platform_unavailable_note: "इस रिलीज़ के लिए अभी प्रकाशित नहीं हुआ है — इसके बजाय ब्राउज़र वेब वॉल्ट का उपयोग करें।",
+    use_web_vault_instead_btn: "इसके बजाय वेब वॉल्ट उपयोग करें",
 
     verify_h2: "2-ऑफ़-2 पोस्ट-क्वांटम रिलीज़ प्रमाणीकरण और SHA-256 चेकसम सत्यापित करें",
     intro_before_manifest: "रिलीज़ में 2-ऑफ़-2 विभाजित-विश्वास हाइब्रिड पोस्ट-क्वांटम प्रमाणीकरण का उपयोग होता है—जिसके लिए ",

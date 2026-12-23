@@ -200,7 +200,22 @@ details.lang-menu[open] > summary { border-color: var(--accent); border-bottom: 
   font: inherit; font-weight: 700; text-align: center; text-decoration: none; cursor: pointer;
   border: 2px solid transparent; transition: background 0.15s, transform 0.15s;
 }
-.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.62; cursor: not-allowed; }
+.btn:disabled, .btn[aria-disabled="true"], .btn-disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-disabled, button.btn:disabled {
+  background: var(--surface-2);
+  color: var(--muted);
+  border-color: var(--border);
+  box-shadow: none;
+  transform: none;
+}
+.btn-disabled:hover, button.btn:disabled:hover {
+  background: var(--surface-2);
+  color: var(--muted);
+  border-color: var(--border);
+  transform: none;
+}
+.platform-card-unavailable { opacity: 0.92; border-style: dashed; }
+.platform-unavailable-note { margin-block: 0.4rem 0.65rem; }
 .btn-lg { min-height: 3.5rem; padding-inline: 2rem; font-size: 1.125rem; }
 .btn-sm { min-height: 2.75rem; padding: 0.35rem 0.95rem; font-size: 0.9rem; }
 .btn-primary { background: var(--accent); color: var(--on-accent); }
@@ -607,7 +622,7 @@ details p:last-child { margin-bottom: 1rem; }
 }
 
 @media (forced-colors: active) {
-  .btn-primary, .btn-ghost, .copy-btn, .skip-link { border-color: ButtonText; }
+  .btn-primary, .btn-ghost, .btn-disabled, .copy-btn, .skip-link { border-color: ButtonText; }
   .text-input { border-color: FieldText; }
   .ticks li::before { background: CanvasText; forced-color-adjust: none; }
   .card, .panel, .price-card, .creds-card, .toc, details, .checkout-waiver-box, .tos-scrollwrap-box, .eligibility-note { border: 1px solid CanvasText; }

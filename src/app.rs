@@ -243,6 +243,7 @@ fn HydrationLegalMetas() -> impl IntoView {
 #[component]
 fn HydrationAppReleaseMetas() -> impl IntoView {
     let app_rel = crate::download::active_app_release_config();
+    let platform_availability = app_rel.platform_availability_meta_value();
     view! {
         <meta name=crate::download::META_WEB_APP_URL content=app_rel.web_app_url />
         <meta name=crate::download::META_RELEASES_URL content=app_rel.releases_base_url />
@@ -274,6 +275,10 @@ fn HydrationAppReleaseMetas() -> impl IntoView {
         <meta
             name=crate::download::META_SHA256_CLI
             content=app_rel.sha256_cli.unwrap_or_default()
+        />
+        <meta
+            name=crate::download::META_PLATFORM_AVAILABILITY
+            content=platform_availability
         />
     }
 }

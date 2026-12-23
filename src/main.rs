@@ -1131,6 +1131,8 @@ mod server {
         pub(crate) legal: LegalConfig,
         pub(crate) app_release: AppReleaseConfig,
         pub(crate) checkout_gate: stripe::BetaCheckoutGate,
+        pub(crate) release_availability:
+            Option<Arc<s3nomi_site::download::ReleaseAvailabilityTracker>>,
     }
 
     impl AppState {
@@ -10148,6 +10150,7 @@ mod server {
         let admin_cap = WelcomeAdminRecoveryCap(state.admin.can_talk_to_local_admin());
         let legal_ctx = state.legal.clone();
         let app_release_ctx = state.app_release.clone();
+        let release_availability_ctx = state.release_availability.clone();
         let devnet_alpha_flag = state.is_devnet_alpha_mode();
         let effective_prod_flag = state.is_production();
         let checkout_gate_ctx = s3nomi_site::legal::CheckoutGatePublicConfig {
@@ -10192,12 +10195,15 @@ mod server {
             let req_host = req_parts
                 .as_ref()
                 .and_then(|p| direct_single_host_header(&p.headers));
-            let req_app_release = app_release_ctx.resolve_localhost_devnet_app_release_config(
+            let mut req_app_release = app_release_ctx.resolve_localhost_devnet_app_release_config(
                 effective_prod_flag,
                 devnet_alpha_flag,
                 &site_origin_ctx.0,
                 req_host,
             );
+            if let Some(ref tracker) = release_availability_ctx {
+                tracker.apply_to(&mut req_app_release);
+            }
             provide_context(req_app_release);
             provide_context(checkout_gate_ctx);
             provide_context(stripe_public_ctx.clone());
@@ -10910,6 +10916,47 @@ mod server {
             eprintln!("refusing to start: {e}");
             std::process::exit(1);
         });
+        let probe_cfg = app_release_cfg
+            .sanitized_for_render()
+            .resolve_localhost_devnet_app_release_config(
+                report.effective_production,
+                stripe_cfg.devnet_sandbox,
+                &stripe_cfg.site_url,
+                None,
+            );
+        let release_tracker =
+            Arc::new(s3nomi_site::download::ReleaseAvailabilityTracker::from_config(&probe_cfg));
+        match s3nomi_site::download::build_release_probe_client() {
+            Ok(probe_client) => {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    s3nomi_site::download::probe_release_artifact_links(
+                        &probe_client,
+                        &probe_cfg,
+                        &release_tracker,
+                    ),
+                )
+                .await;
+                let bg_tracker = Arc::clone(&release_tracker);
+                let bg_cfg = probe_cfg.clone();
+                tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(120));
+                    interval.tick().await;
+                    loop {
+                        interval.tick().await;
+                        s3nomi_site::download::probe_release_artifact_links(
+                            &probe_client,
+                            &bg_cfg,
+                            &bg_tracker,
+                        )
+                        .await;
+                    }
+                });
+            }
+            Err(err) => {
+                tracing::warn!("skipping release-artifact HEAD availability probe: {err}");
+            }
+        }
         let orders_for_shutdown = orders.clone();
         let server_limits = HttpServerLimits::default();
         let state = AppState {
@@ -10925,6 +10972,7 @@ mod server {
             legal: legal_cfg,
             app_release: app_release_cfg,
             checkout_gate,
+            release_availability: Some(release_tracker),
         };
         let app = build_app_router(state);
 
@@ -11015,6 +11063,7 @@ mod server {
                 legal: LegalConfig::default(),
                 app_release: AppReleaseConfig::default(),
                 checkout_gate: stripe::BetaCheckoutGate::default(),
+                release_availability: None,
             }
         }
 
@@ -18634,6 +18683,7 @@ mod server {
                 legal: LegalConfig::default(),
                 app_release: AppReleaseConfig::default(),
                 checkout_gate: stripe::BetaCheckoutGate::default(),
+                release_availability: None,
             };
 
             let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -24166,6 +24216,7 @@ mod server {
                 legal: LegalConfig::default(),
                 app_release: AppReleaseConfig::default(),
                 checkout_gate: stripe::BetaCheckoutGate::default(),
+                release_availability: None,
             };
 
             let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -24532,6 +24583,7 @@ mod server {
                 legal: LegalConfig::default(),
                 app_release: AppReleaseConfig::default(),
                 checkout_gate: stripe::BetaCheckoutGate::with_paused(false),
+                release_availability: None,
             };
             let router = build_app_router(app_state);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -24847,6 +24899,7 @@ mod server {
                 legal: LegalConfig::default(),
                 app_release: AppReleaseConfig::default(),
                 checkout_gate: stripe::BetaCheckoutGate::with_paused(false),
+                release_availability: None,
             };
             let router = build_app_router(app_state);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

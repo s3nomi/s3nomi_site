@@ -42,6 +42,7 @@ pub const META_SHA256_MACOS: &str = "s3nomi-sha256-macos";
 pub const META_SHA256_WINDOWS: &str = "s3nomi-sha256-windows";
 pub const META_SHA256_ANDROID: &str = "s3nomi-sha256-android";
 pub const META_SHA256_CLI: &str = "s3nomi-sha256-cli";
+pub const META_PLATFORM_AVAILABILITY: &str = "s3nomi-platform-availability";
 
 /// Compiled-in BLAKE3 fingerprint of the air-gapped offline composite
 /// `Ed25519 + FIPS 204 ML-DSA-65` release root public key (`../s3nomi_app` `39.2`).
@@ -79,6 +80,10 @@ pub struct AppReleaseConfig {
     pub sha256_windows: Option<String>,
     pub sha256_android: Option<String>,
     pub sha256_cli: Option<String>,
+    pub linux_available: bool,
+    pub macos_available: bool,
+    pub windows_available: bool,
+    pub android_available: bool,
 }
 
 impl Default for AppReleaseConfig {
@@ -94,6 +99,10 @@ impl Default for AppReleaseConfig {
             sha256_windows: None,
             sha256_android: None,
             sha256_cli: None,
+            linux_available: true,
+            macos_available: true,
+            windows_available: true,
+            android_available: true,
         }
     }
 }
@@ -508,16 +517,45 @@ impl AppReleaseConfig {
             }
         };
 
+        let sha256_linux = read_optional("S3NOMI_SHA256_LINUX");
+        let sha256_macos = read_optional("S3NOMI_SHA256_MACOS");
+        let sha256_windows = read_optional("S3NOMI_SHA256_WINDOWS");
+        let sha256_android = read_optional("S3NOMI_SHA256_ANDROID");
+        let any_sha_set = sha256_linux.is_some()
+            || sha256_macos.is_some()
+            || sha256_windows.is_some()
+            || sha256_android.is_some();
+
         Self {
             web_app_url,
             releases_base_url,
             app_version,
             ios_app_url: read_optional("S3NOMI_IOS_APP_URL"),
             stripe_portal_login_url: read_optional("STRIPE_PORTAL_LOGIN_URL"),
-            sha256_linux: read_optional("S3NOMI_SHA256_LINUX"),
-            sha256_macos: read_optional("S3NOMI_SHA256_MACOS"),
-            sha256_windows: read_optional("S3NOMI_SHA256_WINDOWS"),
-            sha256_android: read_optional("S3NOMI_SHA256_ANDROID"),
+            linux_available: if any_sha_set {
+                sha256_linux.is_some()
+            } else {
+                true
+            },
+            macos_available: if any_sha_set {
+                sha256_macos.is_some()
+            } else {
+                true
+            },
+            windows_available: if any_sha_set {
+                sha256_windows.is_some()
+            } else {
+                true
+            },
+            android_available: if any_sha_set {
+                sha256_android.is_some()
+            } else {
+                true
+            },
+            sha256_linux,
+            sha256_macos,
+            sha256_windows,
+            sha256_android,
             sha256_cli: read_optional("S3NOMI_SHA256_CLI"),
         }
     }
@@ -666,6 +704,33 @@ impl AppReleaseConfig {
             sha256_windows,
             sha256_android,
             sha256_cli,
+            linux_available: self.linux_available,
+            macos_available: self.macos_available,
+            windows_available: self.windows_available,
+            android_available: self.android_available,
+        }
+    }
+
+    /// Serializes per-platform artifact availability into a deterministic comma-separated
+    /// token list (`"linux,macos,windows,android"` or `"none"`) for SSR-to-WASM hydration.
+    pub fn platform_availability_meta_value(&self) -> String {
+        let mut parts = Vec::with_capacity(4);
+        if self.linux_available {
+            parts.push("linux");
+        }
+        if self.macos_available {
+            parts.push("macos");
+        }
+        if self.windows_available {
+            parts.push("windows");
+        }
+        if self.android_available {
+            parts.push("android");
+        }
+        if parts.is_empty() {
+            "none".to_string()
+        } else {
+            parts.join(",")
         }
     }
 
@@ -743,6 +808,26 @@ fn read_app_release_config_from_dom_meta() -> AppReleaseConfig {
     let sha256_android =
         read_dom_meta_content(META_SHA256_ANDROID).filter(|s| !s.trim().is_empty());
     let sha256_cli = read_dom_meta_content(META_SHA256_CLI).filter(|s| !s.trim().is_empty());
+    let (linux_available, macos_available, windows_available, android_available) =
+        match read_dom_meta_content(META_PLATFORM_AVAILABILITY) {
+            None => (true, true, true, true),
+            Some(raw) => {
+                let mut lin = false;
+                let mut mac = false;
+                let mut win = false;
+                let mut and = false;
+                for tok in raw.split(',').map(str::trim) {
+                    match tok {
+                        "linux" => lin = true,
+                        "macos" => mac = true,
+                        "windows" => win = true,
+                        "android" => and = true,
+                        _ => {}
+                    }
+                }
+                (lin, mac, win, and)
+            }
+        };
 
     AppReleaseConfig {
         web_app_url,
@@ -755,8 +840,128 @@ fn read_app_release_config_from_dom_meta() -> AppReleaseConfig {
         sha256_windows,
         sha256_android,
         sha256_cli,
+        linux_available,
+        macos_available,
+        windows_available,
+        android_available,
     }
     .sanitized_for_render()
+}
+
+#[cfg(feature = "ssr")]
+const AVAIL_BIT_LINUX: u8 = 1 << 0;
+#[cfg(feature = "ssr")]
+const AVAIL_BIT_MACOS: u8 = 1 << 1;
+#[cfg(feature = "ssr")]
+const AVAIL_BIT_WINDOWS: u8 = 1 << 2;
+#[cfg(feature = "ssr")]
+const AVAIL_BIT_ANDROID: u8 = 1 << 3;
+
+/// Lock-free per-platform release-artifact availability bitmask updated at server startup and
+/// refreshed periodically via HTTP `HEAD` probes against the predetermined release URLs.
+#[cfg(feature = "ssr")]
+pub struct ReleaseAvailabilityTracker(std::sync::atomic::AtomicU8);
+
+#[cfg(feature = "ssr")]
+impl ReleaseAvailabilityTracker {
+    pub fn from_config(cfg: &AppReleaseConfig) -> Self {
+        let mut bits = 0u8;
+        if cfg.linux_available {
+            bits |= AVAIL_BIT_LINUX;
+        }
+        if cfg.macos_available {
+            bits |= AVAIL_BIT_MACOS;
+        }
+        if cfg.windows_available {
+            bits |= AVAIL_BIT_WINDOWS;
+        }
+        if cfg.android_available {
+            bits |= AVAIL_BIT_ANDROID;
+        }
+        Self(std::sync::atomic::AtomicU8::new(bits))
+    }
+
+    pub fn set_bit(&self, bit: u8, available: bool) {
+        use std::sync::atomic::Ordering;
+        if available {
+            self.0.fetch_or(bit, Ordering::Relaxed);
+        } else {
+            self.0.fetch_and(!bit, Ordering::Relaxed);
+        }
+    }
+
+    pub fn apply_to(&self, cfg: &mut AppReleaseConfig) {
+        let bits = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        cfg.linux_available = (bits & AVAIL_BIT_LINUX) != 0;
+        cfg.macos_available = (bits & AVAIL_BIT_MACOS) != 0;
+        cfg.windows_available = (bits & AVAIL_BIT_WINDOWS) != 0;
+        cfg.android_available = (bits & AVAIL_BIT_ANDROID) != 0;
+    }
+}
+
+/// Builds a `no_proxy`, `no_redirect`, post-quantum TLS `reqwest::Client` for bounded `HEAD`
+/// release-artifact availability probes.
+#[cfg(feature = "ssr")]
+pub fn build_release_probe_client() -> Result<reqwest::Client, String> {
+    let tls = crate::stripe::build_pq_rustls_client_config()?;
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(4))
+        .use_preconfigured_tls(tls)
+        .build()
+        .map_err(|e| format!("failed to build release probe HTTP client: {e}"))
+}
+
+#[cfg(feature = "ssr")]
+async fn probe_single_artifact_url(client: &reqwest::Client, url: &str) -> Option<bool> {
+    let resp = client.head(url).send().await.ok()?;
+    let status = resp.status().as_u16();
+    match status {
+        200..=299 => Some(true),
+        301 | 302 | 303 | 307 | 308 => {
+            let has_location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|s| !s.trim().is_empty());
+            Some(has_location)
+        }
+        403 | 404 | 410 => Some(false),
+        _ => None,
+    }
+}
+
+/// Concurrently probes all 4 predetermined native release-artifact URLs with HTTP `HEAD` and
+/// updates `tracker` in place. Transient network errors and `5xx` responses preserve the existing
+/// availability bit for that platform.
+#[cfg(feature = "ssr")]
+pub async fn probe_release_artifact_links(
+    client: &reqwest::Client,
+    cfg: &AppReleaseConfig,
+    tracker: &ReleaseAvailabilityTracker,
+) {
+    let base = cfg.releases_base_url.trim_end_matches('/');
+    let linux_url = format!("{base}/{}", cfg.linux_filename());
+    let macos_url = format!("{base}/{}", cfg.macos_filename());
+    let windows_url = format!("{base}/{}", cfg.windows_filename());
+    let android_url = format!("{base}/{}", cfg.android_filename());
+    let (lin, mac, win, and) = tokio::join!(
+        probe_single_artifact_url(client, &linux_url),
+        probe_single_artifact_url(client, &macos_url),
+        probe_single_artifact_url(client, &windows_url),
+        probe_single_artifact_url(client, &android_url),
+    );
+    for (bit, res) in [
+        (AVAIL_BIT_LINUX, lin),
+        (AVAIL_BIT_MACOS, mac),
+        (AVAIL_BIT_WINDOWS, win),
+        (AVAIL_BIT_ANDROID, and),
+    ] {
+        if let Some(avail) = res {
+            tracker.set_bit(bit, avail);
+        }
+    }
 }
 
 /// Synchronously caches SSR-emitted `<meta name="s3nomi-*">` app/release tags in WASM prior to
@@ -1313,7 +1518,7 @@ pub fn Download() -> impl IntoView {
                     <h2 id="platforms-title">{platforms_h2_text}</h2>
                     {(!is_adv).then(|| view! { <p class="lead">{dls.platforms_lead}</p> })}
                     <ul class="cards platform-cards">
-                        <li class="card">
+                        <li class=if cfg.linux_available { "card" } else { "card platform-card-unavailable" }>
                             <h3>{dl.linux_h3}</h3>
                             <p>{if is_adv { render_prose_with_ltr_code(dl.linux_desc) } else { dls.linux_desc.into_any() }}</p>
                             {is_adv.then(|| view! {
@@ -1324,17 +1529,33 @@ pub fn Download() -> impl IntoView {
                                     })}
                                 </p>
                             })}
+                            {(!cfg.linux_available).then(|| view! {
+                                <p class="fine platform-unavailable-note">{dl.platform_unavailable_note}</p>
+                            })}
                             <div class="cta-row">
-                                <a class="btn btn-primary" href=linux_url rel="noopener noreferrer">
-                                    {dl.linux_btn}
-                                </a>
-                                <a class="btn btn-ghost" href=sums_card_linux rel="noopener noreferrer">
-                                    {dl.sha256sums_btn}
-                                </a>
+                                {if cfg.linux_available {
+                                    view! {
+                                        <a class="btn btn-primary" href=linux_url rel="noopener noreferrer">
+                                            {dl.linux_btn}
+                                        </a>
+                                        <a class="btn btn-ghost" href=sums_card_linux rel="noopener noreferrer">
+                                            {dl.sha256sums_btn}
+                                        </a>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <button type="button" class="btn btn-disabled" disabled=true aria-disabled="true">
+                                            {dl.linux_btn}
+                                        </button>
+                                        <a class="btn btn-ghost" href=web_card_url.clone() target="_blank" rel="noopener noreferrer">
+                                            {dl.use_web_vault_instead_btn}
+                                        </a>
+                                    }.into_any()
+                                }}
                             </div>
                         </li>
 
-                        <li class="card">
+                        <li class=if cfg.macos_available { "card" } else { "card platform-card-unavailable" }>
                             <h3>{dl.macos_h3}</h3>
                             <p>{if is_adv { render_prose_with_ltr_code(dl.macos_desc) } else { dls.macos_desc.into_any() }}</p>
                             {is_adv.then(|| view! {
@@ -1345,17 +1566,33 @@ pub fn Download() -> impl IntoView {
                                     })}
                                 </p>
                             })}
+                            {(!cfg.macos_available).then(|| view! {
+                                <p class="fine platform-unavailable-note">{dl.platform_unavailable_note}</p>
+                            })}
                             <div class="cta-row">
-                                <a class="btn btn-primary" href=macos_url rel="noopener noreferrer">
-                                    {dl.macos_btn}
-                                </a>
-                                <a class="btn btn-ghost" href=sums_card_macos rel="noopener noreferrer">
-                                    {dl.sha256sums_btn}
-                                </a>
+                                {if cfg.macos_available {
+                                    view! {
+                                        <a class="btn btn-primary" href=macos_url rel="noopener noreferrer">
+                                            {dl.macos_btn}
+                                        </a>
+                                        <a class="btn btn-ghost" href=sums_card_macos rel="noopener noreferrer">
+                                            {dl.sha256sums_btn}
+                                        </a>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <button type="button" class="btn btn-disabled" disabled=true aria-disabled="true">
+                                            {dl.macos_btn}
+                                        </button>
+                                        <a class="btn btn-ghost" href=web_card_url.clone() target="_blank" rel="noopener noreferrer">
+                                            {dl.use_web_vault_instead_btn}
+                                        </a>
+                                    }.into_any()
+                                }}
                             </div>
                         </li>
 
-                        <li class="card">
+                        <li class=if cfg.windows_available { "card" } else { "card platform-card-unavailable" }>
                             <h3>{dl.windows_h3}</h3>
                             <p>{if is_adv { render_prose_with_ltr_code(dl.windows_desc) } else { dls.windows_desc.into_any() }}</p>
                             {is_adv.then(|| view! {
@@ -1366,13 +1603,29 @@ pub fn Download() -> impl IntoView {
                                     })}
                                 </p>
                             })}
+                            {(!cfg.windows_available).then(|| view! {
+                                <p class="fine platform-unavailable-note">{dl.platform_unavailable_note}</p>
+                            })}
                             <div class="cta-row">
-                                <a class="btn btn-primary" href=windows_url rel="noopener noreferrer">
-                                    {dl.windows_btn}
-                                </a>
-                                <a class="btn btn-ghost" href=sums_card_win rel="noopener noreferrer">
-                                    {dl.sha256sums_btn}
-                                </a>
+                                {if cfg.windows_available {
+                                    view! {
+                                        <a class="btn btn-primary" href=windows_url rel="noopener noreferrer">
+                                            {dl.windows_btn}
+                                        </a>
+                                        <a class="btn btn-ghost" href=sums_card_win rel="noopener noreferrer">
+                                            {dl.sha256sums_btn}
+                                        </a>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <button type="button" class="btn btn-disabled" disabled=true aria-disabled="true">
+                                            {dl.windows_btn}
+                                        </button>
+                                        <a class="btn btn-ghost" href=web_card_url.clone() target="_blank" rel="noopener noreferrer">
+                                            {dl.use_web_vault_instead_btn}
+                                        </a>
+                                    }.into_any()
+                                }}
                             </div>
                         </li>
 
@@ -1387,7 +1640,7 @@ pub fn Download() -> impl IntoView {
                             <div class="cta-row">
                                 <a
                                     class="btn btn-ghost"
-                                    href=web_card_url
+                                    href=web_card_url.clone()
                                     target="_blank"
                                     rel="noopener noreferrer"
                                 >
@@ -1396,7 +1649,7 @@ pub fn Download() -> impl IntoView {
                             </div>
                         </li>
 
-                        <li class="card">
+                        <li class=if cfg.android_available { "card" } else { "card platform-card-unavailable" }>
                             <h3>{dl.android_h3}</h3>
                             <p>{if is_adv { render_prose_with_ltr_code(dl.android_desc) } else { dls.android_desc.into_any() }}</p>
                             {is_adv.then(|| view! {
@@ -1407,21 +1660,40 @@ pub fn Download() -> impl IntoView {
                                     })}
                                 </p>
                             })}
+                            {(!cfg.android_available).then(|| view! {
+                                <p class="fine platform-unavailable-note">{dl.platform_unavailable_note}</p>
+                            })}
                             <div class="cta-row">
-                                <a class="btn btn-primary" href=android_url rel="noopener noreferrer">
-                                    {dl.android_btn}
-                                </a>
-                                <a class="btn btn-ghost" href=sums_card_android rel="noopener noreferrer">
-                                    {dl.sha256sums_btn}
-                                </a>
+                                {if cfg.android_available {
+                                    view! {
+                                        <a class="btn btn-primary" href=android_url rel="noopener noreferrer">
+                                            {dl.android_btn}
+                                        </a>
+                                        <a class="btn btn-ghost" href=sums_card_android rel="noopener noreferrer">
+                                            {dl.sha256sums_btn}
+                                        </a>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <button type="button" class="btn btn-disabled" disabled=true aria-disabled="true">
+                                            {dl.android_btn}
+                                        </button>
+                                        <a class="btn btn-ghost" href=web_card_url target="_blank" rel="noopener noreferrer">
+                                            {dl.use_web_vault_instead_btn}
+                                        </a>
+                                    }.into_any()
+                                }}
                             </div>
                         </li>
 
-                        <li class="card">
+                        <li class=if cfg.ios_app_url.is_some() { "card" } else { "card platform-card-unavailable" }>
                             <h3>{dl.ios_h3}</h3>
                             <p>{if is_adv { render_prose_with_ltr_code(dl.ios_desc) } else { dls.ios_desc.into_any() }}</p>
+                            {cfg.ios_app_url.is_none().then(|| view! {
+                                <p class="fine platform-unavailable-note">{dl.platform_unavailable_note}</p>
+                            })}
                             <div class="cta-row">
-                                {match cfg.ios_app_url {
+                                {match cfg.ios_app_url.clone() {
                                     Some(ios_href) => view! {
                                         <a
                                             class="btn btn-primary"
@@ -1433,6 +1705,14 @@ pub fn Download() -> impl IntoView {
                                         </a>
                                     }.into_any(),
                                     None => view! {
+                                        <button
+                                            type="button"
+                                            class="btn btn-disabled"
+                                            disabled=true
+                                            aria-disabled="true"
+                                        >
+                                            {dl.ios_store_btn}
+                                        </button>
                                         <a
                                             class="btn btn-ghost"
                                             href=web_ios_url
@@ -1664,6 +1944,10 @@ mod tests {
             sha256_windows: Some(sha_win.clone()),
             sha256_android: Some(sha_and.clone()),
             sha256_cli: None,
+            linux_available: true,
+            macos_available: true,
+            windows_available: true,
+            android_available: true,
         };
         assert!(
             valid_custom.validate_production().is_empty(),
@@ -1720,6 +2004,10 @@ mod tests {
             sha256_windows: Some("not-a-64-char-hex-digest".into()),
             sha256_android: Some(INVALID_UTF8_SENTINEL.into()),
             sha256_cli: Some("0123456789abcdef".repeat(4)),
+            linux_available: true,
+            macos_available: true,
+            windows_available: true,
+            android_available: true,
         };
         assert!(!bad.validate().is_empty());
         let bad_errs = bad.validate_production();
@@ -2296,5 +2584,161 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn download_greys_out_unavailable_platforms_and_offers_web_vault_across_all_six_locales()
+    {
+        let rel = AppReleaseConfig {
+            app_version: "1.0.0".into(),
+            releases_base_url: "https://releases.s3nomi.net/v1.0.0".into(),
+            web_app_url: "https://app.s3nomi.net".into(),
+            ios_app_url: None,
+            linux_available: true,
+            macos_available: false,
+            windows_available: true,
+            android_available: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            rel.platform_availability_meta_value(),
+            "linux,windows,android"
+        );
+        let all_off = AppReleaseConfig {
+            linux_available: false,
+            macos_available: false,
+            windows_available: false,
+            android_available: false,
+            ..Default::default()
+        };
+        assert_eq!(all_off.platform_availability_meta_value(), "none");
+
+        // `from_env_with`: when at least one SHA-256 is set, unset platforms start unavailable;
+        // when none are set, all 4 start available pending live HEAD probe.
+        let (sha_lin, _, sha_win, sha_and, _) = test_prod_sha256s();
+        let partial = AppReleaseConfig::from_env_with(|k| match k {
+            "S3NOMI_SHA256_LINUX" => Ok(Some(zeroize::Zeroizing::new(sha_lin.clone()))),
+            "S3NOMI_SHA256_WINDOWS" => Ok(Some(zeroize::Zeroizing::new(sha_win.clone()))),
+            "S3NOMI_SHA256_ANDROID" => Ok(Some(zeroize::Zeroizing::new(sha_and.clone()))),
+            _ => Ok(None),
+        });
+        assert!(partial.linux_available);
+        assert!(!partial.macos_available);
+        assert!(partial.windows_available);
+        assert!(partial.android_available);
+        let none_set = AppReleaseConfig::from_env_with(|_| Ok(None));
+        assert!(none_set.linux_available && none_set.macos_available);
+        assert!(none_set.windows_available && none_set.android_available);
+
+        for loc in crate::i18n::ALL_LOCALES {
+            let dl = crate::i18n::download::download_copy(loc);
+            let path = format!("{}/download", loc.path_prefix());
+            let (st, html) = crate::app::render_ssr_for_test_with_release(
+                &path,
+                crate::legal::LegalConfig::default(),
+                rel.clone(),
+                "https://s3nomi.net",
+            )
+            .await;
+            assert_eq!(st, axum::http::StatusCode::OK);
+            assert!(
+                html.contains(
+                    "name=\"s3nomi-platform-availability\" content=\"linux,windows,android\""
+                ),
+                "{path} must emit s3nomi-platform-availability=linux,windows,android"
+            );
+            assert!(
+                !html.contains("href=\"https://releases.s3nomi.net/v1.0.0/s3nomi-app-1.0.0-macos-universal.dmg\""),
+                "{path} must not link missing macOS DMG"
+            );
+            assert!(
+                html.contains("class=\"btn btn-disabled\"")
+                    && html.contains(" disabled")
+                    && html.contains("aria-disabled=\"true\""),
+                "{path} must render disabled button for unavailable platforms"
+            );
+            assert!(
+                html.contains("platform-card-unavailable"),
+                "{path} must mark unavailable platform cards"
+            );
+            assert!(
+                html.contains(dl.platform_unavailable_note),
+                "{path} must render localized platform_unavailable_note"
+            );
+            assert!(
+                html.contains(dl.use_web_vault_instead_btn),
+                "{path} must render localized use_web_vault_instead_btn"
+            );
+            if loc != crate::i18n::SiteLocale::En {
+                assert!(
+                    !html.contains("Not yet published for this release"),
+                    "{path} must not leak English unavailable note"
+                );
+                assert!(
+                    !html.contains("Use Web Vault instead"),
+                    "{path} must not leak English Web Vault fallback button"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn probe_release_artifact_links_handles_redirects_200_404_and_preserves_on_503() {
+        use axum::{Router, http::StatusCode, http::header, response::IntoResponse, routing::head};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/v1.0.0/s3nomi-app-1.0.0-linux-x86_64.AppImage",
+                head(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "https://objects.example/linux.AppImage")],
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/v1.0.0/s3nomi-app-1.0.0-macos-universal.dmg",
+                head(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/v1.0.0/s3nomi-app-1.0.0-windows-x86_64.exe",
+                head(|| async { StatusCode::OK }),
+            )
+            .route(
+                "/v1.0.0/s3nomi-app-1.0.0-android-universal.apk",
+                head(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            );
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut cfg = AppReleaseConfig {
+            app_version: "1.0.0".into(),
+            releases_base_url: format!("http://{addr}/v1.0.0"),
+            linux_available: false,
+            macos_available: true,
+            windows_available: false,
+            android_available: true,
+            ..Default::default()
+        };
+        let tracker = ReleaseAvailabilityTracker::from_config(&cfg);
+        let client = build_release_probe_client().expect("probe client");
+        probe_release_artifact_links(&client, &cfg, &tracker).await;
+        tracker.apply_to(&mut cfg);
+        assert!(cfg.linux_available, "302 with Location must mark available");
+        assert!(!cfg.macos_available, "404 must mark unavailable");
+        assert!(cfg.windows_available, "200 must mark available");
+        assert!(
+            cfg.android_available,
+            "503 must preserve prior available bit"
+        );
+
+        srv.abort();
     }
 }
