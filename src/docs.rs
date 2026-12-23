@@ -315,7 +315,7 @@ fn DocsSimpleIntroAndToc(loc: SiteLocale) -> impl IntoView {
         <>
             <p class="eyebrow">{ds.eyebrow}</p>
             <h1>{ds.h1}</h1>
-            <p class="lead">{ds.lead}</p>
+            <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(ds.lead)}</p>
             <p class="fine">
                 {ds.early_access_before_link}
                 <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{ds.download_link_label}</A>
@@ -530,7 +530,7 @@ pub fn Docs() -> impl IntoView {
                 <article class="wrap section narrow prose docs">
                     <p class="eyebrow">{d.eyebrow}</p>
                     <h1>{d.h1}</h1>
-                    <p class="lead">{render_prose_with_ltr_code(d.lead)}</p>
+                    <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(d.lead)}</p>
                     <p class="fine">
                         {d.early_access_before_link}
                         <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{d.download_link_label}</A>

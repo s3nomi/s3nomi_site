@@ -654,6 +654,54 @@ pub fn render_prose_with_ltr_code(text: &str) -> AnyView {
     parts.collect_view().into_any()
 }
 
+/// Official external link for the Autonomi decentralized storage network.
+pub const AUTONOMI_URL: &str = "https://autonomi.com";
+
+/// Renders prose with backtick-delimited `<code dir="ltr">` spans while linking the **first**
+/// standalone `"Autonomi"` occurrence outside backtick code spans to [`AUTONOMI_URL`]
+/// (`target="_blank" rel="noopener noreferrer"`). Never modifies `` `autonomi://` `` or compound
+/// identifiers like `` `WithAutonomi` ``.
+pub fn render_prose_linking_first_autonomi(text: &str) -> AnyView {
+    let needle = "Autonomi";
+    let mut in_code = false;
+    let bytes = text.as_bytes();
+    let mut idx = 0;
+    let mut found_pos: Option<usize> = None;
+
+    while idx < bytes.len() {
+        if bytes[idx] == b'`' {
+            in_code = !in_code;
+            idx += 1;
+            continue;
+        }
+        if !in_code && text[idx..].starts_with(needle) {
+            let before_ok =
+                idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+            let end = idx + needle.len();
+            let after_ok =
+                end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            if before_ok && after_ok {
+                found_pos = Some(idx);
+                break;
+            }
+        }
+        let ch_len = text[idx..].chars().next().map_or(1, char::len_utf8);
+        idx += ch_len;
+    }
+
+    let Some(pos) = found_pos else {
+        return render_prose_with_ltr_code(text);
+    };
+    let before = &text[..pos];
+    let after = &text[pos + needle.len()..];
+    view! {
+        {render_prose_with_ltr_code(before)}
+        <a href=AUTONOMI_URL target="_blank" rel="noopener noreferrer">"Autonomi"</a>
+        {render_prose_with_ltr_code(after)}
+    }
+    .into_any()
+}
+
 /// Escapes plain text + backtick-delimited `<code dir="ltr">...</code>` spans into safe HTML for
 /// standalone Zero-JS `StandaloneZeroJsHtml` responses (`src/main.rs`).
 pub fn format_backtick_html_escaped(text: &str) -> String {

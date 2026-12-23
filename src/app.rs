@@ -1243,7 +1243,7 @@ fn SiteFooter() -> impl IntoView {
                     <p>
                         "© 2026 "{legal.company_name}". "{legal.company_address}" · "
                         <a href=mailto_href>{legal.contact_email}</a>
-                        {ch.footer_storage_clause}
+                        {crate::i18n::render_prose_linking_first_autonomi(ch.footer_storage_clause)}
                     </p>
                     <nav aria-label=ch.nav_footer_aria>
                         <ul class="nav-list">
@@ -3854,7 +3854,7 @@ fn Home() -> impl IntoView {
                             <div>
                                 <p class="eyebrow">{hs.hero_eyebrow}</p>
                                 <h1>{hs.hero_h1_before_em}<em>{hs.hero_h1_em}</em>{hs.hero_h1_after_em}</h1>
-                                <p class="lead">{hs.hero_lead}</p>
+                                <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(hs.hero_lead)}</p>
                                 <div class="cta-row">
                                     <CheckoutForm />
                                     <a class="btn btn-ghost" href="#how">{hs.cta_how_it_works}</a>
@@ -3927,7 +3927,7 @@ fn Home() -> impl IntoView {
                     <section class="band mission-band" aria-labelledby="mission-teaser">
                         <div class="wrap narrow">
                             <h2 id="mission-teaser">{hs.mission_h2}</h2>
-                            <p class="lead">{hs.mission_body}</p>
+                            <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(hs.mission_body)}</p>
                             <A href=preserve_view_mode_href(&loc.localize_path("/mission"), mode) {..} class="btn btn-ghost">{hs.cta_read_mission}</A>
                             <p class="adv-prompt-row">
                                 <InlineAdvancedSwitch label=hs.adv_prompt_mission anchor="mission-teaser" />
@@ -3963,7 +3963,7 @@ fn Home() -> impl IntoView {
                         <div>
                             <p class="eyebrow">{h.hero_eyebrow}</p>
                             <h1>{h.hero_h1_before_em}<em>{h.hero_h1_em}</em>{h.hero_h1_after_em}</h1>
-                            <p class="lead">{h.hero_lead}</p>
+                            <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(h.hero_lead)}</p>
                             <div class="cta-row">
                                 <CheckoutForm />
                                 <a class="btn btn-ghost" href="#how">{h.cta_how_it_works}</a>
@@ -4032,7 +4032,7 @@ fn Home() -> impl IntoView {
                 <section class="band mission-band" aria-labelledby="mission-teaser">
                     <div class="wrap narrow">
                         <h2 id="mission-teaser">{h.mission_h2}</h2>
-                        <p class="lead">{render_prose_with_ltr_code(h.mission_body)}</p>
+                        <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(h.mission_body)}</p>
                         <A href=preserve_view_mode_href(&loc.localize_path("/mission"), mode) {..} class="btn btn-ghost">{h.cta_read_mission}</A>
                     </div>
                 </section>
@@ -4932,7 +4932,7 @@ fn MissionFundingAndNetworkSection(loc: SiteLocale) -> impl IntoView {
     view! {
         <>
             <h2 id="funding">{render_prose_with_ltr_code(m.s5_h2)}</h2>
-            <p>{render_prose_with_ltr_code(m.s5_open_source_and_network_body)}</p>
+            <p>{crate::i18n::render_prose_linking_first_autonomi(m.s5_open_source_and_network_body)}</p>
 
             <h2>{m.s5_funding_h2}</h2>
             <p>
@@ -4960,7 +4960,7 @@ fn MissionSimpleIntroAndToday(loc: SiteLocale) -> impl IntoView {
         <>
             <p class="eyebrow">{ms.eyebrow}</p>
             <h1>{ms.h1}</h1>
-            <p class="lead">{ms.lead}</p>
+            <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(ms.lead)}</p>
             <nav class="toc" aria-label=ms.toc_aria_label>
                 <ul>
                     <li><a href="#today">{ms.toc_today}</a></li>
@@ -5030,7 +5030,7 @@ fn MissionSimpleRemainingAndFunding(loc: SiteLocale) -> impl IntoView {
             </p>
 
             <h2 id="funding">{ms.s5_h2}</h2>
-            <p>{ms.s5_body}</p>
+            <p>{crate::i18n::render_prose_linking_first_autonomi(ms.s5_body)}</p>
             <h2>{ms.s5_funding_h2}</h2>
             <p>
                 {ms.s5_funding_before_terms}
@@ -5088,7 +5088,7 @@ fn Mission() -> impl IntoView {
                 <section class="wrap section narrow prose">
                     <p class="eyebrow">{m.eyebrow}</p>
                     <h1>{m.h1}</h1>
-                    <p class="lead">{render_prose_with_ltr_code(m.lead)}</p>
+                    <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(m.lead)}</p>
                     <nav class="toc" aria-label=m.toc_aria_label>
                         <ul>
                             <li><a href="#today">{m.toc_today}</a></li>
@@ -5188,7 +5188,7 @@ fn Faq() -> impl IntoView {
                         view! {
                             <details id=id_attr prop:open=open_sig>
                                 <summary>{item.question}</summary>
-                                <p>{item.answer}</p>
+                                <p>{crate::i18n::render_prose_linking_first_autonomi(item.answer)}</p>
                                 {note_view}
                                 {link_view}
                                 {adv_view}
@@ -5255,7 +5255,7 @@ fn Faq() -> impl IntoView {
                         </details>
                         <details>
                             <summary>{f.q6_durable_q}</summary>
-                            <p>{render_prose_with_ltr_code(f.q6_durable_a)}</p>
+                            <p>{crate::i18n::render_prose_linking_first_autonomi(f.q6_durable_a)}</p>
                         </details>
                         <details>
                             <summary>{f.q7_quotas_q}</summary>
@@ -17164,10 +17164,95 @@ mod tests {
                 html.contains(expect_schema),
                 "{path} JSON-LD must contain {expect_schema}"
             );
+            let head_html = html.split("</head>").next().unwrap_or(&html);
             assert!(
-                !html.contains("autonomi.com"),
+                !head_html.contains("autonomi.com"),
                 "{path} SEO metadata must remain independent of autonomi.com"
             );
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn autonomi_links_render_with_noopener_across_six_locales_and_both_views() {
+        use leptos::prelude::RenderHtml;
+        // Helper skips backtick code spans and compound identifiers while linking standalone `Autonomi`.
+        let owner = leptos::reactive::owner::Owner::new();
+        let snippet = owner.with(|| {
+            crate::i18n::render_prose_linking_first_autonomi(
+                "Uses `autonomi://` and `WithAutonomi`, stored on Autonomi and Autonomi again.",
+            )
+            .to_html()
+        });
+        assert_eq!(
+            snippet.matches("href=\"https://autonomi.com\"").count(),
+            1,
+            "must link only the first standalone Autonomi outside backticks: {snippet}"
+        );
+        assert!(
+            snippet.contains("target=\"_blank\"")
+                && snippet.contains("rel=\"noopener noreferrer\""),
+            "Autonomi link must carry target=_blank and rel=noopener noreferrer: {snippet}"
+        );
+        assert!(snippet.contains("<code dir=\"ltr\">autonomi://</code>"));
+        assert!(snippet.contains("<code dir=\"ltr\">WithAutonomi</code>"));
+
+        let legal = crate::legal::LegalConfig::default();
+        let rel = crate::download::AppReleaseConfig::default();
+        let gate = crate::legal::CheckoutGatePublicConfig::default();
+        for loc in crate::i18n::ALL_LOCALES {
+            let pfx = loc.path_prefix();
+            for suffix in [
+                "/",
+                "/?view=advanced",
+                "/mission",
+                "/mission?view=advanced",
+                "/faq",
+                "/faq?view=advanced",
+                "/docs",
+                "/docs?view=advanced",
+            ] {
+                let path = if suffix.starts_with("/?") {
+                    if pfx.is_empty() {
+                        suffix.to_string()
+                    } else {
+                        format!("{pfx}{suffix}")
+                    }
+                } else if suffix == "/" {
+                    if pfx.is_empty() {
+                        "/".to_string()
+                    } else {
+                        pfx.to_string()
+                    }
+                } else {
+                    format!("{pfx}{suffix}")
+                };
+                let (st, html) = render_ssr_for_test_with_release_and_gate(
+                    &path,
+                    legal.clone(),
+                    rel.clone(),
+                    gate,
+                    "https://s3nomi.net",
+                )
+                .await;
+                assert_eq!(st, 200, "{path} must return 200 OK");
+                assert!(
+                    html.contains("href=\"https://autonomi.com\""),
+                    "{path} must link Autonomi to https://autonomi.com"
+                );
+                let mut rest = html.as_str();
+                while let Some(idx) = rest.find("href=\"https://autonomi.com\"") {
+                    let start = rest[..idx].rfind("<a ").unwrap_or(0);
+                    let end = rest[idx..].find('>').map(|o| idx + o).unwrap_or(rest.len());
+                    let tag = &rest[start..=end.min(rest.len().saturating_sub(1))];
+                    assert!(
+                        tag.contains("target=\"_blank\"")
+                            && tag.contains("rel=\"noopener noreferrer\""),
+                        "{path} Autonomi anchor missing target/rel: {tag}"
+                    );
+                    rest = &rest[end + 1..];
+                }
+            }
         }
     }
 }
