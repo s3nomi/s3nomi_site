@@ -73,7 +73,7 @@ jobs:
           root = pathlib.Path(".")
           assert not (root / "nots").exists(), "dead scratch file 'nots' must not exist"
           pub_files = sorted(p.name for p in (root / "public").iterdir())
-          assert pub_files == ["favicon.svg", "robots.txt"], f"unexpected public/ files: {pub_files}"
+          assert pub_files == ["apple-touch-icon.png", "favicon.svg", "og-card.png", "robots.txt"], f"unexpected public/ files: {pub_files}"
 
           readme = (root / "README.md").read_text(encoding="utf-8")
           headings = set()
