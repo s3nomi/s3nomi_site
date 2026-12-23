@@ -3,7 +3,7 @@
 Copy-pasteable operator runbook for **`s3nomi_site`** (`https://s3nomi.net`). Execute alongside `../s3nomi/LAUNCH.md` and `../s3nomi/deploy.sh`.
 
 > **Key Model at a Glance**
-> - **Unpaid Alpha (`S3NOMI_DEVNET=true`):** `../s3nomi/deploy.sh init-keys` auto-populates `S3NOMI_ALPHA_INVITE_CODE` (20 single-use `once:ALPHA-...` codes) plus `STRIPE_TEST_SECRET_KEY`, `STRIPE_TEST_PUBLISHABLE_KEY`, and `STRIPE_TEST_WEBHOOK_SECRET` from local gitignored `.secrets/stripe_sandbox.env`. Invite codes are strictly for unpaid Alpha.
+> - **Unpaid Alpha (`S3NOMI_DEVNET=true`):** `../s3nomi/deploy.sh init-keys` auto-populates `S3NOMI_ALPHA_INVITE_CODE` (100 single-use `once:ALPHA-...` codes; rotatable anytime via `../s3nomi/deploy.sh rotate-alpha-invites [target] [--count <1..=100>]`) plus `STRIPE_TEST_SECRET_KEY`, `STRIPE_TEST_PUBLISHABLE_KEY`, and `STRIPE_TEST_WEBHOOK_SECRET` from local gitignored `.secrets/stripe_sandbox.env`. Invite codes are strictly for unpaid Alpha.
 > - **Paid Beta & Stable (`S3NOMI_DEVNET=false`):** **No invite codes** and **no test keys**. Live `STRIPE_SECRET_KEY` (`rk_live_...`) and `STRIPE_WEBHOOK_SECRET` (`whsec_...`) are **never** stored in plaintext on workstation or server disk — they are sealed directly in RAM into `/etc/s3nomi/s3nomi_site.secrets.age` and decrypted at boot into volatile `tmpfs` `/run/s3nomi-secrets-site/` (`0400 s3nomi_site:s3nomi_site`).
 
 ---
@@ -34,7 +34,7 @@ Use this path to test the full UI, 6-locale Alpha banner, Terms & Privacy scroll
      S3NOMI_ADMIN_URL="http://127.0.0.1:8080"
      STRIPE_AUTOMATIC_TAX="false"
      ```
-   - `../s3nomi/deploy.sh init-keys` writes 20 single-use `once:ALPHA-...` codes into `S3NOMI_ALPHA_INVITE_CODE_FILE` (or `S3NOMI_ALPHA_INVITE_CODE`) and loads `STRIPE_TEST_SECRET_KEY`, `STRIPE_TEST_PUBLISHABLE_KEY`, `STRIPE_TEST_WEBHOOK_SECRET`, `STRIPE_TEST_PRICE_ID`, `STRIPE_TEST_PASS_PRICE_ID`, `STRIPE_TEST_STARTER_PASS_PRICE_ID`, and `STRIPE_TEST_TOPUP_PRICE_ID` from local gitignored `.secrets/stripe_sandbox.env`.
+   - `../s3nomi/deploy.sh init-keys` writes 100 single-use `once:ALPHA-...` codes into `S3NOMI_ALPHA_INVITE_CODE_FILE` (or `S3NOMI_ALPHA_INVITE_CODE`; rotate anytime with `../s3nomi/deploy.sh rotate-alpha-invites`) and loads `STRIPE_TEST_SECRET_KEY`, `STRIPE_TEST_PUBLISHABLE_KEY`, `STRIPE_TEST_WEBHOOK_SECRET`, `STRIPE_TEST_PRICE_ID`, `STRIPE_TEST_PASS_PRICE_ID`, `STRIPE_TEST_STARTER_PASS_PRICE_ID`, and `STRIPE_TEST_TOPUP_PRICE_ID` from local gitignored `.secrets/stripe_sandbox.env`.
    - CORS on `/api/pair/*` permits loopback `:18088` Web Vault origins (`http://127.0.0.1:18088`, `http://localhost:18088`, `http://[::1]:18088`).
 3. **Smoke Check:**
    ```bash
@@ -71,14 +71,15 @@ Public HTTPS devnet alpha keeps **every** public edge security check enabled (no
    STRIPE_TEST_TOPUP_PRICE_ID="price_..."
    STRIPE_TEST_PORTAL_CONFIG_ID="bpc_..."
    STRIPE_AUTOMATIC_TAX="false"
-   S3NOMI_APP_VERSION="1.0.0"
-   S3NOMI_RELEASES_BASE_URL="https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0"
+   S3NOMI_APP_VERSION="1.0.1"
+   S3NOMI_RELEASES_BASE_URL="https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.1"
    LEGAL_COMPANY_NAME="s3nomi LLC"
    LEGAL_COMPANY_ADDRESS="Bremerton, WA"
    LEGAL_GOVERNING_STATE="the State of Washington"
    LEGAL_CONTACT_EMAIL="info@s3nomi.net"
    ```
    - `once:<CODE>` single-use invite codes are reserved in memory for 30 minutes when creating a Stripe Checkout Session or PaymentIntent, released on `payment_intent.canceled` / `payment_intent.payment_failed` / `checkout.session.expired`, and permanently burned as keyed-`BLAKE3` digests in mode-`0600` `<ORDERS_FILE>.invites.used` only upon paid settlement (or `skip_stripe` completion).
+   - Rotate or replenish the 100 single-use Alpha invite codes anytime via `../s3nomi/deploy.sh rotate-alpha-invites root@<IP> [--count <1..=100>]` (re-seals `/etc/s3nomi/s3nomi_site.secrets.age`, updates `/run/s3nomi-secrets-site/alpha_invite_code.key`, and restarts `s3nomi_site`).
    - Ensure `S3NOMI_ALLOW_DEV` and `LEPTOS_WATCH` are unset.
 
 ---
@@ -141,7 +142,7 @@ Zero live keys ever touch workstation or server disk in plaintext. Zero invite c
 ## 5. Day-2 Verification, WASM Bundle Metrics & Alpha-to-Stable Cutover
 
 1. **Supply-Chain & Static-Asset Gate:**
-   - Confirm `cargo audit --deny warnings` reports zero advisories (`rustls` / `rustls-post-quantum` past `RUSTSEC-2026-0349`; `patches/curve25519-dalek` past `RUSTSEC-2026-0620`) and `public/` contains strictly `favicon.svg` and `robots.txt`.
+   - Confirm `cargo audit --deny warnings` reports zero advisories (`rustls` / `rustls-post-quantum` past `RUSTSEC-2026-0349`; `patches/curve25519-dalek` past `RUSTSEC-2026-0620`) and `public/` contains strictly `apple-touch-icon.png`, `favicon.svg`, `og-card.png`, and `robots.txt`.
 2. **Content-Hashed Assets & WASM Bundle Ceiling (`hash-files = true`):**
    - Stage `target/release/hash.txt` alongside `/usr/local/bin/s3nomi_site` so `HydrationScripts` emits content-hashed `/pkg/s3nomi_site.<hash>.{js,wasm}` URLs (`Cache-Control: public, max-age=31536000, immutable`; unhashed fallbacks serve `no-cache`).
    - CI enforces a **`25,165,824` B (`24 MiB`)** raw pre-`wasm-bindgen` ceiling on `target/front/wasm32-unknown-unknown/wasm-release/s3nomi_site.wasm` (verified after every `cargo leptos build --release`).
