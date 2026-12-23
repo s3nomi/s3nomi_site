@@ -390,7 +390,7 @@ fn is_noncanonical_numeric_host(host: &str) -> bool {
         })
 }
 
-/// Validates an S3nomi gateway endpoint URL against SSRF, cloud metadata IPs/hosts,
+/// Validates an s3nomi gateway endpoint URL against SSRF, cloud metadata IPs/hosts,
 /// non-canonical IPv4 encodings, userinfo, and path/query/fragment injection, requiring
 /// HTTPS or loopback HTTP/HTTPS transport.
 pub fn ensure_endpoint_secure_transport(endpoint: &str) -> Result<(), VaultKitError> {
@@ -551,7 +551,7 @@ pub fn validate_bucket_name(name: &str) -> Result<(), VaultKitError> {
     }
     if trimmed == "__batch__" || trimmed == "__system__" {
         return Err(VaultKitError::invalid_bucket_name(format!(
-            "Bucket name '{trimmed}' is reserved by S3nomi"
+            "Bucket name '{trimmed}' is reserved by s3nomi"
         )));
     }
     if trimmed == "." || trimmed.contains("..") {
@@ -584,7 +584,7 @@ pub fn validate_tenant_name(name: &str) -> Result<(), VaultKitError> {
     }
     if trimmed == "__batch__" || trimmed == "__system__" || trimmed == "__autonomi_batch__" {
         return Err(VaultKitError::invalid_tenant_name(format!(
-            "Tenant name '{trimmed}' is reserved by S3nomi"
+            "Tenant name '{trimmed}' is reserved by s3nomi"
         )));
     }
     if trimmed == "." || trimmed.contains("..") {

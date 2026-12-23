@@ -1,4 +1,4 @@
-# S3nomi Site (`s3nomi_site`) — Scaling Runbook & Capacity Triggers
+# s3nomi Site (`s3nomi_site`) — Scaling Runbook & Capacity Triggers
 
 Operator capacity guide for **`s3nomi_site`** (`https://s3nomi.net`), detailing why a single Rust SSR process absorbs heavy organic traffic across 60 localized routes and adversarial scanner bursts within a `< 50 MiB` RAM footprint, when to split `s3nomi_site` onto a dedicated web host over WireGuard, and how to route new subscribers across multiple horizontal `s3nomi` storage cells.
 

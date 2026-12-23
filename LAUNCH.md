@@ -1,4 +1,4 @@
-# S3nomi Site (`s3nomi_site`) — Multi-Path Operator Runbook (VM / Alpha / Stable)
+# s3nomi Site (`s3nomi_site`) — Multi-Path Operator Runbook (VM / Alpha / Stable)
 
 Copy-pasteable operator runbook for **`s3nomi_site`** (`https://s3nomi.net`). Execute alongside `../s3nomi/LAUNCH.md` and `../s3nomi/deploy.sh`.
 

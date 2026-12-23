@@ -1,4 +1,4 @@
-/* S3nomi — design tokens. Contrast targets: body text >= 7:1, UI >= 4.5:1 (AAA body). */
+/* s3nomi — design tokens. Contrast targets: body text >= 7:1, UI >= 4.5:1 (AAA body). */
 :root {
   --bg: #fbfaf6;
   --surface: #ffffff;

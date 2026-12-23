@@ -3884,7 +3884,7 @@ pub async fn create_checkout_session_with_locale_and_invite_tracked(
                 (format!("{p}[recurring][interval]"), "year".into()),
                 (
                     format!("{p}[product_data][name]"),
-                    format!("S3nomi {QUOTA_GB} GiB annual ({MONTHLY_QUOTA_GB} GiB/month)"),
+                    format!("s3nomi {QUOTA_GB} GiB annual ({MONTHLY_QUOTA_GB} GiB/month)"),
                 ),
                 (
                     format!("{p}[product_data][description]"),
@@ -4020,11 +4020,11 @@ fn append_pass_plan_line_item(
             let name = match plan {
                 CheckoutPassPlan::Annual1Yr => {
                     format!(
-                        "S3nomi 1-Year Prepaid Pass ({QUOTA_GB} GiB, {MONTHLY_QUOTA_GB} GiB/30d)"
+                        "s3nomi 1-Year Prepaid Pass ({QUOTA_GB} GiB, {MONTHLY_QUOTA_GB} GiB/30d)"
                     )
                 }
                 CheckoutPassPlan::Starter6Mo => format!(
-                    "S3nomi 6-Month Starter Pass ({STARTER_PASS_QUOTA_GB} GiB, {STARTER_PASS_MONTHLY_QUOTA_GB} GiB/30d)"
+                    "s3nomi 6-Month Starter Pass ({STARTER_PASS_QUOTA_GB} GiB, {STARTER_PASS_MONTHLY_QUOTA_GB} GiB/30d)"
                 ),
             };
             form.extend([
@@ -4257,7 +4257,7 @@ pub fn normalize_access_key_id(raw: &str) -> String {
     raw.trim().to_ascii_uppercase()
 }
 
-/// Validates that `access_key_id` is a well-formed S3nomi Access Key ID (`AKIA` followed by 12..=32 ASCII alphanumeric characters).
+/// Validates that `access_key_id` is a well-formed s3nomi Access Key ID (`AKIA` followed by 12..=32 ASCII alphanumeric characters).
 pub fn is_valid_access_key_id(access_key_id: &str) -> bool {
     let trimmed = access_key_id.trim();
     trimmed.len() >= 16
@@ -4327,7 +4327,7 @@ pub async fn create_topup_checkout_session_tracked(
 /// subscriber's existing Stripe `Customer` when `customer_id` is a valid `cus_*` ID, automatically
 /// falling back to guest payment mode without `customer_creation=always` if the local `cus_*` ID
 /// does not exist in Stripe) and stamps `payment_intent_data[metadata]` so downstream `Charge`
-/// refund/dispute webhooks retain full S3nomi top-up ownership metadata.
+/// refund/dispute webhooks retain full s3nomi top-up ownership metadata.
 pub async fn create_topup_checkout_session_for_customer_tracked(
     cfg: &StripeConfig,
     access_key_id: &str,
@@ -4496,7 +4496,7 @@ pub async fn create_topup_checkout_session_with_auth_quantity_and_locale_tracked
                 ),
                 (
                     format!("{p}[product_data][name]"),
-                    format!("S3nomi {TOPUP_QUOTA_GB} GiB top-up ({ak})"),
+                    format!("s3nomi {TOPUP_QUOTA_GB} GiB top-up ({ak})"),
                 ),
                 (
                     format!("{p}[product_data][description]"),
@@ -4739,15 +4739,15 @@ pub async fn create_billing_portal_session_for_locale(
 /// Outcome of inspecting a Checkout Session via Stripe's REST API.
 #[derive(Debug, Clone)]
 pub enum CheckoutSessionLookup {
-    /// Verified S3nomi session is paid (`"paid"` or `"no_payment_required"`, e.g. 100% promo code) and ready to provision.
+    /// Verified s3nomi session is paid (`"paid"` or `"no_payment_required"`, e.g. 100% promo code) and ready to provision.
     Paid(serde_json::Value),
-    /// Verified S3nomi checkout completed (`status == "complete"`), but asynchronous bank/SEPA/ACH settlement is still `"unpaid"`.
+    /// Verified s3nomi checkout completed (`status == "complete"`), but asynchronous bank/SEPA/ACH settlement is still `"unpaid"`.
     AwaitingAsyncPayment(serde_json::Value),
-    /// Verified S3nomi checkout expired without payment (`status == "expired"`).
+    /// Verified s3nomi checkout expired without payment (`status == "expired"`).
     Expired,
     /// Session ID returned HTTP `404 Not Found` from Stripe.
     NonExistent,
-    /// Session is still `"open"`, belongs to a non-S3nomi product, has ineligible ID prefix, or `STRIPE_SECRET_KEY` is unconfigured.
+    /// Session is still `"open"`, belongs to a non-s3nomi product, has ineligible ID prefix, or `STRIPE_SECRET_KEY` is unconfigured.
     NotFound,
 }
 
@@ -5009,7 +5009,7 @@ async fn resolve_or_create_annual_subscription_product_id(
     let create_form = [
         (
             "name".to_owned(),
-            format!("S3nomi {QUOTA_GB} GiB annual ({MONTHLY_QUOTA_GB} GiB/month)"),
+            format!("s3nomi {QUOTA_GB} GiB annual ({MONTHLY_QUOTA_GB} GiB/month)"),
         ),
         (
             "description".to_owned(),
@@ -5659,7 +5659,7 @@ pub async fn create_pass_payment_element_with_invite_tracked(
         .map_err(PaymentElementCreateError::Other)?;
 
     let desc = format!(
-        "S3nomi one-time prepaid pass ({} GiB total, {} GiB/30d, {} days, no auto-renew)",
+        "s3nomi one-time prepaid pass ({} GiB total, {} GiB/30d, {} days, no auto-renew)",
         plan.quota_gb(),
         plan.monthly_quota_gb(),
         plan.duration_days()
@@ -6041,7 +6041,7 @@ pub async fn create_renew_payment_element_tracked(
         (
             "description".into(),
             format!(
-                "S3nomi pass renewal for {ak} ({} GiB, {} days)",
+                "s3nomi pass renewal for {ak} ({} GiB, {} days)",
                 plan.quota_gb(),
                 plan.duration_days()
             ),
@@ -6161,7 +6161,7 @@ pub async fn create_topup_payment_element_tracked(
         ("allowed_payment_method_types[0]".into(), "card".into()),
         (
             "description".into(),
-            format!("S3nomi {total_quota_gb} GiB storage quota top-up ({ak})"),
+            format!("s3nomi {total_quota_gb} GiB storage quota top-up ({ak})"),
         ),
         ("metadata[order_type]".into(), "topup".into()),
         ("metadata[auto_renew]".into(), "false".into()),
@@ -6546,7 +6546,7 @@ pub(crate) fn classify_checkout_session_json_with_cfg(
         SessionOwnership::S3nomi(_) => {}
         SessionOwnership::Foreign => return Ok(CheckoutSessionLookup::NotFound),
         SessionOwnership::Invalid(reason) => {
-            tracing::warn!("rejected invalid S3nomi Checkout Session response: {reason}");
+            tracing::warn!("rejected invalid s3nomi Checkout Session response: {reason}");
             return Ok(CheckoutSessionLookup::NotFound);
         }
     }
@@ -6563,7 +6563,7 @@ pub(crate) fn classify_checkout_session_json_with_cfg(
 }
 
 /// Fetches a Checkout Session by `session_id` from Stripe's REST API when `STRIPE_SECRET_KEY` is configured,
-/// returning `Some(session_json)` only if it is a verified S3nomi session with `payment_status` `"paid"` or `"no_payment_required"`.
+/// returning `Some(session_json)` only if it is a verified s3nomi session with `payment_status` `"paid"` or `"no_payment_required"`.
 pub async fn fetch_paid_checkout_session(
     cfg: &StripeConfig,
     session_id: &str,
@@ -6706,11 +6706,11 @@ fn non_empty_field<'a>(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionOwnership {
-    /// Verified S3nomi Checkout Session (`"subscription"` or `"topup"`).
+    /// Verified s3nomi Checkout Session (`"subscription"` or `"topup"`).
     S3nomi(&'static str),
     /// Checkout Session belonging to another product/site on the same Stripe account.
     Foreign,
-    /// Claims to be an S3nomi session (or violates `livemode`), but fails structural/ownership checks.
+    /// Claims to be an s3nomi session (or violates `livemode`), but fails structural/ownership checks.
     Invalid(&'static str),
 }
 
@@ -6763,7 +6763,7 @@ pub fn classify_s3nomi_session_ownership(
         "renewal"
     } else {
         return if s.get("success_url").is_some() {
-            SessionOwnership::Invalid("unsupported S3nomi metadata.order_type")
+            SessionOwnership::Invalid("unsupported s3nomi metadata.order_type")
         } else {
             SessionOwnership::Foreign
         };
@@ -7003,7 +7003,7 @@ pub fn normalize_checkout_session_order_record_with_cfg(
 ) -> Result<serde_json::Value, &'static str> {
     let order_type = match classify_s3nomi_session_ownership(s, cfg) {
         SessionOwnership::S3nomi(ot) => ot,
-        SessionOwnership::Foreign => return Err("not an S3nomi checkout session"),
+        SessionOwnership::Foreign => return Err("not an s3nomi checkout session"),
         SessionOwnership::Invalid(reason) => return Err(reason),
     };
     let session_id = str_or_obj_id(s)
@@ -7431,7 +7431,7 @@ fn backfill_charge_metadata_from_session(
 }
 
 /// Returns `true` strictly when an `extract_webhook_order_record_with_cfg` error on a
-/// `radar.early_fraud_warning.created` event represents an unlinked S3nomi charge (matching
+/// `radar.early_fraud_warning.created` event represents an unlinked s3nomi charge (matching
 /// `livemode` and verified `order_type` / `price_id` ownership, failing *only* because tenant
 /// identifiers were absent). Prevents pre-abort auto-refunds from ever touching foreign or
 /// `livemode`-mismatched charges.
@@ -12930,13 +12930,13 @@ mod tests {
                 );
             }
             assert!(
-                forms[0].contains("S3nomi+100+GiB+annual+%288.4+GiB%2Fmonth%29")
+                forms[0].contains("s3nomi+100+GiB+annual+%288.4+GiB%2Fmonth%29")
                     && forms[0].contains("8.4+GiB%2Fmo%2C+100+GiB%2Fyr"),
                 "subscription inline product_data must render binary GiB: {}",
                 forms[0]
             );
             assert!(
-                forms[1].contains("S3nomi+10+GiB+top-up+%28AKIA1234567890ABCDEF%29")
+                forms[1].contains("s3nomi+10+GiB+top-up+%28AKIA1234567890ABCDEF%29")
                     && forms[1].contains(
                         "10+GiB+storage+quota+top-up+pack+for+S3+Access+Key+AKIA1234567890ABCDEF"
                     )

@@ -115,13 +115,13 @@ pub struct FaqSimpleCopy {
 }
 
 const DOCS_SIMPLE_EN: DocsSimpleCopy = DocsSimpleCopy {
-    meta_title: "How it works — S3nomi",
-    meta_description: "A plain-language overview of how S3nomi stores encrypted files on Autonomi, how direct downloads work, and how a Recovery Manifest keeps your files reachable.",
-    eyebrow: "How S3nomi works",
+    meta_title: "How it works — s3nomi",
+    meta_description: "A plain-language overview of how s3nomi stores encrypted files on Autonomi, how direct downloads work, and how a Recovery Manifest keeps your files reachable.",
+    eyebrow: "How s3nomi works",
     h1: "Plain-language guide",
-    lead: "S3nomi connects familiar cloud-style storage to the decentralized Autonomi network. Your files are locked on your own device before upload, and you can download them straight from the network without bottlenecking through our gateway.",
-    early_access_before_link: "S3nomi is in early access, and some technical details may evolve. Ready to start right away? ",
-    download_link_label: "Download the S3nomi app or open the Web Vault",
+    lead: "s3nomi connects familiar cloud-style storage to the decentralized Autonomi network. Your files are locked on your own device before upload, and you can download them straight from the network without bottlenecking through our gateway.",
+    early_access_before_link: "s3nomi is in early access, and some technical details may evolve. Ready to start right away? ",
+    download_link_label: "Download the s3nomi app or open the Web Vault",
     early_access_after_link: ".",
 
     adv_banner_prompt: "Looking for S3 CLI commands, HTTP headers, and Rust SDK code snippets?",
@@ -140,7 +140,7 @@ const DOCS_SIMPLE_EN: DocsSimpleCopy = DocsSimpleCopy {
     why_body: "Standard downloads pass through our gateway, which can become a bottleneck for speed and bandwidth. With direct downloads, your apps and devices fetch your encrypted files straight from the decentralized Autonomi network instead, while the gateway focuses on uploads, organization, and storage quotas.",
 
     coords_h2: "What storage coordinates are",
-    coords_intro: "Whenever a file is saved on Autonomi, S3nomi records a small map—four simple details—that points straight to your encrypted pieces on the network:",
+    coords_intro: "Whenever a file is saved on Autonomi, s3nomi records a small map—four simple details—that points straight to your encrypted pieces on the network:",
     table_caption: "Plain-language storage map details",
     th_item: "Detail",
     th_meaning: "What it tells you",
@@ -178,7 +178,7 @@ const DOCS_SIMPLE_EN: DocsSimpleCopy = DocsSimpleCopy {
     read_h2: "How direct downloads work",
     read_steps: [
         "Open the file map from your gateway response or your saved Recovery Manifest.",
-        "Connect directly to the decentralized Autonomi network with the S3nomi app or a read-only client.",
+        "Connect directly to the decentralized Autonomi network with the s3nomi app or a read-only client.",
         "Read only your file using its start position and file size.",
         "Unlock the file on your own device with your private key or passphrase—our gateway never has it.",
     ],
@@ -186,7 +186,7 @@ const DOCS_SIMPLE_EN: DocsSimpleCopy = DocsSimpleCopy {
     adv_prompt_read: "Switch to Advanced view for the Rust SDK download example →",
 
     notices_h2: "Account notices",
-    notices_before_link: "Because S3nomi stores zero email addresses, billing reminders, expiration warnings, and legal notices cannot be emailed to you. Instead, you can check them anytime in your account dashboard on ",
+    notices_before_link: "Because s3nomi stores zero email addresses, billing reminders, expiration warnings, and legal notices cannot be emailed to you. Instead, you can check them anytime in your account dashboard on ",
     notices_manage_link_label: "the Pricing page",
     notices_after_link: ".",
 
@@ -194,15 +194,15 @@ const DOCS_SIMPLE_EN: DocsSimpleCopy = DocsSimpleCopy {
     notes_items: [
         (
             "Encrypt before upload.",
-            "Every file must be encrypted on your device before it leaves your computer. The S3nomi app handles encryption automatically for both files and filenames; if you use another S3-compatible tool, turn on client-side encryption first.",
+            "Every file must be encrypted on your device before it leaves your computer. The s3nomi app handles encryption automatically for both files and filenames; if you use another S3-compatible tool, turn on client-side encryption first.",
         ),
         (
             "Uploads still go through the gateway.",
-            "Direct network access is for downloads. Uploads, deletes, version history, and storage quotas always go through your S3nomi endpoint.",
+            "Direct network access is for downloads. Uploads, deletes, version history, and storage quotas always go through your s3nomi endpoint.",
         ),
         (
             "Works with S3-compatible tools.",
-            "Use the S3nomi app, the Web Vault, or standard S3-compatible backup and storage tools using your unique assigned bucket name and endpoint address.",
+            "Use the s3nomi app, the Web Vault, or standard S3-compatible backup and storage tools using your unique assigned bucket name and endpoint address.",
         ),
         (
             "Small files share a bundle.",
@@ -233,13 +233,13 @@ const DOCS_SIMPLE_EN: DocsSimpleCopy = DocsSimpleCopy {
 };
 
 const DOCS_SIMPLE_ES: DocsSimpleCopy = DocsSimpleCopy {
-    meta_title: "Cómo funciona — S3nomi",
-    meta_description: "Explicación clara de cómo S3nomi guarda archivos cifrados en Autonomi, cómo funcionan las descargas directas y cómo un Manifiesto de Recuperación mantiene sus archivos accesibles.",
-    eyebrow: "Cómo funciona S3nomi",
+    meta_title: "Cómo funciona — s3nomi",
+    meta_description: "Explicación clara de cómo s3nomi guarda archivos cifrados en Autonomi, cómo funcionan las descargas directas y cómo un Manifiesto de Recuperación mantiene sus archivos accesibles.",
+    eyebrow: "Cómo funciona s3nomi",
     h1: "Guía en lenguaje claro",
-    lead: "S3nomi conecta un almacenamiento familiar tipo nube con la red descentralizada Autonomi. Sus archivos se bloquean en su propio dispositivo antes de subirlos y usted puede descargarlos directamente desde la red sin pasar por un cuello de botella en nuestra pasarela.",
-    early_access_before_link: "S3nomi está en acceso anticipado y algunos detalles técnicos pueden evolucionar. ¿Quiere empezar de inmediato? ",
-    download_link_label: "Descargue la app de S3nomi o abra la Bóveda Web",
+    lead: "s3nomi conecta un almacenamiento familiar tipo nube con la red descentralizada Autonomi. Sus archivos se bloquean en su propio dispositivo antes de subirlos y usted puede descargarlos directamente desde la red sin pasar por un cuello de botella en nuestra pasarela.",
+    early_access_before_link: "s3nomi está en acceso anticipado y algunos detalles técnicos pueden evolucionar. ¿Quiere empezar de inmediato? ",
+    download_link_label: "Descargue la app de s3nomi o abra la Bóveda Web",
     early_access_after_link: ".",
 
     adv_banner_prompt: "¿Busca comandos CLI de S3, encabezados HTTP y ejemplos de código en Rust?",
@@ -258,7 +258,7 @@ const DOCS_SIMPLE_ES: DocsSimpleCopy = DocsSimpleCopy {
     why_body: "Las descargas normales pasan por nuestra pasarela, lo que puede convertirse en un cuello de botella de velocidad y ancho de banda. Con las descargas directas, sus aplicaciones y dispositivos obtienen sus archivos cifrados directamente de la red descentralizada Autonomi, mientras la pasarela se encarga de las cargas, la organización y las cuotas de almacenamiento.",
 
     coords_h2: "Qué son las coordenadas de almacenamiento",
-    coords_intro: "Cada vez que un archivo se guarda en Autonomi, S3nomi registra un pequeño mapa —cuatro datos simples— que apunta directamente a sus fragmentos cifrados en la red:",
+    coords_intro: "Cada vez que un archivo se guarda en Autonomi, s3nomi registra un pequeño mapa —cuatro datos simples— que apunta directamente a sus fragmentos cifrados en la red:",
     table_caption: "Detalles del mapa de almacenamiento en lenguaje claro",
     th_item: "Dato",
     th_meaning: "Qué le indica",
@@ -296,7 +296,7 @@ const DOCS_SIMPLE_ES: DocsSimpleCopy = DocsSimpleCopy {
     read_h2: "Cómo funcionan las descargas directas",
     read_steps: [
         "Abra el mapa del archivo desde la respuesta de la pasarela o desde su Manifiesto de Recuperación guardado.",
-        "Conéctese directamente a la red descentralizada Autonomi con la app de S3nomi o un cliente de solo lectura.",
+        "Conéctese directamente a la red descentralizada Autonomi con la app de s3nomi o un cliente de solo lectura.",
         "Lea únicamente su archivo usando su posición inicial y su tamaño.",
         "Desbloquee el archivo en su propio dispositivo con su clave privada o Frase de Contraseña; nuestra pasarela nunca la tiene.",
     ],
@@ -304,7 +304,7 @@ const DOCS_SIMPLE_ES: DocsSimpleCopy = DocsSimpleCopy {
     adv_prompt_read: "Cambiar a vista Avanzada para el ejemplo de descarga con el SDK de Rust →",
 
     notices_h2: "Avisos de cuenta",
-    notices_before_link: "Como S3nomi almacena cero direcciones de correo electrónico, no podemos enviarle recordatorios de facturación, vencimientos ni avisos legales por correo. En su lugar, puede consultarlos en cualquier momento en el panel de su cuenta en ",
+    notices_before_link: "Como s3nomi almacena cero direcciones de correo electrónico, no podemos enviarle recordatorios de facturación, vencimientos ni avisos legales por correo. En su lugar, puede consultarlos en cualquier momento en el panel de su cuenta en ",
     notices_manage_link_label: "la página de Precios",
     notices_after_link: ".",
 
@@ -312,15 +312,15 @@ const DOCS_SIMPLE_ES: DocsSimpleCopy = DocsSimpleCopy {
     notes_items: [
         (
             "Cifre antes de subir.",
-            "Cada archivo debe cifrarse en su dispositivo antes de salir de su computadora. La app de S3nomi cifra automáticamente archivos y nombres de archivo; si usa otra herramienta compatible con S3, active primero el cifrado en el cliente.",
+            "Cada archivo debe cifrarse en su dispositivo antes de salir de su computadora. La app de s3nomi cifra automáticamente archivos y nombres de archivo; si usa otra herramienta compatible con S3, active primero el cifrado en el cliente.",
         ),
         (
             "Las cargas siguen pasando por la pasarela.",
-            "El acceso directo a la red es para descargas. Las cargas, eliminaciones, el historial de versiones y las cuotas de almacenamiento siempre pasan por su punto de conexión de S3nomi.",
+            "El acceso directo a la red es para descargas. Las cargas, eliminaciones, el historial de versiones y las cuotas de almacenamiento siempre pasan por su punto de conexión de s3nomi.",
         ),
         (
             "Funciona con herramientas compatibles con S3.",
-            "Use la app de S3nomi, la Bóveda Web o herramientas estándar de respaldo y almacenamiento compatibles con S3 usando su nombre de bucket asignado y dirección de conexión.",
+            "Use la app de s3nomi, la Bóveda Web o herramientas estándar de respaldo y almacenamiento compatibles con S3 usando su nombre de bucket asignado y dirección de conexión.",
         ),
         (
             "Los archivos pequeños comparten paquete.",
@@ -351,13 +351,13 @@ const DOCS_SIMPLE_ES: DocsSimpleCopy = DocsSimpleCopy {
 };
 
 const DOCS_SIMPLE_AR: DocsSimpleCopy = DocsSimpleCopy {
-    meta_title: "كيف تعمل الخدمة — S3nomi",
+    meta_title: "كيف تعمل الخدمة — s3nomi",
     meta_description: "شرح مبسّط لكيفية تخزين الملفات المشفّرة على شبكة Autonomi، وكيفية عمل التنزيل المباشر، وكيف يضمن بيان الاسترداد بقاء ملفاتك قابلة للوصول.",
-    eyebrow: "كيف تعمل S3nomi",
+    eyebrow: "كيف تعمل s3nomi",
     h1: "دليل مبسّط بلغة واضحة",
-    lead: "تربط S3nomi بين التخزين السحابي المألوف وشبكة Autonomi اللامركزية. تُقفَل ملفاتك على جهازك قبل الرفع، ويمكنك تنزيلها مباشرةً من الشبكة دون المرور باختناق عبر بوابتنا.",
-    early_access_before_link: "خدمة S3nomi في مرحلة الوصول المبكر وقد تتطور بعض التفاصيل التقنية. هل أنت مستعد للبدء الآن؟ ",
-    download_link_label: "نزّل تطبيق S3nomi أو افتح خزنة الويب",
+    lead: "تربط s3nomi بين التخزين السحابي المألوف وشبكة Autonomi اللامركزية. تُقفَل ملفاتك على جهازك قبل الرفع، ويمكنك تنزيلها مباشرةً من الشبكة دون المرور باختناق عبر بوابتنا.",
+    early_access_before_link: "خدمة s3nomi في مرحلة الوصول المبكر وقد تتطور بعض التفاصيل التقنية. هل أنت مستعد للبدء الآن؟ ",
+    download_link_label: "نزّل تطبيق s3nomi أو افتح خزنة الويب",
     early_access_after_link: ".",
 
     adv_banner_prompt: "هل تبحث عن أوامر S3 CLI وترويسات HTTP ومقتطفات Rust SDK؟",
@@ -376,7 +376,7 @@ const DOCS_SIMPLE_AR: DocsSimpleCopy = DocsSimpleCopy {
     why_body: "تمر التنزيلات التقليدية عبر بوابتنا، مما قد يصبح عنق زجاجة للسرعة وعرض النطاق. أما التنزيل المباشر فيتيح لتطبيقاتك وأجهزتك جلب ملفاتك المشفّرة مباشرةً من شبكة Autonomi اللامركزية، بينما تتولى البوابة الرفع والتنظيم وإدارة الحصة.",
 
     coords_h2: "ما هي إحداثيات التخزين؟",
-    coords_intro: "عند حفظ أي ملف على Autonomi، تسجّل S3nomi خريطة صغيرة — أربع معلومات بسيطة — تشير مباشرةً إلى أجزاء ملفك المشفّرة على الشبكة:",
+    coords_intro: "عند حفظ أي ملف على Autonomi، تسجّل s3nomi خريطة صغيرة — أربع معلومات بسيطة — تشير مباشرةً إلى أجزاء ملفك المشفّرة على الشبكة:",
     table_caption: "تفاصيل خريطة التخزين بلغة مبسّطة",
     th_item: "المعلومة",
     th_meaning: "ماذا توضح لك",
@@ -414,7 +414,7 @@ const DOCS_SIMPLE_AR: DocsSimpleCopy = DocsSimpleCopy {
     read_h2: "كيف يعمل التنزيل المباشر",
     read_steps: [
         "افتح خريطة الملف من استجابة البوابة أو من بيان الاسترداد المحفوظ لديك.",
-        "اتصل مباشرةً بشبكة Autonomi اللامركزية باستخدام تطبيق S3nomi أو عميل للقراءة فقط.",
+        "اتصل مباشرةً بشبكة Autonomi اللامركزية باستخدام تطبيق s3nomi أو عميل للقراءة فقط.",
         "اقرأ ملفك فقط باستخدام موضع البداية وحجم الملف.",
         "افتح قفل الملف على جهازك بمفتاحك الخاص أو عبارة المرور؛ بوابتنا لا تمتلكه أبداً.",
     ],
@@ -422,7 +422,7 @@ const DOCS_SIMPLE_AR: DocsSimpleCopy = DocsSimpleCopy {
     adv_prompt_read: "انتقل إلى العرض المتقدم لعرض مثال التنزيل بلغة Rust ←",
 
     notices_h2: "إشعارات الحساب",
-    notices_before_link: "لأن S3nomi لا تخزّن أي عناوين بريد إلكتروني، لا يمكننا إرسال تذكيرات الفوترة أو انتهاء الصلاحية أو الإشعارات القانونية عبر البريد. بدلاً من ذلك، يمكنك الاطلاع عليها في أي وقت من لوحة حسابك في ",
+    notices_before_link: "لأن s3nomi لا تخزّن أي عناوين بريد إلكتروني، لا يمكننا إرسال تذكيرات الفوترة أو انتهاء الصلاحية أو الإشعارات القانونية عبر البريد. بدلاً من ذلك، يمكنك الاطلاع عليها في أي وقت من لوحة حسابك في ",
     notices_manage_link_label: "صفحة الأسعار",
     notices_after_link: ".",
 
@@ -430,15 +430,15 @@ const DOCS_SIMPLE_AR: DocsSimpleCopy = DocsSimpleCopy {
     notes_items: [
         (
             "التشفير قبل الرفع.",
-            "يجب تشفير كل ملف على جهازك قبل مغادرته حاسوبك. يتولى تطبيق S3nomi تشفير الملفات وأسماء الملفات تلقائياً؛ وإذا استخدمت أداة أخرى متوافقة مع S3 ففعّل التشفير المحلي أولاً.",
+            "يجب تشفير كل ملف على جهازك قبل مغادرته حاسوبك. يتولى تطبيق s3nomi تشفير الملفات وأسماء الملفات تلقائياً؛ وإذا استخدمت أداة أخرى متوافقة مع S3 ففعّل التشفير المحلي أولاً.",
         ),
         (
             "الرفع يمر عبر البوابة دائماً.",
-            "الوصول المباشر للشبكة مخصّص للتنزيل. أما الرفع والحذف وسجل الإصدارات والحصص فتتم جميعها عبر نقطة اتصال S3nomi الخاصة بك.",
+            "الوصول المباشر للشبكة مخصّص للتنزيل. أما الرفع والحذف وسجل الإصدارات والحصص فتتم جميعها عبر نقطة اتصال s3nomi الخاصة بك.",
         ),
         (
             "متوافق مع أدوات S3 القياسية.",
-            "استخدم تطبيق S3nomi أو خزنة الويب أو أي أداة نسخ احتياطي وتخزين متوافقة مع S3 باستخدام اسم الحاوية وعنوان الاتصال المخصصين لك.",
+            "استخدم تطبيق s3nomi أو خزنة الويب أو أي أداة نسخ احتياطي وتخزين متوافقة مع S3 باستخدام اسم الحاوية وعنوان الاتصال المخصصين لك.",
         ),
         (
             "الملفات الصغيرة تتشارك حزمة واحدة.",
@@ -469,13 +469,13 @@ const DOCS_SIMPLE_AR: DocsSimpleCopy = DocsSimpleCopy {
 };
 
 const DOCS_SIMPLE_ZH: DocsSimpleCopy = DocsSimpleCopy {
-    meta_title: "工作原理 — S3nomi",
-    meta_description: "用通俗语言介绍 S3nomi 如何将加密文件存储到 Autonomi 网络、直接下载如何运作，以及恢复清单如何保障文件始终可取回。",
-    eyebrow: "S3nomi 工作原理",
+    meta_title: "工作原理 — s3nomi",
+    meta_description: "用通俗语言介绍 s3nomi 如何将加密文件存储到 Autonomi 网络、直接下载如何运作，以及恢复清单如何保障文件始终可取回。",
+    eyebrow: "s3nomi 工作原理",
     h1: "通俗说明指南",
-    lead: "S3nomi 将熟悉的云存储体验连接到去中心化的 Autonomi 网络。文件在离开设备前就已经加密锁定，下载时可直接从网络获取，不必卡在网关带宽上。",
-    early_access_before_link: "S3nomi 目前处于抢先体验阶段，部分技术细节可能会调整。想立即开始使用？",
-    download_link_label: "下载 S3nomi 应用或打开网页保险库",
+    lead: "s3nomi 将熟悉的云存储体验连接到去中心化的 Autonomi 网络。文件在离开设备前就已经加密锁定，下载时可直接从网络获取，不必卡在网关带宽上。",
+    early_access_before_link: "s3nomi 目前处于抢先体验阶段，部分技术细节可能会调整。想立即开始使用？",
+    download_link_label: "下载 s3nomi 应用或打开网页保险库",
     early_access_after_link: "。",
 
     adv_banner_prompt: "需要 S3 命令行指令、HTTP 请求头和 Rust SDK 代码示例？",
@@ -494,7 +494,7 @@ const DOCS_SIMPLE_ZH: DocsSimpleCopy = DocsSimpleCopy {
     why_body: "普通下载需要经过我们的网关，容易成为速度和带宽瓶颈。通过直接下载，你的应用和设备可以直接从去中心化的 Autonomi 网络拉取加密文件，而网关专注于上传、整理和配额管理。",
 
     coords_h2: "什么是存储坐标",
-    coords_intro: "每当文件保存到 Autonomi 网络时，S3nomi 会记录一份简短的地图——四个简单信息——直接指向你在网络上的加密分片：",
+    coords_intro: "每当文件保存到 Autonomi 网络时，s3nomi 会记录一份简短的地图——四个简单信息——直接指向你在网络上的加密分片：",
     table_caption: "通俗版存储地图说明",
     th_item: "信息项",
     th_meaning: "它表示什么",
@@ -532,7 +532,7 @@ const DOCS_SIMPLE_ZH: DocsSimpleCopy = DocsSimpleCopy {
     read_h2: "直接下载如何运作",
     read_steps: [
         "从网关响应或已保存的恢复清单中打开文件地图。",
-        "使用 S3nomi 应用或只读客户端直接连接到去中心化的 Autonomi 网络。",
+        "使用 s3nomi 应用或只读客户端直接连接到去中心化的 Autonomi 网络。",
         "根据起始位置和文件大小，只读取你的那一份文件。",
         "在你的设备上用自己的私钥或主密码解锁文件——我们的网关从不掌握它。",
     ],
@@ -540,7 +540,7 @@ const DOCS_SIMPLE_ZH: DocsSimpleCopy = DocsSimpleCopy {
     adv_prompt_read: "切换到高级视图查看 Rust SDK 下载示例 →",
 
     notices_h2: "账户通知",
-    notices_before_link: "由于 S3nomi 不保存任何电子邮箱地址，我们无法通过邮件发送账单提醒、到期通知或法律公告。你可以随时在",
+    notices_before_link: "由于 s3nomi 不保存任何电子邮箱地址，我们无法通过邮件发送账单提醒、到期通知或法律公告。你可以随时在",
     notices_manage_link_label: "定价页面的账户管理区",
     notices_after_link: "查看这些通知。",
 
@@ -548,15 +548,15 @@ const DOCS_SIMPLE_ZH: DocsSimpleCopy = DocsSimpleCopy {
     notes_items: [
         (
             "上传前必须加密。",
-            "每个文件在离开你的设备之前都必须先完成加密。S3nomi 应用会自动加密文件内容和文件名；如果使用其他兼容 S3 的工具，请先开启客户端加密。",
+            "每个文件在离开你的设备之前都必须先完成加密。s3nomi 应用会自动加密文件内容和文件名；如果使用其他兼容 S3 的工具，请先开启客户端加密。",
         ),
         (
             "上传仍通过网关完成。",
-            "直接访问网络仅用于下载。上传、删除、版本历史和存储配额管理仍通过你的 S3nomi 接入地址进行。",
+            "直接访问网络仅用于下载。上传、删除、版本历史和存储配额管理仍通过你的 s3nomi 接入地址进行。",
         ),
         (
             "兼容标准 S3 工具。",
-            "你可以使用 S3nomi 应用、网页保险库，或任何兼容 S3 的备份和存储工具，只需填入分配给你的专属存储桶名称和接入地址。",
+            "你可以使用 s3nomi 应用、网页保险库，或任何兼容 S3 的备份和存储工具，只需填入分配给你的专属存储桶名称和接入地址。",
         ),
         (
             "小文件会共享存储包。",
@@ -587,13 +587,13 @@ const DOCS_SIMPLE_ZH: DocsSimpleCopy = DocsSimpleCopy {
 };
 
 const DOCS_SIMPLE_RU: DocsSimpleCopy = DocsSimpleCopy {
-    meta_title: "Как это работает — S3nomi",
-    meta_description: "Простое объяснение, как S3nomi хранит зашифрованные файлы в сети Autonomi, как работают прямые загрузки и как манифест восстановления сохраняет доступ к данным.",
-    eyebrow: "Как работает S3nomi",
+    meta_title: "Как это работает — s3nomi",
+    meta_description: "Простое объяснение, как s3nomi хранит зашифрованные файлы в сети Autonomi, как работают прямые загрузки и как манифест восстановления сохраняет доступ к данным.",
+    eyebrow: "Как работает s3nomi",
     h1: "Простое руководство",
-    lead: "S3nomi соединяет привычное облачное хранилище с децентрализованной сетью Autonomi. Файлы шифруются прямо на вашем устройстве до отправки, а скачивать их можно напрямую из сети, не упираясь в пропускную способность шлюза.",
-    early_access_before_link: "S3nomi находится в раннем доступе, поэтому некоторые технические детали могут меняться. Готовы начать? ",
-    download_link_label: "Скачайте приложение S3nomi или откройте веб-хранилище",
+    lead: "s3nomi соединяет привычное облачное хранилище с децентрализованной сетью Autonomi. Файлы шифруются прямо на вашем устройстве до отправки, а скачивать их можно напрямую из сети, не упираясь в пропускную способность шлюза.",
+    early_access_before_link: "s3nomi находится в раннем доступе, поэтому некоторые технические детали могут меняться. Готовы начать? ",
+    download_link_label: "Скачайте приложение s3nomi или откройте веб-хранилище",
     early_access_after_link: ".",
 
     adv_banner_prompt: "Нужны команды S3 CLI, HTTP-заголовки и примеры кода на Rust?",
@@ -612,7 +612,7 @@ const DOCS_SIMPLE_RU: DocsSimpleCopy = DocsSimpleCopy {
     why_body: "Обычное скачивание проходит через наш шлюз, который может стать узким местом по скорости и трафику. При прямом скачивании ваши приложения и устройства забирают зашифрованные файлы прямо из децентрализованной сети Autonomi, а шлюз отвечает за загрузку, организацию и квоты.",
 
     coords_h2: "Что такое координаты хранения",
-    coords_intro: "Каждый раз, когда файл сохраняется в Autonomi, S3nomi записывает небольшую карту — четыре простых параметра, которые указывают прямо на зашифрованные фрагменты в сети:",
+    coords_intro: "Каждый раз, когда файл сохраняется в Autonomi, s3nomi записывает небольшую карту — четыре простых параметра, которые указывают прямо на зашифрованные фрагменты в сети:",
     table_caption: "Описание карты хранения простым языком",
     th_item: "Параметр",
     th_meaning: "Что он означает",
@@ -650,7 +650,7 @@ const DOCS_SIMPLE_RU: DocsSimpleCopy = DocsSimpleCopy {
     read_h2: "Как работает прямое скачивание",
     read_steps: [
         "Откройте карту файла из ответа шлюза или из сохранённого манифеста восстановления.",
-        "Подключитесь напрямую к децентрализованной сети Autonomi через приложение S3nomi или клиент только для чтения.",
+        "Подключитесь напрямую к децентрализованной сети Autonomi через приложение s3nomi или клиент только для чтения.",
         "Считайте именно ваш файл по начальной позиции и размеру.",
         "Расшифруйте файл на своём устройстве собственным ключом или парольной фразой — у нашего шлюза её никогда нет.",
     ],
@@ -658,7 +658,7 @@ const DOCS_SIMPLE_RU: DocsSimpleCopy = DocsSimpleCopy {
     adv_prompt_read: "Переключиться в расширенный режим для примера скачивания на Rust SDK →",
 
     notices_h2: "Уведомления аккаунта",
-    notices_before_link: "Поскольку S3nomi не хранит адреса электронной почты, мы не можем отправлять напоминания об оплате, сроках или юридические уведомления на почту. Вместо этого вы всегда можете проверить их в панели аккаунта на ",
+    notices_before_link: "Поскольку s3nomi не хранит адреса электронной почты, мы не можем отправлять напоминания об оплате, сроках или юридические уведомления на почту. Вместо этого вы всегда можете проверить их в панели аккаунта на ",
     notices_manage_link_label: "странице тарифов",
     notices_after_link: ".",
 
@@ -666,15 +666,15 @@ const DOCS_SIMPLE_RU: DocsSimpleCopy = DocsSimpleCopy {
     notes_items: [
         (
             "Шифруйте перед загрузкой.",
-            "Каждый файл должен быть зашифрован на вашем устройстве до отправки. Приложение S3nomi автоматически шифрует и содержимое, и имена файлов; если вы используете другую S3-совместимую программу, заранее включите клиентское шифрование.",
+            "Каждый файл должен быть зашифрован на вашем устройстве до отправки. Приложение s3nomi автоматически шифрует и содержимое, и имена файлов; если вы используете другую S3-совместимую программу, заранее включите клиентское шифрование.",
         ),
         (
             "Загрузка всё равно идёт через шлюз.",
-            "Прямой доступ к сети предназначен для скачивания. Загрузка, удаление, история версий и квоты всегда проходят через вашу точку подключения S3nomi.",
+            "Прямой доступ к сети предназначен для скачивания. Загрузка, удаление, история версий и квоты всегда проходят через вашу точку подключения s3nomi.",
         ),
         (
             "Поддержка S3-совместимых инструментов.",
-            "Работайте через приложение S3nomi, веб-хранилище или любые стандартные S3-совместимые программы резервного копирования с выданным именем бакета и адресом подключения.",
+            "Работайте через приложение s3nomi, веб-хранилище или любые стандартные S3-совместимые программы резервного копирования с выданным именем бакета и адресом подключения.",
         ),
         (
             "Мелкие файлы делят общий пакет.",
@@ -705,13 +705,13 @@ const DOCS_SIMPLE_RU: DocsSimpleCopy = DocsSimpleCopy {
 };
 
 const DOCS_SIMPLE_HI: DocsSimpleCopy = DocsSimpleCopy {
-    meta_title: "यह कैसे काम करता है — S3nomi",
-    meta_description: "सरल भाषा में समझें कि S3nomi आपकी एन्क्रिप्ट की गई फ़ाइलों को Autonomi नेटवर्क पर कैसे सहेजता है, सीधे डाउनलोड कैसे काम करते हैं और रिकवरी मैनिफ़ेस्ट फ़ाइलों को कैसे सुरक्षित रखता है।",
-    eyebrow: "S3nomi कैसे काम करता है",
+    meta_title: "यह कैसे काम करता है — s3nomi",
+    meta_description: "सरल भाषा में समझें कि s3nomi आपकी एन्क्रिप्ट की गई फ़ाइलों को Autonomi नेटवर्क पर कैसे सहेजता है, सीधे डाउनलोड कैसे काम करते हैं और रिकवरी मैनिफ़ेस्ट फ़ाइलों को कैसे सुरक्षित रखता है।",
+    eyebrow: "s3nomi कैसे काम करता है",
     h1: "सरल भाषा में मार्गदर्शिका",
-    lead: "S3nomi जाने-पहचाने क्लाउड स्टोरेज को विकेंद्रीकृत Autonomi नेटवर्क से जोड़ता है। आपकी फ़ाइलें अपलोड होने से पहले ही आपके डिवाइस पर लॉक हो जाती हैं, और आप उन्हें गेटवे की भीड़ से गुज़रे बिना सीधे नेटवर्क से डाउनलोड कर सकते हैं।",
-    early_access_before_link: "S3nomi अभी शुरुआती पहुँच में है और कुछ तकनीकी विवरण समय के साथ बदल सकते हैं। तुरंत शुरू करना चाहते हैं? ",
-    download_link_label: "S3nomi ऐप डाउनलोड करें या वेब वॉल्ट खोलें",
+    lead: "s3nomi जाने-पहचाने क्लाउड स्टोरेज को विकेंद्रीकृत Autonomi नेटवर्क से जोड़ता है। आपकी फ़ाइलें अपलोड होने से पहले ही आपके डिवाइस पर लॉक हो जाती हैं, और आप उन्हें गेटवे की भीड़ से गुज़रे बिना सीधे नेटवर्क से डाउनलोड कर सकते हैं।",
+    early_access_before_link: "s3nomi अभी शुरुआती पहुँच में है और कुछ तकनीकी विवरण समय के साथ बदल सकते हैं। तुरंत शुरू करना चाहते हैं? ",
+    download_link_label: "s3nomi ऐप डाउनलोड करें या वेब वॉल्ट खोलें",
     early_access_after_link: "।",
 
     adv_banner_prompt: "क्या आप S3 CLI कमांड, HTTP हेडर और Rust SDK कोड उदाहरण खोज रहे हैं?",
@@ -730,7 +730,7 @@ const DOCS_SIMPLE_HI: DocsSimpleCopy = DocsSimpleCopy {
     why_body: "सामान्य डाउनलोड हमारे गेटवे से होकर गुज़रते हैं, जिससे गति और बैंडविड्थ पर दबाव पड़ सकता है। सीधे डाउनलोड से आपके ऐप और डिवाइस एन्क्रिप्ट की गई फ़ाइलों को सीधे विकेंद्रीकृत Autonomi नेटवर्क से लाते हैं, जबकि गेटवे अपलोड, व्यवस्था और स्टोरेज कोटा सँभालता है।",
 
     coords_h2: "स्टोरेज निर्देशांक क्या होते हैं",
-    coords_intro: "जब भी कोई फ़ाइल Autonomi पर सहेजी जाती है, S3nomi एक छोटा नक्शा—चार सरल जानकारियाँ—दर्ज करता है, जो सीधे नेटवर्क पर आपकी एन्क्रिप्ट की गई फ़ाइल के हिस्सों की ओर इशारा करती हैं:",
+    coords_intro: "जब भी कोई फ़ाइल Autonomi पर सहेजी जाती है, s3nomi एक छोटा नक्शा—चार सरल जानकारियाँ—दर्ज करता है, जो सीधे नेटवर्क पर आपकी एन्क्रिप्ट की गई फ़ाइल के हिस्सों की ओर इशारा करती हैं:",
     table_caption: "सरल भाषा में स्टोरेज मैप विवरण",
     th_item: "विवरण",
     th_meaning: "यह क्या बताता है",
@@ -768,7 +768,7 @@ const DOCS_SIMPLE_HI: DocsSimpleCopy = DocsSimpleCopy {
     read_h2: "सीधे डाउनलोड कैसे काम करते हैं",
     read_steps: [
         "गेटवे के उत्तर या अपने सहेजे गए रिकवरी मैनिफ़ेस्ट से फ़ाइल मैप खोलें।",
-        "S3nomi ऐप या किसी रीड-ओनली क्लाइंट से सीधे विकेंद्रीकृत Autonomi नेटवर्क से जुड़ें।",
+        "s3nomi ऐप या किसी रीड-ओनली क्लाइंट से सीधे विकेंद्रीकृत Autonomi नेटवर्क से जुड़ें।",
         "शुरुआती स्थान और आकार की मदद से केवल अपनी फ़ाइल पढ़ें।",
         "अपनी निजी कुंजी या पासफ़्रेज़ से अपने डिवाइस पर फ़ाइल अनलॉक करें—हमारे गेटवे के पास वह कभी नहीं होती।",
     ],
@@ -776,7 +776,7 @@ const DOCS_SIMPLE_HI: DocsSimpleCopy = DocsSimpleCopy {
     adv_prompt_read: "Rust SDK डाउनलोड उदाहरण के लिए उन्नत दृश्य पर जाएँ →",
 
     notices_h2: "खाता सूचनाएँ",
-    notices_before_link: "क्योंकि S3nomi कोई ईमेल पता सहेजता नहीं है, इसलिए बिलिंग रिमाइंडर, समाप्ति सूचनाएँ और कानूनी संदेश आपको ईमेल नहीं किए जा सकते। आप उन्हें कभी भी ",
+    notices_before_link: "क्योंकि s3nomi कोई ईमेल पता सहेजता नहीं है, इसलिए बिलिंग रिमाइंडर, समाप्ति सूचनाएँ और कानूनी संदेश आपको ईमेल नहीं किए जा सकते। आप उन्हें कभी भी ",
     notices_manage_link_label: "मूल्य पृष्ठ",
     notices_after_link: " के खाता अनुभाग में देख सकते हैं।",
 
@@ -784,15 +784,15 @@ const DOCS_SIMPLE_HI: DocsSimpleCopy = DocsSimpleCopy {
     notes_items: [
         (
             "अपलोड से पहले एन्क्रिप्ट करें।",
-            "हर फ़ाइल आपके कंप्यूटर से बाहर जाने से पहले आपके डिवाइस पर एन्क्रिप्ट होनी चाहिए। S3nomi ऐप फ़ाइलों और उनके नामों दोनों को अपने आप एन्क्रिप्ट करता है; यदि आप कोई अन्य S3-संगत टूल इस्तेमाल करते हैं तो पहले क्लाइंट-साइड एन्क्रिप्शन चालू करें।",
+            "हर फ़ाइल आपके कंप्यूटर से बाहर जाने से पहले आपके डिवाइस पर एन्क्रिप्ट होनी चाहिए। s3nomi ऐप फ़ाइलों और उनके नामों दोनों को अपने आप एन्क्रिप्ट करता है; यदि आप कोई अन्य S3-संगत टूल इस्तेमाल करते हैं तो पहले क्लाइंट-साइड एन्क्रिप्शन चालू करें।",
         ),
         (
             "अपलोड फिर भी गेटवे से होकर जाते हैं।",
-            "नेटवर्क तक सीधी पहुँच डाउनलोड के लिए है। अपलोड, डिलीट, वर्ज़न इतिहास और स्टोरेज कोटा हमेशा आपके S3nomi एंडपॉइंट से ही चलते हैं।",
+            "नेटवर्क तक सीधी पहुँच डाउनलोड के लिए है। अपलोड, डिलीट, वर्ज़न इतिहास और स्टोरेज कोटा हमेशा आपके s3nomi एंडपॉइंट से ही चलते हैं।",
         ),
         (
             "S3-संगत टूल के साथ काम करता है।",
-            "अपने निर्धारित बकेट नाम और एंडपॉइंट पते के साथ S3nomi ऐप, वेब वॉल्ट या सामान्य S3-संगत बैकअप व स्टोरेज टूल का उपयोग करें।",
+            "अपने निर्धारित बकेट नाम और एंडपॉइंट पते के साथ s3nomi ऐप, वेब वॉल्ट या सामान्य S3-संगत बैकअप व स्टोरेज टूल का उपयोग करें।",
         ),
         (
             "छोटी फ़ाइलें पैकेज साझा करती हैं।",
@@ -823,8 +823,8 @@ const DOCS_SIMPLE_HI: DocsSimpleCopy = DocsSimpleCopy {
 };
 
 const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
-    meta_title: "FAQ — S3nomi",
-    meta_description: "Quick, plain-language answers about S3nomi privacy, Autonomi storage, 8.4 GiB/month and 100 GiB/year quotas, billing, and key safety.",
+    meta_title: "FAQ — s3nomi",
+    meta_description: "Quick, plain-language answers about s3nomi privacy, Autonomi storage, 8.4 GiB/month and 100 GiB/year quotas, billing, and key safety.",
     h1: "Frequently asked questions",
     adv_banner_prompt: "Want full cryptographic, header, and billing-rule specifications?",
     adv_banner_link_label: "Switch to Advanced view →",
@@ -832,7 +832,7 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "What is Autonomi?",
-            answer: "Autonomi is a decentralized peer-to-peer storage network where encrypted pieces of your files are spread across many independent computers instead of one company's data center. S3nomi bridges standard S3 storage with Autonomi so you can use familiar tools.",
+            answer: "Autonomi is a decentralized peer-to-peer storage network where encrypted pieces of your files are spread across many independent computers instead of one company's data center. s3nomi bridges standard S3 storage with Autonomi so you can use familiar tools.",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -840,17 +840,17 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "Which tools work with S3nomi?",
-            answer: "You can use the S3nomi desktop and mobile app, the Web Vault, or standard S3-compatible backup and storage apps. The S3nomi app encrypts your files automatically and makes direct downloads and recovery backups simple.",
+            question: "Which tools work with s3nomi?",
+            answer: "You can use the s3nomi desktop and mobile app, the Web Vault, or standard S3-compatible backup and storage apps. The s3nomi app encrypts your files automatically and makes direct downloads and recovery backups simple.",
             answer_note: None,
             link_href: Some("/download"),
-            link_label: Some("Download the S3nomi app"),
+            link_label: Some("Download the s3nomi app"),
             adv_prompt: Some("Switch to Advanced view for CLI flags and compatibility details →"),
         },
         FaqSimpleItem {
             anchor_id: None,
             question: "Why was my unencrypted upload rejected?",
-            answer: "For your privacy, our gateway only accepts files that are already encrypted on your device. Unencrypted documents, photos, archives, and media are blocked automatically; the S3nomi app locks every file before upload so you never have to think about it.",
+            answer: "For your privacy, our gateway only accepts files that are already encrypted on your device. Unencrypted documents, photos, archives, and media are blocked automatically; the s3nomi app locks every file before upload so you never have to think about it.",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -868,7 +868,7 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "What can you see about my account?",
-            answer: "Never your file contents. S3nomi stores zero customer email addresses on our servers and uses random bucket names, and the S3nomi app scrambles filenames too—so we only see basic sizes, dates, and scrambled names needed to track your storage quota.",
+            answer: "Never your file contents. s3nomi stores zero customer email addresses on our servers and uses random bucket names, and the s3nomi app scrambles filenames too—so we only see basic sizes, dates, and scrambled names needed to track your storage quota.",
             answer_note: None,
             link_href: Some("/privacy"),
             link_label: Some("Read our Privacy Policy"),
@@ -908,7 +908,7 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
             question: "How do I pay, update my card, download invoices, or cancel?",
             answer: "Billing runs through Stripe at $100/year (plus optional $10 / 10 GiB top-ups). You can cancel auto-renewal, update an expiring card, or download invoices anytime through the billing portal on the Pricing page using your active S3 access credentials.",
             answer_note: Some(
-                "Because S3nomi stores zero customer email addresses, accounts cannot be looked up, verified, or canceled by email. Keep your S3 access credentials safely backed up in your Recovery Kit or password manager.",
+                "Because s3nomi stores zero customer email addresses, accounts cannot be looked up, verified, or canceled by email. Keep your S3 access credentials safely backed up in your Recovery Kit or password manager.",
             ),
             link_href: Some("/pricing#manage-billing"),
             link_label: Some("Manage Subscription & Billing"),
@@ -919,7 +919,7 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
             question: "How do I rotate an exposed key—or what if I lost my credentials?",
             answer: "If your S3 access keys were exposed, rotate your S3 Access Credentials on the Pricing page right away—this replaces your login keys without re-uploading or re-encrypting any of your files.",
             answer_note: Some(
-                "If you lost your credentials, reopen your saved Recovery Kit (or your saved Welcome claim link within 30 days if you have not claimed yet). Because S3nomi stores zero customer email addresses, we cannot email a reset.",
+                "If you lost your credentials, reopen your saved Recovery Kit (or your saved Welcome claim link within 30 days if you have not claimed yet). Because s3nomi stores zero customer email addresses, we cannot email a reset.",
             ),
             link_href: Some("/pricing#rotate-keys"),
             link_label: Some("Rotate S3 Access Credentials"),
@@ -928,7 +928,7 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "Where does my money go?",
-            answer: "Your payment runs the service, pays for permanent Autonomi network storage, and funds our open-source S3nomi app and future verified node software. Our client apps are open source; the gateway server is currently auditable under a confidentiality agreement (NDA).",
+            answer: "Your payment runs the service, pays for permanent Autonomi network storage, and funds our open-source s3nomi app and future verified node software. Our client apps are open source; the gateway server is currently auditable under a confidentiality agreement (NDA).",
             answer_note: None,
             link_href: Some("/mission"),
             link_label: Some("Read our mission"),
@@ -936,7 +936,7 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "Is S3nomi protected against future quantum computers?",
+            question: "Is s3nomi protected against future quantum computers?",
             answer: "Key recovery metadata, device pairing, and website connections already use modern post-quantum protection, and 256-bit random keys stay strongly protected against future quantum attacks. If you use a passphrase, pick a long random phrase; a few external pieces like standard browser certificates still rely on conventional encryption.",
             answer_note: None,
             link_href: None,
@@ -946,7 +946,7 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "Can I pay with a prepaid gift card, use Tor, or hide my IP address from Stripe?",
-            answer: "Yes. Our non-renewing 1-Year Prepaid Pass ($100 / 100 GiB / 365 days) and 6-Month Starter Pass ($40 / 40 GiB / 180 days) use one-time payments so many retail gift cards work smoothly. Important: while S3nomi keeps zero permanent IP logs and zero emails, Stripe is NOT zero-IP—the moment you open checkout, Stripe logs your IP address, browser/device anti-fraud fingerprint (Stripe Radar), card details, and payment time under Stripe's own policy, and can be forced to hand those logs to US authorities. Do NOT switch to your raw home Wi-Fi or cellular connection if hiding your real IP from Stripe matters to you. Because public Tor exits often get blocked by Stripe's fraud filters on gift cards, connect through a reputable no-log VPN before clicking checkout: Obscura VPN (two-hop blind routing with Mullvad exits), Mullvad VPN (no email, cash/Monero), IVPN (no email, cash/Monero, multi-hop), or Proton VPN (Swiss audited no-logs, large clean IP pool). Also, because s3nomi LLC is a US merchant (Bremerton, WA), US retail gift cards ('Valid Only in the US') require a clean United States VPN exit (tick 'Skip ZIP / postal code' if unregistered). Domestic-only gift cards bought outside the US (Canada, UK, Australia, etc.) often get declined as cross-border US charges—use a card enabled for international US online purchases paired with a clean non-EEA VPN exit matching your card's country, and never pick an EEA exit.",
+            answer: "Yes. Our non-renewing 1-Year Prepaid Pass ($100 / 100 GiB / 365 days) and 6-Month Starter Pass ($40 / 40 GiB / 180 days) use one-time payments so many retail gift cards work smoothly. Important: while s3nomi keeps zero permanent IP logs and zero emails, Stripe is NOT zero-IP—the moment you open checkout, Stripe logs your IP address, browser/device anti-fraud fingerprint (Stripe Radar), card details, and payment time under Stripe's own policy, and can be forced to hand those logs to US authorities. Do NOT switch to your raw home Wi-Fi or cellular connection if hiding your real IP from Stripe matters to you. Because public Tor exits often get blocked by Stripe's fraud filters on gift cards, connect through a reputable no-log VPN before clicking checkout: Obscura VPN (two-hop blind routing with Mullvad exits), Mullvad VPN (no email, cash/Monero), IVPN (no email, cash/Monero, multi-hop), or Proton VPN (Swiss audited no-logs, large clean IP pool). Also, because s3nomi LLC is a US merchant (Bremerton, WA), US retail gift cards ('Valid Only in the US') require a clean United States VPN exit (tick 'Skip ZIP / postal code' if unregistered). Domestic-only gift cards bought outside the US (Canada, UK, Australia, etc.) often get declined as cross-border US charges—use a card enabled for international US online purchases paired with a clean non-EEA VPN exit matching your card's country, and never pick an EEA exit.",
             answer_note: None,
             link_href: Some("/pricing#renew-pass"),
             link_label: Some("View Prepaid Pass options"),
@@ -956,8 +956,8 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
 };
 
 const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
-    meta_title: "Preguntas frecuentes — S3nomi",
-    meta_description: "Respuestas claras y breves sobre privacidad en S3nomi, almacenamiento Autonomi, cuotas de 8.4 GiB/mes y 100 GiB/año, facturación y seguridad de claves.",
+    meta_title: "Preguntas frecuentes — s3nomi",
+    meta_description: "Respuestas claras y breves sobre privacidad en s3nomi, almacenamiento Autonomi, cuotas de 8.4 GiB/mes y 100 GiB/año, facturación y seguridad de claves.",
     h1: "Preguntas frecuentes",
     adv_banner_prompt: "¿Busca especificaciones completas de criptografía, encabezados y facturación?",
     adv_banner_link_label: "Cambiar a vista Avanzada →",
@@ -965,7 +965,7 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "¿Qué es Autonomi?",
-            answer: "Autonomi es una red de almacenamiento descentralizada entre pares donde fragmentos cifrados de sus archivos se reparten entre muchas computadoras independientes en lugar del centro de datos de una sola empresa. S3nomi conecta el almacenamiento S3 estándar con Autonomi para que use herramientas conocidas.",
+            answer: "Autonomi es una red de almacenamiento descentralizada entre pares donde fragmentos cifrados de sus archivos se reparten entre muchas computadoras independientes en lugar del centro de datos de una sola empresa. s3nomi conecta el almacenamiento S3 estándar con Autonomi para que use herramientas conocidas.",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -973,11 +973,11 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "¿Qué herramientas funcionan con S3nomi?",
-            answer: "Puede usar la app de escritorio y móvil de S3nomi, la Bóveda Web o aplicaciones estándar de respaldo y almacenamiento compatibles con S3. La app de S3nomi cifra sus archivos automáticamente y simplifica las descargas directas y los respaldos de recuperación.",
+            question: "¿Qué herramientas funcionan con s3nomi?",
+            answer: "Puede usar la app de escritorio y móvil de s3nomi, la Bóveda Web o aplicaciones estándar de respaldo y almacenamiento compatibles con S3. La app de s3nomi cifra sus archivos automáticamente y simplifica las descargas directas y los respaldos de recuperación.",
             answer_note: None,
             link_href: Some("/download"),
-            link_label: Some("Descargar la app de S3nomi"),
+            link_label: Some("Descargar la app de s3nomi"),
             adv_prompt: Some(
                 "Cambiar a vista Avanzada para opciones CLI y detalles de compatibilidad →",
             ),
@@ -985,7 +985,7 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "¿Por qué se rechazó mi carga sin cifrar?",
-            answer: "Por su privacidad, nuestra pasarela solo acepta archivos que ya vengan cifrados desde su dispositivo. Los documentos, fotos, archivos comprimidos y videos sin cifrar se bloquean automáticamente; la app de S3nomi bloquea cada archivo antes de subirlo.",
+            answer: "Por su privacidad, nuestra pasarela solo acepta archivos que ya vengan cifrados desde su dispositivo. Los documentos, fotos, archivos comprimidos y videos sin cifrar se bloquean automáticamente; la app de s3nomi bloquea cada archivo antes de subirlo.",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -1005,7 +1005,7 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "¿Qué pueden ver sobre mi cuenta?",
-            answer: "Nunca el contenido de sus archivos. S3nomi almacena cero correos electrónicos en sus servidores y usa nombres de bucket aleatorios; la app de S3nomi también oculta los nombres de archivo, así que solo vemos tamaños, fechas y nombres cifrados necesarios para su cuota.",
+            answer: "Nunca el contenido de sus archivos. s3nomi almacena cero correos electrónicos en sus servidores y usa nombres de bucket aleatorios; la app de s3nomi también oculta los nombres de archivo, así que solo vemos tamaños, fechas y nombres cifrados necesarios para su cuota.",
             answer_note: None,
             link_href: Some("/privacy"),
             link_label: Some("Leer nuestra Política de privacidad"),
@@ -1047,7 +1047,7 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
             question: "¿Cómo pago, actualizo mi tarjeta, descargo facturas o cancelo?",
             answer: "La facturación se gestiona mediante Stripe a $100/año (más recargas opcionales de $10 / 10 GiB). Puede cancelar la renovación automática, actualizar su tarjeta o descargar facturas en cualquier momento desde el portal en la página de Precios usando sus credenciales S3 activas.",
             answer_note: Some(
-                "Como S3nomi almacena cero direcciones de correo electrónico, no podemos buscar, verificar ni cancelar cuentas por correo. Mantenga respaldadas sus credenciales S3 en su Kit de Recuperación o administrador de contraseñas.",
+                "Como s3nomi almacena cero direcciones de correo electrónico, no podemos buscar, verificar ni cancelar cuentas por correo. Mantenga respaldadas sus credenciales S3 en su Kit de Recuperación o administrador de contraseñas.",
             ),
             link_href: Some("/pricing#manage-billing"),
             link_label: Some("Administrar suscripción y facturación"),
@@ -1058,7 +1058,7 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
             question: "¿Cómo roto una clave expuesta o qué hago si perdí mis credenciales?",
             answer: "Si sus claves de acceso S3 quedaron expuestas, rote sus Credenciales de Acceso S3 en la página de Precios de inmediato: esto reemplaza sus claves de acceso sin volver a subir ni volver a cifrar sus archivos.",
             answer_note: Some(
-                "Si perdió sus credenciales, vuelva a abrir su Kit de Recuperación guardado (o su enlace de Bienvenida dentro de 30 días si aún no las reclamó). Como S3nomi almacena cero correos electrónicos, no podemos enviar un restablecimiento por correo.",
+                "Si perdió sus credenciales, vuelva a abrir su Kit de Recuperación guardado (o su enlace de Bienvenida dentro de 30 días si aún no las reclamó). Como s3nomi almacena cero correos electrónicos, no podemos enviar un restablecimiento por correo.",
             ),
             link_href: Some("/pricing#rotate-keys"),
             link_label: Some("Rotar credenciales de acceso S3"),
@@ -1067,7 +1067,7 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "¿Adónde va mi dinero?",
-            answer: "Su pago mantiene el servicio, cubre el almacenamiento permanente en Autonomi y financia nuestra app de código abierto S3nomi y el futuro software de nodos verificado. Nuestras apps cliente son de código abierto; el servidor de pasarela es auditable bajo un acuerdo de confidencialidad (NDA).",
+            answer: "Su pago mantiene el servicio, cubre el almacenamiento permanente en Autonomi y financia nuestra app de código abierto s3nomi y el futuro software de nodos verificado. Nuestras apps cliente son de código abierto; el servidor de pasarela es auditable bajo un acuerdo de confidencialidad (NDA).",
             answer_note: None,
             link_href: Some("/mission"),
             link_label: Some("Leer nuestra misión"),
@@ -1075,7 +1075,7 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "¿S3nomi está protegido frente a futuras computadoras cuánticas?",
+            question: "¿s3nomi está protegido frente a futuras computadoras cuánticas?",
             answer: "Los metadatos clave de recuperación, el emparejamiento entre dispositivos y las conexiones web ya usan protección poscuántica moderna, y las claves aleatorias de 256 bits mantienen una fuerte defensa frente a ataques cuánticos futuros. Si usa una Frase de Contraseña, elija una frase larga y aleatoria; algunas piezas externas como certificados estándar de navegador siguen usando cifrado convencional.",
             answer_note: None,
             link_href: None,
@@ -1085,7 +1085,7 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "¿Puedo pagar con tarjeta prepagada, usar Tor u ocultar mi IP ante Stripe?",
-            answer: "Sí. El Pase Prepagado de 1 Año ($100 / 100 GiB / 365 días) y el Pase Inicial de 6 Meses ($40 / 40 GiB / 180 días) sin renovación usan pagos únicos compatibles con muchas tarjetas de regalo. Aviso importante: aunque S3nomi no guarda registros permanentes de IP ni correos, Stripe NO es de IP cero: al abrir el pago, Stripe registra tu dirección IP, huella antifraude del navegador/dispositivo (Stripe Radar), datos de la tarjeta y hora del pago, y puede entregarlos ante requerimientos legales de EE. UU. NO cambies a tu Wi-Fi doméstico ni a tu red celular real si te importa ocultar tu IP a Stripe. Como los nodos públicos de Tor suelen ser bloqueados en tarjetas prepagadas, conéctate antes a una VPN sin registros de buena reputación: Obscura VPN (enrutamiento ciego de dos saltos con salida Mullvad), Mullvad VPN (sin correo, efectivo/Monero), IVPN (sin correo, efectivo/Monero, multisalto) o Proton VPN (auditoría suiza sin registros y amplia red de IP limpias). Además, como s3nomi LLC es un comercio de EE. UU. (Bremerton, WA), las tarjetas de regalo de EE. UU. exigen una salida VPN de Estados Unidos (marca omitir código postal si no está registrada). Las tarjetas solo nacionales fuera de EE. UU. suelen rechazarse por cobro internacional a EE. UU.: usa una tarjeta habilitada para compras internacionales en EE. UU. con una salida VPN fuera del EEE del mismo país de la tarjeta.",
+            answer: "Sí. El Pase Prepagado de 1 Año ($100 / 100 GiB / 365 días) y el Pase Inicial de 6 Meses ($40 / 40 GiB / 180 días) sin renovación usan pagos únicos compatibles con muchas tarjetas de regalo. Aviso importante: aunque s3nomi no guarda registros permanentes de IP ni correos, Stripe NO es de IP cero: al abrir el pago, Stripe registra tu dirección IP, huella antifraude del navegador/dispositivo (Stripe Radar), datos de la tarjeta y hora del pago, y puede entregarlos ante requerimientos legales de EE. UU. NO cambies a tu Wi-Fi doméstico ni a tu red celular real si te importa ocultar tu IP a Stripe. Como los nodos públicos de Tor suelen ser bloqueados en tarjetas prepagadas, conéctate antes a una VPN sin registros de buena reputación: Obscura VPN (enrutamiento ciego de dos saltos con salida Mullvad), Mullvad VPN (sin correo, efectivo/Monero), IVPN (sin correo, efectivo/Monero, multisalto) o Proton VPN (auditoría suiza sin registros y amplia red de IP limpias). Además, como s3nomi LLC es un comercio de EE. UU. (Bremerton, WA), las tarjetas de regalo de EE. UU. exigen una salida VPN de Estados Unidos (marca omitir código postal si no está registrada). Las tarjetas solo nacionales fuera de EE. UU. suelen rechazarse por cobro internacional a EE. UU.: usa una tarjeta habilitada para compras internacionales en EE. UU. con una salida VPN fuera del EEE del mismo país de la tarjeta.",
             answer_note: None,
             link_href: Some("/pricing#renew-pass"),
             link_label: Some("Ver opciones de Pase Prepagado"),
@@ -1095,8 +1095,8 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
 };
 
 const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
-    meta_title: "الأسئلة الشائعة — S3nomi",
-    meta_description: "إجابات سريعة وواضحة حول خصوصية S3nomi وتخزين Autonomi وحصص 8.4 GiB/شهر و100 GiB/سنة والفوترة وأمان المفاتيح.",
+    meta_title: "الأسئلة الشائعة — s3nomi",
+    meta_description: "إجابات سريعة وواضحة حول خصوصية s3nomi وتخزين Autonomi وحصص 8.4 GiB/شهر و100 GiB/سنة والفوترة وأمان المفاتيح.",
     h1: "الأسئلة الشائعة",
     adv_banner_prompt: "هل تريد المواصفات الكاملة للتشفير والترويسات وقواعد الفوترة؟",
     adv_banner_link_label: "التبديل إلى العرض المتقدم ←",
@@ -1104,7 +1104,7 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "ما هي Autonomi؟",
-            answer: "Autonomi شبكة تخزين لامركزية بين الأقران تتوزع فيها الأجزاء المشفّرة من ملفاتك عبر العديد من الحواسيب المستقلة بدلاً من مركز بيانات شركة واحدة. وتصل S3nomi بين تخزين S3 المألوف وشبكة Autonomi لتستخدم أدوات تعرفها.",
+            answer: "Autonomi شبكة تخزين لامركزية بين الأقران تتوزع فيها الأجزاء المشفّرة من ملفاتك عبر العديد من الحواسيب المستقلة بدلاً من مركز بيانات شركة واحدة. وتصل s3nomi بين تخزين S3 المألوف وشبكة Autonomi لتستخدم أدوات تعرفها.",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -1112,17 +1112,17 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "ما الأدوات التي تعمل مع S3nomi؟",
-            answer: "يمكنك استخدام تطبيق S3nomi للحاسوب والجوال، أو خزنة الويب، أو أي تطبيقات نسخ احتياطي وتخزين قياسية متوافقة مع S3. يشفّر تطبيق S3nomi ملفاتك تلقائياً ويجعل التنزيل المباشر والنسخ الاحتياطي للاسترداد بسيطين.",
+            question: "ما الأدوات التي تعمل مع s3nomi؟",
+            answer: "يمكنك استخدام تطبيق s3nomi للحاسوب والجوال، أو خزنة الويب، أو أي تطبيقات نسخ احتياطي وتخزين قياسية متوافقة مع S3. يشفّر تطبيق s3nomi ملفاتك تلقائياً ويجعل التنزيل المباشر والنسخ الاحتياطي للاسترداد بسيطين.",
             answer_note: None,
             link_href: Some("/download"),
-            link_label: Some("تنزيل تطبيق S3nomi"),
+            link_label: Some("تنزيل تطبيق s3nomi"),
             adv_prompt: Some("انتقل إلى العرض المتقدم لخيارات سطر الأوامر وتفاصيل التوافق ←"),
         },
         FaqSimpleItem {
             anchor_id: None,
             question: "لماذا رُفض الرفع غير المشفّر؟",
-            answer: "حمايةً لخصوصيتك، لا تقبل بوابتنا إلا الملفات المشفّرة مسبقاً على جهازك. تُحظر المستندات والصور والأرشيفات والوسائط غير المشفّرة تلقائياً، بينما يقفل تطبيق S3nomi كل ملف قبل رفعه تلقائياً.",
+            answer: "حمايةً لخصوصيتك، لا تقبل بوابتنا إلا الملفات المشفّرة مسبقاً على جهازك. تُحظر المستندات والصور والأرشيفات والوسائط غير المشفّرة تلقائياً، بينما يقفل تطبيق s3nomi كل ملف قبل رفعه تلقائياً.",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -1140,7 +1140,7 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "ما الذي يمكنكم رؤيته عن حسابي؟",
-            answer: "محتوى ملفاتك لا يظهر لنا أبداً. لا تخزّن S3nomi أي بريد إلكتروني على خوادمها وتستخدم أسماء حاويات عشوائية، كما يشفّر تطبيق S3nomi أسماء الملفات، فلا نرى سوى الأحجام والتواريخ والأسماء المشوّشة اللازمة لحساب الحصة.",
+            answer: "محتوى ملفاتك لا يظهر لنا أبداً. لا تخزّن s3nomi أي بريد إلكتروني على خوادمها وتستخدم أسماء حاويات عشوائية، كما يشفّر تطبيق s3nomi أسماء الملفات، فلا نرى سوى الأحجام والتواريخ والأسماء المشوّشة اللازمة لحساب الحصة.",
             answer_note: None,
             link_href: Some("/privacy"),
             link_label: Some("اقرأ سياسة الخصوصية"),
@@ -1180,7 +1180,7 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
             question: "كيف أدفع أو أحدّث بطاقتي أو أنزّل الفواتير أو ألغي الاشتراك؟",
             answer: "تتم الفوترة عبر Stripe بقيمة $100/سنة (مع باقات زيادة اختيارية بقيمة $10 / 10 GiB). يمكنك إلغاء التجديد التلقائي أو تحديث البطاقة أو تنزيل الفواتير في أي وقت عبر بوابة الفوترة في صفحة الأسعار باستخدام بيانات دخول S3 النشطة.",
             answer_note: Some(
-                "لأن S3nomi لا تخزّن أي عناوين بريد إلكتروني، لا يمكن البحث عن الحسابات أو التحقق منها أو إلغاؤها بالبريد. احتفظ ببيانات دخول S3 في طقم الاسترداد أو مدير كلمات المرور.",
+                "لأن s3nomi لا تخزّن أي عناوين بريد إلكتروني، لا يمكن البحث عن الحسابات أو التحقق منها أو إلغاؤها بالبريد. احتفظ ببيانات دخول S3 في طقم الاسترداد أو مدير كلمات المرور.",
             ),
             link_href: Some("/pricing#manage-billing"),
             link_label: Some("إدارة الاشتراك والفوترة"),
@@ -1191,7 +1191,7 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
             question: "كيف أستبدل مفتاحاً مكشوفاً أو ماذا أفعل إذا فقدت بيانات دخولي؟",
             answer: "إذا تعرّضت مفاتيح دخول S3 للانكشاف، فقم بتدوير بيانات دخول S3 من صفحة الأسعار فوراً — يؤدي ذلك إلى استبدال مفاتيح الدخول دون إعادة رفع ملفاتك أو إعادة تشفيرها.",
             answer_note: Some(
-                "أما إذا فقدت بيانات دخولك، فأعد فتح طقم الاسترداد المحفوظ لديك (أو رابط الترحيب المحفوظ خلال 30 يوماً إذا لم تستلمها بعد). ولأن S3nomi لا تخزّن أي بريد إلكتروني، لا يمكننا إرسال إعادة تعيين عبر البريد.",
+                "أما إذا فقدت بيانات دخولك، فأعد فتح طقم الاسترداد المحفوظ لديك (أو رابط الترحيب المحفوظ خلال 30 يوماً إذا لم تستلمها بعد). ولأن s3nomi لا تخزّن أي بريد إلكتروني، لا يمكننا إرسال إعادة تعيين عبر البريد.",
             ),
             link_href: Some("/pricing#rotate-keys"),
             link_label: Some("تدوير بيانات دخول S3"),
@@ -1200,7 +1200,7 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "أين تذهب أموالي؟",
-            answer: "تُستخدم مدفوعاتك لتشغيل الخدمة ودفع تكاليف التخزين الدائم على Autonomi وتمويل تطبيق S3nomi مفتوح المصدر وبرامج العقد الموثقة مستقبلاً. تطبيقاتنا مفتوحة المصدر، بينما يخضع خادم البوابة حالياً للتدقيق بموجب اتفاقية عدم إفشاء (NDA).",
+            answer: "تُستخدم مدفوعاتك لتشغيل الخدمة ودفع تكاليف التخزين الدائم على Autonomi وتمويل تطبيق s3nomi مفتوح المصدر وبرامج العقد الموثقة مستقبلاً. تطبيقاتنا مفتوحة المصدر، بينما يخضع خادم البوابة حالياً للتدقيق بموجب اتفاقية عدم إفشاء (NDA).",
             answer_note: None,
             link_href: Some("/mission"),
             link_label: Some("اقرأ رسالتنا"),
@@ -1208,7 +1208,7 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "هل S3nomi محمية ضد الحواسيب الكمومية المستقبلية؟",
+            question: "هل s3nomi محمية ضد الحواسيب الكمومية المستقبلية؟",
             answer: "تستخدم بيانات الاسترداد الرئيسية واقتران الأجهزة واتصالات الموقع حماية حديثة مقاومة للحوسبة الكمومية بالفعل، كما تحافظ المفاتيح العشوائية بـ 256 بت على دفاع قوي ضد الهجمات الكمومية. أما لعبارات المرور فاختر عبارة طويلة وعشوائية؛ ولا تزال بعض الأجزاء الخارجية كشهادات المتصفح القياسية تعتمد على التشفير التقليدي.",
             answer_note: None,
             link_href: None,
@@ -1218,7 +1218,7 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "هل يمكنني الدفع ببطاقة هدايا مسبقة الدفع أو استخدام Tor أو إخفاء عنوان IP عن Stripe؟",
-            answer: "نعم. تعتمد البطاقة المدفوعة مسبقاً لمدة سنة ($100 / 100 GiB / 365 يوماً) وبطاقة البداية لمدة 6 أشهر ($40 / 40 GiB / 180 يوماً) غير المتجددتين على دفعة واحدة. تنبيه مهم: بينما لا تحتفظ S3nomi بسجلات IP دائمة ولا بأي بريد إلكتروني، فإن Stripe ليست خالية من IP؛ بمجرد فتح الدفع، تسجّل Stripe عنوان IP الخاص بك وبصمة المتصفح والجهاز لمكافحة الاحتيال (Stripe Radar) وبيانات البطاقة ووقت المعاملة، ويمكن إلزامها بتسليم تلك السجلات للسلطات الأمريكية. لا تنتقل إلى شبكة Wi-Fi المنزلية أو بيانات الهاتف الحقيقية إذا كان إخفاء عنوان IP الحقيقي عن Stripe مهماً لك. ولأن عقد خروج Tor العامة كثيراً ما تحظرها مرشحات Stripe مع بطاقات الهدايا، اتصل قبل فتح الدفع بـ VPN موثوقة بدون سجلات: Obscura VPN (توجيه أعمى من قفزتين مع مخرج Mullvad)، أو Mullvad VPN (بدون بريد، نقداً/Monero)، أو IVPN (بدون بريد، نقداً/Monero، متعدد القفزات)، أو Proton VPN (مدققة سويسرياً بدون سجلات ومجموعة واسعة من عناوين IP النظيفة). كما أن s3nomi LLC تاجر أمريكي (Bremerton, WA)، لذا تتطلب بطاقات الهدايا الأمريكية مخرج VPN في الولايات المتحدة (فعّل خيار تخطّي الرمز البريدي إن لم تكن مسجلة). أما بطاقات الهدايا المحلية فقط خارج أمريكا فغالباً ما تُرفض كمعاملة عابرة للحدود؛ استخدم بطاقة تدعم الدفع الدولي لأمريكا مع مخرج VPN خارج المنطقة الاقتصادية الأوروبية (EEA) يطابق بلد البطاقة.",
+            answer: "نعم. تعتمد البطاقة المدفوعة مسبقاً لمدة سنة ($100 / 100 GiB / 365 يوماً) وبطاقة البداية لمدة 6 أشهر ($40 / 40 GiB / 180 يوماً) غير المتجددتين على دفعة واحدة. تنبيه مهم: بينما لا تحتفظ s3nomi بسجلات IP دائمة ولا بأي بريد إلكتروني، فإن Stripe ليست خالية من IP؛ بمجرد فتح الدفع، تسجّل Stripe عنوان IP الخاص بك وبصمة المتصفح والجهاز لمكافحة الاحتيال (Stripe Radar) وبيانات البطاقة ووقت المعاملة، ويمكن إلزامها بتسليم تلك السجلات للسلطات الأمريكية. لا تنتقل إلى شبكة Wi-Fi المنزلية أو بيانات الهاتف الحقيقية إذا كان إخفاء عنوان IP الحقيقي عن Stripe مهماً لك. ولأن عقد خروج Tor العامة كثيراً ما تحظرها مرشحات Stripe مع بطاقات الهدايا، اتصل قبل فتح الدفع بـ VPN موثوقة بدون سجلات: Obscura VPN (توجيه أعمى من قفزتين مع مخرج Mullvad)، أو Mullvad VPN (بدون بريد، نقداً/Monero)، أو IVPN (بدون بريد، نقداً/Monero، متعدد القفزات)، أو Proton VPN (مدققة سويسرياً بدون سجلات ومجموعة واسعة من عناوين IP النظيفة). كما أن s3nomi LLC تاجر أمريكي (Bremerton, WA)، لذا تتطلب بطاقات الهدايا الأمريكية مخرج VPN في الولايات المتحدة (فعّل خيار تخطّي الرمز البريدي إن لم تكن مسجلة). أما بطاقات الهدايا المحلية فقط خارج أمريكا فغالباً ما تُرفض كمعاملة عابرة للحدود؛ استخدم بطاقة تدعم الدفع الدولي لأمريكا مع مخرج VPN خارج المنطقة الاقتصادية الأوروبية (EEA) يطابق بلد البطاقة.",
             answer_note: None,
             link_href: Some("/pricing#renew-pass"),
             link_label: Some("عرض خيارات البطاقات مسبقة الدفع"),
@@ -1228,8 +1228,8 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
 };
 
 const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
-    meta_title: "常见问题 — S3nomi",
-    meta_description: "关于 S3nomi 隐私保护、Autonomi 存储、8.4 GiB/月与 100 GiB/年配额、账单管理及密钥安全的简明解答。",
+    meta_title: "常见问题 — s3nomi",
+    meta_description: "关于 s3nomi 隐私保护、Autonomi 存储、8.4 GiB/月与 100 GiB/年配额、账单管理及密钥安全的简明解答。",
     h1: "常见问题",
     adv_banner_prompt: "想查看完整的加密、请求头与计费规则说明？",
     adv_banner_link_label: "切换到高级视图 →",
@@ -1237,7 +1237,7 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "什么是 Autonomi？",
-            answer: "Autonomi 是一个去中心化的点对点存储网络，你的文件加密分片会分散在许多独立节点上，而不是某一家公司的数据中心里。S3nomi 将标准 S3 存储连接到 Autonomi，让你可以继续使用熟悉的工具。",
+            answer: "Autonomi 是一个去中心化的点对点存储网络，你的文件加密分片会分散在许多独立节点上，而不是某一家公司的数据中心里。s3nomi 将标准 S3 存储连接到 Autonomi，让你可以继续使用熟悉的工具。",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -1245,17 +1245,17 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "哪些工具可以配合 S3nomi 使用？",
-            answer: "你可以使用 S3nomi 桌面和移动应用、网页保险库，或任何标准兼容 S3 的备份与存储工具。S3nomi 应用会自动加密你的文件，并让直接下载和恢复备份变得简单。",
+            question: "哪些工具可以配合 s3nomi 使用？",
+            answer: "你可以使用 s3nomi 桌面和移动应用、网页保险库，或任何标准兼容 S3 的备份与存储工具。s3nomi 应用会自动加密你的文件，并让直接下载和恢复备份变得简单。",
             answer_note: None,
             link_href: Some("/download"),
-            link_label: Some("下载 S3nomi 应用"),
+            link_label: Some("下载 s3nomi 应用"),
             adv_prompt: Some("切换到高级视图查看命令行参数与兼容性细节 →"),
         },
         FaqSimpleItem {
             anchor_id: None,
             question: "为什么我的未加密上传被拒绝了？",
-            answer: "为了保护你的隐私，我们的网关只接收已在你的设备上加密完成的文件。未加密的文档、照片、压缩包和媒体文件会被自动拦截；S3nomi 应用会在上传前自动锁好每个文件。",
+            answer: "为了保护你的隐私，我们的网关只接收已在你的设备上加密完成的文件。未加密的文档、照片、压缩包和媒体文件会被自动拦截；s3nomi 应用会在上传前自动锁好每个文件。",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -1273,7 +1273,7 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "你们能看到我账户里的哪些信息？",
-            answer: "绝对看不到文件内容。S3nomi 服务器不保存任何电子邮箱，并使用随机存储桶名称；S3nomi 应用还会混淆文件名，因此我们只看到用于计算配额的文件大小、时间和混淆名称。",
+            answer: "绝对看不到文件内容。s3nomi 服务器不保存任何电子邮箱，并使用随机存储桶名称；s3nomi 应用还会混淆文件名，因此我们只看到用于计算配额的文件大小、时间和混淆名称。",
             answer_note: None,
             link_href: Some("/privacy"),
             link_label: Some("阅读隐私政策"),
@@ -1313,7 +1313,7 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
             question: "如何付款、更换银行卡、下载发票或取消续费？",
             answer: "账单由 Stripe 处理，年付 $100（可选 $10 / 10 GiB 扩容包）。你随时可以在定价页面的账单管理入口输入当前有效的 S3 访问凭据，取消自动续费、更新银行卡或下载发票。",
             answer_note: Some(
-                "由于 S3nomi 不保存任何电子邮箱，无法通过邮件查询、验证或取消账户。请将你的 S3 访问凭据妥善保存在恢复工具包或密码管理器中。",
+                "由于 s3nomi 不保存任何电子邮箱，无法通过邮件查询、验证或取消账户。请将你的 S3 访问凭据妥善保存在恢复工具包或密码管理器中。",
             ),
             link_href: Some("/pricing#manage-billing"),
             link_label: Some("管理订阅与账单"),
@@ -1324,7 +1324,7 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
             question: "密钥泄露后如何更换，或者丢失凭据怎么办？",
             answer: "如果你的 S3 访问密钥已泄露，请立即在定价页面轮换 S3 访问凭据——这会直接更换登录密钥，无需重新上传或重新加密任何文件。",
             answer_note: Some(
-                "如果你丢失了凭据，请重新打开已保存的恢复工具包（若尚未领取，请在 30 天内打开保存的欢迎领取链接）。由于 S3nomi 不保存电子邮箱，我们无法通过邮件重置。",
+                "如果你丢失了凭据，请重新打开已保存的恢复工具包（若尚未领取，请在 30 天内打开保存的欢迎领取链接）。由于 s3nomi 不保存电子邮箱，我们无法通过邮件重置。",
             ),
             link_href: Some("/pricing#rotate-keys"),
             link_label: Some("轮换 S3 访问凭据"),
@@ -1333,7 +1333,7 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "我的费用用在什么地方？",
-            answer: "你的付款用于维持服务运行、支付 Autonomi 网络的永久存储费用，以及支持开源 S3nomi 应用和未来经验证的节点软件开发。客户端应用完全开源；网关服务器目前支持在保密协议（NDA）下进行审计。",
+            answer: "你的付款用于维持服务运行、支付 Autonomi 网络的永久存储费用，以及支持开源 s3nomi 应用和未来经验证的节点软件开发。客户端应用完全开源；网关服务器目前支持在保密协议（NDA）下进行审计。",
             answer_note: None,
             link_href: Some("/mission"),
             link_label: Some("了解我们的使命"),
@@ -1341,7 +1341,7 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "S3nomi 是否已做好抗量子计算保护？",
+            question: "s3nomi 是否已做好抗量子计算保护？",
             answer: "关键恢复元数据、设备配对和网站连接已经采用现代抗量子保护，256 位随机密钥对未来量子攻击也保持强防御力。若使用密码短语，请选择够长的随机短语；标准浏览器证书等少数外部环节仍使用传统加密。",
             answer_note: None,
             link_href: None,
@@ -1351,7 +1351,7 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "可以用预付礼品卡付款、使用 Tor，或向 Stripe 隐藏真实 IP 吗？",
-            answer: "可以。不自动续费的 1 年预付通行证（$100 / 100 GiB / 365 天）和 6 个月入门通行证（$40 / 40 GiB / 180 天）均采用一次性付款。重要提醒：虽然 S3nomi 不保存永久 IP 日志也不收集邮箱，但 Stripe 并非零 IP——只要您打开支付步骤，Stripe 就会按其政策记录您的连接 IP 地址、浏览器/设备反欺诈指纹（Stripe Radar）、卡 BIN/末四位及交易时间，并可能在美国法律程序下被迫交出这些日志。如果您不希望 Stripe 记录真实 IP，请勿切换回家庭 Wi-Fi 或真实蜂窝网络。由于公共 Tor 出口节点在礼品卡结账时常被 Stripe 风控拦截，建议在点击结账前先连接信誉良好的无日志 VPN：Obscura VPN（双跳盲路由零知识 VPN，Mullvad 出口）、Mullvad VPN（免邮箱、支持现金/门罗币）、IVPN（免邮箱、支持现金/门罗币、多跳）或 Proton VPN（瑞士审计无日志、纯净 IP 池充足）。此外，s3nomi LLC 为美国商户（Bremerton, WA），美国境内零售礼品卡须选择美国 VPN 出口（未注册卡请勾选跳过邮编）。美国以外仅限本土使用的礼品卡常因跨境美国商户扣款被拒，请使用支持国际/美国线上消费的卡片，并搭配与发卡国一致的非 EEA 出口（切勿使用 EEA 出口）。",
+            answer: "可以。不自动续费的 1 年预付通行证（$100 / 100 GiB / 365 天）和 6 个月入门通行证（$40 / 40 GiB / 180 天）均采用一次性付款。重要提醒：虽然 s3nomi 不保存永久 IP 日志也不收集邮箱，但 Stripe 并非零 IP——只要您打开支付步骤，Stripe 就会按其政策记录您的连接 IP 地址、浏览器/设备反欺诈指纹（Stripe Radar）、卡 BIN/末四位及交易时间，并可能在美国法律程序下被迫交出这些日志。如果您不希望 Stripe 记录真实 IP，请勿切换回家庭 Wi-Fi 或真实蜂窝网络。由于公共 Tor 出口节点在礼品卡结账时常被 Stripe 风控拦截，建议在点击结账前先连接信誉良好的无日志 VPN：Obscura VPN（双跳盲路由零知识 VPN，Mullvad 出口）、Mullvad VPN（免邮箱、支持现金/门罗币）、IVPN（免邮箱、支持现金/门罗币、多跳）或 Proton VPN（瑞士审计无日志、纯净 IP 池充足）。此外，s3nomi LLC 为美国商户（Bremerton, WA），美国境内零售礼品卡须选择美国 VPN 出口（未注册卡请勾选跳过邮编）。美国以外仅限本土使用的礼品卡常因跨境美国商户扣款被拒，请使用支持国际/美国线上消费的卡片，并搭配与发卡国一致的非 EEA 出口（切勿使用 EEA 出口）。",
             answer_note: None,
             link_href: Some("/pricing#renew-pass"),
             link_label: Some("查看预付通行证选项"),
@@ -1361,8 +1361,8 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
 };
 
 const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
-    meta_title: "Частые вопросы — S3nomi",
-    meta_description: "Короткие и понятные ответы о приватности S3nomi, хранилище Autonomi, квотах 8.4 GiB/мес и 100 GiB/год, оплате и защите ключей.",
+    meta_title: "Частые вопросы — s3nomi",
+    meta_description: "Короткие и понятные ответы о приватности s3nomi, хранилище Autonomi, квотах 8.4 GiB/мес и 100 GiB/год, оплате и защите ключей.",
     h1: "Частые вопросы",
     adv_banner_prompt: "Нужны полные спецификации криптографии, заголовков и тарифов?",
     adv_banner_link_label: "Переключиться в расширенный режим →",
@@ -1370,7 +1370,7 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "Что такое Autonomi?",
-            answer: "Autonomi — это децентрализованная одноранговая сеть хранения, где зашифрованные части ваших файлов распределяются между множеством независимых компьютеров вместо дата-центра одной компании. S3nomi соединяет привычный S3 с Autonomi, чтобы вы могли пользоваться знакомыми инструментами.",
+            answer: "Autonomi — это децентрализованная одноранговая сеть хранения, где зашифрованные части ваших файлов распределяются между множеством независимых компьютеров вместо дата-центра одной компании. s3nomi соединяет привычный S3 с Autonomi, чтобы вы могли пользоваться знакомыми инструментами.",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -1378,11 +1378,11 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "Какие программы работают с S3nomi?",
-            answer: "Подойдут настольное и мобильное приложение S3nomi, веб-хранилище или любые стандартные S3-совместимые программы для резервного копирования. Приложение S3nomi автоматически шифрует файлы и упрощает прямое скачивание и восстановление.",
+            question: "Какие программы работают с s3nomi?",
+            answer: "Подойдут настольное и мобильное приложение s3nomi, веб-хранилище или любые стандартные S3-совместимые программы для резервного копирования. Приложение s3nomi автоматически шифрует файлы и упрощает прямое скачивание и восстановление.",
             answer_note: None,
             link_href: Some("/download"),
-            link_label: Some("Скачать приложение S3nomi"),
+            link_label: Some("Скачать приложение s3nomi"),
             adv_prompt: Some(
                 "Переключиться в расширенный режим для флагов CLI и деталей совместимости →",
             ),
@@ -1390,7 +1390,7 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "Почему моя незашифрованная загрузка была отклонена?",
-            answer: "Ради вашей приватности шлюз принимает только файлы, уже зашифрованные на вашем устройстве. Незашифрованные документы, фото, архивы и видео блокируются автоматически; приложение S3nomi само шифрует каждый файл перед отправкой.",
+            answer: "Ради вашей приватности шлюз принимает только файлы, уже зашифрованные на вашем устройстве. Незашифрованные документы, фото, архивы и видео блокируются автоматически; приложение s3nomi само шифрует каждый файл перед отправкой.",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -1410,7 +1410,7 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "Что вы видите о моём аккаунте?",
-            answer: "Содержимое ваших файлов нам недоступно. S3nomi не хранит адреса электронной почты на серверах и использует случайные имена бакетов, а приложение S3nomi скрывает и имена файлов — мы видим лишь размеры, даты и обезличенные имена для учёта квоты.",
+            answer: "Содержимое ваших файлов нам недоступно. s3nomi не хранит адреса электронной почты на серверах и использует случайные имена бакетов, а приложение s3nomi скрывает и имена файлов — мы видим лишь размеры, даты и обезличенные имена для учёта квоты.",
             answer_note: None,
             link_href: Some("/privacy"),
             link_label: Some("Читать политику приватности"),
@@ -1454,7 +1454,7 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
             question: "Как оплатить, обновить карту, скачать счета или отменить подписку?",
             answer: "Оплата проходит через Stripe по $100/год (плюс необязательные пополнения $10 / 10 GiB). Отменить автопродление, обновить карту или скачать счета можно в любой момент в портале оплаты на странице тарифов по действующим учётным данным S3.",
             answer_note: Some(
-                "Поскольку S3nomi не хранит адреса электронной почты, аккаунты нельзя найти, подтвердить или отменить по почте. Храните учётные данные S3 в комплекте восстановления или менеджере паролей.",
+                "Поскольку s3nomi не хранит адреса электронной почты, аккаунты нельзя найти, подтвердить или отменить по почте. Храните учётные данные S3 в комплекте восстановления или менеджере паролей.",
             ),
             link_href: Some("/pricing#manage-billing"),
             link_label: Some("Управление подпиской и оплатой"),
@@ -1465,7 +1465,7 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
             question: "Как заменить скомпрометированный ключ или что делать при потере данных?",
             answer: "Если ключи доступа S3 оказались скомпрометированы, сразу выполните ротацию учётных данных S3 на странице тарифов — это заменит ключи входа без повторной загрузки и перешифрования файлов.",
             answer_note: Some(
-                "Если вы потеряли учётные данные, откройте сохранённый комплект восстановления (или сохранённую ссылку получения в течение 30 дней, если ещё не забрали ключи). Так как S3nomi не хранит email, мы не можем прислать сброс по почте.",
+                "Если вы потеряли учётные данные, откройте сохранённый комплект восстановления (или сохранённую ссылку получения в течение 30 дней, если ещё не забрали ключи). Так как s3nomi не хранит email, мы не можем прислать сброс по почте.",
             ),
             link_href: Some("/pricing#rotate-keys"),
             link_label: Some("Сменить учётные данные S3"),
@@ -1474,7 +1474,7 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "Куда идут мои деньги?",
-            answer: "Оплата идёт на работу сервиса, постоянное хранение данных в сети Autonomi, а также на развитие открытого приложения S3nomi и будущего верифицированного узла. Клиентские приложения открыты, а сервер шлюза пока доступен для аудита по соглашению о неразглашении (NDA).",
+            answer: "Оплата идёт на работу сервиса, постоянное хранение данных в сети Autonomi, а также на развитие открытого приложения s3nomi и будущего верифицированного узла. Клиентские приложения открыты, а сервер шлюза пока доступен для аудита по соглашению о неразглашении (NDA).",
             answer_note: None,
             link_href: Some("/mission"),
             link_label: Some("Прочитать о нашей миссии"),
@@ -1484,7 +1484,7 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "Защищена ли S3nomi от будущих квантовых компьютеров?",
+            question: "Защищена ли s3nomi от будущих квантовых компьютеров?",
             answer: "Ключевые метаданные восстановления, сопряжение устройств и веб-соединения уже используют современную постквантовую защиту, а 256-битные случайные ключи надёжно противостоят будущим квантовым атакам. Для парольной фразы выбирайте длинную случайную фразу; отдельные внешние элементы вроде стандартных сертификатов браузеров пока используют обычное шифрование.",
             answer_note: None,
             link_href: None,
@@ -1496,7 +1496,7 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "Можно ли оплатить подарочной картой, использовать Tor и скрыть свой IP от Stripe?",
-            answer: "Да. Непродляемые годовой пропуск ($100 / 100 GiB / 365 дней) и 6-месячный стартовый пропуск ($40 / 40 GiB / 180 дней) используют разовый платёж. Важно: хотя S3nomi не хранит постоянных IP-логов и email, Stripe НЕ является сервисом без IP — при открытии оплаты Stripe записывает ваш IP-адрес, антифрод-отпечаток браузера и устройства (Stripe Radar), данные карты и время платежа и может быть обязан передать эти логи по запросам властей США. НЕ переключайтесь на обычный домашний Wi-Fi или мобильный интернет, если хотите скрыть реальный IP от Stripe. Поскольку публичные выходные узлы Tor часто блокируются антифродом Stripe для подарочных карт, заранее подключитесь к проверенному VPN без логов: Obscura VPN (двухэтапная слепая маршрутизация с выходом Mullvad), Mullvad VPN (без email, наличные/Monero), IVPN (без email, наличные/Monero, Multi-Hop) или Proton VPN (швейцарский аудит без логов и большой пул чистых IP). Так как s3nomi LLC — американский мерчант (Bremerton, WA), американским подарочным картам нужен выход VPN в США (отметьте пропуск индекса, если карта не зарегистрирована). Подарочные карты «только для своей страны» вне США часто отклоняются как трансграничные платежи в США — используйте карту с поддержкой международных покупок и выход VPN вне ЕЭЗ, совпадающий со страной карты.",
+            answer: "Да. Непродляемые годовой пропуск ($100 / 100 GiB / 365 дней) и 6-месячный стартовый пропуск ($40 / 40 GiB / 180 дней) используют разовый платёж. Важно: хотя s3nomi не хранит постоянных IP-логов и email, Stripe НЕ является сервисом без IP — при открытии оплаты Stripe записывает ваш IP-адрес, антифрод-отпечаток браузера и устройства (Stripe Radar), данные карты и время платежа и может быть обязан передать эти логи по запросам властей США. НЕ переключайтесь на обычный домашний Wi-Fi или мобильный интернет, если хотите скрыть реальный IP от Stripe. Поскольку публичные выходные узлы Tor часто блокируются антифродом Stripe для подарочных карт, заранее подключитесь к проверенному VPN без логов: Obscura VPN (двухэтапная слепая маршрутизация с выходом Mullvad), Mullvad VPN (без email, наличные/Monero), IVPN (без email, наличные/Monero, Multi-Hop) или Proton VPN (швейцарский аудит без логов и большой пул чистых IP). Так как s3nomi LLC — американский мерчант (Bremerton, WA), американским подарочным картам нужен выход VPN в США (отметьте пропуск индекса, если карта не зарегистрирована). Подарочные карты «только для своей страны» вне США часто отклоняются как трансграничные платежи в США — используйте карту с поддержкой международных покупок и выход VPN вне ЕЭЗ, совпадающий со страной карты.",
             answer_note: None,
             link_href: Some("/pricing#renew-pass"),
             link_label: Some("Посмотреть предоплаченные пропуска"),
@@ -1506,8 +1506,8 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
 };
 
 const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
-    meta_title: "अक्सर पूछे जाने वाले प्रश्न — S3nomi",
-    meta_description: "S3nomi की गोपनीयता, Autonomi स्टोरेज, 8.4 GiB/माह और 100 GiB/वर्ष कोटा, बिलिंग और कुंजी सुरक्षा पर सरल और स्पष्ट उत्तर।",
+    meta_title: "अक्सर पूछे जाने वाले प्रश्न — s3nomi",
+    meta_description: "s3nomi की गोपनीयता, Autonomi स्टोरेज, 8.4 GiB/माह और 100 GiB/वर्ष कोटा, बिलिंग और कुंजी सुरक्षा पर सरल और स्पष्ट उत्तर।",
     h1: "अक्सर पूछे जाने वाले प्रश्न",
     adv_banner_prompt: "क्या आप क्रिप्टोग्राफ़ी, हेडर और बिलिंग नियमों का पूरा तकनीकी विवरण चाहते हैं?",
     adv_banner_link_label: "उन्नत दृश्य पर जाएँ →",
@@ -1515,7 +1515,7 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "Autonomi क्या है?",
-            answer: "Autonomi एक विकेंद्रीकृत पीयर-टू-पीयर स्टोरेज नेटवर्क है जहाँ आपकी एन्क्रिप्ट की गई फ़ाइलों के हिस्से किसी एक कंपनी के डेटा सेंटर के बजाय कई स्वतंत्र कंप्यूटरों पर फैलकर रहते हैं। S3nomi सामान्य S3 स्टोरेज को Autonomi से जोड़ता है ताकि आप जाने-पहचाने टूल इस्तेमाल कर सकें।",
+            answer: "Autonomi एक विकेंद्रीकृत पीयर-टू-पीयर स्टोरेज नेटवर्क है जहाँ आपकी एन्क्रिप्ट की गई फ़ाइलों के हिस्से किसी एक कंपनी के डेटा सेंटर के बजाय कई स्वतंत्र कंप्यूटरों पर फैलकर रहते हैं। s3nomi सामान्य S3 स्टोरेज को Autonomi से जोड़ता है ताकि आप जाने-पहचाने टूल इस्तेमाल कर सकें।",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -1523,17 +1523,17 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "कौन से टूल S3nomi के साथ काम करते हैं?",
-            answer: "आप S3nomi डेस्कटॉप और मोबाइल ऐप, वेब वॉल्ट या किसी भी मानक S3-संगत बैकअप व स्टोरेज ऐप का उपयोग कर सकते हैं। S3nomi ऐप आपकी फ़ाइलों को अपने आप एन्क्रिप्ट करता है और सीधे डाउनलोड व रिकवरी बैकअप को आसान बनाता है।",
+            question: "कौन से टूल s3nomi के साथ काम करते हैं?",
+            answer: "आप s3nomi डेस्कटॉप और मोबाइल ऐप, वेब वॉल्ट या किसी भी मानक S3-संगत बैकअप व स्टोरेज ऐप का उपयोग कर सकते हैं। s3nomi ऐप आपकी फ़ाइलों को अपने आप एन्क्रिप्ट करता है और सीधे डाउनलोड व रिकवरी बैकअप को आसान बनाता है।",
             answer_note: None,
             link_href: Some("/download"),
-            link_label: Some("S3nomi ऐप डाउनलोड करें"),
+            link_label: Some("s3nomi ऐप डाउनलोड करें"),
             adv_prompt: Some("CLI विकल्पों और संगतता विवरण के लिए उन्नत दृश्य पर जाएँ →"),
         },
         FaqSimpleItem {
             anchor_id: None,
             question: "मेरा बिना एन्क्रिप्ट किया हुआ अपलोड क्यों अस्वीकार हुआ?",
-            answer: "आपकी गोपनीयता के लिए हमारा गेटवे केवल वही फ़ाइलें स्वीकार करता है जो पहले से आपके डिवाइस पर एन्क्रिप्ट की गई हों। बिना एन्क्रिप्ट किए दस्तावेज़, फ़ोटो, आर्काइव और मीडिया अपने आप रोक दिए जाते हैं; S3nomi ऐप हर फ़ाइल को अपलोड से पहले खुद लॉक कर देता है।",
+            answer: "आपकी गोपनीयता के लिए हमारा गेटवे केवल वही फ़ाइलें स्वीकार करता है जो पहले से आपके डिवाइस पर एन्क्रिप्ट की गई हों। बिना एन्क्रिप्ट किए दस्तावेज़, फ़ोटो, आर्काइव और मीडिया अपने आप रोक दिए जाते हैं; s3nomi ऐप हर फ़ाइल को अपलोड से पहले खुद लॉक कर देता है।",
             answer_note: None,
             link_href: None,
             link_label: None,
@@ -1551,7 +1551,7 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "आप मेरे खाते के बारे में क्या देख सकते हैं?",
-            answer: "आपकी फ़ाइलों की सामग्री बिल्कुल नहीं। S3nomi अपने सर्वर पर कोई ईमेल पता सहेजता नहीं है और यादृच्छिक बकेट नाम इस्तेमाल करता है; S3nomi ऐप फ़ाइल नाम भी छिपा देता है, इसलिए हमें कोटा गिनने के लिए केवल आकार, समय और अस्पष्ट नाम दिखते हैं।",
+            answer: "आपकी फ़ाइलों की सामग्री बिल्कुल नहीं। s3nomi अपने सर्वर पर कोई ईमेल पता सहेजता नहीं है और यादृच्छिक बकेट नाम इस्तेमाल करता है; s3nomi ऐप फ़ाइल नाम भी छिपा देता है, इसलिए हमें कोटा गिनने के लिए केवल आकार, समय और अस्पष्ट नाम दिखते हैं।",
             answer_note: None,
             link_href: Some("/privacy"),
             link_label: Some("गोपनीयता नीति पढ़ें"),
@@ -1591,7 +1591,7 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
             question: "मैं भुगतान, कार्ड अपडेट, इनवॉइस डाउनलोड या सदस्यता रद्द कैसे करूँ?",
             answer: "बिलिंग Stripe के माध्यम से $100/वर्ष (और वैकल्पिक $10 / 10 GiB टॉप-अप) पर चलती है। आप मूल्य पृष्ठ पर बिलिंग पोर्टल खोलकर अपने सक्रिय S3 एक्सेस क्रेडेंशियल से ऑटो-रिन्यू रद्द कर सकते हैं, कार्ड अपडेट कर सकते हैं या इनवॉइस डाउनलोड कर सकते हैं।",
             answer_note: Some(
-                "क्योंकि S3nomi कोई ईमेल पता सहेजता नहीं है, इसलिए खातों को ईमेल से खोजा, सत्यापित या रद्द नहीं किया जा सकता। अपने S3 एक्सेस क्रेडेंशियल को रिकवरी किट या पासवर्ड मैनेजर में सुरक्षित रखें।",
+                "क्योंकि s3nomi कोई ईमेल पता सहेजता नहीं है, इसलिए खातों को ईमेल से खोजा, सत्यापित या रद्द नहीं किया जा सकता। अपने S3 एक्सेस क्रेडेंशियल को रिकवरी किट या पासवर्ड मैनेजर में सुरक्षित रखें।",
             ),
             link_href: Some("/pricing#manage-billing"),
             link_label: Some("सदस्यता और बिलिंग प्रबंधित करें"),
@@ -1602,7 +1602,7 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
             question: "उजागर हुई कुंजी कैसे बदलूँ या क्रेडेंशियल खो जाने पर क्या करूँ?",
             answer: "यदि आपकी S3 एक्सेस कुंजियाँ उजागर हो गई हैं, तो तुरंत मूल्य पृष्ठ पर अपने S3 एक्सेस क्रेडेंशियल रोटेट करें—इससे आपकी लॉगिन कुंजियाँ बदल जाती हैं और किसी भी फ़ाइल को दोबारा अपलोड या एन्क्रिप्ट नहीं करना पड़ता।",
             answer_note: Some(
-                "यदि आप अपने क्रेडेंशियल खो चुके हैं, तो अपनी सहेजी गई रिकवरी किट दोबारा खोलें (या अभी तक क्लेम न करने पर 30 दिनों के भीतर सहेजा गया स्वागत लिंक खोलें)। चूँकि S3nomi कोई ईमेल पता नहीं रखता, हम ईमेल से रीसेट नहीं भेज सकते।",
+                "यदि आप अपने क्रेडेंशियल खो चुके हैं, तो अपनी सहेजी गई रिकवरी किट दोबारा खोलें (या अभी तक क्लेम न करने पर 30 दिनों के भीतर सहेजा गया स्वागत लिंक खोलें)। चूँकि s3nomi कोई ईमेल पता नहीं रखता, हम ईमेल से रीसेट नहीं भेज सकते।",
             ),
             link_href: Some("/pricing#rotate-keys"),
             link_label: Some("S3 एक्सेस क्रेडेंशियल रोटेट करें"),
@@ -1611,7 +1611,7 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "मेरा पैसा कहाँ जाता है?",
-            answer: "आपका भुगतान सेवा चलाने, Autonomi नेटवर्क पर स्थायी स्टोरेज का खर्च चुकाने और हमारे ओपन-सोर्स S3nomi ऐप व भविष्य के सत्यापित नोड सॉफ़्टवेयर को विकसित करने में लगता है। हमारे क्लाइंट ऐप ओपन-सोर्स हैं; गेटवे सर्वर फिलहाल गोपनीयता समझौते (NDA) के तहत ऑडिट के लिए उपलब्ध है।",
+            answer: "आपका भुगतान सेवा चलाने, Autonomi नेटवर्क पर स्थायी स्टोरेज का खर्च चुकाने और हमारे ओपन-सोर्स s3nomi ऐप व भविष्य के सत्यापित नोड सॉफ़्टवेयर को विकसित करने में लगता है। हमारे क्लाइंट ऐप ओपन-सोर्स हैं; गेटवे सर्वर फिलहाल गोपनीयता समझौते (NDA) के तहत ऑडिट के लिए उपलब्ध है।",
             answer_note: None,
             link_href: Some("/mission"),
             link_label: Some("हमारा मिशन पढ़ें"),
@@ -1619,7 +1619,7 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
         },
         FaqSimpleItem {
             anchor_id: None,
-            question: "क्या S3nomi भविष्य के क्वांटम कंप्यूटरों से सुरक्षित है?",
+            question: "क्या s3nomi भविष्य के क्वांटम कंप्यूटरों से सुरक्षित है?",
             answer: "मुख्य रिकवरी मेटाडेटा, डिवाइस पेयरिंग और वेबसाइट कनेक्शन पहले ही आधुनिक पोस्ट-क्वांटम सुरक्षा का उपयोग करते हैं, और 256-बिट यादृच्छिक कुंजियाँ भविष्य के क्वांटम हमलों के विरुद्ध मज़बूत सुरक्षा देती हैं। पासफ़्रेज़ के लिए लंबा और यादृच्छिक वाक्यांश चुनें; सामान्य ब्राउज़र प्रमाणपत्र जैसी कुछ बाहरी परतें अभी भी पारंपरिक एन्क्रिप्शन पर चलती हैं।",
             answer_note: None,
             link_href: None,
@@ -1629,7 +1629,7 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: None,
             question: "क्या मैं प्रीपेड गिफ़्ट कार्ड से भुगतान कर सकता हूँ, Tor उपयोग कर सकता हूँ, या Stripe से अपना IP छिपा सकता हूँ?",
-            answer: "हाँ। हमारे बिना ऑटो-रिन्यू वाले 1-वर्षीय प्रीपेड पास ($100 / 100 GiB / 365 दिन) और 6-माह के स्टार्टर पास ($40 / 40 GiB / 180 दिन) एक-बारगी भुगतान लेते हैं। महत्वपूर्ण चेतावनी: जहाँ S3nomi कोई स्थायी IP लॉग या ईमेल नहीं रखता, वहीं Stripe ज़ीरो-IP नहीं है—चेकआउट खोलते ही Stripe आपका IP पता, ब्राउज़र/डिवाइस एंटी-फ्रॉड फ़िंगरप्रिंट (Stripe Radar), कार्ड विवरण और भुगतान का समय लॉग करता है, और अमेरिकी कानूनी आदेश पर ये लॉग देने को बाध्य हो सकता है। यदि आप Stripe के लॉग से अपना असली IP दूर रखना चाहते हैं, तो अपने घरेलू Wi-Fi या मोबाइल डेटा पर वापस न आएँ। सार्वजनिक Tor एग्जिट नोड्स को गिफ़्ट कार्ड पर Stripe अक्सर ब्लॉक कर देता है, इसलिए चेकआउट से पहले किसी भरोसेमंद नो-लॉग VPN से जुड़ें: Obscura VPN (Mullvad एग्जिट के साथ टू-हॉप ब्लाइंड रूटिंग), Mullvad VPN (बिना ईमेल, नकद/Monero), IVPN (बिना ईमेल, नकद/Monero, मल्टी-हॉप), या Proton VPN (स्विस ऑडिटेड नो-लॉग और साफ़ IP पूल)। साथ ही, चूँकि s3nomi LLC एक अमेरिकी मर्चेंट (Bremerton, WA) है, अमेरिकी गिफ़्ट कार्ड के लिए यूएस VPN एग्जिट चुनें (अपंजीकृत कार्ड पर ज़िप कोड छोड़ें विकल्प चुनें)। अमेरिका के बाहर के केवल-घरेलू गिफ़्ट कार्ड अक्सर क्रॉस-बॉर्डर अमेरिकी शुल्क पर अस्वीकार हो जाते हैं—अंतरराष्ट्रीय ऑनलाइन अमेरिकी भुगतान चालू वाला कार्ड और कार्ड के देश से मेल खाने वाला गैर-EEA VPN एग्जिट चुनें (EEA एग्जिट कभी न चुनें)।",
+            answer: "हाँ। हमारे बिना ऑटो-रिन्यू वाले 1-वर्षीय प्रीपेड पास ($100 / 100 GiB / 365 दिन) और 6-माह के स्टार्टर पास ($40 / 40 GiB / 180 दिन) एक-बारगी भुगतान लेते हैं। महत्वपूर्ण चेतावनी: जहाँ s3nomi कोई स्थायी IP लॉग या ईमेल नहीं रखता, वहीं Stripe ज़ीरो-IP नहीं है—चेकआउट खोलते ही Stripe आपका IP पता, ब्राउज़र/डिवाइस एंटी-फ्रॉड फ़िंगरप्रिंट (Stripe Radar), कार्ड विवरण और भुगतान का समय लॉग करता है, और अमेरिकी कानूनी आदेश पर ये लॉग देने को बाध्य हो सकता है। यदि आप Stripe के लॉग से अपना असली IP दूर रखना चाहते हैं, तो अपने घरेलू Wi-Fi या मोबाइल डेटा पर वापस न आएँ। सार्वजनिक Tor एग्जिट नोड्स को गिफ़्ट कार्ड पर Stripe अक्सर ब्लॉक कर देता है, इसलिए चेकआउट से पहले किसी भरोसेमंद नो-लॉग VPN से जुड़ें: Obscura VPN (Mullvad एग्जिट के साथ टू-हॉप ब्लाइंड रूटिंग), Mullvad VPN (बिना ईमेल, नकद/Monero), IVPN (बिना ईमेल, नकद/Monero, मल्टी-हॉप), या Proton VPN (स्विस ऑडिटेड नो-लॉग और साफ़ IP पूल)। साथ ही, चूँकि s3nomi LLC एक अमेरिकी मर्चेंट (Bremerton, WA) है, अमेरिकी गिफ़्ट कार्ड के लिए यूएस VPN एग्जिट चुनें (अपंजीकृत कार्ड पर ज़िप कोड छोड़ें विकल्प चुनें)। अमेरिका के बाहर के केवल-घरेलू गिफ़्ट कार्ड अक्सर क्रॉस-बॉर्डर अमेरिकी शुल्क पर अस्वीकार हो जाते हैं—अंतरराष्ट्रीय ऑनलाइन अमेरिकी भुगतान चालू वाला कार्ड और कार्ड के देश से मेल खाने वाला गैर-EEA VPN एग्जिट चुनें (EEA एग्जिट कभी न चुनें)।",
             answer_note: None,
             link_href: Some("/pricing#renew-pass"),
             link_label: Some("प्रीपेड पास विकल्प देखें"),

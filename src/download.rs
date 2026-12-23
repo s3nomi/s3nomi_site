@@ -2138,7 +2138,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::OK);
-        assert!(html.contains("<title>Download S3nomi App and Web Vault — S3nomi</title>"));
+        assert!(html.contains("<title>Download s3nomi App and Web Vault — s3nomi</title>"));
         assert!(html.contains("rel=\"canonical\""));
         assert!(html.contains("href=\"https://s3nomi.net/download\""));
         assert!(html.contains("property=\"og:url\" content=\"https://s3nomi.net/download\""));
@@ -2201,7 +2201,7 @@ mod tests {
         assert!(html.contains("https://apps.apple.com/us/app/s3nomi/id987654321"));
         assert!(html.contains("s3nomi-v3-argon2id-tenant-salt"));
         assert!(html.contains(".s3nomi-vault-canary.v3"));
-        assert!(html.contains("Start Local S3nomi Server"));
+        assert!(html.contains("Start Local s3nomi Server"));
         assert!(html.contains("id=\"platforms\""));
         assert!(html.contains("id=\"verify\""));
         assert!(html.contains("id=\"setup\""));

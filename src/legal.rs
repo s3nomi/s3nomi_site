@@ -1712,7 +1712,7 @@ mod tests {
             crate::app::render_ssr_for_test("/terms", LegalConfig::default(), "https://s3nomi.net")
                 .await;
         assert_eq!(terms_status, axum::http::StatusCode::OK);
-        assert!(terms_html.contains("<title>Terms of Service — S3nomi</title>"));
+        assert!(terms_html.contains("<title>Terms of Service — s3nomi</title>"));
         assert!(terms_html.contains("rel=\"canonical\""));
         assert!(terms_html.contains("href=\"https://s3nomi.net/terms\""));
         assert!(terms_html.contains("property=\"og:url\" content=\"https://s3nomi.net/terms\""));
@@ -1814,7 +1814,7 @@ mod tests {
         )
         .await;
         assert_eq!(priv_status, axum::http::StatusCode::OK);
-        assert!(priv_html.contains("<title>Privacy Policy — S3nomi</title>"));
+        assert!(priv_html.contains("<title>Privacy Policy — s3nomi</title>"));
         assert!(priv_html.contains("href=\"https://staging.s3nomi.net/privacy\""));
         assert!(
             priv_html.contains("name=\"s3nomi-site-url\" content=\"https://staging.s3nomi.net\"")
@@ -1915,7 +1915,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::OK);
-        assert!(html.contains("<title>Law Enforcement Guidelines — S3nomi</title>"));
+        assert!(html.contains("<title>Law Enforcement Guidelines — s3nomi</title>"));
         assert!(html.contains("rel=\"canonical\""));
         assert!(html.contains("href=\"https://s3nomi.net/law-enforcement\""));
         assert!(

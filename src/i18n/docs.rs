@@ -89,13 +89,13 @@ pub struct DocsCopy {
 }
 
 const EN: DocsCopy = DocsCopy {
-    meta_title: "Developer docs: out-of-band reads — S3nomi",
-    meta_description: "Developer guide to S3nomi out-of-band Autonomi 4-coordinate DataMap reads, synchronous PutObject headers, zero-email account notices, and paginated/NDJSON bucket manifests.",
+    meta_title: "Developer docs: out-of-band reads — s3nomi",
+    meta_description: "Developer guide to s3nomi out-of-band Autonomi 4-coordinate DataMap reads, synchronous PutObject headers, zero-email account notices, and paginated/NDJSON bucket manifests.",
     eyebrow: "For S3 endpoint developers",
     h1: "Out-of-band reads",
-    lead: "The S3nomi gateway can tell you exactly where an object lives on the Autonomi network. Use that to fetch data directly from the network instead of streaming every byte back through the gateway.",
+    lead: "The s3nomi gateway can tell you exactly where an object lives on the Autonomi network. Use that to fetch data directly from the network instead of streaming every byte back through the gateway.",
     early_access_before_link: "These interfaces are part of the early-access service and may change. Pin your integration to what you test. Looking for our ready-to-use desktop, mobile, or browser client instead? ",
-    download_link_label: "Download the S3nomi app or launch the Web Vault",
+    download_link_label: "Download the s3nomi app or launch the Web Vault",
     early_access_after_link: ".",
 
     toc_nav_aria: "On this page",
@@ -158,7 +158,7 @@ const EN: DocsCopy = DocsCopy {
     gotchas: [
         (
             "Path-style S3 addressing and opaque CSPRNG bucket names.",
-            "S3nomi's hosted gateway (`https://s3.s3nomi.net`, region `eu-north-1`) uses path-style S3 URLs (`https://s3.s3nomi.net/{bucket}/{key}`); virtual-hosted `*.s3.<domain>` is only an optional self-hosted custom DNS-01 Caddy deployment mode. External S3 CLIs and SDKs default to virtual-hosted `{bucket}.s3.s3nomi.net` addressing and hit TLS hostname errors against `https://s3.s3nomi.net`, so configure path-style upfront: `aws configure set default.s3.addressing_style path` (`aws-cli` v2), `s3={\"addressing_style\": \"path\"}` (`boto3`), `force_path_style = true` (`rclone`), `-o s3.bucket-lookup=path` (`restic`), `.force_path_style(true)` (Rust `aws-sdk-s3`), `forcePathStyle: true` (JS `@aws-sdk/client-s3`), or `UsePathStyle = true` (Go `aws-sdk-go-v2`); `s3nomi_app` and `s3nomi-cli` use path-style natively by default. Bucket names are globally unique across tenants and default to opaque CSPRNG identifiers: use your provisioned bucket (`$S3NOMI_BUCKET`, `sn-<16-char-base32>`, e.g. `sn-a7k9m2p4q8r3t5v2`) rather than generic names like `my-bucket` (writing to another tenant's bucket fails with `403 AccessDenied`, and calling `PutBucketVersioning` on an uncreated bucket returns `404 NoSuchBucket`).",
+            "s3nomi's hosted gateway (`https://s3.s3nomi.net`, region `eu-north-1`) uses path-style S3 URLs (`https://s3.s3nomi.net/{bucket}/{key}`); virtual-hosted `*.s3.<domain>` is only an optional self-hosted custom DNS-01 Caddy deployment mode. External S3 CLIs and SDKs default to virtual-hosted `{bucket}.s3.s3nomi.net` addressing and hit TLS hostname errors against `https://s3.s3nomi.net`, so configure path-style upfront: `aws configure set default.s3.addressing_style path` (`aws-cli` v2), `s3={\"addressing_style\": \"path\"}` (`boto3`), `force_path_style = true` (`rclone`), `-o s3.bucket-lookup=path` (`restic`), `.force_path_style(true)` (Rust `aws-sdk-s3`), `forcePathStyle: true` (JS `@aws-sdk/client-s3`), or `UsePathStyle = true` (Go `aws-sdk-go-v2`); `s3nomi_app` and `s3nomi-cli` use path-style natively by default. Bucket names are globally unique across tenants and default to opaque CSPRNG identifiers: use your provisioned bucket (`$S3NOMI_BUCKET`, `sn-<16-char-base32>`, e.g. `sn-a7k9m2p4q8r3t5v2`) rather than generic names like `my-bucket` (writing to another tenant's bucket fails with `403 AccessDenied`, and calling `PutBucketVersioning` on an uncreated bucket returns `404 NoSuchBucket`).",
         ),
         (
             "You download the whole container (unless using ranged chunk reads).",
@@ -195,13 +195,13 @@ const EN: DocsCopy = DocsCopy {
 };
 
 const ES: DocsCopy = DocsCopy {
-    meta_title: "Documentación para desarrolladores: lecturas fuera de banda — S3nomi",
+    meta_title: "Documentación para desarrolladores: lecturas fuera de banda — s3nomi",
     meta_description: "Guía para desarrolladores sobre lecturas DataMap de 4 coordenadas en Autonomi fuera de banda, encabezados PutObject síncronos, avisos de cuenta sin correo y manifiestos paginados/NDJSON.",
     eyebrow: "Para desarrolladores de puntos de conexión S3",
     h1: "Lecturas fuera de banda",
-    lead: "La pasarela S3nomi puede indicarles exactamente dónde vive un objeto en la red Autonomi. Usen esa información para obtener los datos directamente de la red en lugar de transmitir cada byte de vuelta a través de la pasarela.",
+    lead: "La pasarela s3nomi puede indicarles exactamente dónde vive un objeto en la red Autonomi. Usen esa información para obtener los datos directamente de la red en lugar de transmitir cada byte de vuelta a través de la pasarela.",
     early_access_before_link: "Estas interfaces forman parte del servicio de acceso anticipado y pueden cambiar. Fijen su integración a lo que prueben. ¿Buscan en cambio nuestro cliente listo para usar de escritorio, móvil o navegador? ",
-    download_link_label: "Descarguen la app de S3nomi o abran la Bóveda Web",
+    download_link_label: "Descarguen la app de s3nomi o abran la Bóveda Web",
     early_access_after_link: ".",
 
     toc_nav_aria: "En esta página",
@@ -264,7 +264,7 @@ const ES: DocsCopy = DocsCopy {
     gotchas: [
         (
             "Direccionamiento S3 de estilo ruta y nombres de bucket CSPRNG opacos.",
-            "La pasarela alojada de S3nomi (`https://s3.s3nomi.net`, región `eu-north-1`) utiliza URLs S3 de estilo ruta (`https://s3.s3nomi.net/{bucket}/{key}`); el modo virtual-hosted `*.s3.<domain>` es únicamente una opción de despliegue propio con Caddy DNS-01. Las CLI y los SDK S3 externos usan por defecto el direccionamiento virtual-hosted `{bucket}.s3.s3nomi.net` y sufren errores de nombre de host TLS contra `https://s3.s3nomi.net`, así que configuren estilo ruta desde el inicio: `aws configure set default.s3.addressing_style path` (`aws-cli` v2), `s3={\"addressing_style\": \"path\"}` (`boto3`), `force_path_style = true` (`rclone`), `-o s3.bucket-lookup=path` (`restic`), `.force_path_style(true)` (Rust `aws-sdk-s3`), `forcePathStyle: true` (JS `@aws-sdk/client-s3`) o `UsePathStyle = true` (Go `aws-sdk-go-v2`); `s3nomi_app` y `s3nomi-cli` usan estilo ruta de forma nativa por defecto. Los nombres de bucket son únicos globalmente entre inquilinos y usan identificadores CSPRNG opacos por defecto: utilicen su bucket aprovisionado (`$S3NOMI_BUCKET`, `sn-<16-char-base32>`, p. ej. `sn-a7k9m2p4q8r3t5v2`) en lugar de nombres genéricos como `my-bucket` (escribir en el bucket de otro inquilino falla con `403 AccessDenied`, y llamar a `PutBucketVersioning` sobre un bucket inexistente devuelve `404 NoSuchBucket`).",
+            "La pasarela alojada de s3nomi (`https://s3.s3nomi.net`, región `eu-north-1`) utiliza URLs S3 de estilo ruta (`https://s3.s3nomi.net/{bucket}/{key}`); el modo virtual-hosted `*.s3.<domain>` es únicamente una opción de despliegue propio con Caddy DNS-01. Las CLI y los SDK S3 externos usan por defecto el direccionamiento virtual-hosted `{bucket}.s3.s3nomi.net` y sufren errores de nombre de host TLS contra `https://s3.s3nomi.net`, así que configuren estilo ruta desde el inicio: `aws configure set default.s3.addressing_style path` (`aws-cli` v2), `s3={\"addressing_style\": \"path\"}` (`boto3`), `force_path_style = true` (`rclone`), `-o s3.bucket-lookup=path` (`restic`), `.force_path_style(true)` (Rust `aws-sdk-s3`), `forcePathStyle: true` (JS `@aws-sdk/client-s3`) o `UsePathStyle = true` (Go `aws-sdk-go-v2`); `s3nomi_app` y `s3nomi-cli` usan estilo ruta de forma nativa por defecto. Los nombres de bucket son únicos globalmente entre inquilinos y usan identificadores CSPRNG opacos por defecto: utilicen su bucket aprovisionado (`$S3NOMI_BUCKET`, `sn-<16-char-base32>`, p. ej. `sn-a7k9m2p4q8r3t5v2`) en lugar de nombres genéricos como `my-bucket` (escribir en el bucket de otro inquilino falla con `403 AccessDenied`, y llamar a `PutBucketVersioning` sobre un bucket inexistente devuelve `404 NoSuchBucket`).",
         ),
         (
             "Descargan el contenedor completo (salvo que usen lecturas de fragmentos por rango).",
@@ -301,13 +301,13 @@ const ES: DocsCopy = DocsCopy {
 };
 
 const AR: DocsCopy = DocsCopy {
-    meta_title: "وثائق المطورين: القراءة خارج النطاق — S3nomi",
+    meta_title: "وثائق المطورين: القراءة خارج النطاق — s3nomi",
     meta_description: "دليل المطورين لقراءة DataMap رباعية الإحداثيات خارج النطاق على شبكة Autonomi، وترويسات PutObject المتزامنة، وإشعارات الحساب دون بريد إلكتروني، وقوائم البيان المقسّمة وNDJSON.",
     eyebrow: "لمطوري نقاط نهاية S3",
     h1: "القراءة خارج النطاق",
-    lead: "تستطيع بوابة S3nomi إخبارك بمكان وجود الكائن على شبكة Autonomi بالضبط. استخدم ذلك لجلب البيانات مباشرة من الشبكة بدل تمرير كل بايت عبر البوابة.",
+    lead: "تستطيع بوابة s3nomi إخبارك بمكان وجود الكائن على شبكة Autonomi بالضبط. استخدم ذلك لجلب البيانات مباشرة من الشبكة بدل تمرير كل بايت عبر البوابة.",
     early_access_before_link: "هذه الواجهات جزء من خدمة الوصول المبكر وقد تتغير. ثبّت تكاملك على ما تختبره. هل تبحث بدلًا من ذلك عن تطبيقنا الجاهز لسطح المكتب أو الجوال أو المتصفح؟ ",
-    download_link_label: "نزّل تطبيق S3nomi أو شغّل خزنة الويب",
+    download_link_label: "نزّل تطبيق s3nomi أو شغّل خزنة الويب",
     early_access_after_link: ".",
 
     toc_nav_aria: "في هذه الصفحة",
@@ -370,7 +370,7 @@ const AR: DocsCopy = DocsCopy {
     gotchas: [
         (
             "عنونة S3 بنمط المسار وأسماء الحاويات المعتمة CSPRNG.",
-            "تستخدم بوابة S3nomi المستضافة (`https://s3.s3nomi.net`، المنطقة `eu-north-1`) عناوين S3 بنمط المسار (`https://s3.s3nomi.net/{bucket}/{key}`)؛ والنمط الافتراضي للمضيف `*.s3.<domain>` متاح فقط كخيار نشر ذاتي عبر Caddy DNS-01. تعتمد أدوات CLI وحزم SDK الخارجية لـ S3 افتراضيًا العنونة الافتراضية للمضيف `{bucket}.s3.s3nomi.net` فتواجه أخطاء تطابق اسم المضيف TLS أمام `https://s3.s3nomi.net`، لذا اضبط نمط المسار مسبقًا: `aws configure set default.s3.addressing_style path` (`aws-cli` v2)، أو `s3={\"addressing_style\": \"path\"}` (`boto3`)، أو `force_path_style = true` (`rclone`)، أو `-o s3.bucket-lookup=path` (`restic`)، أو `.force_path_style(true)` (Rust `aws-sdk-s3`)، أو `forcePathStyle: true` (JS `@aws-sdk/client-s3`)، أو `UsePathStyle = true` (Go `aws-sdk-go-v2`)؛ بينما يستخدم `s3nomi_app` و`s3nomi-cli` نمط المسار أصليًا بشكل افتراضي. أسماء الحاويات فريدة عالميًا عبر المستأجرين وتُخصَّص افتراضيًا بمعرّفات CSPRNG معتمة: استخدم حاويتك المخصّصة (`$S3NOMI_BUCKET`، بصيغة `sn-<16-char-base32>`، مثل `sn-a7k9m2p4q8r3t5v2`) بدلًا من الأسماء العامة مثل `my-bucket` (تفشل الكتابة إلى حاوية مستأجر آخر برمز `403 AccessDenied`، ويُعيد استدعاء `PutBucketVersioning` على حاوية غير منشأة الرمز `404 NoSuchBucket`).",
+            "تستخدم بوابة s3nomi المستضافة (`https://s3.s3nomi.net`، المنطقة `eu-north-1`) عناوين S3 بنمط المسار (`https://s3.s3nomi.net/{bucket}/{key}`)؛ والنمط الافتراضي للمضيف `*.s3.<domain>` متاح فقط كخيار نشر ذاتي عبر Caddy DNS-01. تعتمد أدوات CLI وحزم SDK الخارجية لـ S3 افتراضيًا العنونة الافتراضية للمضيف `{bucket}.s3.s3nomi.net` فتواجه أخطاء تطابق اسم المضيف TLS أمام `https://s3.s3nomi.net`، لذا اضبط نمط المسار مسبقًا: `aws configure set default.s3.addressing_style path` (`aws-cli` v2)، أو `s3={\"addressing_style\": \"path\"}` (`boto3`)، أو `force_path_style = true` (`rclone`)، أو `-o s3.bucket-lookup=path` (`restic`)، أو `.force_path_style(true)` (Rust `aws-sdk-s3`)، أو `forcePathStyle: true` (JS `@aws-sdk/client-s3`)، أو `UsePathStyle = true` (Go `aws-sdk-go-v2`)؛ بينما يستخدم `s3nomi_app` و`s3nomi-cli` نمط المسار أصليًا بشكل افتراضي. أسماء الحاويات فريدة عالميًا عبر المستأجرين وتُخصَّص افتراضيًا بمعرّفات CSPRNG معتمة: استخدم حاويتك المخصّصة (`$S3NOMI_BUCKET`، بصيغة `sn-<16-char-base32>`، مثل `sn-a7k9m2p4q8r3t5v2`) بدلًا من الأسماء العامة مثل `my-bucket` (تفشل الكتابة إلى حاوية مستأجر آخر برمز `403 AccessDenied`، ويُعيد استدعاء `PutBucketVersioning` على حاوية غير منشأة الرمز `404 NoSuchBucket`).",
         ),
         (
             "أنت تنزّل الحاوية كاملة (ما لم تستخدم قراءات الأجزاء بالنطاق).",
@@ -407,13 +407,13 @@ const AR: DocsCopy = DocsCopy {
 };
 
 const ZH: DocsCopy = DocsCopy {
-    meta_title: "开发者文档：带外读取 — S3nomi",
-    meta_description: "S3nomi 开发者指南：带外 Autonomi 四坐标 DataMap 读取、同步 PutObject 响应头、无邮箱账户通知以及分页/NDJSON 存储桶清单。",
+    meta_title: "开发者文档：带外读取 — s3nomi",
+    meta_description: "s3nomi 开发者指南：带外 Autonomi 四坐标 DataMap 读取、同步 PutObject 响应头、无邮箱账户通知以及分页/NDJSON 存储桶清单。",
     eyebrow: "面向 S3 端点开发者",
     h1: "带外读取",
-    lead: "S3nomi 网关可以精确告诉您对象在 Autonomi 网络上的位置。利用这些信息直接从网络获取数据，而无需将每个字节都经由网关回传。",
+    lead: "s3nomi 网关可以精确告诉您对象在 Autonomi 网络上的位置。利用这些信息直接从网络获取数据，而无需将每个字节都经由网关回传。",
     early_access_before_link: "这些接口属于抢先体验服务的一部分，可能会发生变更。请将您的集成固定在您实际测试的版本上。如果您正在寻找开箱即用的桌面端、移动端或浏览器客户端，请 ",
-    download_link_label: "下载 S3nomi 应用或启动 Web 保险库",
+    download_link_label: "下载 s3nomi 应用或启动 Web 保险库",
     early_access_after_link: "。",
 
     toc_nav_aria: "本页目录",
@@ -476,7 +476,7 @@ const ZH: DocsCopy = DocsCopy {
     gotchas: [
         (
             "路径风格 S3 寻址及不透明 CSPRNG 存储桶名称。",
-            "S3nomi 托管网关（`https://s3.s3nomi.net`，区域 `eu-north-1`）使用路径风格 S3 URL（`https://s3.s3nomi.net/{bucket}/{key}`）；虚拟托管风格 `*.s3.<domain>` 仅作为可选的自托管自定义 DNS-01 Caddy 部署模式。外部 S3 CLI 与 SDK 默认采用虚拟托管风格 `{bucket}.s3.s3nomi.net` 寻址，针对 `https://s3.s3nomi.net` 会触发 TLS 主机名不匹配错误，因此请预先配置路径风格：`aws configure set default.s3.addressing_style path`（`aws-cli` v2）、`s3={\"addressing_style\": \"path\"}`（`boto3`）、`force_path_style = true`（`rclone`）、`-o s3.bucket-lookup=path`（`restic`）、`.force_path_style(true)`（Rust `aws-sdk-s3`）、`forcePathStyle: true`（JS `@aws-sdk/client-s3`）或 `UsePathStyle = true`（Go `aws-sdk-go-v2`）；而 `s3nomi_app` 与 `s3nomi-cli` 原生默认即使用路径风格。存储桶名称在所有租户间全局唯一且默认分配不透明 CSPRNG 标识符：请使用为您配置的存储桶（`$S3NOMI_BUCKET`、`sn-<16-char-base32>`，例如 `sn-a7k9m2p4q8r3t5v2`），而不要使用 `my-bucket` 等通用名称（向他人存储桶写入会返回 `403 AccessDenied`，对未创建的存储桶调用 `PutBucketVersioning` 会返回 `404 NoSuchBucket`）。",
+            "s3nomi 托管网关（`https://s3.s3nomi.net`，区域 `eu-north-1`）使用路径风格 S3 URL（`https://s3.s3nomi.net/{bucket}/{key}`）；虚拟托管风格 `*.s3.<domain>` 仅作为可选的自托管自定义 DNS-01 Caddy 部署模式。外部 S3 CLI 与 SDK 默认采用虚拟托管风格 `{bucket}.s3.s3nomi.net` 寻址，针对 `https://s3.s3nomi.net` 会触发 TLS 主机名不匹配错误，因此请预先配置路径风格：`aws configure set default.s3.addressing_style path`（`aws-cli` v2）、`s3={\"addressing_style\": \"path\"}`（`boto3`）、`force_path_style = true`（`rclone`）、`-o s3.bucket-lookup=path`（`restic`）、`.force_path_style(true)`（Rust `aws-sdk-s3`）、`forcePathStyle: true`（JS `@aws-sdk/client-s3`）或 `UsePathStyle = true`（Go `aws-sdk-go-v2`）；而 `s3nomi_app` 与 `s3nomi-cli` 原生默认即使用路径风格。存储桶名称在所有租户间全局唯一且默认分配不透明 CSPRNG 标识符：请使用为您配置的存储桶（`$S3NOMI_BUCKET`、`sn-<16-char-base32>`，例如 `sn-a7k9m2p4q8r3t5v2`），而不要使用 `my-bucket` 等通用名称（向他人存储桶写入会返回 `403 AccessDenied`，对未创建的存储桶调用 `PutBucketVersioning` 会返回 `404 NoSuchBucket`）。",
         ),
         (
             "您下载的是整个容器（除非使用范围分块读取）。",
@@ -513,13 +513,13 @@ const ZH: DocsCopy = DocsCopy {
 };
 
 const RU: DocsCopy = DocsCopy {
-    meta_title: "Документация для разработчиков: внесетевое чтение — S3nomi",
+    meta_title: "Документация для разработчиков: внесетевое чтение — s3nomi",
     meta_description: "Руководство разработчика по внесетевому чтению 4-координатных DataMap из Autonomi, синхронным заголовкам PutObject, уведомлениям аккаунта без email и постраничным/NDJSON манифестам бакета.",
     eyebrow: "Для разработчиков S3-интеграций",
     h1: "Внесетевое чтение",
-    lead: "Шлюз S3nomi точно сообщает, где объект хранится в сети Autonomi. Используйте эти координаты для прямой загрузки из сети вместо пропускания каждого байта обратно через шлюз.",
+    lead: "Шлюз s3nomi точно сообщает, где объект хранится в сети Autonomi. Используйте эти координаты для прямой загрузки из сети вместо пропускания каждого байта обратно через шлюз.",
     early_access_before_link: "Эти интерфейсы относятся к сервису раннего доступа и могут изменяться. Привязывайте интеграцию к протестированному поведению. Ищете готовый клиент для ПК, мобильного устройства или браузера? ",
-    download_link_label: "Скачайте приложение S3nomi или откройте Веб-хранилище",
+    download_link_label: "Скачайте приложение s3nomi или откройте Веб-хранилище",
     early_access_after_link: ".",
 
     toc_nav_aria: "На этой странице",
@@ -582,7 +582,7 @@ const RU: DocsCopy = DocsCopy {
     gotchas: [
         (
             "Path-style адресация S3 и непрозрачные CSPRNG-имена бакетов.",
-            "Хостинговый шлюз S3nomi (`https://s3.s3nomi.net`, регион `eu-north-1`) использует S3 URL в формате path-style (`https://s3.s3nomi.net/{bucket}/{key}`); режим virtual-hosted `*.s3.<domain>` доступен только как опция self-hosted развёртывания Caddy с DNS-01. Внешние S3 CLI и SDK по умолчанию используют адресацию virtual-hosted `{bucket}.s3.s3nomi.net` и сталкиваются с ошибкой имени хоста TLS при обращении к `https://s3.s3nomi.net`, поэтому настройте path-style заранее: `aws configure set default.s3.addressing_style path` (`aws-cli` v2), `s3={\"addressing_style\": \"path\"}` (`boto3`), `force_path_style = true` (`rclone`), `-o s3.bucket-lookup=path` (`restic`), `.force_path_style(true)` (Rust `aws-sdk-s3`), `forcePathStyle: true` (JS `@aws-sdk/client-s3`) или `UsePathStyle = true` (Go `aws-sdk-go-v2`); при этом `s3nomi_app` и `s3nomi-cli` используют path-style нативно по умолчанию. Имена бакетов глобально уникальны между арендаторами и по умолчанию представляют собой непрозрачные CSPRNG-идентификаторы: используйте свой выделенный бакет (`$S3NOMI_BUCKET`, `sn-<16-char-base32>`, например `sn-a7k9m2p4q8r3t5v2`) вместо общих имён вроде `my-bucket` (запись в чужой бакет завершается ошибкой `403 AccessDenied`, а вызов `PutBucketVersioning` для несуществующего бакета возвращает `404 NoSuchBucket`).",
+            "Хостинговый шлюз s3nomi (`https://s3.s3nomi.net`, регион `eu-north-1`) использует S3 URL в формате path-style (`https://s3.s3nomi.net/{bucket}/{key}`); режим virtual-hosted `*.s3.<domain>` доступен только как опция self-hosted развёртывания Caddy с DNS-01. Внешние S3 CLI и SDK по умолчанию используют адресацию virtual-hosted `{bucket}.s3.s3nomi.net` и сталкиваются с ошибкой имени хоста TLS при обращении к `https://s3.s3nomi.net`, поэтому настройте path-style заранее: `aws configure set default.s3.addressing_style path` (`aws-cli` v2), `s3={\"addressing_style\": \"path\"}` (`boto3`), `force_path_style = true` (`rclone`), `-o s3.bucket-lookup=path` (`restic`), `.force_path_style(true)` (Rust `aws-sdk-s3`), `forcePathStyle: true` (JS `@aws-sdk/client-s3`) или `UsePathStyle = true` (Go `aws-sdk-go-v2`); при этом `s3nomi_app` и `s3nomi-cli` используют path-style нативно по умолчанию. Имена бакетов глобально уникальны между арендаторами и по умолчанию представляют собой непрозрачные CSPRNG-идентификаторы: используйте свой выделенный бакет (`$S3NOMI_BUCKET`, `sn-<16-char-base32>`, например `sn-a7k9m2p4q8r3t5v2`) вместо общих имён вроде `my-bucket` (запись в чужой бакет завершается ошибкой `403 AccessDenied`, а вызов `PutBucketVersioning` для несуществующего бакета возвращает `404 NoSuchBucket`).",
         ),
         (
             "Вы скачиваете весь контейнер целиком (если не используете диапазонное чтение сегментов).",
@@ -619,13 +619,13 @@ const RU: DocsCopy = DocsCopy {
 };
 
 const HI: DocsCopy = DocsCopy {
-    meta_title: "डेवलपर दस्तावेज़: आउट-ऑफ़-बैंड रीड्स — S3nomi",
-    meta_description: "S3nomi आउट-ऑफ़-बैंड Autonomi 4-निर्देशांक DataMap रीड्स, सिंक्रोनस PutObject हेडर, शून्य-ईमेल खाता सूचनाओं और पेजिनेटेड/NDJSON बकेट मैनिफ़ेस्ट के लिए डेवलपर गाइड।",
+    meta_title: "डेवलपर दस्तावेज़: आउट-ऑफ़-बैंड रीड्स — s3nomi",
+    meta_description: "s3nomi आउट-ऑफ़-बैंड Autonomi 4-निर्देशांक DataMap रीड्स, सिंक्रोनस PutObject हेडर, शून्य-ईमेल खाता सूचनाओं और पेजिनेटेड/NDJSON बकेट मैनिफ़ेस्ट के लिए डेवलपर गाइड।",
     eyebrow: "S3 एंडपॉइंट डेवलपर्स के लिए",
     h1: "आउट-ऑफ़-बैंड रीड्स",
-    lead: "S3nomi गेटवे आपको ठीक-ठीक बता सकता है कि Autonomi नेटवर्क पर कोई ऑब्जेक्ट कहाँ स्थित है। हर बाइट को गेटवे के ज़रिए वापस स्ट्रीम करने के बजाय सीधे नेटवर्क से डेटा लाने के लिए इसका उपयोग करें।",
+    lead: "s3nomi गेटवे आपको ठीक-ठीक बता सकता है कि Autonomi नेटवर्क पर कोई ऑब्जेक्ट कहाँ स्थित है। हर बाइट को गेटवे के ज़रिए वापस स्ट्रीम करने के बजाय सीधे नेटवर्क से डेटा लाने के लिए इसका उपयोग करें।",
     early_access_before_link: "ये इंटरफ़ेस अर्ली-एक्सेस सेवा का हिस्सा हैं और बदल सकते हैं। अपने एकीकरण को उसी व्यवहार पर पिन करें जिसका आप परीक्षण करते हैं। इसके बजाय क्या आप हमारा उपयोग के लिए तैयार डेस्कटॉप, मोबाइल या ब्राउज़र क्लाइंट ढूँढ रहे हैं? ",
-    download_link_label: "S3nomi ऐप डाउनलोड करें या वेब वॉल्ट खोलें",
+    download_link_label: "s3nomi ऐप डाउनलोड करें या वेब वॉल्ट खोलें",
     early_access_after_link: "।",
 
     toc_nav_aria: "इस पृष्ठ पर",
@@ -688,7 +688,7 @@ const HI: DocsCopy = DocsCopy {
     gotchas: [
         (
             "पाथ-स्टाइल S3 एड्रेसिंग और अपारदर्शी CSPRNG बकेट नाम।",
-            "S3nomi का होस्टेड गेटवे (`https://s3.s3nomi.net`, क्षेत्र `eu-north-1`) पाथ-स्टाइल S3 URL (`https://s3.s3nomi.net/{bucket}/{key}`) का उपयोग करता है; वर्चुअल-होस्टेड `*.s3.<domain>` केवल एक वैकल्पिक सेल्फ-होस्टेड कस्टम DNS-01 Caddy डिप्लॉयमेंट मोड है। बाहरी S3 CLI और SDK डिफ़ॉल्ट रूप से वर्चुअल-होस्टेड `{bucket}.s3.s3nomi.net` एड्रेसिंग का उपयोग करते हैं और `https://s3.s3nomi.net` के विरुद्ध TLS होस्टनाम त्रुटि का सामना करते हैं, इसलिए पहले ही पाथ-स्टाइल कॉन्फ़िगर करें: `aws configure set default.s3.addressing_style path` (`aws-cli` v2), `s3={\"addressing_style\": \"path\"}` (`boto3`), `force_path_style = true` (`rclone`), `-o s3.bucket-lookup=path` (`restic`), `.force_path_style(true)` (Rust `aws-sdk-s3`), `forcePathStyle: true` (JS `@aws-sdk/client-s3`), या `UsePathStyle = true` (Go `aws-sdk-go-v2`); जबकि `s3nomi_app` और `s3nomi-cli` डिफ़ॉल्ट रूप से मूल रूप में पाथ-स्टाइल का उपयोग करते हैं। बकेट नाम सभी टेनेंट में वैश्विक रूप से अद्वितीय होते हैं और डिफ़ॉल्ट रूप से अपारदर्शी CSPRNG पहचानकर्ता होते हैं: `my-bucket` जैसे सामान्य नामों के बजाय अपने आवंटित बकेट (`$S3NOMI_BUCKET`, `sn-<16-char-base32>`, जैसे `sn-a7k9m2p4q8r3t5v2`) का उपयोग करें (किसी अन्य टेनेंट के बकेट में लिखना `403 AccessDenied` के साथ विफल होता है, और अनबने बकेट पर `PutBucketVersioning` कॉल करने पर `404 NoSuchBucket` मिलता है)।",
+            "s3nomi का होस्टेड गेटवे (`https://s3.s3nomi.net`, क्षेत्र `eu-north-1`) पाथ-स्टाइल S3 URL (`https://s3.s3nomi.net/{bucket}/{key}`) का उपयोग करता है; वर्चुअल-होस्टेड `*.s3.<domain>` केवल एक वैकल्पिक सेल्फ-होस्टेड कस्टम DNS-01 Caddy डिप्लॉयमेंट मोड है। बाहरी S3 CLI और SDK डिफ़ॉल्ट रूप से वर्चुअल-होस्टेड `{bucket}.s3.s3nomi.net` एड्रेसिंग का उपयोग करते हैं और `https://s3.s3nomi.net` के विरुद्ध TLS होस्टनाम त्रुटि का सामना करते हैं, इसलिए पहले ही पाथ-स्टाइल कॉन्फ़िगर करें: `aws configure set default.s3.addressing_style path` (`aws-cli` v2), `s3={\"addressing_style\": \"path\"}` (`boto3`), `force_path_style = true` (`rclone`), `-o s3.bucket-lookup=path` (`restic`), `.force_path_style(true)` (Rust `aws-sdk-s3`), `forcePathStyle: true` (JS `@aws-sdk/client-s3`), या `UsePathStyle = true` (Go `aws-sdk-go-v2`); जबकि `s3nomi_app` और `s3nomi-cli` डिफ़ॉल्ट रूप से मूल रूप में पाथ-स्टाइल का उपयोग करते हैं। बकेट नाम सभी टेनेंट में वैश्विक रूप से अद्वितीय होते हैं और डिफ़ॉल्ट रूप से अपारदर्शी CSPRNG पहचानकर्ता होते हैं: `my-bucket` जैसे सामान्य नामों के बजाय अपने आवंटित बकेट (`$S3NOMI_BUCKET`, `sn-<16-char-base32>`, जैसे `sn-a7k9m2p4q8r3t5v2`) का उपयोग करें (किसी अन्य टेनेंट के बकेट में लिखना `403 AccessDenied` के साथ विफल होता है, और अनबने बकेट पर `PutBucketVersioning` कॉल करने पर `404 NoSuchBucket` मिलता है)।",
         ),
         (
             "आप पूरा कंटेनर डाउनलोड करते हैं (जब तक कि रेंज्ड चंक रीड्स का उपयोग न करें)।",

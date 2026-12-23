@@ -1,6 +1,6 @@
-# Contributing to S3nomi Site (`s3nomi_site`)
+# Contributing to s3nomi Site (`s3nomi_site`)
 
-Engineering workflow and contributor guide for **`s3nomi_site`**, the dual-target Rust (Edition 2024) **Leptos 0.8 + Axum 0.8** server-side rendered (`ssr`) and WebAssembly-hydrated (`hydrate`) web application for **S3nomi**.
+Engineering workflow and contributor guide for **`s3nomi_site`**, the dual-target Rust (Edition 2024) **Leptos 0.8 + Axum 0.8** server-side rendered (`ssr`) and WebAssembly-hydrated (`hydrate`) web application for **s3nomi**.
 
 Before opening a pull request or running an AI coding session, read **[AGENTS.md](AGENTS.md)** (the 10 non-negotiable engineering invariants and behavior-named testing rule) and **[SPECIFICATION.md](SPECIFICATION.md)** (wire, security, localization, accessibility, and sidecar contracts).
 

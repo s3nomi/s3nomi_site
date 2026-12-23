@@ -1,5 +1,5 @@
 //! Developer documentation: out-of-band reads using the coordinate metadata
-//! the S3nomi gateway returns. Derived from the s3nomi gateway source
+//! the s3nomi gateway returns. Derived from the s3nomi gateway source
 //! (`gateway.rs`, `manifest.rs`).
 
 use crate::app::{InlineAdvancedSwitch, PageMeta};
@@ -738,7 +738,7 @@ mod tests {
             crate::app::render_ssr_for_test("/docs", LegalConfig::default(), "https://s3nomi.net")
                 .await;
         assert_eq!(simple_status, axum::http::StatusCode::OK);
-        assert!(simple_html.contains("<title>How it works — S3nomi</title>"));
+        assert!(simple_html.contains("<title>How it works — s3nomi</title>"));
         assert!(simple_html.contains("href=\"https://s3nomi.net/docs\""));
         assert!(simple_html.contains("property=\"og:url\" content=\"https://s3nomi.net/docs\""));
         assert!(simple_html.contains("name=\"s3nomi-view-mode\" content=\"simple\""));
@@ -767,7 +767,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, axum::http::StatusCode::OK);
-        assert!(html.contains("<title>Developer docs: out-of-band reads — S3nomi</title>"));
+        assert!(html.contains("<title>Developer docs: out-of-band reads — s3nomi</title>"));
         assert!(html.contains("name=\"s3nomi-view-mode\" content=\"advanced\""));
         assert!(html.contains("href=\"https://s3nomi.net/docs\""));
         assert!(html.contains("property=\"og:url\" content=\"https://s3nomi.net/docs\""));

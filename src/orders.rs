@@ -7967,7 +7967,7 @@ fn probe_pending_order_in_queue_files(
     })
 }
 
-/// Enforces the Two-Layer 30-Country EEA Exclusion on a verified S3nomi Checkout Session:
+/// Enforces the Two-Layer 30-Country EEA Exclusion on a verified s3nomi Checkout Session:
 /// 1. Durably writes a `pr1:`-blinded `"refunded_eea_excluded"` tombstone to `<orders_path>.awaiting.jsonl`
 ///    first (`0600`, `O_NOFOLLOW`, `sync_all`, parent-dir `fsync`),
 /// 2. Cancels `sub_...` (`DELETE /v1/subscriptions/{sub_id}`) so Year 2 never re-bills,

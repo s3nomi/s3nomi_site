@@ -258,7 +258,7 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             "chrome",
             loc,
             "format_route_announced",
-            &chrome::format_route_announced(loc, "Pricing — S3nomi"),
+            &chrome::format_route_announced(loc, "Pricing — s3nomi"),
         );
 
         let h = home::home_copy(loc);
@@ -1370,7 +1370,7 @@ fn all_six_locales_enforce_zero_email_copy_and_retire_em2_email_index_claims() {
         assert!(
             !terms_copy.c4_1_after_link.contains("email if provided")
                 && !terms_copy.s12_after_link.contains("emailing you"),
-            "[{code}] terms must not claim S3nomi emails subscribers"
+            "[{code}] terms must not claim s3nomi emails subscribers"
         );
 
         let h = home::home_copy(loc);

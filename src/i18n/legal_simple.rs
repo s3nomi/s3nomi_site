@@ -116,8 +116,8 @@ const PRIVACY_SUMMARY_EN: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "Your privacy at a glance",
     disclaimer: "This summary is a non-binding plain-language overview for convenience only. The full, legally binding Privacy Policy follows immediately below.",
     bullets: &[
-        "Zero customer email addresses are stored on S3nomi servers. Card details and any optional receipt email stay only with Stripe — AND note that Stripe is NOT zero-IP: during payment, Stripe logs your IP address and anti-fraud device telemetry (Stripe Radar) under its own policy and US law.",
-        "Your files — and, by default in the S3nomi app, your file and folder names — are locked on your own device before upload, so we cannot read or browse them.",
+        "Zero customer email addresses are stored on s3nomi servers. Card details and any optional receipt email stay only with Stripe — AND note that Stripe is NOT zero-IP: during payment, Stripe logs your IP address and anti-fraud device telemetry (Stripe Radar) under its own policy and US law.",
+        "Your files — and, by default in the s3nomi app, your file and folder names — are locked on your own device before upload, so we cannot read or browse them.",
         "We keep no permanent visitor IP address logs. Short-lived operational logs stay in temporary memory without personal addresses, and regional capacity checks use anonymous, privacy-padded totals only.",
         "We never receive, store, or index your passwords, vault keys, or optional 2-of-3 family recovery cards (or who holds them).",
         "This website uses no tracking cookies, ads, or analytics and only loads Stripe after you accept the Terms to pay. Do NOT drop to raw home Wi-Fi or cellular to pay if hiding your IP from Stripe matters: use a no-log VPN like Obscura VPN, Mullvad VPN, IVPN, or Proton VPN (pick a US exit for US gift cards; non-US domestic-only gift cards often decline on cross-border charges to our US merchant, s3nomi LLC, and never pick an EEA exit).",
@@ -130,8 +130,8 @@ const PRIVACY_SUMMARY_ES: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "Tu privacidad de un vistazo",
     disclaimer: "Este resumen es una guía no vinculante en lenguaje sencillo solo para su comodidad. El texto completo y legalmente vinculante de la Política de Privacidad aparece justo debajo.",
     bullets: &[
-        "Los servidores de S3nomi no guardan correos de clientes. Los datos de la tarjeta y el correo opcional permanecen solo en Stripe — y ten en cuenta que Stripe NO es de IP cero: durante el pago, Stripe registra tu dirección IP y telemetría antifraude del dispositivo (Stripe Radar) bajo su política y la ley de EE. UU.",
-        "Tus archivos — y, por defecto en la app de S3nomi, los nombres de tus archivos y carpetas — se bloquean en tu propio dispositivo antes de subirlos, así que no podemos leerlos ni explorarlos.",
+        "Los servidores de s3nomi no guardan correos de clientes. Los datos de la tarjeta y el correo opcional permanecen solo en Stripe — y ten en cuenta que Stripe NO es de IP cero: durante el pago, Stripe registra tu dirección IP y telemetría antifraude del dispositivo (Stripe Radar) bajo su política y la ley de EE. UU.",
+        "Tus archivos — y, por defecto en la app de s3nomi, los nombres de tus archivos y carpetas — se bloquean en tu propio dispositivo antes de subirlos, así que no podemos leerlos ni explorarlos.",
         "No guardamos registros permanentes de direcciones IP. Los registros operativos breves viven en memoria temporal sin direcciones personales, y la medición de capacidad regional usa únicamente totales anónimos con margen de privacidad.",
         "Nunca recibimos, guardamos ni indexamos tus contraseñas, llaves de bóveda ni tarjetas opcionales de recuperación familiar 2 de 3 (ni quién las conserva).",
         "Este sitio no usa cookies de rastreo, anuncios ni analítica, y solo carga Stripe tras aceptar los Términos. NO uses tu Wi-Fi doméstico o red celular real si te importa ocultar tu IP ante Stripe: usa una VPN sin registros como Obscura VPN, Mullvad VPN, IVPN o Proton VPN (salida en EE. UU. para tarjetas de regalo de EE. UU.; las tarjetas solo nacionales fuera de EE. UU. suelen rechazarse ante nuestro comercio estadounidense s3nomi LLC; nunca elijas salida en el EEE).",
@@ -144,8 +144,8 @@ const PRIVACY_SUMMARY_AR: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "خصوصيتك في لمحة",
     disclaimer: "هذا الملخص نظرة عامة مبسطة وغير ملزمة للتيسير فقط. النص الكامل والملزم قانونيًا لسياسة الخصوصية يرد مباشرة أدناه.",
     bullets: &[
-        "لا تحفظ خوادم S3nomi أي عناوين بريد إلكتروني للعملاء. تبقى بيانات البطاقة وأي بريد اختياري لدى Stripe فقط — وانتبه إلى أن Stripe ليست خالية من IP: أثناء الدفع تسجّل Stripe عنوان IP الخاص بك وقياسات مكافحة الاحتيال للجهاز (Stripe Radar) وفق سياستها والقانون الأمريكي.",
-        "تُقفل ملفاتك — وأسماء ملفاتك ومجلداتك افتراضيًا في تطبيق S3nomi — على جهازك قبل الرفع، فلا يمكننا قراءتها أو تصفحها.",
+        "لا تحفظ خوادم s3nomi أي عناوين بريد إلكتروني للعملاء. تبقى بيانات البطاقة وأي بريد اختياري لدى Stripe فقط — وانتبه إلى أن Stripe ليست خالية من IP: أثناء الدفع تسجّل Stripe عنوان IP الخاص بك وقياسات مكافحة الاحتيال للجهاز (Stripe Radar) وفق سياستها والقانون الأمريكي.",
+        "تُقفل ملفاتك — وأسماء ملفاتك ومجلداتك افتراضيًا في تطبيق s3nomi — على جهازك قبل الرفع، فلا يمكننا قراءتها أو تصفحها.",
         "لا نحتفظ بسجلات دائمة لعناوين IP للزوار. تبقى سجلات التشغيل القصيرة في ذاكرة مؤقتة دون عناوين شخصية، وتستخدم فحوصات السعة الإقليمية أعدادًا مجمعة ومجهولة فقط.",
         "لا نستلم أو نخزن أو نفهرس أبدًا كلمات مرورك أو مفاتيح خزنتك أو بطاقات استرداد العائلة الاختيارية 2 من 3 (ولا من يحملها).",
         "لا يستخدم هذا الموقع ملفات تتبع أو إعلانات أو تحليلات ولا يحمّل Stripe إلا بعد قبول الشروط للدفع. لا تنتقل إلى شبكة Wi-Fi المنزلية أو بيانات الهاتف الحقيقية لإخفاء IP عن Stripe: استخدم VPN بدون سجلات مثل Obscura VPN أو Mullvad VPN أو IVPN أو Proton VPN (اختر مخرجاً أمريكياً لبطاقات الهدايا الأمريكية؛ غالباً ما تُرفض البطاقات المحلية فقط خارج أمريكا لدى التاجر الأمريكي s3nomi LLC، ولا تختر مخرج EEA).",
@@ -158,8 +158,8 @@ const PRIVACY_SUMMARY_ZH: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "隐私保护一览",
     disclaimer: "本摘要仅为方便阅读提供的非约束性通俗概览。具有法律约束力的完整《隐私政策》紧随下方。",
     bullets: &[
-        "S3nomi 服务器不存储任何客户电子邮箱。银行卡信息及可选收据邮箱仅保存在 Stripe 处——但请注意 Stripe 并非零 IP：付款期间 Stripe 会依据自身政策及美国法律记录您的 IP 地址与设备反欺诈遥测（Stripe Radar）。",
-        "您的文件——以及在 S3nomi 应用中默认情况下的文件和文件夹名称——都会在上传前于您自己的设备上锁定，因此我们无法阅读或浏览。",
+        "s3nomi 服务器不存储任何客户电子邮箱。银行卡信息及可选收据邮箱仅保存在 Stripe 处——但请注意 Stripe 并非零 IP：付款期间 Stripe 会依据自身政策及美国法律记录您的 IP 地址与设备反欺诈遥测（Stripe Radar）。",
+        "您的文件——以及在 s3nomi 应用中默认情况下的文件和文件夹名称——都会在上传前于您自己的设备上锁定，因此我们无法阅读或浏览。",
         "我们不保留永久的访客 IP 地址日志。短期运行日志仅保存在不含个人地址的临时内存中，区域容量统计也只使用匿名的隐私保护汇总数值。",
         "我们从不接收、保存或索引您的密码、保险库密钥，也不记录可选的 2-of-3 家庭恢复卡或持卡人信息。",
         "本网站不使用追踪 Cookie、广告或分析脚本，仅在您同意条款开始付款时加载 Stripe。若需向 Stripe 隐藏真实 IP，请勿使用家庭 Wi-Fi 或蜂窝网络直接付款：请先连接无日志 VPN，如 Obscura VPN、Mullvad VPN、IVPN 或 Proton VPN（美国礼品卡请选择美国出口；非美国本土礼品卡在向美国商户 s3nomi LLC 跨境付款时常被拒；切勿选择 EEA 出口）。",
@@ -172,8 +172,8 @@ const PRIVACY_SUMMARY_RU: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "Ваша приватность в двух словах",
     disclaimer: "Это краткое изложение носит исключительно ознакомительный и необязательный характер. Полный юридически обязательный текст Политики конфиденциальности приведён сразу ниже.",
     bullets: &[
-        "На серверах S3nomi не хранится ни одного email клиентов. Данные карты и необязательная почта остаются только у Stripe — но учтите, что Stripe НЕ является сервисом без IP: при оплате Stripe записывает ваш IP-адрес и антифрод-телеметрию устройства (Stripe Radar) по своей политике и законам США.",
-        "Ваши файлы — а в приложении S3nomi по умолчанию и названия файлов и папок — запираются на вашем устройстве до отправки, поэтому мы не можем их читать или просматривать.",
+        "На серверах s3nomi не хранится ни одного email клиентов. Данные карты и необязательная почта остаются только у Stripe — но учтите, что Stripe НЕ является сервисом без IP: при оплате Stripe записывает ваш IP-адрес и антифрод-телеметрию устройства (Stripe Radar) по своей политике и законам США.",
+        "Ваши файлы — а в приложении s3nomi по умолчанию и названия файлов и папок — запираются на вашем устройстве до отправки, поэтому мы не можем их читать или просматривать.",
         "Мы не ведём постоянных журналов IP-адресов. Короткие рабочие журналы находятся во временной памяти без личных адресов, а оценка нагрузки по регионам использует только анонимные обобщённые счётчики.",
         "Мы никогда не получаем, не храним и не индексируем ваши пароли, ключи хранилища или необязательные семейные карточки восстановления 2 из 3 (как и сведения о том, у кого они хранятся).",
         "На сайте нет отслеживающих cookie, рекламы и аналитики, а Stripe загружается только после принятия Условий при оплате. НЕ переходите на домашний Wi-Fi или мобильную сеть, чтобы скрыть IP от Stripe: используйте VPN без логов — Obscura VPN, Mullvad VPN, IVPN или Proton VPN (для карт США нужен выход в США; локальные подарочные карты вне США часто отклоняются у американского мерчанта s3nomi LLC; не выбирайте выход ЕЭЗ).",
@@ -186,8 +186,8 @@ const PRIVACY_SUMMARY_HI: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "आपकी गोपनीयता एक नज़र में",
     disclaimer: "यह सारांश केवल सुविधा के लिए दिया गया एक गैर-बाध्यकारी सरल अवलोकन है। पूर्ण और कानूनी रूप से बाध्यकारी गोपनीयता नीति ठीक नीचे दी गई है।",
     bullets: &[
-        "S3nomi सर्वर पर कोई भी ईमेल पता सहेजा नहीं जाता। कार्ड विवरण और वैकल्पिक रसीद ईमेल केवल Stripe के पास रहते हैं — पर ध्यान दें कि Stripe ज़ीरो-IP नहीं है: भुगतान के दौरान Stripe अपनी नीति और अमेरिकी कानून के तहत आपका IP पता व एंटी-फ्रॉड डिवाइस टेलीमेट्री (Stripe Radar) लॉग करता है।",
-        "आपकी फ़ाइलें — और S3nomi ऐप में डिफ़ॉल्ट रूप से फ़ाइल व फ़ोल्डर के नाम भी — अपलोड से पहले आपके डिवाइस पर लॉक हो जाते हैं, इसलिए हम उन्हें पढ़ या देख नहीं सकते।",
+        "s3nomi सर्वर पर कोई भी ईमेल पता सहेजा नहीं जाता। कार्ड विवरण और वैकल्पिक रसीद ईमेल केवल Stripe के पास रहते हैं — पर ध्यान दें कि Stripe ज़ीरो-IP नहीं है: भुगतान के दौरान Stripe अपनी नीति और अमेरिकी कानून के तहत आपका IP पता व एंटी-फ्रॉड डिवाइस टेलीमेट्री (Stripe Radar) लॉग करता है।",
+        "आपकी फ़ाइलें — और s3nomi ऐप में डिफ़ॉल्ट रूप से फ़ाइल व फ़ोल्डर के नाम भी — अपलोड से पहले आपके डिवाइस पर लॉक हो जाते हैं, इसलिए हम उन्हें पढ़ या देख नहीं सकते।",
         "हम स्थायी विज़िटर IP पते लॉग नहीं रखते। अल्पकालिक संचालन लॉग बिना व्यक्तिगत पतों के अस्थायी मेमोरी में रहते हैं, और क्षेत्रीय क्षमता गणना केवल गुमनाम, गोपनीयता-सुरक्षित योग का उपयोग करती है।",
         "हम कभी आपके पासवर्ड, वॉल्ट कुंजियाँ या वैकल्पिक 2-ऑफ़-3 पारिवारिक रिकवरी कार्ड (या उन्हें कौन रखता है) प्राप्त, संग्रहीत या अनुक्रमित नहीं करते।",
         "यह वेबसाइट कोई ट्रैकिंग कुकी, विज्ञापन या एनालिटिक्स उपयोग नहीं करती और केवल शर्तें स्वीकार करने के बाद Stripe लोड करती है। Stripe से अपना IP छिपाने के लिए घरेलू Wi-Fi या मोबाइल डेटा से भुगतान न करें: Obscura VPN, Mullvad VPN, IVPN, या Proton VPN जैसे नो-लॉग VPN उपयोग करें (अमेरिकी गिफ़्ट कार्ड के लिए यूएस एग्जिट चुनें; गैर-अमेरिकी घरेलू गिफ़्ट कार्ड हमारे अमेरिकी मर्चेंट s3nomi LLC पर अक्सर अस्वीकार होते हैं; EEA एग्जिट कभी न चुनें)।",
@@ -303,10 +303,10 @@ pub const fn law_enforcement_plain_summary(locale: SiteLocale) -> &'static Legal
 
 const LIMITS_SUMMARY_EN: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     badge: "Security boundaries & limits",
-    heading: "What S3nomi + a VPN + prepaid cards or crypto does NOT protect against",
+    heading: "What s3nomi + a VPN + prepaid cards or crypto does NOT protect against",
     disclaimer: "Like Tails and SecureDrop, we believe honest security means telling you clearly where technical protections stop before you rely on them:",
     bullets: &[
-        "Compromised devices, OS cloud backups & spyware: Encryption runs on your device. If your phone or computer has malware, malicious browser extensions, OS screen-capture/AI-recall features, or cloud sync (iCloud, OneDrive, Google Drive) backing up your Downloads folder (.s3nomi-kit) or screenshots of your 24 words, S3nomi cannot protect your files or keys.",
+        "Compromised devices, OS cloud backups & spyware: Encryption runs on your device. If your phone or computer has malware, malicious browser extensions, OS screen-capture/AI-recall features, or cloud sync (iCloud, OneDrive, Google Drive) backing up your Downloads folder (.s3nomi-kit) or screenshots of your 24 words, s3nomi cannot protect your files or keys.",
         "Cash gift-card store CCTV & receipt trails, or public Stripe crypto blockchain tracing: Buying a prepaid gift card with cash still leaves an activation timestamp and store/register ID with the card issuer (correlatable with store/parking-lot CCTV, license-plate readers, or checking the card balance online without a VPN). Paying via Stripe Crypto / stablecoins (USDC) records your wallet address and funding history permanently on a public blockchain, traceable to KYC exchanges or un-VPN'd wallet RPC calls.",
         "Stripe browser & device fingerprinting across profiles: A VPN hides your IP address from Stripe, not your browser fingerprint. When Stripe's payment script runs, it collects screen, graphics (WebGL/Canvas), timezone, and browser traits that can link an 'anonymous' checkout to everyday Stripe purchases in the same browser profile (use a separate clean browser profile or VM whose timezone matches your VPN exit).",
         "Global traffic correlation, VPN drops & direct P2P leaks: Even audited no-log or two-hop blind VPNs (Obscura VPN, Mullvad VPN, IVPN, Proton VPN) cannot defeat a nation-state adversary watching traffic enter your ISP and hit Stripe or our Finland servers at the same millisecond, nor protect you if your VPN disconnects without a firewall kill-switch or if direct P2P (QUIC / WebRTC Direct) bypasses the VPN tunnel.",
@@ -318,10 +318,10 @@ const LIMITS_SUMMARY_EN: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
 
 const LIMITS_SUMMARY_ES: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     badge: "Límites y alcance de seguridad",
-    heading: "Contra qué NO protege el conjunto S3nomi + VPN + tarjetas prepagadas o cripto",
+    heading: "Contra qué NO protege el conjunto s3nomi + VPN + tarjetas prepagadas o cripto",
     disclaimer: "Al igual que Tails y SecureDrop, creemos que la seguridad honesta consiste en explicar claramente dónde terminan las protecciones técnicas antes de confiar en ellas:",
     bullets: &[
-        "Dispositivos comprometidos, copias en la nube del sistema y software espía: El cifrado ocurre en tu dispositivo. Si tu equipo tiene malware, extensiones maliciosas, funciones de captura/recuerdo con IA o sincronización en la nube (iCloud, OneDrive, Google Drive) respaldando tu carpeta Descargas (.s3nomi-kit) o capturas de tus 24 palabras, S3nomi no puede proteger tus archivos ni tus llaves.",
+        "Dispositivos comprometidos, copias en la nube del sistema y software espía: El cifrado ocurre en tu dispositivo. Si tu equipo tiene malware, extensiones maliciosas, funciones de captura/recuerdo con IA o sincronización en la nube (iCloud, OneDrive, Google Drive) respaldando tu carpeta Descargas (.s3nomi-kit) o capturas de tus 24 palabras, s3nomi no puede proteger tus archivos ni tus llaves.",
         "Cámaras CCTV y recibos al comprar tarjetas con efectivo, o rastreo en cadenas públicas con cripto: Una tarjeta prepagada comprada en efectivo deja hora de activación y caja/tienda ante el emisor (correlacionable con cámaras CCTV, lectores de matrículas o consultas de saldo sin VPN). Pagar con Stripe Crypto / monedas estables (USDC) deja tu billetera e historial para siempre en una cadena pública, rastreable hacia casas de cambio KYC o llamadas RPC sin VPN.",
         "Huella digital del navegador y dispositivo en Stripe entre perfiles: Una VPN oculta tu IP ante Stripe, no la huella de tu navegador. Al cargarse Stripe, recopila pantalla, WebGL/Canvas, zona horaria y rasgos del navegador que pueden vincular una compra 'anónima' con compras diarias en el mismo perfil (usa un perfil limpio separado o una máquina virtual con la misma zona horaria de la salida VPN).",
         "Correlación global de tráfico, caídas de VPN y fugas P2P directas: Incluso las VPN sin registros auditadas o de dos saltos (Obscura VPN, Mullvad VPN, IVPN, Proton VPN) no pueden vencer a un adversario estatal que observe el tráfico entrando a tu ISP y llegando a Stripe o a nuestros servidores en Finlandia al mismo tiempo, ni protegerte si cae la VPN sin kill-switch o si P2P directo (QUIC / WebRTC Direct) elude el túnel.",
@@ -333,10 +333,10 @@ const LIMITS_SUMMARY_ES: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
 
 const LIMITS_SUMMARY_AR: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     badge: "حدود الأمان ونطاق الحماية",
-    heading: "ما الذي لا تحميك منه منظومة S3nomi مع VPN وبطاقات مسبقة الدفع أو العملات الرقمية",
+    heading: "ما الذي لا تحميك منه منظومة s3nomi مع VPN وبطاقات مسبقة الدفع أو العملات الرقمية",
     disclaimer: "مثل Tails وSecureDrop، نؤمن بأن الأمان الصادق يعني توضيح أين تتوقف الحماية التقنية بوضوح قبل الاعتماد عليها:",
     bullets: &[
-        "الأجهزة المخترقة والنسخ الاحتياطي السحابي للنظام وبرامج التجسس: يجري التشفير على جهازك. إذا كان جهازك مصابًا ببرمجيات خبيثة أو إضافات متصفح ضارة أو ميزات تصوير الشاشة/الذكاء الاصطناعي أو مزامنة سحابية (iCloud أو OneDrive أو Google Drive) تنسخ مجلد التنزيلات (.s3nomi-kit) أو صور كلماتك الـ24، فلا تستطيع S3nomi حماية ملفاتك أو مفاتيحك.",
+        "الأجهزة المخترقة والنسخ الاحتياطي السحابي للنظام وبرامج التجسس: يجري التشفير على جهازك. إذا كان جهازك مصابًا ببرمجيات خبيثة أو إضافات متصفح ضارة أو ميزات تصوير الشاشة/الذكاء الاصطناعي أو مزامنة سحابية (iCloud أو OneDrive أو Google Drive) تنسخ مجلد التنزيلات (.s3nomi-kit) أو صور كلماتك الـ24، فلا تستطيع s3nomi حماية ملفاتك أو مفاتيحك.",
         "كاميرات المتاجر وإيصالات البطاقات النقدية، أو تتبّع البلوكشين في مدفوعات Stripe Crypto: شراء بطاقة هدايا نقدًا يترك وقت التفعيل ورقم المتجر والصندوق لدى المُصدر (يمكن ربطه بكاميرات المراقبة أو قارئات اللوحات أو فحص الرصيد دون VPN). الدفع عبر Stripe Crypto / USDC يسجّل عنوان محفظتك وتاريخها بشكل دائم على بلوكشين عام قابل للتتبع إلى منصات KYC أو طلبات RPC دون VPN.",
         "بصمة المتصفح والجهاز لدى Stripe عبر الملفات الشخصية: تخفي الـ VPN عنوان IP عن Stripe لا بصمة المتصفح. يجمع نص Stripe بيانات الشاشة وWebGL/Canvas والمنطقة الزمنية وخصائص المتصفح مما قد يربط عملية شراء «مجهولة» بمشترياتك اليومية في ملف المتصفح نفسه (استخدم ملف متصفح نظيفًا منفصلًا أو جهازًا افتراضيًا يطابق المنطقة الزمنية لمخرج VPN).",
         "ربط حركة المرور العالمي وانقطاع VPN وتسربات P2P المباشرة: حتى شبكات VPN الموثوقة أو ذات القفزتين (Obscura VPN وMullvad VPN وIVPN وProton VPN) لا تمنع خصمًا دوليًا يراقب خروج البيانات من مزودك ووصولها إلى Stripe أو خوادمنا في فنلندا في اللحظة نفسها، ولا تحميك عند انقطاع VPN دون قاطع اتصال (kill-switch) أو تجاوز P2P المباشر (QUIC / WebRTC Direct) للنفق.",
@@ -348,10 +348,10 @@ const LIMITS_SUMMARY_AR: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
 
 const LIMITS_SUMMARY_ZH: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     badge: "安全边界与局限",
-    heading: "S3nomi + VPN + 预付卡或加密货币组合无法防备的风险",
+    heading: "s3nomi + VPN + 预付卡或加密货币组合无法防备的风险",
     disclaimer: "如同 Tails 与 SecureDrop，我们认为诚实的安全意味着在您依赖保护之前，清楚说明技术防护的边界：",
     bullets: &[
-        "设备中毒、系统云备份与间谍软件：加密发生在您的设备上。若电脑或手机感染恶意软件、恶意浏览器扩展、系统截屏/AI 回顾功能，或 iCloud / OneDrive / Google Drive 自动同步了“下载”文件夹（.s3nomi-kit）或 24 个助记词截图，S3nomi 无法保护您的文件或密钥。",
+        "设备中毒、系统云备份与间谍软件：加密发生在您的设备上。若电脑或手机感染恶意软件、恶意浏览器扩展、系统截屏/AI 回顾功能，或 iCloud / OneDrive / Google Drive 自动同步了“下载”文件夹（.s3nomi-kit）或 24 个助记词截图，s3nomi 无法保护您的文件或密钥。",
         "现金购卡的门店监控与小票，或 Stripe 加密货币的公链追踪：现金购买零售礼品卡仍会在发卡商处留下激活时间及门店/收银台编号（可与监控录像、车牌识别或未挂 VPN 查余额记录关联）。使用 Stripe Crypto / USDC 付款会将钱包地址与资金来源永久记录在公共区块链上，可被追踪至实名交易所或未挂 VPN 的 RPC 节点请求。",
         "Stripe 跨配置浏览器与设备指纹关联：VPN 向 Stripe 隐藏的是 IP，不是浏览器指纹。Stripe 脚本会采集屏幕、WebGL/Canvas、时区与浏览器特征，可能将“匿名”结账与您在同一浏览器配置下的日常 Stripe 消费关联（请使用独立的纯净浏览器配置或时区与 VPN 出口一致的虚拟机）。",
         "全局流量关联、VPN 断线与 P2P 直连泄漏：即使经过审计的无日志或双跳盲路由 VPN（Obscura VPN、Mullvad VPN、IVPN、Proton VPN），也无法抵御同时监控您的宽带出口与 Stripe 或芬兰服务器毫秒级流量的国家级对手，也无法防止无 kill-switch 断线或 QUIC / WebRTC Direct P2P 绕过隧道。",
@@ -363,10 +363,10 @@ const LIMITS_SUMMARY_ZH: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
 
 const LIMITS_SUMMARY_RU: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     badge: "Границы и ограничения защиты",
-    heading: "От чего НЕ защищает связка S3nomi + VPN + предоплаченные карты или крипто",
+    heading: "От чего НЕ защищает связка s3nomi + VPN + предоплаченные карты или крипто",
     disclaimer: "Как и Tails и SecureDrop, мы считаем, что честная безопасность означает прямо предупреждать, где заканчиваются технические меры защиты:",
     bullets: &[
-        "Взломанные устройства, облачные бэкапы ОС и шпионское ПО: шифрование идёт на вашем устройстве. Если на компьютере или телефоне есть вредоносное ПО, опасные расширения браузера, функции снимков экрана / ИИ-запоминания ОС или автосинхронизация (iCloud, OneDrive, Google Drive) папки «Загрузки» (.s3nomi-kit) либо скриншотов 24 слов, S3nomi не сможет защитить файлы или ключи.",
+        "Взломанные устройства, облачные бэкапы ОС и шпионское ПО: шифрование идёт на вашем устройстве. Если на компьютере или телефоне есть вредоносное ПО, опасные расширения браузера, функции снимков экрана / ИИ-запоминания ОС или автосинхронизация (iCloud, OneDrive, Google Drive) папки «Загрузки» (.s3nomi-kit) либо скриншотов 24 слов, s3nomi не сможет защитить файлы или ключи.",
         "Камеры в магазине и чеки при покупке карт за наличные или трассировка блокчейна Stripe Crypto: покупка подарочной карты за наличные всё равно оставляет у эмитента время активации и ID кассы/магазина (связывается с камерами видеонаблюдения, считывателями номеров или проверкой баланса без VPN). Оплата через Stripe Crypto / USDC навсегда записывает адрес кошелька и историю переводов в публичный блокчейн, отслеживаемый до KYC-бирж или RPC-запросов без VPN.",
         "Отпечаток браузера и устройства Stripe между профилями: VPN скрывает от Stripe ваш IP, но не отпечаток браузера. Скрипт Stripe собирает экран, WebGL/Canvas, часовой пояс и признаки браузера, которые могут связать «анонимную» покупку с обычными оплатами в том же профиле (используйте отдельный чистый профиль или ВМ с часовым поясом выхода VPN).",
         "Глобальная корреляция трафика, обрывы VPN и прямые утечки P2P: даже проверенные no-logs и двухэтапные VPN (Obscura VPN, Mullvad VPN, IVPN, Proton VPN) не спасут от государственного противника, видящего одновременный трафик у вашего провайдера и у Stripe/наших серверов в Финляндии, а также от обрыва VPN без kill-switch или обхода туннеля через прямой P2P (QUIC / WebRTC Direct).",
@@ -378,10 +378,10 @@ const LIMITS_SUMMARY_RU: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
 
 const LIMITS_SUMMARY_HI: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     badge: "सुरक्षा सीमाएँ और अपवाद",
-    heading: "S3nomi + VPN + प्रीपेड कार्ड या क्रिप्टो कॉम्बो किससे सुरक्षा नहीं देता",
+    heading: "s3nomi + VPN + प्रीपेड कार्ड या क्रिप्टो कॉम्बो किससे सुरक्षा नहीं देता",
     disclaimer: "Tails और SecureDrop की तरह हम मानते हैं कि ईमानदार सुरक्षा का अर्थ है पहले ही स्पष्ट बताना कि तकनीकी सुरक्षा कहाँ समाप्त होती है:",
     bullets: &[
-        "संक्रमित डिवाइस, OS क्लाउड बैकअप और स्पाइवेयर: एन्क्रिप्शन आपके डिवाइस पर चलता है। यदि आपके फ़ोन या कंप्यूटर में मैलवेयर, दुर्भावनापूर्ण ब्राउज़र एक्सटेंशन, OS स्क्रीन-कैप्चर/AI-रिकॉल फ़ीचर, या Downloads फ़ोल्डर (.s3nomi-kit) व 24-शब्दों के स्क्रीनशॉट का क्लाउड बैकअप (iCloud, OneDrive, Google Drive) है, तो S3nomi आपकी फ़ाइलों या कुंजियों की रक्षा नहीं कर सकता।",
+        "संक्रमित डिवाइस, OS क्लाउड बैकअप और स्पाइवेयर: एन्क्रिप्शन आपके डिवाइस पर चलता है। यदि आपके फ़ोन या कंप्यूटर में मैलवेयर, दुर्भावनापूर्ण ब्राउज़र एक्सटेंशन, OS स्क्रीन-कैप्चर/AI-रिकॉल फ़ीचर, या Downloads फ़ोल्डर (.s3nomi-kit) व 24-शब्दों के स्क्रीनशॉट का क्लाउड बैकअप (iCloud, OneDrive, Google Drive) है, तो s3nomi आपकी फ़ाइलों या कुंजियों की रक्षा नहीं कर सकता।",
         "नकद गिफ़्ट कार्ड की दुकान CCTV व रसीद, या Stripe क्रिप्टो की सार्वजनिक ब्लॉकचेन ट्रेसिंग: नकद प्रीपेड गिफ़्ट कार्ड खरीदने पर भी जारीकर्ता के पास सक्रियण समय और दुकान/रजिस्टर ID रह जाता है (जो CCTV, नंबर-प्लेट रीडर या बिना VPN बैलेंस जाँच से जोड़ा जा सकता है)। Stripe Crypto / USDC भुगतान आपके वॉलेट पते और फ़ंडिंग इतिहास को सार्वजनिक ब्लॉकचेन पर स्थायी रूप से दर्ज करता है, जिसे KYC एक्सचेंज या बिना-VPN RPC कॉल से ट्रेस किया जा सकता है।",
         "विभिन्न प्रोफ़ाइल पर Stripe ब्राउज़र व डिवाइस फ़िंगरप्रिंटिंग: VPN Stripe से आपका IP छिपाता है, ब्राउज़र फ़िंगरप्रिंट नहीं। Stripe की स्क्रिप्ट स्क्रीन, WebGL/Canvas, टाइमज़ोन और ब्राउज़र संकेत एकत्र करती है जो उसी ब्राउज़र प्रोफ़ाइल में की गई सामान्य ख़रीदारी से आपकी 'गुमनाम' खरीद को जोड़ सकते हैं (अलग साफ़ ब्राउज़र प्रोफ़ाइल या VPN एग्जिट से मेल खाते टाइमज़ोन वाली VM उपयोग करें)।",
         "वैश्विक ट्रैफ़िक सहसंबंध, VPN ड्रॉप और प्रत्यक्ष P2P लीक: ऑडिटेड नो-लॉग या टू-हॉप ब्लाइंड VPN (Obscura VPN, Mullvad VPN, IVPN, Proton VPN) भी उस राष्ट्र-राज्य विरोधी को नहीं हरा सकते जो आपके ISP और Stripe या फ़िनलैंड सर्वर पर एक ही मिलीसेकंड में ट्रैफ़िक देखता हो, और न ही बिना kill-switch के VPN टूटने या प्रत्यक्ष P2P (QUIC / WebRTC Direct) द्वारा टनल बायपास होने से बचा सकते हैं।",

@@ -233,13 +233,13 @@ fn single_path_qr_encoder_and_roundtrip_decoder_across_claim_conn_and_rotate() {
         );
 
         let svg =
-            render_claim_qr_svg_shell(&qr_uri, "test-qr-svg", "test-qr-title", "S3nomi Pairing QR")
+            render_claim_qr_svg_shell(&qr_uri, "test-qr-svg", "test-qr-title", "s3nomi Pairing QR")
                 .expect(label);
         assert!(svg.contains(r#"class="qr-svg""#));
         assert!(svg.contains(r#"role="img""#));
         assert!(svg.contains(r#"aria-labelledby="test-qr-title""#));
         assert!(svg.contains(r#"focusable="false""#));
-        assert!(svg.contains(r#"<title id="test-qr-title">S3nomi Pairing QR</title>"#));
+        assert!(svg.contains(r#"<title id="test-qr-title">s3nomi Pairing QR</title>"#));
         assert_eq!(
             svg.matches("<path ").count(),
             1,

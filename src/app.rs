@@ -172,7 +172,7 @@ pub(crate) fn PageMeta(
         <Meta name="description" content=description />
         <Link rel="canonical" href=canonical_url />
         <Meta property="og:type" content="website" />
-        <Meta property="og:site_name" content="S3nomi" />
+        <Meta property="og:site_name" content="s3nomi" />
         <Meta property="og:locale" content=og_locale_prop />
         <Meta property="og:title" content=title_og />
         <Meta property="og:description" content=desc_og />
@@ -567,7 +567,7 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// S3nomi 'S' snake brand mark icon with a pink forked tongue.
+/// s3nomi 'S' snake brand mark icon with a pink forked tongue.
 /// Naming and SVG geometry are aligned with `S3nomiSnakeIcon` in `s3nomi_app`.
 #[component]
 pub fn S3nomiSnakeIcon() -> impl IntoView {
@@ -941,7 +941,7 @@ fn SiteHeader() -> impl IntoView {
                         aria-label=ch.brand_home_aria
                     >
                         <S3nomiSnakeIcon />
-                        <span>"S3nomi"</span>
+                        <span>"s3nomi"</span>
                     </A>
                     <nav aria-label=ch.nav_main_aria>
                         <ul class="nav-list">
@@ -1888,7 +1888,7 @@ fn is_terminal_non_claimable_welcome_status(status: &str, secret_claimable: bool
 /// Exact mandatory pre-checkout clickwrap copy confirming Terms/Privacy acceptance, non-EEA
 /// purchase, immediate digital storage provisioning, unconditional final-sale refund waiver upon
 /// checkout, and zero-knowledge key handling.
-pub const IMMEDIATE_PROVISIONING_WAIVER_COPY: &str = "I confirm I have read and agree to the Terms of Service and Privacy Policy, am purchasing outside the European Economic Area (EEA), request immediate digital storage provisioning, agree that all sales are final and non-refundable—waiving any statutory cooling-off, withdrawal, or refund right upon checkout—and understand that S3nomi holds zero copy of my encryption keys.";
+pub const IMMEDIATE_PROVISIONING_WAIVER_COPY: &str = "I confirm I have read and agree to the Terms of Service and Privacy Policy, am purchasing outside the European Economic Area (EEA), request immediate digital storage provisioning, agree that all sales are final and non-refundable—waiving any statutory cooling-off, withdrawal, or refund right upon checkout—and understand that s3nomi holds zero copy of my encryption keys.";
 
 #[derive(Clone, Copy)]
 struct TosScrollwrapState {
@@ -5349,7 +5349,7 @@ pub fn build_credentials_env_file_zeroizing(
     let q_bkt = posix_shell_quote_zeroizing(bucket);
     let q_tid = posix_shell_quote_zeroizing(tenant_id);
     Zeroizing::new(format!(
-        "# S3nomi One-Time Credentials (keep mode 0600; never commit to git)\n\
+        "# s3nomi One-Time Credentials (keep mode 0600; never commit to git)\n\
          # Provisioned buckets use opaque CSPRNG sn-<16-char-base32> identifiers.\n\
          # s3nomi_app & s3nomi-cli add prefix-preserving SIV path encryption (zero GUI/CLI path collisions);\n\
          # for raw S3 tools, pair rclone crypt (filename_encryption = standard EME) or --require-opaque-keys.\n\
@@ -5553,13 +5553,13 @@ function s3nomiGuardPromptMessage(mode) {
   const lang = ((typeof document !== 'undefined' && document.documentElement && document.documentElement.lang) || 'en').toLowerCase();
   if (mode === 'pending_claim') {
     const pendingMsgs = {
-      es: 'S3nomi no almacena correos electrónicos de clientes y tu compra o credenciales de un solo uso aún no se han generado ni guardado. Si sales sin guardar tu URL del Ticket de Reclamo o reclamar tu Kit de Recuperación, podrías perder acceso a tu cuenta. ¿Seguro que quieres salir?',
-      ar: 'لا تخزّن S3nomi أي عناوين بريد إلكتروني للعملاء، ولم يتم بعد إنشاء وحفظ بيانات اعتماد حسابك ذات الاستخدام الواحد. إذا غادرت هذه الصفحة دون حفظ رابط تذكرة المطالبة أو المطالبة بطقم الاسترداد، فقد تفقد الوصول إلى حسابك. هل أنت متأكد من المغادرة؟',
-      zh: 'S3nomi 不保存客户电子邮箱，您的结账或一次性账户凭据尚未生成并保存。如果在未保存认领票据 URL 或未认领恢复套件的情况下离开此页面，您可能会失去账户访问权限。确定要离开吗？',
-      ru: 'S3nomi не хранит адреса электронной почты клиентов, а ваши данные оплаты или одноразовые учётные данные ещё не созданы и не сохранены. Если вы покинете эту страницу без сохранения ссылки на тикет получения или Набора восстановления, вы можете потерять доступ к аккаунту. Вы уверены, что хотите уйти?',
-      hi: 'S3nomi ग्राहकों के ईमेल पते नहीं रखती, और आपके चेकआउट या एक-बारगी खाता क्रेडेंशियल अभी बनाए व सहेजे नहीं गए हैं। क्लेम टिकट URL सहेजे बिना या रिकवरी किट लिए बिना यह पृष्ठ छोड़ने पर आप अपने खाते की पहुँच खो सकते हैं। क्या आप वाकई छोड़ना चाहते हैं?'
+      es: 's3nomi no almacena correos electrónicos de clientes y tu compra o credenciales de un solo uso aún no se han generado ni guardado. Si sales sin guardar tu URL del Ticket de Reclamo o reclamar tu Kit de Recuperación, podrías perder acceso a tu cuenta. ¿Seguro que quieres salir?',
+      ar: 'لا تخزّن s3nomi أي عناوين بريد إلكتروني للعملاء، ولم يتم بعد إنشاء وحفظ بيانات اعتماد حسابك ذات الاستخدام الواحد. إذا غادرت هذه الصفحة دون حفظ رابط تذكرة المطالبة أو المطالبة بطقم الاسترداد، فقد تفقد الوصول إلى حسابك. هل أنت متأكد من المغادرة؟',
+      zh: 's3nomi 不保存客户电子邮箱，您的结账或一次性账户凭据尚未生成并保存。如果在未保存认领票据 URL 或未认领恢复套件的情况下离开此页面，您可能会失去账户访问权限。确定要离开吗？',
+      ru: 's3nomi не хранит адреса электронной почты клиентов, а ваши данные оплаты или одноразовые учётные данные ещё не созданы и не сохранены. Если вы покинете эту страницу без сохранения ссылки на тикет получения или Набора восстановления, вы можете потерять доступ к аккаунту. Вы уверены, что хотите уйти?',
+      hi: 's3nomi ग्राहकों के ईमेल पते नहीं रखती, और आपके चेकआउट या एक-बारगी खाता क्रेडेंशियल अभी बनाए व सहेजे नहीं गए हैं। क्लेम टिकट URL सहेजे बिना या रिकवरी किट लिए बिना यह पृष्ठ छोड़ने पर आप अपने खाते की पहुँच खो सकते हैं। क्या आप वाकई छोड़ना चाहते हैं?'
     };
-    return pendingMsgs[lang] || 'S3nomi stores zero customer email addresses, and your checkout or one-time account credentials have not been generated and saved yet. Leaving this page without saving your Claim Ticket URL or claiming your Recovery Kit may cause you to lose access to your account. Leave anyway?';
+    return pendingMsgs[lang] || 's3nomi stores zero customer email addresses, and your checkout or one-time account credentials have not been generated and saved yet. Leaving this page without saving your Claim Ticket URL or claiming your Recovery Kit may cause you to lose access to your account. Leave anyway?';
   }
   const secretMsgs = {
     es: 'Tus credenciales rápidas de un solo uso (AWS_SECRET_ACCESS_KEY, Kit de Recuperación o código de emparejamiento) pueden haberse borrado del servidor. ¿Ya las guardaste antes de salir de esta página?',
@@ -12359,7 +12359,7 @@ mod tests {
         assert_eq!(simple_home_st, axum::http::StatusCode::OK);
         assert!(
             simple_home_html
-                .contains("<title>S3nomi — private cloud storage that only you can read</title>")
+                .contains("<title>s3nomi — private cloud storage that only you can read</title>")
         );
         assert!(simple_home_html.contains("name=\"s3nomi-view-mode\" content=\"simple\""));
         assert!(simple_home_html.contains("aria-pressed=\"false\""));
@@ -12369,14 +12369,14 @@ mod tests {
         let (simple_mission_st, simple_mission_html) =
             render_ssr_for_test("/mission", legal.clone(), "https://s3nomi.net").await;
         assert_eq!(simple_mission_st, axum::http::StatusCode::OK);
-        assert!(simple_mission_html.contains("<title>Mission — S3nomi</title>"));
+        assert!(simple_mission_html.contains("<title>Mission — s3nomi</title>"));
         assert!(simple_mission_html.contains("href=\"/mission?view=advanced#today\""));
         assert!(!simple_mission_html.contains("pureMultikernelOSLTS"));
 
         let (simple_faq_st, simple_faq_html) =
             render_ssr_for_test("/faq", legal.clone(), "https://s3nomi.net").await;
         assert_eq!(simple_faq_st, axum::http::StatusCode::OK);
-        assert!(simple_faq_html.contains("<title>FAQ — S3nomi</title>"));
+        assert!(simple_faq_html.contains("<title>FAQ — s3nomi</title>"));
         assert!(simple_faq_html.contains("href=\"/faq?view=advanced\""));
         assert!(!simple_faq_html.contains("rclone crypt"));
 
@@ -12385,7 +12385,7 @@ mod tests {
             render_ssr_for_test("/?view=advanced", legal.clone(), "https://s3nomi.net").await;
         assert_eq!(home_status, axum::http::StatusCode::OK);
         assert!(home_html.contains(
-            "<title>S3nomi — private S3 storage that funds verifiable infrastructure</title>"
+            "<title>s3nomi — private S3 storage that funds verifiable infrastructure</title>"
         ));
         assert_eq!(home_html.matches("name=\"description\"").count(), 1);
         assert!(home_html.contains("rel=\"canonical\""));
@@ -12448,7 +12448,7 @@ mod tests {
         )
         .await;
         assert_eq!(pr_status, axum::http::StatusCode::OK);
-        assert!(pr_html.contains("<title>Pricing — S3nomi</title>"));
+        assert!(pr_html.contains("<title>Pricing — s3nomi</title>"));
         assert_eq!(pr_html.matches("name=\"description\"").count(), 1);
         assert!(pr_html.contains("href=\"https://s3nomi.net/pricing\""));
         assert!(pr_html.contains("action=\"/checkout\""));
@@ -12498,7 +12498,7 @@ mod tests {
         )
         .await;
         assert_eq!(mission_status, axum::http::StatusCode::OK);
-        assert!(mission_html.contains("<title>Mission — S3nomi</title>"));
+        assert!(mission_html.contains("<title>Mission — s3nomi</title>"));
         assert!(mission_html.contains("href=\"https://s3nomi.net/mission\""));
         assert!(mission_html.contains("bigger_picture"));
         assert!(mission_html.contains("13,772"));
@@ -12540,7 +12540,7 @@ mod tests {
         let (faq_status, faq_html) =
             render_ssr_for_test("/faq?view=advanced", legal.clone(), "https://s3nomi.net").await;
         assert_eq!(faq_status, axum::http::StatusCode::OK);
-        assert!(faq_html.contains("<title>FAQ — S3nomi</title>"));
+        assert!(faq_html.contains("<title>FAQ — s3nomi</title>"));
         assert!(faq_html.contains("href=\"https://s3nomi.net/faq\""));
         assert!(faq_html.contains("Frequently asked questions"));
         assert!(faq_html.contains("up to 240s default wait"));
@@ -12696,7 +12696,7 @@ mod tests {
         assert!(faq_html.contains("Q32.32"));
         assert!(faq_html.contains("151"));
         assert!(faq_html.contains("age1pq1"));
-        assert!(faq_html.contains("never requires or stores email addresses on S3nomi servers"));
+        assert!(faq_html.contains("never requires or stores email addresses on s3nomi servers"));
         assert!(faq_html.contains("Stripe Hosted Checkout"));
         assert!(!faq_html.contains("em2:"));
         assert!(faq_html.contains("pr1:"));
@@ -12773,7 +12773,7 @@ mod tests {
         let (nf_status, nf_html) =
             render_ssr_for_test("/nonexistent-route-check", legal, "https://s3nomi.net").await;
         assert_eq!(nf_status, axum::http::StatusCode::NOT_FOUND);
-        assert!(nf_html.contains("<title>Page not found — S3nomi</title>"));
+        assert!(nf_html.contains("<title>Page not found — s3nomi</title>"));
         assert!(nf_html.contains("Page not found"));
         assert!(nf_html.contains("name=\"robots\" content=\"noindex, nofollow\""));
         assert!(!nf_html.contains("rel=\"canonical\""));
@@ -14171,7 +14171,7 @@ mod tests {
         // 3a. Default Abridged Subscription Welcome SSR (`WelcomeAppQuickstart`) renders plain-language
         //     guidance without CLI jargon and never echoes `session_id` into SSR `<header>`/`<footer>` controls.
         let html_sub_simple = render(format!("/welcome?session_id={sid_sub}")).await;
-        assert!(html_sub_simple.contains("Connect the S3nomi App in Minutes"));
+        assert!(html_sub_simple.contains("Connect the s3nomi App in Minutes"));
         assert!(html_sub_simple.contains("sn-a7k9m2p4q8r3t5v2"));
         assert!(!html_sub_simple.contains("rclone crypt"));
         assert!(
@@ -15140,14 +15140,14 @@ mod tests {
         let qr_svg = render_accessible_single_path_svg_shell(
             "qr-vault",
             "qr-vault-title",
-            "S3nomi Recovery Kit QR",
+            "s3nomi Recovery Kit QR",
             29,
             "M0 0h7v7H0z",
         );
         assert!(qr_svg.contains("role=\"img\""));
         assert!(qr_svg.contains("aria-labelledby=\"qr-vault-title\""));
         assert!(qr_svg.contains("focusable=\"false\""));
-        assert!(qr_svg.contains("<title id=\"qr-vault-title\">S3nomi Recovery Kit QR</title>"));
+        assert!(qr_svg.contains("<title id=\"qr-vault-title\">s3nomi Recovery Kit QR</title>"));
         assert_eq!(qr_svg.matches("<path ").count(), 1);
         assert_eq!(qr_svg.matches("<rect ").count(), 1);
         assert!(qr_svg.contains("aria-hidden=\"true\""));
@@ -15326,7 +15326,7 @@ mod tests {
         let pending_html =
             render_welcome(format!("/welcome?session_id={sid_pending}&poll=1")).await;
         assert!(pending_html.contains("id=\"welcome-status-announcer\""));
-        assert!(pending_html.contains("Provisioning your S3nomi account…"));
+        assert!(pending_html.contains("Provisioning your s3nomi account…"));
         assert!(pending_html.contains("automatic check 1 of"));
         // Visual poll progress span must be aria-hidden="true" and NOT role="status" aria-live="polite"
         assert!(
@@ -15336,7 +15336,7 @@ mod tests {
         assert!(pending_html.contains("<p class=\"fine\"><span aria-hidden=\"true\">"));
 
         let claimed_html = render_welcome(format!("/welcome?session_id={sid_claimed}")).await;
-        assert!(claimed_html.contains("Your S3nomi Account Is Active"));
+        assert!(claimed_html.contains("Your s3nomi Account Is Active"));
         assert!(claimed_html.contains("already been claimed and permanently wiped"));
         assert!(
             !claimed_html.contains("role=\"alert\""),
@@ -15695,7 +15695,7 @@ mod tests {
                 />
             }
             .to_html();
-            assert!(simple_quickstart_html.contains("Connect the S3nomi App in Minutes"));
+            assert!(simple_quickstart_html.contains("Connect the s3nomi App in Minutes"));
             assert!(!simple_quickstart_html.contains("S3G\\x01"));
 
             let adv_child = Owner::current().map(|p| p.child()).unwrap_or_default();
@@ -16048,7 +16048,7 @@ mod tests {
             assert!(panel_html.contains("id=\"welcome-pair-code-hint\""));
             assert!(
                 panel_html.contains(
-                    "12-character code from S3nomi App or CLI (hyphens optional, e.g. K7M4-9R2W-T8X3)"
+                    "12-character code from s3nomi App or CLI (hyphens optional, e.g. K7M4-9R2W-T8X3)"
                 )
             );
             let input_tag =
@@ -16838,4 +16838,5 @@ mod tests {
             );
         }
     }
+
 }

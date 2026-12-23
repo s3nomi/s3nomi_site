@@ -37,7 +37,7 @@ pub struct HomeCopy {
 }
 
 const EN: HomeCopy = HomeCopy {
-    meta_title: "S3nomi — private S3 storage that funds verifiable infrastructure",
+    meta_title: "s3nomi — private S3 storage that funds verifiable infrastructure",
     meta_description: "S3-compatible, client-side-encrypted storage on the Autonomi network. $100/year for 8.4 GiB/month (100 GiB/year) with $10/10 GiB top-ups, funding a formally verified seL4 node.",
     hero_eyebrow: "S3-compatible · Zero-knowledge · Autonomi network",
     hero_h1_before_em: "Private storage that funds infrastructure built to be ",
@@ -95,7 +95,7 @@ const EN: HomeCopy = HomeCopy {
     how_s3_fine_before_link: "Using an external S3 CLI/SDK against `https://s3.s3nomi.net`? Configure explicit path-style addressing (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`, `boto3` `addressing_style = \"path\"`). Pair external S3 tools with `rclone crypt` (`filename_encryption = standard` EME) and opt-in `--require-opaque-keys` to hide filenames, and read about ",
     how_s3_docs_link_label: "out-of-band reads and the manifest API",
     how_s3_fine_after_link: ".",
-    how_app_h3: "2. The S3nomi app",
+    how_app_h3: "2. The s3nomi app",
     how_app_body: "An open-source (`MIT OR Apache-2.0`) cross-platform Flutter + Rust client for Linux, macOS, Windows, Web, Android, and iOS—paired with shared-core `s3nomi-cli` (`audit-web`, `self-verify`). Start with 3-way keyless onboarding: a 256-bit Vault Key (`.s3nomi-kit` / 24-word BIP-39 Recovery Kit / QR), 12-character `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) `X-Wing` pairing (`X25519 + ML-KEM-768`) or a 64 MiB Argon2id v0x13 (`s3nomi-v3-argon2id-tenant-salt`) Master Passphrase. Choose 1 of 3 local vault postures—Cold Recovery Kit unlock (`mlock`-backed RAM only), local passphrase/PIN-sealed `.s3nomi-profile.v3` profile, or Ephemeral Amnesic session (zero OS Keychain writes)—with 8 MiB STREAM ChaCha20-Poly1305 (`S3N\\x03`) and default prefix-preserving SIV path encryption (`\"pm\": \"siv\"`, zero GUI/CLI path collisions).",
     how_app_fine: "Default Out-of-Band Autonomi P2P reads (`QUIC` natively, `WebRTC Direct` in WebAssembly) stream in `< 1.2 MiB` RAM with zero gateway egress. Export `.s3nomi-manifest.v3` for gateway-offline sovereign recovery, configure `S3G\\x01` 2-of-3 Shamir Family Guardian Recovery (Grandparent Preset: Fridge Safety Card, remote `SLOT4-SAS4-PIN4` `X-Wing` phone rescue, or 2-scan optical rescue with 0 server custody), and verify 2-of-2 `Ed25519 + ML-DSA-65` releases.",
     cta_download_app: "Download the app",
@@ -106,7 +106,7 @@ const EN: HomeCopy = HomeCopy {
 };
 
 const ES: HomeCopy = HomeCopy {
-    meta_title: "S3nomi — almacenamiento S3 privado que financia infraestructura verificable",
+    meta_title: "s3nomi — almacenamiento S3 privado que financia infraestructura verificable",
     meta_description: "Almacenamiento compatible con S3 y cifrado del lado del cliente en la red Autonomi. $100/año por 8.4 GiB/mes (100 GiB/año) con recargas de $10/10 GiB, financiando un nodo seL4 verificado formalmente.",
     hero_eyebrow: "Compatible con S3 · Cero conocimiento · Red Autonomi",
     hero_h1_before_em: "Almacenamiento privado que financia infraestructura diseñada para ser ",
@@ -164,7 +164,7 @@ const ES: HomeCopy = HomeCopy {
     how_s3_fine_before_link: "¿Usas una CLI o SDK S3 externo contra `https://s3.s3nomi.net`? Configura direccionamiento path-style explícito (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`, `boto3` `addressing_style = \"path\"`). Combina herramientas S3 externas con `rclone crypt` (`filename_encryption = standard` EME) y la opción `--require-opaque-keys` para ocultar nombres de archivo, y consulta sobre ",
     how_s3_docs_link_label: "lecturas fuera de banda y la API de manifiestos",
     how_s3_fine_after_link: ".",
-    how_app_h3: "2. La aplicación S3nomi",
+    how_app_h3: "2. La aplicación s3nomi",
     how_app_body: "Un cliente multiplataforma de código abierto (`MIT OR Apache-2.0`) en Flutter + Rust para Linux, macOS, Windows, Web, Android e iOS—junto con `s3nomi-cli` de núcleo compartido (`audit-web`, `self-verify`). Comienza con incorporación sin clave en 3 modalidades: una Clave de bóveda de 256 bits (`.s3nomi-kit` / Kit de recuperación BIP-39 de 24 palabras / QR), emparejamiento `X-Wing` (`X25519 + ML-KEM-768`) de 12 caracteres `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) o una Frase de contraseña maestra Argon2id v0x13 de 64 MiB (`s3nomi-v3-argon2id-tenant-salt`). Elige 1 de 3 modos de bóveda local—desbloqueo con Kit de recuperación en frío (`mlock` solo en RAM), perfil local `.s3nomi-profile.v3` sellado con frase de contraseña/PIN, o sesión efímera amnésica (cero escrituras en el llavero del sistema operativo)—con STREAM ChaCha20-Poly1305 de 8 MiB (`S3N\\x03`) y cifrado de rutas SIV predeterminado (`\"pm\": \"siv\"`, cero colisiones entre interfaz gráfica y CLI).",
     how_app_fine: "Las lecturas P2P en Autonomi fuera de banda predeterminadas (`QUIC` nativo, `WebRTC Direct` en WebAssembly) transmiten en `< 1.2 MiB` de RAM con cero egreso por la puerta de enlace. Exporta `.s3nomi-manifest.v3` para recuperación soberana sin puerta de enlace, configura recuperación de Guardianes Familiares Shamir 2 de 3 `S3G\\x01` (Preajuste Abuelos: Tarjeta de Seguridad para el Refrigerador, rescate telefónico remoto `SLOT4-SAS4-PIN4` `X-Wing` o rescate óptico en 2 escaneos sin custodia del servidor) y verifica versiones 2 de 2 `Ed25519 + ML-DSA-65`.",
     cta_download_app: "Descargar la app",
@@ -175,7 +175,7 @@ const ES: HomeCopy = HomeCopy {
 };
 
 const AR: HomeCopy = HomeCopy {
-    meta_title: "S3nomi — تخزين S3 خاص يموّل بنية تحتية قابلة للتحقق",
+    meta_title: "s3nomi — تخزين S3 خاص يموّل بنية تحتية قابلة للتحقق",
     meta_description: "تخزين متوافق مع S3 ومشفّر من طرف العميل على شبكة Autonomi. 100 دولار/سنة مقابل 8.4 GiB/شهر (100 GiB/سنة) مع إضافات 10 دولارات/10 GiB، لتمويل عقدة seL4 متحقق منها رسميًا.",
     hero_eyebrow: "متوافق مع S3 · معرفة صفرية · شبكة Autonomi",
     hero_h1_before_em: "تخزين خاص يموّل بنية تحتية صُممت لتكون ",
@@ -233,7 +233,7 @@ const AR: HomeCopy = HomeCopy {
     how_s3_fine_before_link: "هل تستخدم أداة CLI أو S3 SDK خارجية أمام `https://s3.s3nomi.net`؟ اضبط العنونة بنمط المسار صراحةً (`aws configure set default.s3.addressing_style path`، و`rclone` `force_path_style = true`، و`restic` `-o s3.bucket-lookup=path`، و`boto3` `addressing_style = \"path\"`). اجمع أدوات S3 الخارجية مع `rclone crypt` (`filename_encryption = standard` EME) وخيار `--require-opaque-keys` لإخفاء أسماء الملفات، واقرأ عن ",
     how_s3_docs_link_label: "القراءات خارج النطاق وواجهة البيان البرمجية",
     how_s3_fine_after_link: ".",
-    how_app_h3: "2. تطبيق S3nomi",
+    how_app_h3: "2. تطبيق s3nomi",
     how_app_body: "عميل مفتوح المصدر (`MIT OR Apache-2.0`) متعدد المنصات بـ Flutter + Rust لأنظمة Linux وmacOS وWindows والويب وAndroid وiOS—مقترنًا بأداة `s3nomi-cli` ذات النواة المشتركة (`audit-web` و`self-verify`). ابدأ بإعداد ثلاثي الطرق بدون مفاتيح: مفتاح خزنة 256-بت (`.s3nomi-kit` / حزمة الاسترداد BIP-39 من 24 كلمة / QR)، أو إقران `X-Wing` (`X25519 + ML-KEM-768`) من 12 محرفًا `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`)، أو عبارة مرور رئيسية Argon2id v0x13 بحجم 64 MiB (`s3nomi-v3-argon2id-tenant-salt`). اختر واحدًا من 3 أوضاع للخزنة المحلية—فتح بحزمة استرداد باردة (`mlock` في RAM فقط)، أو ملف `.s3nomi-profile.v3` محلي مختوم بعبارة مرور/PIN، أو جلسة مؤقتة فاقدة للأثر (صفر كتابات في سلسلة مفاتيح النظام)—مع تشفير STREAM ChaCha20-Poly1305 بحجم 8 MiB (`S3N\\x03`) وتشفير مسارات SIV الافتراضي الحافظ للبادئة (`\"pm\": \"siv\"`، دون أي تعارض مسارات بين الواجهة الرسومية وسطر الأوامر).",
     how_app_fine: "تتدفق قراءات Autonomi P2P خارج النطاق الافتراضية (`QUIC` أصليًا، و`WebRTC Direct` في WebAssembly) باستهلاك `< 1.2 MiB` من ذاكرة RAM ودون أي خروج عبر البوابة. صدّر `.s3nomi-manifest.v3` للاسترداد السيادي دون البوابة، وأعدّ استرداد وصيّ العائلة شامير 2 من 3 `S3G\\x01` (إعداد الأجداد المسبق: بطاقة الأمان للثلاجة، أو الإنقاذ الهاتفي عن بُعد `SLOT4-SAS4-PIN4` `X-Wing`، أو الإنقاذ البصري بمسحتين دون وصاية الخادم)، وتحقق من إصدارات 2 من 2 `Ed25519 + ML-DSA-65`.",
     cta_download_app: "تنزيل التطبيق",
@@ -244,7 +244,7 @@ const AR: HomeCopy = HomeCopy {
 };
 
 const ZH: HomeCopy = HomeCopy {
-    meta_title: "S3nomi — 资助可验证基础设施的私密 S3 存储",
+    meta_title: "s3nomi — 资助可验证基础设施的私密 S3 存储",
     meta_description: "运行在 Autonomi 网络上的 S3 兼容客户端加密存储。每年 $100 享每月 8.4 GiB（每年 100 GiB），可按 $10/10 GiB 随时扩容，所得净收益用于资助经过形式化验证的 seL4 节点。",
     hero_eyebrow: "S3 兼容 · 零知识 · Autonomi 网络",
     hero_h1_before_em: "资助为",
@@ -302,7 +302,7 @@ const ZH: HomeCopy = HomeCopy {
     how_s3_fine_before_link: "对 `https://s3.s3nomi.net` 使用外部 S3 CLI 或 SDK？请显式配置路径风格寻址（`aws configure set default.s3.addressing_style path`、`rclone` `force_path_style = true`、`restic` `-o s3.bucket-lookup=path`、`boto3` `addressing_style = \"path\"`）。将外部 S3 工具与 `rclone crypt`（`filename_encryption = standard` EME）及可选参数 `--require-opaque-keys` 搭配即可隐藏文件名；更多细节请阅读",
     how_s3_docs_link_label: "带外读取与清单 API 说明",
     how_s3_fine_after_link: "。",
-    how_app_h3: "2. S3nomi 应用",
+    how_app_h3: "2. s3nomi 应用",
     how_app_body: "一款开源（`MIT OR Apache-2.0`）的跨平台 Flutter + Rust 客户端，支持 Linux、macOS、Windows、Web、Android 与 iOS—并附带共享核心的 `s3nomi-cli`（`audit-web`、`self-verify`）。支持 3 种无密钥初始化方式：256 位保险库密钥（`.s3nomi-kit` / 24 词 BIP-39 恢复套件 / 二维码）、12 字符 `SLOT4-SAS4-PIN4`（`K7M4-9R2W-T8X3`）`X-Wing` 配对（`X25519 + ML-KEM-768`），或 64 MiB Argon2id v0x13（`s3nomi-v3-argon2id-tenant-salt`）主密码短语。提供 3 种本地保险库安全模式—冷恢复套件解锁（`mlock` 仅驻留 RAM）、本地密码短语/PIN 密封 `.s3nomi-profile.v3` 配置文件，或无痕临时会话（零系统钥匙串写入）—采用 8 MiB STREAM ChaCha20-Poly1305（`S3N\\x03`）与默认启用的保前缀 SIV 路径加密（`\"pm\": \"siv\"`，GUI 与 CLI 路径零冲突）。",
     how_app_fine: "默认启用带外 Autonomi P2P 读取（原生 `QUIC`，WebAssembly 中为 `WebRTC Direct`），仅需 `< 1.2 MiB` 内存且零网关出口流量。导出 `.s3nomi-manifest.v3` 进行脱离网关的主权恢复，配置 `S3G\\x01` 2-of-3 Shamir 家庭守护者恢复（长辈预设：冰箱安全卡、远程 `SLOT4-SAS4-PIN4` `X-Wing` 手机救援，或零服务端托管的 2 次扫码光学救援），并验证 2-of-2 `Ed25519 + ML-DSA-65` 发布版本。",
     cta_download_app: "下载应用",
@@ -313,7 +313,7 @@ const ZH: HomeCopy = HomeCopy {
 };
 
 const RU: HomeCopy = HomeCopy {
-    meta_title: "S3nomi — приватное S3-хранилище, финансирующее верифицируемую инфраструктуру",
+    meta_title: "s3nomi — приватное S3-хранилище, финансирующее верифицируемую инфраструктуру",
     meta_description: "S3-совместимое хранилище с шифрованием на стороне клиента в сети Autonomi. $100/год за 8.4 GiB/мес (100 GiB/год) и пакеты расширения $10/10 GiB, финансирующие формально верифицированный узел seL4.",
     hero_eyebrow: "Совместимо с S3 · Нулевое разглашение · Сеть Autonomi",
     hero_h1_before_em: "Приватное хранилище, финансирующее инфраструктуру, созданную для ",
@@ -371,7 +371,7 @@ const RU: HomeCopy = HomeCopy {
     how_s3_fine_before_link: "Используете внешний S3 CLI или SDK с `https://s3.s3nomi.net`? Явно настройте адресацию path-style (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`, `boto3` `addressing_style = \"path\"`). Сочетайте внешние S3-утилиты с `rclone crypt` (`filename_encryption = standard` EME) и флагом `--require-opaque-keys`, чтобы скрывать имена файлов, и изучите материал о ",
     how_s3_docs_link_label: "внеполосном чтении и API манифестов",
     how_s3_fine_after_link: ".",
-    how_app_h3: "2. Приложение S3nomi",
+    how_app_h3: "2. Приложение s3nomi",
     how_app_body: "Открытый (`MIT OR Apache-2.0`) кроссплатформенный клиент на Flutter + Rust для Linux, macOS, Windows, веба, Android и iOS — в паре с консольной утилитой `s3nomi-cli` на общем ядре (`audit-web`, `self-verify`). Начните с 3 способов подключения без ключей: 256-битного ключа хранилища (`.s3nomi-kit` / 24-словный набор восстановления BIP-39 / QR), 12-символьного сопряжения `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) по `X-Wing` (`X25519 + ML-KEM-768`) или мастер-парольной фразы Argon2id v0x13 на 64 MiB (`s3nomi-v3-argon2id-tenant-salt`). Выберите 1 из 3 режимов локального хранилища — разблокировка холодным набором восстановления (`mlock` только в RAM), локальный профиль `.s3nomi-profile.v3` под паролем/PIN или амнезическая временная сессия (ноль записей в связку ключей ОС) — с потоковым шифрованием 8 MiB STREAM ChaCha20-Poly1305 (`S3N\\x03`) и включённым по умолчанию сохраняющим префиксы SIV-шифрованием путей (`\"pm\": \"siv\"`, ноль коллизий между GUI и CLI).",
     how_app_fine: "По умолчанию внеполосное P2P-чтение в Autonomi (`QUIC` нативно, `WebRTC Direct` в WebAssembly) работает в потоковом режиме в `< 1.2 MiB` ОЗУ с нулевым трафиком через шлюз. Экспортируйте `.s3nomi-manifest.v3` для суверенного восстановления без шлюза, настраивайте восстановление Шамира 2 из 3 `S3G\\x01` с семейными хранителями (пресет «Для старших»: карточка безопасности на холодильник, удалённое спасение по телефону `SLOT4-SAS4-PIN4` `X-Wing` или оптическое восстановление за 2 сканирования без хранения на сервере) и проверяйте релизы 2 из 2 `Ed25519 + ML-DSA-65`.",
     cta_download_app: "Скачать приложение",
@@ -382,7 +382,7 @@ const RU: HomeCopy = HomeCopy {
 };
 
 const HI: HomeCopy = HomeCopy {
-    meta_title: "S3nomi — निजी S3 भंडारण जो सत्यापित बुनियादी ढाँचे को वित्तपोषित करता है",
+    meta_title: "s3nomi — निजी S3 भंडारण जो सत्यापित बुनियादी ढाँचे को वित्तपोषित करता है",
     meta_description: "Autonomi नेटवर्क पर S3-संगत, क्लाइंट-साइड एन्क्रिप्टेड भंडारण। 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष और $10/10 GiB टॉप-अप, जो औपचारिक रूप से सत्यापित seL4 नोड को वित्तपोषित करता है।",
     hero_eyebrow: "S3-संगत · शून्य-ज्ञान · Autonomi नेटवर्क",
     hero_h1_before_em: "ऐसा निजी भंडारण जो ",
@@ -440,7 +440,7 @@ const HI: HomeCopy = HomeCopy {
     how_s3_fine_before_link: "`https://s3.s3nomi.net` के साथ बाहरी S3 CLI या SDK का उपयोग कर रहे हैं? स्पष्ट पाथ-स्टाइल एड्रेसिंग कॉन्फ़िगर करें (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`, `boto3` `addressing_style = \"path\"`)। फ़ाइल नाम छिपाने के लिए बाहरी S3 टूल को `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` के साथ जोड़ें, और ",
     how_s3_docs_link_label: "आउट-ऑफ़-बैंड रीड तथा मैनिफ़ेस्ट API",
     how_s3_fine_after_link: " के बारे में पढ़ें।",
-    how_app_h3: "2. S3nomi ऐप",
+    how_app_h3: "2. s3nomi ऐप",
     how_app_body: "Linux, macOS, Windows, Web, Android और iOS के लिए एक ओपन-सोर्स (`MIT OR Apache-2.0`) क्रॉस-प्लेटफ़ॉर्म Flutter + Rust क्लाइंट—साझा-कोर `s3nomi-cli` (`audit-web`, `self-verify`) के साथ। 3-तरफ़ा बिना-कुंजी ऑनबोर्डिंग से शुरू करें: 256-बिट वॉल्ट कुंजी (`.s3nomi-kit` / 24-शब्द BIP-39 रिकवरी किट / QR), 12-अक्षरों की `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) `X-Wing` पेयरिंग (`X25519 + ML-KEM-768`), या 64 MiB Argon2id v0x13 (`s3nomi-v3-argon2id-tenant-salt`) मास्टर पासफ़्रेज़। 3 स्थानीय वॉल्ट मोड में से 1 चुनें—कोल्ड रिकवरी किट अनलॉक (`mlock` केवल-RAM), स्थानीय पासफ़्रेज़/PIN-सीलबंद `.s3nomi-profile.v3` प्रोफ़ाइल, या अस्थायी एम्नेसिक सत्र (शून्य OS कीचेन लेखन)—8 MiB STREAM ChaCha20-Poly1305 (`S3N\\x03`) और डिफ़ॉल्ट प्रीफ़िक्स-संरक्षित SIV पथ एन्क्रिप्शन (`\"pm\": \"siv\"`, शून्य GUI/CLI पथ टकराव) के साथ।",
     how_app_fine: "डिफ़ॉल्ट आउट-ऑफ़-बैंड Autonomi P2P रीड (नेटिव में `QUIC`, WebAssembly में `WebRTC Direct`) शून्य गेटवे निकास के साथ `< 1.2 MiB` RAM में स्ट्रीम होते हैं। गेटवे-ऑफ़लाइन संप्रभु रिकवरी के लिए `.s3nomi-manifest.v3` निर्यात करें, `S3G\\x01` 2-ऑफ़-3 शमीर पारिवारिक संरक्षक रिकवरी कॉन्फ़िगर करें (बुज़ुर्ग प्रीसेट: फ़्रिज सुरक्षा कार्ड, दूरस्थ `SLOT4-SAS4-PIN4` `X-Wing` फ़ोन बचाव, या बिना सर्वर कस्टडी के 2-स्कैन ऑप्टिकल बचाव), और 2-ऑफ़-2 `Ed25519 + ML-DSA-65` रिलीज़ सत्यापित करें।",
     cta_download_app: "ऐप डाउनलोड करें",

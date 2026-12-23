@@ -1,4 +1,4 @@
-# S3nomi Site (`s3nomi_site`) — Accessibility Conformance Report (WCAG 2.1 Level AA & AAA / VPAT)
+# s3nomi Site (`s3nomi_site`) — Accessibility Conformance Report (WCAG 2.1 Level AA & AAA / VPAT)
 
 **Product Evaluated:** `s3nomi_site` (`https://s3nomi.net`, all 60 localized public, onboarding, pairing, documentation, and legal routes across `en`, `es`, `ar`, `zh`, `ru`, `hi`)  
 **Standards Evaluated:** W3C Web Content Accessibility Guidelines (**WCAG 2.1 Level A, Level AA, and Level AAA**) | Revised Section 508 | EN 301 549  
@@ -41,7 +41,7 @@ Keyless onboarding (`/welcome`) and credential rotation (`/pricing#rotate-keys`)
 2. **Mode B1 — Screen-Reader & Keyboard-Friendly File, Token & `<ol dir="ltr" lang="en">` BIP-39 Export:**
    - 1-click `[ Download s3nomi-recovery-kit.s3nomi-kit ]` button, `[ Copy App Setup Token ]` (`s3nomi-kit-v1:...`) with polite confirmation, and a standard 24-word English BIP-39 recovery phrase rendered inside an explicit disclosure toggle (`aria-expanded`) as a native semantic ordered list `<ol class="bip39-list" role="list" dir="ltr" lang="en">` with inline word numbers `1..24` (never CSS-only `::before` counters, ensuring non-English TTS voices switch to English pronunciation and never speak secrets unprompted).
 3. **Mode B2 — `12-Character SLOT4-SAS4-PIN4` Keyboard Cross-Device Pairing (`K7M4-9R2W-T8X3`):**
-   - Uses unambiguous Crockford Base32 characters (`K7M4-9R2W-T8X3`, `4`-char `slot4` + `4`-char `pin4`-keyed `sas4` + `4`-char local `pin4`, normalizing `O/o -> 0` and `I/i/L/l -> 1` while rejecting confusable `U/u`), explicit `<label>` + `aria-describedby` instructions (`"12-character code from S3nomi App, hyphens optional"`), character-spaced screen-reader output (`format_pairing_code_for_screen_reader` emitting `K 7 M 4 — 9 R 2 W — T 8 X 3` so TTS never mispronounces segments as nonsense words), and a persistent `role="status" aria-live="polite"` announcer reporting lookup, SAS verification, `X-Wing` sealing completion, or mismatch abort.
+   - Uses unambiguous Crockford Base32 characters (`K7M4-9R2W-T8X3`, `4`-char `slot4` + `4`-char `pin4`-keyed `sas4` + `4`-char local `pin4`, normalizing `O/o -> 0` and `I/i/L/l -> 1` while rejecting confusable `U/u`), explicit `<label>` + `aria-describedby` instructions (`"12-character code from s3nomi App, hyphens optional"`), character-spaced screen-reader output (`format_pairing_code_for_screen_reader` emitting `K 7 M 4 — 9 R 2 W — T 8 X 3` so TTS never mispronounces segments as nonsense words), and a persistent `role="status" aria-live="polite"` announcer reporting lookup, SAS verification, `X-Wing` sealing completion, or mismatch abort.
 
 ---
 

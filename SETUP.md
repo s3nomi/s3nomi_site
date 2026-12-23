@@ -1,4 +1,4 @@
-# S3nomi Site (`s3nomi_site`) — Local Setup, Reverse Proxy & Production Deployment Guide
+# s3nomi Site (`s3nomi_site`) — Local Setup, Reverse Proxy & Production Deployment Guide
 
 Complete operational setup guide for building, testing, auditing, and deploying **`s3nomi_site`** (`https://s3nomi.net`) both standalone for development and paired with `s3nomi` + `s3nomi_provisioner` + `s3nomi_app` Web Vault on bare-metal Void Linux (`HEL1`).
 

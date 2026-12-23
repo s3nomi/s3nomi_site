@@ -6839,7 +6839,7 @@ mod server {
                                 <path class=\"snake-tongue\" d=\"M20.8 10.5L22.8 12.3L24.8 12.0M22.8 12.3L23.1 14.3\" fill=\"none\" stroke=\"var(--snake-tongue, #ff9ec0)\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" />\
                                 <path class=\"snake-body\" d=\"M10 21c1.2 1.4 3 2 5.4 2 3 0 4.7-1.1 4.7-2.9 0-4.1-9.6-1.9-9.6-7 0-2.5 2.2-4.2 5.4-4.2 2 0 3.7.5 4.9 1.6\" fill=\"none\" stroke=\"var(--on-accent)\" stroke-width=\"2.4\" stroke-linecap=\"round\" />\
                             </svg>\
-                            <span>S3nomi</span>\
+                            <span>s3nomi</span>\
                         </a>\
                         <nav aria-label=\"{}\">\
                             <ul class=\"nav-list\">\
@@ -11742,7 +11742,7 @@ mod server {
                 .unwrap();
             assert_eq!(legit_welcome.status(), reqwest::StatusCode::OK);
             let legit_html = legit_welcome.text().await.unwrap();
-            assert!(legit_html.contains("Provisioning your S3nomi account"));
+            assert!(legit_html.contains("Provisioning your s3nomi account"));
 
             let queued_line: serde_json::Value = serde_json::from_str(
                 std::fs::read_to_string(&orders_path)
@@ -11792,7 +11792,7 @@ mod server {
                 reqwest::StatusCode::SERVICE_UNAVAILABLE
             );
             let html_503 = r_503_welcome.text().await.unwrap();
-            assert!(html_503.contains("Verifying your S3nomi checkout"));
+            assert!(html_503.contains("Verifying your s3nomi checkout"));
             assert!(html_503.contains("http-equiv=\"refresh\""));
 
             // 6. Regression test for 1.11: Cross-site `POST /api/*` is blocked with `403 Forbidden`,
@@ -11975,7 +11975,7 @@ mod server {
             );
             let awaiting_html = awaiting_html_resp.text().await.unwrap();
             assert!(awaiting_html.contains("Bank Payment Processing"));
-            assert!(!awaiting_html.contains("Preparing your S3nomi account"));
+            assert!(!awaiting_html.contains("Preparing your s3nomi account"));
 
             // 3. Pending order on `/welcome` emits `<meta http-equiv="refresh" content="2"` inside `<head>` for No-JS!
             st.orders
@@ -12002,7 +12002,7 @@ mod server {
                 pending_html[..head_end].contains("http-equiv=\"refresh\""),
                 "SsrMode::Async must emit <meta http-equiv=\"refresh\"> inside <head> for No-JS users"
             );
-            assert!(pending_html.contains("Provisioning your S3nomi account"));
+            assert!(pending_html.contains("Provisioning your s3nomi account"));
 
             // 4. Provisioned subscription:
             //    - `GET /welcome` + `HEAD /welcome` NEVER burn `secret_key`,
@@ -12051,7 +12051,7 @@ mod server {
                 .unwrap();
             assert!(welcome_html.contains("AKIACARD11KEYABCDEF0"));
             assert!(welcome_html.contains("action=\"/welcome/claim-secret\""));
-            assert!(!welcome_html.contains("Preparing your S3nomi account"));
+            assert!(!welcome_html.contains("Preparing your s3nomi account"));
             assert!(
                 !welcome_html.contains("SEC$KEY"),
                 "GET /welcome HTML & hydration <script> must NEVER contain AWS_SECRET_ACCESS_KEY"
@@ -12073,7 +12073,7 @@ mod server {
                 "no-referrer"
             );
             let revealed_html = revealed_resp.text().await.unwrap();
-            assert!(revealed_html.contains("Your S3nomi Credentials"));
+            assert!(revealed_html.contains("Your s3nomi Credentials"));
             assert!(
                 !revealed_html.contains("<script"),
                 "one-time secret HTML response must contain zero <script> tags"
@@ -12266,8 +12266,8 @@ mod server {
                     reqwest::StatusCode::SERVICE_UNAVAILABLE
                 );
                 let welcome_err_html = welcome_err.text().await.unwrap();
-                assert!(welcome_err_html.contains("Verifying your S3nomi checkout"));
-                assert!(!welcome_err_html.contains("Provisioning your S3nomi account"));
+                assert!(welcome_err_html.contains("Verifying your s3nomi checkout"));
+                assert!(!welcome_err_html.contains("Provisioning your s3nomi account"));
 
                 std::fs::remove_file(&res_file).unwrap();
                 std::fs::rename(&res_bak, &res_file).unwrap();
@@ -12298,7 +12298,7 @@ mod server {
                 .unwrap();
             assert_eq!(tomb_resp.status(), reqwest::StatusCode::OK);
             let tomb_html = tomb_resp.text().await.unwrap();
-            assert!(tomb_html.contains("Your S3nomi Account Is Active"));
+            assert!(tomb_html.contains("Your s3nomi Account Is Active"));
             assert!(tomb_html.contains("archived from the web server"));
             assert!(!tomb_html.contains("<code></code>"));
 
@@ -14536,7 +14536,7 @@ mod server {
                         loc.og_locale()
                     );
                     assert!(
-                        html.contains("property=\"og:site_name\" content=\"S3nomi\"")
+                        html.contains("property=\"og:site_name\" content=\"s3nomi\"")
                             && html.contains("property=\"og:type\" content=\"website\"")
                             && html.contains("property=\"og:title\"")
                             && html.contains("property=\"og:description\""),
@@ -14847,7 +14847,7 @@ mod server {
                 .await
                 .unwrap();
             assert!(pre_claim_welcome_simple.contains("id=\"app-quickstart\""));
-            assert!(pre_claim_welcome_simple.contains("Connect the S3nomi App in Minutes"));
+            assert!(pre_claim_welcome_simple.contains("Connect the s3nomi App in Minutes"));
             assert!(pre_claim_welcome_simple.contains("cus_CaseSensitiveSalt99"));
             assert!(pre_claim_welcome_simple.contains(
                 "href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
@@ -14867,7 +14867,7 @@ mod server {
                 .await
                 .unwrap();
             assert!(pre_claim_welcome.contains("id=\"app-quickstart\""));
-            assert!(pre_claim_welcome.contains("Quickstart with the S3nomi App"));
+            assert!(pre_claim_welcome.contains("Quickstart with the s3nomi App"));
             assert!(pre_claim_welcome.contains("cus_CaseSensitiveSalt99"));
             assert!(pre_claim_welcome.contains("s3nomi-v3-argon2id-tenant-salt"));
             assert!(pre_claim_welcome.contains("Connect to Gateway"));
@@ -14891,10 +14891,10 @@ mod server {
                 .unwrap();
             assert!(claimed_html.contains("SECRET_3_1_HTML_CLAIM_KEY_0123456789ABCD"));
             assert!(claimed_html.contains("Quickstart with AWS CLI"));
-            assert!(claimed_html.contains("Quickstart with the S3nomi App"));
+            assert!(claimed_html.contains("Quickstart with the s3nomi App"));
             assert!(claimed_html.contains("cus_CaseSensitiveSalt99"));
             assert!(claimed_html.contains("s3nomi-v3-argon2id-tenant-salt"));
-            assert!(claimed_html.contains("Start Local S3nomi Server"));
+            assert!(claimed_html.contains("Start Local s3nomi Server"));
             assert!(claimed_html.contains(
                 "href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
             ));
@@ -14985,9 +14985,9 @@ mod server {
                 .text()
                 .await
                 .unwrap();
-            assert!(post_claim_welcome_simple.contains("Your S3nomi Account Is Active"));
+            assert!(post_claim_welcome_simple.contains("Your s3nomi Account Is Active"));
             assert!(post_claim_welcome_simple.contains("id=\"app-quickstart\""));
-            assert!(post_claim_welcome_simple.contains("Connect the S3nomi App in Minutes"));
+            assert!(post_claim_welcome_simple.contains("Connect the s3nomi App in Minutes"));
 
             let post_claim_welcome = client
                 .get(format!(
@@ -14999,7 +14999,7 @@ mod server {
                 .text()
                 .await
                 .unwrap();
-            assert!(post_claim_welcome.contains("Your S3nomi Account Is Active"));
+            assert!(post_claim_welcome.contains("Your s3nomi Account Is Active"));
             assert!(post_claim_welcome.contains("id=\"app-quickstart\""));
             assert!(post_claim_welcome.contains("s3nomi-v3-argon2id-tenant-salt"));
 
