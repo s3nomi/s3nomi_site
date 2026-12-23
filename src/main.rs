@@ -666,7 +666,7 @@ mod server {
                 p.push(err);
             } else if is_devnet_alpha_prod && !checkout_gate.has_configured_verifier() {
                 p.push(
-                    "S3NOMI_BETA_INVITE_CODE or S3NOMI_BETA_INVITE_CODE_FILE must be configured when LEPTOS_ENV=PROD and S3NOMI_DEVNET=true (public devnet alpha fails closed without invites)"
+                    "S3NOMI_ALPHA_INVITE_CODE or S3NOMI_ALPHA_INVITE_CODE_FILE must be configured when LEPTOS_ENV=PROD and S3NOMI_DEVNET=true (public devnet alpha fails closed without invites)"
                         .into(),
                 );
             }
@@ -733,7 +733,7 @@ mod server {
         {
             warnings.push(
                 "S3NOMI_DEVNET=true enables invitation-only alpha mode automatically, \
-                 but S3NOMI_BETA_INVITE_CODE[_FILE] is not set; new checkouts fail closed until configured"
+                 but S3NOMI_ALPHA_INVITE_CODE[_FILE] is not set; new checkouts fail closed until configured"
                     .into(),
             );
         }
@@ -17006,7 +17006,7 @@ mod server {
                     "aws configure set default.s3.addressing_style path",
                     "force_path_style = true",
                     "-o s3.bucket-lookup=path",
-                    "S3NOMI_BETA_INVITE_CODE",
+                    "S3NOMI_ALPHA_INVITE_CODE",
                     "S3NOMI_CHECKOUT_PAUSED",
                 ] {
                     assert!(
@@ -17178,8 +17178,8 @@ mod server {
                 "ORDERS_FILE",
                 "S3NOMI_SECRET_TTL_SECS",
                 "S3NOMI_CHECKOUT_PAUSED",
-                "S3NOMI_BETA_INVITE_CODE",
-                "S3NOMI_BETA_INVITE_CODE_FILE",
+                "S3NOMI_ALPHA_INVITE_CODE",
+                "S3NOMI_ALPHA_INVITE_CODE_FILE",
                 "RUST_LOG",
             ];
             assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 69);
@@ -23753,10 +23753,12 @@ mod server {
             );
             assert_eq!(checkout_calls.load(Ordering::SeqCst), 1);
 
-            // (a) Active `S3NOMI_BETA_INVITE_CODE_FILE` mode:
+            // (a) Active `S3NOMI_ALPHA_INVITE_CODE_FILE` mode:
             let invite_file_str = invite_file.to_string_lossy().into_owned();
             let invite_gate = stripe::BetaCheckoutGate::from_env_with(|k| match k {
-                "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(invite_file_str.clone()))),
+                "S3NOMI_ALPHA_INVITE_CODE_FILE" => {
+                    Ok(Some(Zeroizing::new(invite_file_str.clone())))
+                }
                 _ => Ok(None),
             });
             assert!(invite_gate.validate().is_ok());
@@ -26205,7 +26207,7 @@ mod server {
                 no_inv_rep
                     .problems
                     .iter()
-                    .any(|p| p.contains("S3NOMI_BETA_INVITE_CODE")),
+                    .any(|p| p.contains("S3NOMI_ALPHA_INVITE_CODE")),
                 "{:?}",
                 no_inv_rep.problems
             );

@@ -282,11 +282,6 @@ pub struct PricingCopy {
     pub toc_renew: &'static str,
     pub toc_manage: &'static str,
     pub shared_features_h3: &'static str,
-    pub toc_payment_privacy: &'static str,
-    pub stripe_privacy_heading: &'static str,
-    pub stripe_privacy_lead: &'static str,
-    pub stripe_privacy_vpns: [&'static str; 4],
-    pub stripe_privacy_cross_border: &'static str,
 }
 
 static PRICING_EN: PricingCopy = PricingCopy {
@@ -582,16 +577,6 @@ static PRICING_EN: PricingCopy = PricingCopy {
     toc_renew: "Renew pass",
     toc_manage: "Account status & keys",
     shared_features_h3: "Included with every plan",
-    toc_payment_privacy: "Stripe IP & VPN guide",
-    stripe_privacy_heading: "Stripe IP logging, Radar telemetry & VPN privacy guide",
-    stripe_privacy_lead: "While S3nomi keeps zero emails, zero permanent IP logs, and lazy-loads Stripe under route-scoped CSP strictly after you accept the Terms, Stripe, Inc. is NOT zero-IP. Loading `js.stripe.com`, `api.stripe.com`, `hooks.stripe.com`, `m.stripe.network`, or `checkout.stripe.com` causes Stripe to collect, log, and retain your connecting IPv4/IPv6 address, TLS/browser/device anti-fraud fingerprint telemetry (`m.stripe.network` / Stripe Radar), card BIN/last-4, and timestamps—correlating them across Stripe's global network and exposing them to US legal process (`18 U.S.C. § 2703`, FinCEN, US subpoenas). Do NOT drop down to your raw home Wi-Fi or cellular IP if keeping your real IP out of Stripe's logs matters. Public Tor exits frequently trigger Stripe Radar declines on non-3DS (`request_three_d_secure=\"automatic\"`) prepaid cards; connect first via a reputable zero-knowledge or independently audited no-log VPN:",
-    stripe_privacy_vpns: [
-        "Obscura VPN — two-hop cryptographic blind-routing zero-knowledge VPN (Obscura entry + Mullvad WireGuard exit; neither operator can link your real IP to your Stripe session).",
-        "Mullvad VPN — zero-email 16-digit numbered accounts (cash, Monero, or retail vouchers), diskless RAM-only WireGuard servers, independently audited no-logs.",
-        "IVPN — zero-email `i-...` anonymous account IDs (cash or Monero accepted), independently audited no-logs, Multi-Hop WireGuard exits.",
-        "Proton VPN — independently audited no-logs under Swiss privacy law, Secure Core two-hop routing, and a large pool of high-reputation commercial exit IPs.",
-    ],
-    stripe_privacy_cross_border: "US-merchant (`s3nomi LLC`, `Bremerton, WA, USA`) cross-border BIN rule: US retail prepaid debit gift cards (e.g., Vanilla/Pathward/InComm/Blackhawk 'Valid Only in the US') almost always block non-US IPs and cross-border charges—select a clean United States VPN exit matching the US BIN (enable 'Skip ZIP / postal code' on Prepaid Passes if unregistered). Non-US domestic-only retail gift cards (e.g., Canada/UK/Australia only) often decline due to US acquirer/MCC cross-border issuer blocks—use a prepaid card explicitly enabled for international US online purchases (or standard debit/credit card) paired with a clean non-EEA VPN exit matching the card's issuing country. Never pick an EEA VPN exit, which triggers the 30-country `EEA_EXCLUDED_COUNTRIES` exclusion.",
 };
 
 static PRICING_ES: PricingCopy = PricingCopy {
@@ -887,16 +872,6 @@ static PRICING_ES: PricingCopy = PricingCopy {
     toc_renew: "Renovar pase",
     toc_manage: "Estado de cuenta y claves",
     shared_features_h3: "Incluido en cada plan",
-    toc_payment_privacy: "Privacidad IP y VPN (Stripe)",
-    stripe_privacy_heading: "Registro de IP en Stripe, telemetría Radar y guía VPN",
-    stripe_privacy_lead: "Aunque S3nomi no guarda correos ni registros permanentes de IP y carga Stripe solo bajo CSP por ruta tras aceptar los Términos, Stripe, Inc. NO es de IP cero. Cargar `js.stripe.com`, `api.stripe.com`, `hooks.stripe.com`, `m.stripe.network` o `checkout.stripe.com` hace que Stripe registre y retenga tu IPv4/IPv6, huella antifraude TLS/navegador/dispositivo (`m.stripe.network` / Stripe Radar), BIN/últimos 4 dígitos y marcas de tiempo, sujetos a requerimientos legales de EE. UU. (`18 U.S.C. § 2703`, FinCEN, citaciones). NO uses tu Wi-Fi doméstico o red celular real si ocultar tu IP ante Stripe te importa. Tor suele activar rechazos de Stripe Radar en tarjetas prepagadas sin 3DS; usa antes una VPN sin registros de confianza:",
-    stripe_privacy_vpns: [
-        "Obscura VPN — enrutamiento ciego de dos saltos de conocimiento cero (entrada Obscura + salida Mullvad WireGuard).",
-        "Mullvad VPN — cuentas de 16 dígitos sin correo (efectivo, Monero o vales), servidores WireGuard solo en RAM y auditoría sin registros.",
-        "IVPN — cuentas `i-...` sin correo (efectivo o Monero), auditoría sin registros y salidas Multi-Hop WireGuard.",
-        "Proton VPN — auditoría suiza sin registros, Secure Core de dos saltos y amplio pool de IP limpias.",
-    ],
-    stripe_privacy_cross_border: "Regla transfronteriza de comercio de EE. UU. (`s3nomi LLC`, `Bremerton, WA, USA`): las tarjetas de regalo de EE. UU. ('Valid Only in the US' / solo válida en EE. UU.) bloquean IP fuera de EE. UU.; elige una salida VPN de Estados Unidos (activa omitir código postal si no está registrada). Las tarjetas prepagadas solo nacionales fuera de EE. UU. suelen rechazarse como cobros internacionales en EE. UU.; usa una tarjeta habilitada para compras internacionales en EE. UU. con una salida VPN fuera del EEE coincidente con su país. Nunca elijas una salida del EEE (`EEA_EXCLUDED_COUNTRIES`).",
 };
 
 static PRICING_AR: PricingCopy = PricingCopy {
@@ -1192,16 +1167,6 @@ static PRICING_AR: PricingCopy = PricingCopy {
     toc_renew: "تجديد البطاقة",
     toc_manage: "حالة الحساب والمفاتيح",
     shared_features_h3: "مشمول مع كل خطة",
-    toc_payment_privacy: "خصوصية IP وVPN (Stripe)",
-    stripe_privacy_heading: "تسجيل IP في Stripe وقياسات Radar ودليل VPN",
-    stripe_privacy_lead: "بينما لا تحفظ S3nomi أي بريد إلكتروني أو سجلات IP دائمة ولا تحمّل Stripe إلا تحت CSP محصور بالمسار بعد قبول الشروط، فإن Stripe, Inc. ليست خالية من IP. يؤدي تحميل `js.stripe.com` أو `api.stripe.com` أو `hooks.stripe.com` أو `m.stripe.network` أو `checkout.stripe.com` إلى تسجيل واحتفاظ Stripe بعنوان IPv4/IPv6 وبصمة المتصفح/الجهاز (`m.stripe.network` / Stripe Radar) وBIN وآخر 4 أرقام والطوابع الزمنية وتخضعها للعمليات القانونية الأمريكية (`18 U.S.C. § 2703` وFinCEN وأوامر الاستدعاء). لا تنتقل إلى شبكة Wi-Fi المنزلية أو بيانات الهاتف الحقيقية إذا كان إخفاء IP عن Stripe مهماً لك. كثيراً ما تحظر عقد Tor بطاقات الهدايا بدون 3DS؛ اتصل أولاً بـ VPN موثوقة بدون سجلات:",
-    stripe_privacy_vpns: [
-        "Obscura VPN — توجيه أعمى من قفزتين بمعرفة صفرية (دخول Obscura + خروج Mullvad WireGuard).",
-        "Mullvad VPN — حسابات من 16 رقماً بدون بريد (نقداً/Monero/قسائم)، خوادم RAM فقط مدققة بدون سجلات.",
-        "IVPN — حسابات `i-...` بدون بريد (نقداً/Monero)، تدقيق بدون سجلات، ومخارج Multi-Hop.",
-        "Proton VPN — تدقيق سويسري بدون سجلات، وتوجيه Secure Core، ومجموعة واسعة من عناوين IP النظيفة.",
-    ],
-    stripe_privacy_cross_border: "قاعدة التاجر الأمريكي (`s3nomi LLC`, `Bremerton, WA, USA`): تتطلب بطاقات الهدايا الأمريكية مخرج VPN أمريكياً (فعّل تخطّي الرمز البريدي إن لم تكن مسجلة). أما البطاقات المحلية فقط خارج أمريكا فغالباً ما تُرفض كمعاملات دولية؛ استخدم بطاقة تدعم الشراء الدولي الأمريكي مع مخرج VPN خارج EEA يطابق بلد البطاقة. لا تختر مخرج EEA أبداً (`EEA_EXCLUDED_COUNTRIES`).",
 };
 
 static PRICING_ZH: PricingCopy = PricingCopy {
@@ -1497,16 +1462,6 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     toc_renew: "续期通行证",
     toc_manage: "账户状态与密钥",
     shared_features_h3: "所有方案均包含",
-    toc_payment_privacy: "Stripe IP 与 VPN 指南",
-    stripe_privacy_heading: "Stripe IP 日志、Radar 遥测与 VPN 隐私指南",
-    stripe_privacy_lead: "虽然 S3nomi 零邮箱、零永久 IP 日志，且仅在您同意条款后按路由 CSP 加载 Stripe，但 Stripe, Inc. 并非零 IP。加载 `js.stripe.com`、`api.stripe.com`、`hooks.stripe.com`、`m.stripe.network` 或 `checkout.stripe.com` 会使 Stripe 收集并保留您的 IPv4/IPv6、TLS/浏览器/设备反欺诈指纹遥测（`m.stripe.network` / Stripe Radar）、卡 BIN/末四位及时间戳，并在其全球网络关联且受美国法律程序管辖（`18 U.S.C. § 2703` / FinCEN / 传票）。若不愿真实 IP 留存 Stripe 日志，请勿退回家庭 Wi-Fi 或真实蜂窝网络。公共 Tor 出口常在无 3DS 预付卡上触发 Radar 拒付，请先连接信誉良好的零知识或独立审计无日志 VPN：",
-    stripe_privacy_vpns: [
-        "Obscura VPN —— 双跳盲路由零知识 VPN（Obscura 入口 + Mullvad WireGuard 出口，双方均无法关联您的真实 IP）。",
-        "Mullvad VPN —— 免邮箱 16 位账号（现金/门罗币/兑换券），经审计的无日志纯内存 WireGuard 服务器。",
-        "IVPN —— 免邮箱 `i-...` 账号（现金/门罗币），经审计无日志，支持 Multi-Hop WireGuard 多跳。",
-        "Proton VPN —— 瑞士独立审计无日志，Secure Core 双跳路由，提供大量高信誉度商业纯净 IP。",
-    ],
-    stripe_privacy_cross_border: "美国商户跨境 BIN 规则（`s3nomi LLC`，`Bremerton, WA, USA`）：美国零售礼品卡（印有 'Valid Only in the US' / 仅限美国）几乎都会拦截非美国 IP——请选择美国 VPN 出口（未注册卡请勾选跳过邮编）。非美国仅限本土使用的礼品卡常因美国商户跨境风控被拒，请使用支持国际美国线上消费的卡片并搭配发卡国对应的非 EEA 出口。切勿使用 EEA 出口（会触发 30 国 `EEA_EXCLUDED_COUNTRIES` 排除）。",
 };
 
 static PRICING_RU: PricingCopy = PricingCopy {
@@ -1802,16 +1757,6 @@ static PRICING_RU: PricingCopy = PricingCopy {
     toc_renew: "Продлить пропуск",
     toc_manage: "Статус аккаунта и ключи",
     shared_features_h3: "Включено в каждый план",
-    toc_payment_privacy: "Приватность IP и VPN (Stripe)",
-    stripe_privacy_heading: "Логи IP Stripe, телеметрия Radar и гид по VPN",
-    stripe_privacy_lead: "Хотя S3nomi не хранит email и постоянные IP-логи и загружает Stripe строго по запросу после принятия Условий (CSP по маршрутам), Stripe, Inc. НЕ является сервисом без IP. Загрузка `js.stripe.com`, `api.stripe.com`, `hooks.stripe.com`, `m.stripe.network` или `checkout.stripe.com` приводит к записи и хранению вашего IPv4/IPv6, антифрод-отпечатка TLS/браузера/устройства (`m.stripe.network` / Stripe Radar), BIN/последних 4 цифр карты и меток времени, доступных по запросам властей США (`18 U.S.C. § 2703`, FinCEN, повестки). НЕ переходите на домашний Wi-Fi или мобильную сеть, если важно скрыть реальный IP от Stripe. Выходные узлы Tor часто блокируются Radar на картах без 3DS — подключитесь заранее к проверенному VPN без логов:",
-    stripe_privacy_vpns: [
-        "Obscura VPN — двухэтапная слепая маршрутизация с нулевым разглашением (вход Obscura + выход Mullvad WireGuard).",
-        "Mullvad VPN — 16-значные аккаунты без email (наличные, Monero, ваучеры), аудит no-logs и RAM-серверы WireGuard.",
-        "IVPN — аккаунты `i-...` без email (наличные, Monero), аудит no-logs и выходы Multi-Hop WireGuard.",
-        "Proton VPN — швейцарский аудит no-logs, Secure Core и большой пул чистых IP с высокой репутацией.",
-    ],
-    stripe_privacy_cross_border: "Трансграничное правило мерчанта в США (`s3nomi LLC`, `Bremerton, WA, USA`): американские подарочные карты ('Valid Only in the US' / только для США) блокируют не-американские IP — выберите чистый выход VPN в США (включите пропуск индекса, если карта не зарегистрирована). Локальные подарочные карты вне США часто отклоняются как трансграничные платежи в США — используйте карту с поддержкой международных покупок и выход VPN вне ЕЭЗ из страны карты. Не выбирайте выход ЕЭЗ (`EEA_EXCLUDED_COUNTRIES`).",
 };
 
 static PRICING_HI: PricingCopy = PricingCopy {
@@ -2107,16 +2052,6 @@ static PRICING_HI: PricingCopy = PricingCopy {
     toc_renew: "पास नवीनीकृत करें",
     toc_manage: "खाता स्थिति और कुंजियाँ",
     shared_features_h3: "हर प्लान में शामिल",
-    toc_payment_privacy: "Stripe IP और VPN गाइड",
-    stripe_privacy_heading: "Stripe IP लॉगिंग, Radar टेलीमेट्री और VPN गोपनीयता गाइड",
-    stripe_privacy_lead: "जहाँ S3nomi शून्य ईमेल व शून्य स्थायी IP लॉग रखता है और केवल शर्तें स्वीकार करने के बाद रूट-स्कोप्ड CSP के अंतर्गत Stripe लोड करता है, वहीं Stripe, Inc. ज़ीरो-IP नहीं है। `js.stripe.com`, `api.stripe.com`, `hooks.stripe.com`, `m.stripe.network`, या `checkout.stripe.com` लोड करते ही Stripe आपका IPv4/IPv6, TLS/ब्राउज़र/डिवाइस एंटी-फ्रॉड फ़िंगरप्रिंट (`m.stripe.network` / Stripe Radar), कार्ड BIN/अंतिम-4 अंक और टाइमस्टैम्प लॉग व संरक्षित करता है, जो अमेरिकी कानूनी प्रक्रिया (`18 U.S.C. § 2703`, FinCEN, समन) के अधीन हैं। यदि Stripe से अपना असली IP छिपाना ज़रूरी है, तो घरेलू Wi-Fi या मोबाइल डेटा पर वापस न जाएँ। बिना-3DS प्रीपेड कार्ड पर पब्लिक Tor एग्जिट अक्सर Radar अस्वीकृति ट्रिगर करते हैं; पहले विश्वसनीय नो-लॉग VPN से जुड़ें:",
-    stripe_privacy_vpns: [
-        "Obscura VPN — टू-हॉप ज़ीरो-नॉलेज ब्लाइंड रूटिंग (Obscura एंट्री + Mullvad WireGuard एग्जिट)।",
-        "Mullvad VPN — बिना ईमेल 16-अंकीय खाता (नकद/Monero/वाउचर), ऑडिटेड नो-लॉग RAM-only सर्वर।",
-        "IVPN — बिना ईमेल `i-...` खाता (नकद/Monero), ऑडिटेड नो-लॉग और Multi-Hop WireGuard।",
-        "Proton VPN — स्विस ऑडिटेड नो-लॉग, Secure Core टू-हॉप और साफ़ IP पूल।",
-    ],
-    stripe_privacy_cross_border: "अमेरिकी मर्चेंट क्रॉस-बॉर्डर BIN नियम (`s3nomi LLC`, `Bremerton, WA, USA`): अमेरिकी रिटेल गिफ्ट कार्ड ('Valid Only in the US' / केवल अमेरिका में मान्य) के लिए यूएस VPN एग्जिट चुनें (अपंजीकृत कार्ड पर ज़िप कोड छोड़ें विकल्प चुनें)। अमेरिका के बाहर के केवल-घरेलू गिफ्ट कार्ड अक्सर अमेरिकी क्रॉस-बॉर्डर शुल्क पर अस्वीकार हो जाते हैं—अंतरराष्ट्रीय अमेरिकी भुगतान समर्थित कार्ड और जारी करने वाले देश का गैर-EEA VPN एग्जिट चुनें। कभी भी EEA एग्जिट न चुनें (`EEA_EXCLUDED_COUNTRIES`)।",
 };
 
 pub const fn pricing_copy(locale: SiteLocale) -> &'static PricingCopy {
@@ -3090,7 +3025,6 @@ pub struct PaymentElementCopy {
     pub fallback_body: &'static str,
     pub fallback_pass_1yr_btn: &'static str,
     pub fallback_starter_6mo_btn: &'static str,
-    pub stripe_ip_reminder: &'static str,
 }
 
 static PAYMENT_ELEMENT_EN: PaymentElementCopy = PaymentElementCopy {
@@ -3118,7 +3052,6 @@ static PAYMENT_ELEMENT_EN: PaymentElementCopy = PaymentElementCopy {
     fallback_body: "Recurring annual subscriptions require mandatory 3D Secure (3DS) and issuer approval for automatic yearly billing—which retail prepaid debit gift cards and some privacy/debit cards block. Switch to a one-time Prepaid Pass instead (no auto-renew, no mandatory 3DS, works even when gift-card ZIP verification fails):",
     fallback_pass_1yr_btn: "Switch to 1-Year Prepaid Pass ($100 one-time) →",
     fallback_starter_6mo_btn: "Switch to 6-Month Starter Pass ($40 — fits $50 gift cards) →",
-    stripe_ip_reminder: "Privacy notice: Stripe logs your connecting IP and Radar device telemetry (m.stripe.network) during payment. To keep your real IP out of Stripe's logs, use a card-country-matched no-log VPN (Obscura, Mullvad, IVPN, or Proton; pick a US exit for US gift cards; non-US domestic-only gift cards may decline on cross-border US charges).",
 };
 
 static PAYMENT_ELEMENT_ES: PaymentElementCopy = PaymentElementCopy {
@@ -3146,7 +3079,6 @@ static PAYMENT_ELEMENT_ES: PaymentElementCopy = PaymentElementCopy {
     fallback_body: "Las suscripciones anuales recurrentes exigen 3D Secure (3DS) obligatorio y aprobación del emisor para el cobro anual automático, lo cual suelen bloquear las tarjetas de regalo prepagadas y algunas tarjetas de débito. Cambia a un pase prepagado de pago único (sin renovación automática, sin 3DS obligatorio y compatible incluso si falla el código postal):",
     fallback_pass_1yr_btn: "Cambiar al pase prepagado de 1 año ($100 pago único) →",
     fallback_starter_6mo_btn: "Cambiar al pase inicial de 6 meses ($40 — apto para tarjetas de $50) →",
-    stripe_ip_reminder: "Aviso de privacidad: Stripe registra tu IP y telemetría Radar (m.stripe.network) durante el pago. Usa una VPN sin registros del país de tu tarjeta (Obscura, Mullvad, IVPN o Proton; salida EE. UU. para tarjetas de EE. UU.; las tarjetas solo nacionales fuera de EE. UU. pueden rechazarse).",
 };
 
 static PAYMENT_ELEMENT_AR: PaymentElementCopy = PaymentElementCopy {
@@ -3174,7 +3106,6 @@ static PAYMENT_ELEMENT_AR: PaymentElementCopy = PaymentElementCopy {
     fallback_body: "تتطلب الاشتراكات السنوية المتكررة تحقق 3D Secure (3DS) إلزاميًا وموافقة الجهة المُصدرة على الخصم السنوي التلقائي، وهو ما ترفضه بطاقات الهدايا مسبقة الدفع وبعض بطاقات الخصم. انتقل إلى بطاقة مسبقة الدفع لمرة واحدة (بدون تجديد تلقائي، وبدون 3DS إلزامي، وتعمل حتى عند فشل التحقق من الرمز البريدي):",
     fallback_pass_1yr_btn: "التبديل إلى بطاقة سنة واحدة ($100 دفعة واحدة) ←",
     fallback_starter_6mo_btn: "التبديل إلى بطاقة البداية 6 أشهر ($40 — تناسب بطاقات $50) ←",
-    stripe_ip_reminder: "تنبيه خصوصية: تسجّل Stripe عنوان IP وقياسات Radar (m.stripe.network) أثناء الدفع. استخدم VPN بدون سجلات تطابق بلد البطاقة (Obscura أو Mullvad أو IVPN أو Proton؛ مخرج أمريكي لبطاقات الهدايا الأمريكية).",
 };
 
 static PAYMENT_ELEMENT_ZH: PaymentElementCopy = PaymentElementCopy {
@@ -3202,7 +3133,6 @@ static PAYMENT_ELEMENT_ZH: PaymentElementCopy = PaymentElementCopy {
     fallback_body: "按年自动续费订阅需要强制 3D Secure (3DS) 及发卡行对年度自动扣款的授权，零售预付礼品卡和部分借记卡通常会拦截此类交易。请改用一次性预付通行证（无自动续费、无强制 3DS，即使礼品卡邮编验证失败也可使用）：",
     fallback_pass_1yr_btn: "切换为 1 年预付通行证（$100 一次性）→",
     fallback_starter_6mo_btn: "切换为 6 个月入门通行证（$40 — 适合 $50 礼品卡）→",
-    stripe_ip_reminder: "隐私提示：付款期间 Stripe 会记录您的 IP 与 Radar 设备遥测（m.stripe.network）。建议先连接与发卡国一致的无日志 VPN（Obscura、Mullvad、IVPN 或 Proton；美国礼品卡须用美国出口；非美国本土礼品卡可能因跨境美国商户拒付）。",
 };
 
 static PAYMENT_ELEMENT_RU: PaymentElementCopy = PaymentElementCopy {
@@ -3230,7 +3160,6 @@ static PAYMENT_ELEMENT_RU: PaymentElementCopy = PaymentElementCopy {
     fallback_body: "Ежегодные подписки с автопродлением требуют обязательной проверки 3D Secure (3DS) и разрешения банка на регулярное списание, которое подарочные карты и часть дебетовых карт отклоняют. Переключитесь на разовый предоплаченный пропуск (без автопродления, без обязательного 3DS и с оплатой даже при сбое проверки индекса):",
     fallback_pass_1yr_btn: "Перейти на пропуск на 1 год ($100 разово) →",
     fallback_starter_6mo_btn: "Перейти на стартовый пропуск на 6 мес. ($40 — подходит для карт $50) →",
-    stripe_ip_reminder: "Уведомление о приватности: при оплате Stripe записывает ваш IP и телеметрию Radar (m.stripe.network). Используйте VPN без логов страны вашей карты (Obscura, Mullvad, IVPN или Proton; выход США для карт США; локальные карты вне США могут отклоняться).",
 };
 
 static PAYMENT_ELEMENT_HI: PaymentElementCopy = PaymentElementCopy {
@@ -3258,7 +3187,6 @@ static PAYMENT_ELEMENT_HI: PaymentElementCopy = PaymentElementCopy {
     fallback_body: "आवर्ती वार्षिक सदस्यताओं के लिए अनिवार्य 3D Secure (3DS) और स्वचालित वार्षिक बिलिंग की अनुमति आवश्यक होती है, जिसे रिटेल प्रीपेड गिफ्ट कार्ड और कुछ डेबिट कार्ड ब्लॉक कर देते हैं। इसके बजाय एक-बारगी प्रीपेड पास चुनें (कोई ऑटो-रिन्यू नहीं, कोई अनिवार्य 3DS नहीं, ज़िप जांच विफल होने पर भी कार्य करता है):",
     fallback_pass_1yr_btn: "1-वर्ष प्रीपेड पास पर स्विच करें ($100 एक-बारगी) →",
     fallback_starter_6mo_btn: "6-माह स्टार्टर पास पर स्विच करें ($40 — $50 गिफ्ट कार्ड के लिए उपयुक्त) →",
-    stripe_ip_reminder: "गोपनीयता सूचना: भुगतान के दौरान Stripe आपका IP और Radar टेलीमेट्री (m.stripe.network) लॉग करता है। कार्ड के देश से मेल खाने वाला नो-लॉग VPN उपयोग करें (Obscura, Mullvad, IVPN, या Proton; अमेरिकी गिफ्ट कार्ड के लिए यूएस एग्जिट)।",
 };
 
 pub const fn payment_element_copy(locale: SiteLocale) -> &'static PaymentElementCopy {

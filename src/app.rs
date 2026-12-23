@@ -1717,9 +1717,6 @@ fn EmbeddedPaymentElementPanel(
                     </div>
                 }
             })}
-            <p class="fine stripe-ip-reminder" role="note">
-                {move || payment_element_copy(active_locale()).stripe_ip_reminder}
-            </p>
             <div id=mount_id class="pe-mount" dir="ltr" tabindex="-1"></div>
             <div class="field-group pe-email-box">
                 <label class="field-label" for=email_input_id.clone()>
@@ -4209,7 +4206,6 @@ fn Pricing() -> impl IntoView {
             <nav aria-label=move || pricing_copy(active_locale()).toc_nav_aria class="toc">
                 <ul>
                     <li><a href="#plans">{move || pricing_copy(active_locale()).toc_plans}</a></li>
-                    <li><a href="#payment-privacy">{move || pricing_copy(active_locale()).toc_payment_privacy}</a></li>
                     <li><a href="#topup">{move || pricing_copy(active_locale()).toc_topup}</a></li>
                     <li><a href="#renew-pass">{move || pricing_copy(active_locale()).toc_renew}</a></li>
                     <li><a href="#manage-account">{move || pricing_copy(active_locale()).toc_manage}</a></li>
@@ -4323,47 +4319,6 @@ fn Pricing() -> impl IntoView {
                 />
             </div>
             </div>
-
-            <aside id="payment-privacy" class="panel stripe-privacy-callout" role="note">
-                {move || {
-                    let loc = active_locale();
-                    let mode = active_detail_mode();
-                    if !mode.is_advanced() {
-                        let ps = pricing_simple_copy(loc);
-                        let vpn_items = ps
-                            .stripe_privacy_vpns
-                            .into_iter()
-                            .map(|item| view! { <li>{item}</li> })
-                            .collect_view();
-                        return view! {
-                            <h3>{ps.stripe_privacy_heading}</h3>
-                            <p>{ps.stripe_privacy_lead}</p>
-                            <ul>{vpn_items}</ul>
-                            <p class="fine">{ps.stripe_privacy_cross_border}</p>
-                            <p class="adv-prompt-row">
-                                <InlineAdvancedSwitch
-                                    label=ps.adv_prompt_payment_privacy
-                                    anchor="payment-privacy"
-                                />
-                            </p>
-                        }
-                        .into_any();
-                    }
-                    let p = pricing_copy(loc);
-                    let vpn_items = p
-                        .stripe_privacy_vpns
-                        .into_iter()
-                        .map(|item| view! { <li>{render_prose_with_ltr_code(item)}</li> })
-                        .collect_view();
-                    view! {
-                        <h3>{p.stripe_privacy_heading}</h3>
-                        <p>{render_prose_with_ltr_code(p.stripe_privacy_lead)}</p>
-                        <ul>{vpn_items}</ul>
-                        <p class="fine">{render_prose_with_ltr_code(p.stripe_privacy_cross_border)}</p>
-                    }
-                    .into_any()
-                }}
-            </aside>
 
             <div class="panel pricing-shared-features">
                 <h3>
@@ -16607,9 +16562,27 @@ mod tests {
         ];
         for loc in crate::i18n::ALL_LOCALES {
             let pfx = loc.path_prefix();
+            for suffix in ["/pricing", "/pricing?view=advanced"] {
+                let path = format!("{pfx}{suffix}");
+                let (status, html) = render_ssr_for_test_with_release_and_gate(
+                    &path,
+                    legal.clone(),
+                    rel.clone(),
+                    gate,
+                    "https://s3nomi.net",
+                )
+                .await;
+                assert_eq!(status, 200, "{path} must return 200 OK");
+                assert!(
+                    !html.contains("id=\"payment-privacy\""),
+                    "{path} must not render redundant #payment-privacy callout"
+                );
+                assert!(
+                    !html.contains("stripe-ip-reminder"),
+                    "{path} must not render redundant stripe-ip-reminder line"
+                );
+            }
             for suffix in [
-                "/pricing",
-                "/pricing?view=advanced",
                 "/faq",
                 "/faq?view=advanced",
                 "/privacy",
@@ -16660,30 +16633,11 @@ mod tests {
                         );
                     }
                     assert!(
-                        html.contains(pricing_copy(loc).stripe_privacy_heading)
-                            || html.contains(pricing_simple_copy(loc).stripe_privacy_heading)
-                            || html.contains(
-                                crate::i18n::legal_simple::privacy_plain_summary(loc).heading
-                            )
-                            || html.contains(faq_copy(loc).q13_giftcard_tor_q)
+                        html.contains(
+                            crate::i18n::legal_simple::privacy_plain_summary(loc).heading
+                        ) || html.contains(faq_copy(loc).q13_giftcard_tor_q)
                             || html.contains("Obscura VPN"),
                         "{path} must render localized content"
-                    );
-                }
-                if suffix.starts_with("/pricing") {
-                    assert!(
-                        html.contains("id=\"payment-privacy\""),
-                        "{path} must render dedicated #payment-privacy callout"
-                    );
-                    let expected_heading = if suffix.contains("view=advanced") {
-                        pricing_copy(loc).stripe_privacy_heading
-                    } else {
-                        pricing_simple_copy(loc).stripe_privacy_heading
-                    };
-                    let expected_escaped = expected_heading.replace('&', "&amp;");
-                    assert!(
-                        html.contains(expected_heading) || html.contains(&expected_escaped),
-                        "{path} must render localized heading: {expected_heading}"
                     );
                 }
             }

@@ -101,8 +101,8 @@ ORDERS_FILE="/var/lib/s3nomi_site/orders.jsonl"
 S3NOMI_SECRET_TTL_SECS="900"
 # Optional closed-beta gate controls (leave unset/commented for general availability):
 # S3NOMI_CHECKOUT_PAUSED="false"
-# S3NOMI_BETA_INVITE_CODE_FILE="/run/s3nomi-secrets-site/beta_invite_code.key"
-# S3NOMI_BETA_INVITE_CODE=""
+# S3NOMI_ALPHA_INVITE_CODE_FILE="/run/s3nomi-secrets-site/beta_invite_code.key"
+# S3NOMI_ALPHA_INVITE_CODE=""
 
 LEGAL_COMPANY_NAME="s3nomi LLC"
 LEGAL_COMPANY_ADDRESS="Bremerton, WA"
@@ -111,15 +111,15 @@ LEGAL_CONTACT_EMAIL="info@s3nomi.net"
 RUST_LOG="warn,s3nomi_site=info"
 ```
 
-> **Bare-Metal `tmpfs` Secret Files (`/run/s3nomi-secrets-site/*.key`):** Production reads `STRIPE_SECRET_KEY_FILE`, `STRIPE_WEBHOOK_SECRET_FILE`, `S3NOMI_ADMIN_TOKEN_FILE`, and `S3NOMI_BLIND_INDEX_KEY_FILE` (plus optional `S3NOMI_BETA_INVITE_CODE_FILE`) from regular non-symlink files (`O_NOFOLLOW`, `<= 4 KiB`, mode `0400 s3nomi_site:s3nomi_site`). Plain env vars (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `S3NOMI_ADMIN_TOKEN`, `S3NOMI_BLIND_INDEX_KEY`) remain accepted only as dev/migration fallbacks; setting both a plain env var and its `*_FILE` counterpart to conflicting values fails startup closed without logging secret bytes.
+> **Bare-Metal `tmpfs` Secret Files (`/run/s3nomi-secrets-site/*.key`):** Production reads `STRIPE_SECRET_KEY_FILE`, `STRIPE_WEBHOOK_SECRET_FILE`, `S3NOMI_ADMIN_TOKEN_FILE`, and `S3NOMI_BLIND_INDEX_KEY_FILE` (plus optional `S3NOMI_ALPHA_INVITE_CODE_FILE`) from regular non-symlink files (`O_NOFOLLOW`, `<= 4 KiB`, mode `0400 s3nomi_site:s3nomi_site`). Plain env vars (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `S3NOMI_ADMIN_TOKEN`, `S3NOMI_BLIND_INDEX_KEY`) remain accepted only as dev/migration fallbacks; setting both a plain env var and its `*_FILE` counterpart to conflicting values fails startup closed without logging secret bytes.
 
 > **Blind-Index Key Sharing (`S3NOMI_BLIND_INDEX_KEY_FILE`):** Production startup (`validate_production`) requires a non-zero, non-default 64-hex `S3NOMI_BLIND_INDEX_KEY` or `S3NOMI_BLIND_INDEX_KEY_FILE` (`0400` or `0440` regular non-symlink file readable by `s3nomi_site` and `s3nomi_provisioner`) matching `s3nomi` so `pr1:<64-hex>` payment-reference blind-indexed sidecar markers and `QueueRetentionPolicy` compactions (`> 2,048` completed orders, `24h` claimed `.results.jsonl` pruning, `30d` unclaimed stubs) remain 100% aligned while omitting the `"email"` key on `100%` of `orders.jsonl` records and storing `0` subscriber emails or email hashes on disk.
 
-> **Closed-Beta & Devnet Alpha Invite Codes (`S3NOMI_BETA_INVITE_CODE` / `S3NOMI_BETA_INVITE_CODE_FILE`):** Whenever `S3NOMI_DEVNET=true`, invitation-only alpha mode turns **ON automatically** (`<meta name="s3nomi-devnet-alpha" content="true">`): if neither `S3NOMI_BETA_INVITE_CODE` nor `S3NOMI_BETA_INVITE_CODE_FILE` is configured, `s3nomi_site` boots cleanly (`/healthz` `200 OK`) with a warning and rejects all checkouts fail-closed until at least one code is set. Every page renders a 6-locale **"Alpha Test Mode Only"** banner, and checkout opens an accessible pre-checkout **Alpha Invitation & Disclaimer Modal** letting invited testers choose either **Continue to Stripe Test Screen** (`Payment Element` sandbox) or **Skip Payment & Claim Test Account** (`skip_stripe: true` -> mints `cs_test_skip_<43_b64url>` directly into `orders.jsonl`, strictly blocked whenever `S3NOMI_DEVNET != true`). Two provisioning patterns are supported (zero extra env var names; mode `0400`/`0440`, `O_NOFOLLOW`, `<= 4 KiB` for `S3NOMI_BETA_INVITE_CODE_FILE`):
-> - **One shared multi-use code for all alpha testers:** `S3NOMI_BETA_INVITE_CODE="ALPHA-TEAM-2026"` (or comma-separated `CODE1,CODE2`).
-> - **One single-use code per alpha tester (`once:` prefix):** `S3NOMI_BETA_INVITE_CODE="once:ALPHA-ALICE-01,once:ALPHA-BOB-02"` (testers enter `ALPHA-ALICE-01` without `once:`). Consumed digests are recorded atomically as keyed-`BLAKE3` (`S3NOMI_BLIND_INDEX_KEY`) entries in mode-`0600` `<ORDERS_FILE>.invites.used` so each `once:` code can claim at most 1 account.
+> **Closed-Beta & Devnet Alpha Invite Codes (`S3NOMI_ALPHA_INVITE_CODE` / `S3NOMI_ALPHA_INVITE_CODE_FILE`):** Whenever `S3NOMI_DEVNET=true`, invitation-only alpha mode turns **ON automatically** (`<meta name="s3nomi-devnet-alpha" content="true">`): if neither `S3NOMI_ALPHA_INVITE_CODE` nor `S3NOMI_ALPHA_INVITE_CODE_FILE` is configured, `s3nomi_site` boots cleanly (`/healthz` `200 OK`) with a warning and rejects all checkouts fail-closed until at least one code is set. Every page renders a 6-locale **"Alpha Test Mode Only"** banner, and checkout opens an accessible pre-checkout **Alpha Invitation & Disclaimer Modal** letting invited testers choose either **Continue to Stripe Test Screen** (`Payment Element` sandbox) or **Skip Payment & Claim Test Account** (`skip_stripe: true` -> mints `cs_test_skip_<43_b64url>` directly into `orders.jsonl`, strictly blocked whenever `S3NOMI_DEVNET != true`). Two provisioning patterns are supported (zero extra env var names; mode `0400`/`0440`, `O_NOFOLLOW`, `<= 4 KiB` for `S3NOMI_ALPHA_INVITE_CODE_FILE`):
+> - **One shared multi-use code for all alpha testers:** `S3NOMI_ALPHA_INVITE_CODE="ALPHA-TEAM-2026"` (or comma-separated `CODE1,CODE2`).
+> - **One single-use code per alpha tester (`once:` prefix):** `S3NOMI_ALPHA_INVITE_CODE="once:ALPHA-ALICE-01,once:ALPHA-BOB-02"` (testers enter `ALPHA-ALICE-01` without `once:`). Consumed digests are recorded atomically as keyed-`BLAKE3` (`S3NOMI_BLIND_INDEX_KEY`) entries in mode-`0600` `<ORDERS_FILE>.invites.used` so each `once:` code can claim at most 1 account.
 >
-> In production (`S3NOMI_DEVNET=false`), leave `S3NOMI_CHECKOUT_PAUSED`, `S3NOMI_BETA_INVITE_CODE_FILE`, and `S3NOMI_BETA_INVITE_CODE` unset/commented for friction-free general availability (`0` extra UI fields on `/pricing`).
+> In production (`S3NOMI_DEVNET=false`), leave `S3NOMI_CHECKOUT_PAUSED`, `S3NOMI_ALPHA_INVITE_CODE_FILE`, and `S3NOMI_ALPHA_INVITE_CODE` unset/commented for friction-free general availability (`0` extra UI fields on `/pricing`).
 
 ---
 

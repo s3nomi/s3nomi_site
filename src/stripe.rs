@@ -1016,10 +1016,10 @@ impl StripeConfig {
 
 const BETA_INVITE_CODE_MAX_BYTES: usize = 256;
 
-/// Reads `S3NOMI_BETA_INVITE_CODE_FILE` via `O_NOFOLLOW` non-symlink regular-file I/O
+/// Reads `S3NOMI_ALPHA_INVITE_CODE_FILE` via `O_NOFOLLOW` non-symlink regular-file I/O
 /// bounded to `4,096` bytes into `Zeroizing<Vec<u8>>`.
 fn read_beta_invite_file_zeroizing(path: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    crate::orders::read_secret_file_zeroizing(path, "S3NOMI_BETA_INVITE_CODE_FILE")
+    crate::orders::read_secret_file_zeroizing(path, "S3NOMI_ALPHA_INVITE_CODE_FILE")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1050,21 +1050,21 @@ fn compile_invite_verifier(raw_csv: &str) -> Result<Option<Arc<BetaInviteVerifie
     for token in raw_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         if token.len() > BETA_INVITE_CODE_MAX_BYTES || token.bytes().any(|b| b.is_ascii_control()) {
             return Err(
-                "S3NOMI_BETA_INVITE_CODE entries must be 1..=256 bytes without ASCII control characters"
+                "S3NOMI_ALPHA_INVITE_CODE entries must be 1..=256 bytes without ASCII control characters"
                     .into(),
             );
         }
         let (code, single_use) = if let Some(rest) = token.strip_prefix("once:") {
             let trimmed_code = rest.trim();
             if trimmed_code.is_empty() {
-                return Err("S3NOMI_BETA_INVITE_CODE once: entry must not be empty".into());
+                return Err("S3NOMI_ALPHA_INVITE_CODE once: entry must not be empty".into());
             }
             (trimmed_code, true)
         } else {
             (token, false)
         };
         if !seen_codes.insert(code) {
-            return Err("S3NOMI_BETA_INVITE_CODE contains duplicate invite code entries".into());
+            return Err("S3NOMI_ALPHA_INVITE_CODE contains duplicate invite code entries".into());
         }
         parsed_entries.push((code, single_use));
     }
@@ -1121,8 +1121,8 @@ fn push_gate_error(slot: &mut Option<String>, msg: String) {
 }
 
 /// Optional closed-beta / devnet-alpha launch gate controlling new-account checkout pauses
-/// (`S3NOMI_CHECKOUT_PAUSED`) and constant-time invite verification (`S3NOMI_BETA_INVITE_CODE_FILE`
-/// / `S3NOMI_BETA_INVITE_CODE`). When `S3NOMI_DEVNET=true`, invitation-only mode is automatically
+/// (`S3NOMI_CHECKOUT_PAUSED`) and constant-time invite verification (`S3NOMI_ALPHA_INVITE_CODE_FILE`
+/// / `S3NOMI_ALPHA_INVITE_CODE`). When `S3NOMI_DEVNET=true`, invitation-only mode is automatically
 /// enabled and `once:<CODE>` single-use entries are supported alongside shared codes.
 /// Defaults to general availability (`is_paused() == false`, `is_invite_required() == false`).
 #[derive(Clone, Default)]
@@ -1183,19 +1183,29 @@ impl BetaCheckoutGate {
 
         let mut saw_whitespace_only_env = false;
         let mut saw_file_path = false;
+        let has_alpha_env_or_file =
+            matches!(lookup("S3NOMI_ALPHA_INVITE_CODE"), Ok(Some(_)) | Err(_))
+                || matches!(
+                    lookup("S3NOMI_ALPHA_INVITE_CODE_FILE"),
+                    Ok(Some(_)) | Err(_)
+                );
+        let (active_env_var, active_file_var) = if has_alpha_env_or_file {
+            ("S3NOMI_ALPHA_INVITE_CODE", "S3NOMI_ALPHA_INVITE_CODE_FILE")
+        } else {
+            // Undocumented rolling-upgrade compatibility shim for hosts still exporting legacy names.
+            ("S3NOMI_BETA_INVITE_CODE", "S3NOMI_BETA_INVITE_CODE_FILE")
+        };
         let resolved = crate::orders::resolve_secret_env_or_file_with(
-            "S3NOMI_BETA_INVITE_CODE",
-            "S3NOMI_BETA_INVITE_CODE_FILE",
+            active_env_var,
+            active_file_var,
             |k| {
                 let v = lookup(k)?;
-                if k == "S3NOMI_BETA_INVITE_CODE"
+                if k == active_env_var
                     && matches!(v.as_deref(), Some(s) if !s.is_empty() && s.trim().is_empty())
                 {
                     saw_whitespace_only_env = true;
                 }
-                if k == "S3NOMI_BETA_INVITE_CODE_FILE"
-                    && matches!(v.as_deref(), Some(s) if !s.is_empty())
-                {
+                if k == active_file_var && matches!(v.as_deref(), Some(s) if !s.is_empty()) {
                     saw_file_path = true;
                 }
                 Ok(v)
@@ -1211,7 +1221,7 @@ impl BetaCheckoutGate {
             _ if saw_whitespace_only_env => {
                 push_gate_error(
                     &mut config_error,
-                    "S3NOMI_BETA_INVITE_CODE must contain at least one non-empty invite code when set"
+                    "S3NOMI_ALPHA_INVITE_CODE must contain at least one non-empty invite code when set"
                         .into(),
                 );
                 (true, None)
@@ -1220,9 +1230,9 @@ impl BetaCheckoutGate {
                 Ok(Some(v)) => (true, Some(v)),
                 Ok(None) => {
                     let msg = if saw_file_path {
-                        "S3NOMI_BETA_INVITE_CODE_FILE must contain at least one non-empty invite code"
+                        "S3NOMI_ALPHA_INVITE_CODE_FILE must contain at least one non-empty invite code"
                     } else {
-                        "S3NOMI_BETA_INVITE_CODE must contain at least one non-empty invite code when set"
+                        "S3NOMI_ALPHA_INVITE_CODE must contain at least one non-empty invite code when set"
                     };
                     push_gate_error(&mut config_error, msg.into());
                     (true, None)
@@ -1271,7 +1281,7 @@ impl BetaCheckoutGate {
         }
         let Some(verifier) = compile_invite_verifier(raw_csv)? else {
             return Err(
-                "S3NOMI_BETA_INVITE_CODE must contain at least one non-empty invite code when set"
+                "S3NOMI_ALPHA_INVITE_CODE must contain at least one non-empty invite code when set"
                     .into(),
             );
         };
@@ -14007,7 +14017,7 @@ mod tests {
         ] {
             let g = BetaCheckoutGate::from_env_with(|k| match k {
                 "S3NOMI_CHECKOUT_PAUSED" => bad_res.clone(),
-                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("VALID-INVITE".into()))),
+                "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new("VALID-INVITE".into()))),
                 _ => Ok(None),
             });
             assert!(g.is_paused(), "malformed paused flag must fail closed");
@@ -14019,11 +14029,11 @@ mod tests {
             );
         }
 
-        // 3. Single and comma-separated `S3NOMI_BETA_INVITE_CODE`, exact-empty `""` GA fallback,
+        // 3. Single and comma-separated `S3NOMI_ALPHA_INVITE_CODE`, exact-empty `""` GA fallback,
         //    fail-closed whitespace/comma-only rejection, and rejection of empty/wrong/prefix/oversized/control-character candidates.
         let exact_empty_env = BetaCheckoutGate::from_env_with(|k| match k {
-            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(String::new()))),
-            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(String::new()))),
+            "S3NOMI_ALPHA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(String::new()))),
+            "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new(String::new()))),
             _ => Ok(None),
         });
         assert!(!exact_empty_env.is_invite_required());
@@ -14032,12 +14042,12 @@ mod tests {
 
         for bad_blank_csv in ["  , , \n ", "   ", ","] {
             let empty_csv = BetaCheckoutGate::from_env_with(|k| match k {
-                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(bad_blank_csv.into()))),
+                "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new(bad_blank_csv.into()))),
                 _ => Ok(None),
             });
             assert!(
                 empty_csv.is_invite_required(),
-                "whitespace/comma-only S3NOMI_BETA_INVITE_CODE={bad_blank_csv:?} must fail closed"
+                "whitespace/comma-only S3NOMI_ALPHA_INVITE_CODE={bad_blank_csv:?} must fail closed"
             );
             assert!(empty_csv.config_error().is_some());
             assert!(empty_csv.validate().is_err());
@@ -14046,7 +14056,7 @@ mod tests {
         }
 
         let multi = BetaCheckoutGate::from_env_with(|k| match k {
-            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(
+            "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new(
                 "  BETA-ALPHA-01 , BETA-OMEGA-99 , , BETA-GAMMA-42\n".into(),
             ))),
             _ => Ok(None),
@@ -14084,7 +14094,7 @@ mod tests {
             Err("non-utf8".into()),
         ] {
             let g = BetaCheckoutGate::from_env_with(|k| match k {
-                "S3NOMI_BETA_INVITE_CODE" => bad_env_code.clone(),
+                "S3NOMI_ALPHA_INVITE_CODE" => bad_env_code.clone(),
                 _ => Ok(None),
             });
             assert!(g.is_invite_required());
@@ -14094,7 +14104,7 @@ mod tests {
             assert!(!g.verify_invite_code(""));
         }
 
-        // 4. `S3NOMI_BETA_INVITE_CODE_FILE` file-only loading + trailing newline trimming + real file/symlink errors.
+        // 4. `S3NOMI_ALPHA_INVITE_CODE_FILE` file-only loading + trailing newline trimming + real file/symlink errors.
         let dir =
             std::env::temp_dir().join(format!("s3nomi_beta_invite_file_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -14108,7 +14118,7 @@ mod tests {
             std::fs::set_permissions(&code_file, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let from_file = BetaCheckoutGate::from_env_with(|k| match k {
-            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(format!(
+            "S3NOMI_ALPHA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(format!(
                 " {} ",
                 code_file.to_string_lossy()
             )))),
@@ -14123,10 +14133,10 @@ mod tests {
         assert!(file_dbg.contains("[REDACTED]"));
         assert!(!file_dbg.contains("FILE-SECRET-1"));
 
-        // Empty (0-byte or whitespace/comma-only) `S3NOMI_BETA_INVITE_CODE_FILE` or whitespace-only file path must fail closed!
+        // Empty (0-byte or whitespace/comma-only) `S3NOMI_ALPHA_INVITE_CODE_FILE` or whitespace-only file path must fail closed!
         let ws_path_gate = BetaCheckoutGate::from_env_with(|k| match k {
-            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new("   ".into()))),
-            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into()))),
+            "S3NOMI_ALPHA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new("   ".into()))),
+            "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into()))),
             _ => Ok(None),
         });
         assert!(ws_path_gate.is_invite_required());
@@ -14143,10 +14153,10 @@ mod tests {
                     .unwrap();
             }
             let empty_from_file = BetaCheckoutGate::from_env_with(|k| match k {
-                "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+                "S3NOMI_ALPHA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
                     empty_file.to_string_lossy().into_owned(),
                 ))),
-                "S3NOMI_BETA_INVITE_CODE" => {
+                "S3NOMI_ALPHA_INVITE_CODE" => {
                     Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into())))
                 }
                 _ => Ok(None),
@@ -14161,10 +14171,10 @@ mod tests {
         // Missing file, oversized file, non-UTF-8 file, directory, and symlinked file all fail closed.
         let missing_file = dir.join("does_not_exist.key");
         let missing_gate = BetaCheckoutGate::from_env_with(|k| match k {
-            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+            "S3NOMI_ALPHA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
                 missing_file.to_string_lossy().into_owned(),
             ))),
-            "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into()))),
+            "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into()))),
             _ => Ok(None),
         });
         assert!(missing_gate.is_invite_required());
@@ -14181,7 +14191,7 @@ mod tests {
                 .unwrap();
         }
         let bad_utf8_gate = BetaCheckoutGate::from_env_with(|k| match k {
-            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+            "S3NOMI_ALPHA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
                 bad_utf8_file.to_string_lossy().into_owned(),
             ))),
             _ => Ok(None),
@@ -14193,7 +14203,7 @@ mod tests {
         let too_big_file = dir.join("too_big.key");
         std::fs::write(&too_big_file, vec![b'A'; 4097]).unwrap();
         let too_big_gate = BetaCheckoutGate::from_env_with(|k| match k {
-            "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+            "S3NOMI_ALPHA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
                 too_big_file.to_string_lossy().into_owned(),
             ))),
             _ => Ok(None),
@@ -14202,7 +14212,7 @@ mod tests {
         assert!(too_big_gate.validate().is_err());
 
         let dir_gate = BetaCheckoutGate::from_env_with(|k| match k {
-            "S3NOMI_BETA_INVITE_CODE_FILE" => {
+            "S3NOMI_ALPHA_INVITE_CODE_FILE" => {
                 Ok(Some(Zeroizing::new(dir.to_string_lossy().into_owned())))
             }
             _ => Ok(None),
@@ -14215,10 +14225,10 @@ mod tests {
             let sym_file = dir.join("sym.key");
             std::os::unix::fs::symlink(&code_file, &sym_file).unwrap();
             let sym_gate = BetaCheckoutGate::from_env_with(|k| match k {
-                "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
+                "S3NOMI_ALPHA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(
                     sym_file.to_string_lossy().into_owned(),
                 ))),
-                "S3NOMI_BETA_INVITE_CODE" => {
+                "S3NOMI_ALPHA_INVITE_CODE" => {
                     Ok(Some(Zeroizing::new("ENV-FALLBACK-IGNORED".into())))
                 }
                 _ => Ok(None),
@@ -14241,8 +14251,8 @@ mod tests {
         // Matching env + _FILE succeeds after trimming.
         let matching = BetaCheckoutGate::from_env_and_file_with(
             |k| match k {
-                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(format!("  {code_env}  ")))),
-                "S3NOMI_BETA_INVITE_CODE_FILE" => {
+                "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new(format!("  {code_env}  ")))),
+                "S3NOMI_ALPHA_INVITE_CODE_FILE" => {
                     Ok(Some(Zeroizing::new("/fake/invite.key".into())))
                 }
                 _ => Ok(None),
@@ -14258,8 +14268,8 @@ mod tests {
         // Conflicting env + _FILE fails closed naming both vars without leaking either code.
         let conflict = BetaCheckoutGate::from_env_and_file_with(
             |k| match k {
-                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(code_env.into()))),
-                "S3NOMI_BETA_INVITE_CODE_FILE" => {
+                "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new(code_env.into()))),
+                "S3NOMI_ALPHA_INVITE_CODE_FILE" => {
                     Ok(Some(Zeroizing::new("/fake/invite.key".into())))
                 }
                 _ => Ok(None),
@@ -14270,16 +14280,16 @@ mod tests {
         assert!(!conflict.verify_invite_code("BETA-MATCH-ALPHA"));
         assert!(!conflict.verify_invite_code(code_other));
         let err = conflict.config_error().expect("expected conflict error");
-        assert!(err.contains("S3NOMI_BETA_INVITE_CODE"));
-        assert!(err.contains("S3NOMI_BETA_INVITE_CODE_FILE"));
+        assert!(err.contains("S3NOMI_ALPHA_INVITE_CODE"));
+        assert!(err.contains("S3NOMI_ALPHA_INVITE_CODE_FILE"));
         assert!(!err.contains("BETA-MATCH-ALPHA"));
         assert!(!err.contains(code_other));
 
         // Whitespace-only env var set alongside a valid _FILE fails closed rather than silently ignoring the invalid env var.
         let ws_env_with_file = BetaCheckoutGate::from_env_and_file_with(
             |k| match k {
-                "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new("   ".into()))),
-                "S3NOMI_BETA_INVITE_CODE_FILE" => {
+                "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new("   ".into()))),
+                "S3NOMI_ALPHA_INVITE_CODE_FILE" => {
                     Ok(Some(Zeroizing::new("/fake/invite.key".into())))
                 }
                 _ => Ok(None),
@@ -14291,15 +14301,15 @@ mod tests {
         assert!(
             ws_env_with_file
                 .config_error()
-                .is_some_and(|e| e.contains("S3NOMI_BETA_INVITE_CODE"))
+                .is_some_and(|e| e.contains("S3NOMI_ALPHA_INVITE_CODE"))
         );
 
         // Whitespace-only and control-character _FILE paths fail closed.
         for bad_path in ["   ", "\t\n", "/fake/bad\ninvite.key", "/fake/bad\x00.key"] {
             let gate = BetaCheckoutGate::from_env_and_file_with(
                 |k| match k {
-                    "S3NOMI_BETA_INVITE_CODE" => Ok(Some(Zeroizing::new(code_env.into()))),
-                    "S3NOMI_BETA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(bad_path.into()))),
+                    "S3NOMI_ALPHA_INVITE_CODE" => Ok(Some(Zeroizing::new(code_env.into()))),
+                    "S3NOMI_ALPHA_INVITE_CODE_FILE" => Ok(Some(Zeroizing::new(bad_path.into()))),
                     _ => Ok(None),
                 },
                 |_| Ok(Zeroizing::new(code_env.as_bytes().to_vec())),
@@ -14308,8 +14318,8 @@ mod tests {
             assert!(!gate.verify_invite_code("BETA-MATCH-ALPHA"));
             assert!(
                 gate.config_error()
-                    .is_some_and(|e| e.contains("S3NOMI_BETA_INVITE_CODE_FILE")),
-                "expected S3NOMI_BETA_INVITE_CODE_FILE error for {bad_path:?}"
+                    .is_some_and(|e| e.contains("S3NOMI_ALPHA_INVITE_CODE_FILE")),
+                "expected S3NOMI_ALPHA_INVITE_CODE_FILE error for {bad_path:?}"
             );
         }
 
@@ -14321,7 +14331,7 @@ mod tests {
         ] {
             let gate = BetaCheckoutGate::from_env_and_file_with(
                 |k| match k {
-                    "S3NOMI_BETA_INVITE_CODE_FILE" => {
+                    "S3NOMI_ALPHA_INVITE_CODE_FILE" => {
                         Ok(Some(Zeroizing::new("/fake/invite.key".into())))
                     }
                     _ => Ok(None),
@@ -14332,8 +14342,8 @@ mod tests {
             assert!(gate.validate().is_err());
             assert!(
                 gate.config_error()
-                    .is_some_and(|e| e.contains("S3NOMI_BETA_INVITE_CODE_FILE")),
-                "expected S3NOMI_BETA_INVITE_CODE_FILE error for {bad_bytes:?}"
+                    .is_some_and(|e| e.contains("S3NOMI_ALPHA_INVITE_CODE_FILE")),
+                "expected S3NOMI_ALPHA_INVITE_CODE_FILE error for {bad_bytes:?}"
             );
         }
     }

@@ -888,26 +888,26 @@ async fn startup_rejects_malformed_or_empty_beta_checkout_gate_in_prod_and_dev()
     let mut invalid_cases: Vec<(&str, &str, &str)> = vec![
         ("S3NOMI_CHECKOUT_PAUSED", "maybe", "S3NOMI_CHECKOUT_PAUSED"),
         (
-            "S3NOMI_BETA_INVITE_CODE",
+            "S3NOMI_ALPHA_INVITE_CODE",
             "  , , ",
-            "S3NOMI_BETA_INVITE_CODE",
+            "S3NOMI_ALPHA_INVITE_CODE",
         ),
         (
-            "S3NOMI_BETA_INVITE_CODE_FILE",
+            "S3NOMI_ALPHA_INVITE_CODE_FILE",
             &empty_file_str,
-            "S3NOMI_BETA_INVITE_CODE_FILE",
+            "S3NOMI_ALPHA_INVITE_CODE_FILE",
         ),
         (
-            "S3NOMI_BETA_INVITE_CODE_FILE",
+            "S3NOMI_ALPHA_INVITE_CODE_FILE",
             &missing_file_str,
-            "S3NOMI_BETA_INVITE_CODE_FILE",
+            "S3NOMI_ALPHA_INVITE_CODE_FILE",
         ),
     ];
     #[cfg(unix)]
     invalid_cases.push((
-        "S3NOMI_BETA_INVITE_CODE_FILE",
+        "S3NOMI_ALPHA_INVITE_CODE_FILE",
         &symlink_file_str,
-        "S3NOMI_BETA_INVITE_CODE_FILE",
+        "S3NOMI_ALPHA_INVITE_CODE_FILE",
     ));
 
     for (mode_label, base_envs) in [("PROD", &prod_base), ("DEV", &dev_base)] {
@@ -1272,7 +1272,7 @@ async fn public_https_devnet_alpha_and_release_loopback_devnet_enforce_fail_clos
         ("STRIPE_TEST_WEBHOOK_SECRET_FILE", &test_wh_str),
         ("STRIPE_TEST_PUBLISHABLE_KEY", "pk_test_alpha_pub_12345"),
         ("STRIPE_AUTOMATIC_TAX", "false"),
-        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_ALPHA_INVITE_CODE_FILE", &invite_str),
         ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
         ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
         ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
@@ -1289,7 +1289,7 @@ async fn public_https_devnet_alpha_and_release_loopback_devnet_enforce_fail_clos
         ("LEPTOS_ENV", "PROD"),
         ("S3NOMI_DEVNET", "true"),
         ("SITE_URL", "https://alpha.s3nomi.net"),
-        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_ALPHA_INVITE_CODE_FILE", &invite_str),
         ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
         ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
         ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
@@ -1320,7 +1320,7 @@ async fn public_https_devnet_alpha_and_release_loopback_devnet_enforce_fail_clos
     .await;
     assert_eq!(code_no_invite, Some(1), "output:\n{out_no_invite}");
     assert!(
-        out_no_invite.contains("S3NOMI_BETA_INVITE_CODE"),
+        out_no_invite.contains("S3NOMI_ALPHA_INVITE_CODE"),
         "{out_no_invite}"
     );
 
@@ -1331,7 +1331,7 @@ async fn public_https_devnet_alpha_and_release_loopback_devnet_enforce_fail_clos
         ("SITE_URL", "https://alpha.s3nomi.net"),
         ("STRIPE_SECRET_KEY", "sk_live_forbidden_in_devnet_12345"),
         ("STRIPE_WEBHOOK_SECRET", "whsec_public_alpha_webhook_12345"),
-        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_ALPHA_INVITE_CODE_FILE", &invite_str),
         ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
         ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
         ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
@@ -1355,7 +1355,7 @@ async fn public_https_devnet_alpha_and_release_loopback_devnet_enforce_fail_clos
             "STRIPE_PUBLISHABLE_KEY",
             "pk_live_forbidden_in_devnet_12345",
         ),
-        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_ALPHA_INVITE_CODE_FILE", &invite_str),
         ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
         ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
         ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
@@ -1376,7 +1376,7 @@ async fn public_https_devnet_alpha_and_release_loopback_devnet_enforce_fail_clos
         ("SITE_URL", "http://alpha.s3nomi.net"),
         ("STRIPE_TEST_SECRET_KEY_FILE", &test_sk_str),
         ("STRIPE_TEST_WEBHOOK_SECRET_FILE", &test_wh_str),
-        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_ALPHA_INVITE_CODE_FILE", &invite_str),
         ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
         ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
         ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
