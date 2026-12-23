@@ -37,8 +37,8 @@ pub struct HomeCopy {
 }
 
 const EN: HomeCopy = HomeCopy {
-    meta_title: "s3nomi — private S3 storage that funds verifiable infrastructure",
-    meta_description: "S3-compatible, client-side-encrypted storage on the Autonomi network. $100/year for 8.4 GiB/month (100 GiB/year) with $10/10 GiB top-ups, funding a formally verified seL4 node.",
+    meta_title: "s3nomi — post-quantum, immutable, zero-knowledge S3 cloud storage",
+    meta_description: "Post-quantum cloud storage & quantum-safe S3 on Autonomi. PQC encrypted backup with immutable ransomware-proof WORM chunks—data stays safe even if s3nomi is breached or shuts down. $100/year for 8.4 GiB/month (100 GiB/year).",
     hero_eyebrow: "S3-compatible · Zero-knowledge · Autonomi network",
     hero_h1_before_em: "Private storage that funds infrastructure built to be ",
     hero_h1_em: "verified",
@@ -72,12 +72,12 @@ const EN: HomeCopy = HomeCopy {
             "Use the AWS CLI, rclone, or any S3 SDK. Supports bucket versioning (default spool-coalesced or strict), multipart uploads, convergent chunk deduplication credits, and zero-cost server-side `CopyObject`.",
         ),
         (
-            "Stored on a decentralized network",
-            "Small encrypted objects (≤ 18 MB) stage in volatile RAM `tmpfs` (`/run/s3nomi-fastspool`) with size- and pressure-scaled batcher dwell (`0s` at ≥ 18 MiB or ≥ 500 items, `60s` at 4–18 MiB, `15m–6h` below 4 MiB) before ~18 MiB Autonomi containers disperse across P2P nodes, while larger objects stream directly.",
+            "Immutable, ransomware-proof Autonomi storage",
+            "Small encrypted objects (≤ 18 MB) stage in volatile RAM `tmpfs` (`/run/s3nomi-fastspool`) with size- and pressure-scaled batcher dwell (`0s` at ≥ 18 MiB or ≥ 500 items, `60s` at 4–18 MiB, `15m–6h` below 4 MiB) before ~18 MiB Autonomi containers disperse across P2P nodes, while larger objects stream directly. Once committed (immediately with `x-s3nomi-sync: true` or after batch flush), chunks are immutable at the protocol level—neither ransomware with stolen S3 keys nor a compromised admin can erase or alter them (uncommitted spool items prior to commit are not yet on-network).",
         ),
         (
-            "Rebuildable after a disaster",
-            "Every object write, version, delete marker, and bucket update commits as an encrypted block in a hybrid post-quantum disaster-recovery chain (`X25519 + ML-KEM-768`, `FIPS 203` sealed boxes anchored by an `ML-DSA-65`, `FIPS 204`-signed Autonomi `Pointer` whose 32-byte recovery decryption seed is held 100% offline against Harvest-Now, Decrypt-Later / HNDL adversaries) so the Fjall LSM-tree index can be cold-rebuilt—while `.s3nomi-manifest.v3` enables gateway-offline sovereign recovery and `S3G\\x01` provides 2-of-3 Shamir Family Guardian recovery with zero server custody.",
+            "Survives breach, subpoena, or shutdown",
+            "Every object write, version, delete marker, and bucket update commits as an encrypted block in a hybrid post-quantum disaster-recovery chain (`X25519 + ML-KEM-768`, `FIPS 203` sealed boxes anchored by an `ML-DSA-65`, `FIPS 204`-signed Autonomi `Pointer` whose 32-byte recovery decryption seed is held 100% offline against Harvest-Now, Decrypt-Later / HNDL adversaries) so the Fjall LSM-tree index can be cold-rebuilt. Even if `s3nomi` is breached, compelled, or shuts down permanently, zero plaintext or Vault Keys exist on our servers—and `.s3nomi-manifest.v3` restores committed files directly from public Autonomi nodes with zero gateway involvement and zero vendor lock-in, alongside `S3G\\x01` 2-of-3 Shamir Family Guardian recovery.",
         ),
         (
             "Zero tracking, zero-copy client",
@@ -106,8 +106,8 @@ const EN: HomeCopy = HomeCopy {
 };
 
 const ES: HomeCopy = HomeCopy {
-    meta_title: "s3nomi — almacenamiento S3 privado que financia infraestructura verificable",
-    meta_description: "Almacenamiento compatible con S3 y cifrado del lado del cliente en la red Autonomi. $100/año por 8.4 GiB/mes (100 GiB/año) con recargas de $10/10 GiB, financiando un nodo seL4 verificado formalmente.",
+    meta_title: "s3nomi — almacenamiento S3 poscuántico, inmutable y de conocimiento cero",
+    meta_description: "Almacenamiento en la nube poscuántico y S3 seguro frente a la cuántica en Autonomi. Respaldo cifrado PQC con bloques WORM inmutables y a prueba de ransomware, seguro incluso si s3nomi sufre una brecha o cierra. $100/año por 8.4 GiB/mes (100 GiB/año).",
     hero_eyebrow: "Compatible con S3 · Cero conocimiento · Red Autonomi",
     hero_h1_before_em: "Almacenamiento privado que financia infraestructura diseñada para ser ",
     hero_h1_em: "verificada",
@@ -141,12 +141,12 @@ const ES: HomeCopy = HomeCopy {
             "Usa AWS CLI, rclone o cualquier SDK de S3. Compatible con versionado de buckets (combinado en caché temporal por defecto o estricto), cargas multiparte, créditos por deduplicación convergente de fragmentos y `CopyObject` del lado del servidor sin costo.",
         ),
         (
-            "Almacenado en una red descentralizada",
-            "Los objetos cifrados pequeños (≤ 18 MB) se preparan en RAM volátil `tmpfs` (`/run/s3nomi-fastspool`) con retención de agrupación escalada por tamaño y presión (`0s` a ≥ 18 MiB o ≥ 500 elementos, `60s` entre 4 y 18 MiB, `15m–6h` por debajo de 4 MiB) antes de dispersar contenedores Autonomi de ~18 MiB entre nodos P2P, mientras que los objetos más grandes se transmiten directamente.",
+            "Almacenamiento Autonomi inmutable y a prueba de ransomware",
+            "Los objetos cifrados pequeños (≤ 18 MB) se preparan en RAM volátil `tmpfs` (`/run/s3nomi-fastspool`) con retención escalada por tamaño y presión (`0s` a ≥ 18 MiB o ≥ 500 elementos, `60s` entre 4 y 18 MiB, `15m–6h` por debajo de 4 MiB) antes de dispersar contenedores Autonomi de ~18 MiB entre nodos P2P, mientras que los objetos mayores se transmiten directamente. Una vez confirmados (de inmediato con `x-s3nomi-sync: true` o tras el lote), los bloques son inmutables a nivel de protocolo: ni ransomware con claves S3 robadas ni un administrador comprometido puede borrarlos o alterarlos (los elementos aún en caché temporal todavía no están en la red).",
         ),
         (
-            "Reconstruible tras un desastre",
-            "Cada escritura, versión, marcador de borrado y actualización de bucket se registra como un bloque cifrado en una cadena híbrida poscuántica de recuperación ante desastres (cajas selladas `X25519 + ML-KEM-768`, `FIPS 203` ancladas por un `Pointer` de Autonomi firmado con `ML-DSA-65`, `FIPS 204`, cuya semilla de descifrado de recuperación de 32 bytes se mantiene 100% sin conexión frente a adversarios de cosecha actual y descifrado futuro / HNDL) para poder reconstruir en frío el índice Fjall LSM-tree—mientras `.s3nomi-manifest.v3` permite recuperación soberana sin puerta de enlace y `S3G\\x01` ofrece recuperación Shamir 2 de 3 de Guardianes Familiares sin custodia del servidor.",
+            "Sobrevive a brechas, citaciones o cierre",
+            "Cada escritura, versión, marcador de borrado y actualización de bucket se confirma como bloque cifrado en una cadena híbrida poscuántica de recuperación ante desastres (cajas selladas `X25519 + ML-KEM-768`, `FIPS 203` ancladas por un `Pointer` de Autonomi firmado con `ML-DSA-65`, `FIPS 204`, cuya semilla de descifrado de 32 bytes se guarda 100% sin conexión frente a HNDL) para reconstruir en frío el índice Fjall LSM-tree. Incluso si `s3nomi` sufre una brecha, una orden judicial o cierra permanentemente, nuestros servidores no contienen texto plano ni claves de bóveda—y `.s3nomi-manifest.v3` restaura archivos confirmados directamente desde nodos públicos de Autonomi sin pasarela ni dependencia de proveedor, junto con recuperación Shamir 2 de 3 `S3G\\x01`.",
         ),
         (
             "Cero rastreo, cliente de copia cero",
@@ -175,8 +175,8 @@ const ES: HomeCopy = HomeCopy {
 };
 
 const AR: HomeCopy = HomeCopy {
-    meta_title: "s3nomi — تخزين S3 خاص يموّل بنية تحتية قابلة للتحقق",
-    meta_description: "تخزين متوافق مع S3 ومشفّر من طرف العميل على شبكة Autonomi. 100 دولار/سنة مقابل 8.4 GiB/شهر (100 GiB/سنة) مع إضافات 10 دولارات/10 GiB، لتمويل عقدة seL4 متحقق منها رسميًا.",
+    meta_title: "s3nomi — تخزين S3 ما بعد كمي وغير قابل للتغيير وبمعرفة صفرية",
+    meta_description: "تخزين سحابي ما بعد كمي وS3 آمن كميًا على شبكة Autonomi. نسخ احتياطي مشفر PQC بكتل WORM غير قابلة للتغيير ومقاومة لبرامج الفدية، وآمن حتى لو اختُرق s3nomi أو أُغلق. 100 دولار/سنة مقابل 8.4 GiB/شهر (100 GiB/سنة).",
     hero_eyebrow: "متوافق مع S3 · معرفة صفرية · شبكة Autonomi",
     hero_h1_before_em: "تخزين خاص يموّل بنية تحتية صُممت لتكون ",
     hero_h1_em: "قابلة للتحقق",
@@ -210,12 +210,12 @@ const AR: HomeCopy = HomeCopy {
             "استخدم AWS CLI أو rclone أو أي مكتبة S3 SDK. يدعم إدارة إصدارات الحاويات (الوضع المدمج في الذاكرة المؤقتة افتراضيًا أو الصارم)، والرفع متعدد الأجزاء، وأرصدة إزالة التكرار المتقاربة للأجزاء، و`CopyObject` من جهة الخادم بدون تكلفة.",
         ),
         (
-            "مخزّن على شبكة لا مركزية",
-            "تُجمّع الكائنات المشفرة الصغيرة (≤ 18 MB) في ذاكرة RAM متطايرة `tmpfs` (`/run/s3nomi-fastspool`) مع زمن انتظار يتكيّف مع الحجم والضغط (`0s` عند ≥ 18 MiB أو ≥ 500 عنصر، `60s` بين 4–18 MiB، و`15m–6h` دون 4 MiB) قبل توزيع حاويات Autonomi بحجم ~18 MiB عبر عقد P2P، بينما تتدفق الكائنات الأكبر مباشرة.",
+            "تخزين Autonomi غير قابل للتغيير ومقاوم للفدية",
+            "تُجمّع الكائنات المشفرة الصغيرة (≤ 18 MB) في ذاكرة RAM متطايرة `tmpfs` (`/run/s3nomi-fastspool`) مع زمن انتظار يتكيّف مع الحجم والضغط (`0s` عند ≥ 18 MiB أو ≥ 500 عنصر، `60s` بين 4–18 MiB، و`15m–6h` دون 4 MiB) قبل توزيع حاويات Autonomi بحجم ~18 MiB عبر عقد P2P، بينما تتدفق الكائنات الأكبر مباشرة. بمجرد التثبيت (فورًا عبر `x-s3nomi-sync: true` أو بعد تفريغ الدفعة)، تصبح الأجزاء غير قابلة للتغيير على مستوى البروتوكول—فلا يمكن لبرامج الفدية بمفاتيح S3 مسروقة ولا لمسؤول مخترق محوها أو تعديلها (العناصر المؤقتة قبل التثبيت ليست على الشبكة بعد).",
         ),
         (
-            "قابل لإعادة البناء بعد الكوارث",
-            "تُسجَّل كل عملية كتابة أو إصدار أو علامة حذف أو تحديث حاوية ككتلة مشفرة في سلسلة هجينة ما بعد كمومية للتعافي من الكوارث (صناديق مختومة `X25519 + ML-KEM-768` وفق `FIPS 203` وموثقة بمؤشر Autonomi `Pointer` موقَّع بـ `ML-DSA-65` وفق `FIPS 204`، وتُحفظ بذرة فك تشفير الاسترداد البالغة 32 بايت دون اتصال 100% ضد مهاجمي الحصاد الآن وفك التشفير لاحقًا / HNDL) بحيث يمكن إعادة بناء فهرس Fjall LSM-tree من الصفر—بينما يتيح `.s3nomi-manifest.v3` استردادًا سياديًا دون البوابة ويوفر `S3G\\x01` استرداد شامير 2 من 3 لوصيّ العائلة دون أي وصاية للخادم.",
+            "يصمد أمام الاختراق أو الاستدعاء أو الإغلاق",
+            "تُسجَّل كل عملية كتابة أو إصدار أو علامة حذف أو تحديث حاوية ككتلة مشفرة في سلسلة هجينة ما بعد كمومية للتعافي من الكوارث (صناديق مختومة `X25519 + ML-KEM-768` وفق `FIPS 203` وموثقة بمؤشر Autonomi `Pointer` موقَّع بـ `ML-DSA-65` وفق `FIPS 204`، وتُحفظ بذرة فك تشفير الاسترداد البالغة 32 بايت دون اتصال 100% ضد HNDL) لإعادة بناء فهرس Fjall LSM-tree من الصفر. وحتى لو اختُرق `s3nomi` أو أُجبر قانونيًا أو أُغلق نهائيًا، لا توجد أي نصوص واضحة أو مفاتيح خزنة على خوادمنا—ويتيح `.s3nomi-manifest.v3` استعادة الملفات المثبتة مباشرة من عقد Autonomi العامة بلا بوابة وبلا احتكار للمزود، مع استرداد شامير 2 من 3 `S3G\\x01`.",
         ),
         (
             "صفر تتبع، وعميل بدون نسخ زائد",
@@ -244,8 +244,8 @@ const AR: HomeCopy = HomeCopy {
 };
 
 const ZH: HomeCopy = HomeCopy {
-    meta_title: "s3nomi — 资助可验证基础设施的私密 S3 存储",
-    meta_description: "运行在 Autonomi 网络上的 S3 兼容客户端加密存储。每年 $100 享每月 8.4 GiB（每年 100 GiB），可按 $10/10 GiB 随时扩容，所得净收益用于资助经过形式化验证的 seL4 节点。",
+    meta_title: "s3nomi — 后量子、不可变、零知识 S3 云存储",
+    meta_description: "运行在 Autonomi 网络上的后量子云存储与抗量子 S3。PQC 加密备份与不可变防勒索软件 WORM 存储，即使 s3nomi 遭泄露或关闭数据仍安全可恢复。每年 $100 享每月 8.4 GiB（每年 100 GiB）。",
     hero_eyebrow: "S3 兼容 · 零知识 · Autonomi 网络",
     hero_h1_before_em: "资助为",
     hero_h1_em: "可验证性",
@@ -279,12 +279,12 @@ const ZH: HomeCopy = HomeCopy {
             "可直接使用 AWS CLI、rclone 或任意 S3 SDK。支持存储桶版本控制（默认暂存合并或严格模式）、分片上传、收敛分块去重额度返还，以及零费用服务端 `CopyObject`。",
         ),
         (
-            "存储在去中心化网络上",
-            "小型加密对象（≤ 18 MB）先暂存在易失性 RAM `tmpfs`（`/run/s3nomi-fastspool`）中，并按大小和内存压力调整批处理驻留时间（≥ 18 MiB 或 ≥ 500 项为 `0s`，4–18 MiB 为 `60s`，低于 4 MiB 为 `15m–6h`），随后以约 18 MiB Autonomi 容器分散存储到 P2P 节点；更大的对象则直接流式传输。",
+            "不可变、防勒索软件的 Autonomi 存储",
+            "小型加密对象（≤ 18 MB）先暂存在易失性 RAM `tmpfs`（`/run/s3nomi-fastspool`）中，并按大小和内存压力调整批处理驻留时间（≥ 18 MiB 或 ≥ 500 项为 `0s`，4–18 MiB 为 `60s`，低于 4 MiB 为 `15m–6h`），随后以约 18 MiB Autonomi 容器分散存储到 P2P 节点；更大的对象则直接流式传输。一旦提交（通过 `x-s3nomi-sync: true` 立即提交或批处理刷盘后），数据分块在协议层即不可变——无论窃取了 S3 密钥的勒索软件还是被攻破的管理员都无法删除或篡改（提交前暂存队列中的数据尚未上链）。",
         ),
         (
-            "灾难后可重建索引",
-            "每次对象写入、版本变更、删除标记和存储桶更新都会作为加密区块提交到混合后量子灾难恢复链（`X25519 + ML-KEM-768`、`FIPS 203` 密封盒，由 `ML-DSA-65`、`FIPS 204` 签名的 Autonomi `Pointer` 锚定；其 32 字节恢复解密种子 100% 离线保存以抵御“先窃取、后解密”/ HNDL 攻击），从而可冷重建 Fjall LSM-tree 索引—同时 `.s3nomi-manifest.v3` 支持脱离网关的主权恢复，`S3G\\x01` 提供零服务端托管的 2-of-3 Shamir 家庭守护者恢复。",
+            "无惧泄露、传票或服务商关闭",
+            "每次对象写入、版本变更、删除标记和存储桶更新都会作为加密区块提交到混合后量子灾难恢复链（`X25519 + ML-KEM-768`、`FIPS 203` 密封盒，由 `ML-DSA-65`、`FIPS 204` 签名的 Autonomi `Pointer` 锚定；32 字节恢复解密种子 100% 离线保存以抵御 HNDL 攻击），从而冷重建 Fjall LSM-tree 索引。即使 `s3nomi` 遭泄露、面临传票或永久关闭，服务器也不存任何明文或保险库密钥——离线 `.s3nomi-manifest.v3` 可直接从公共 Autonomi 节点恢复已提交文件，无需网关且零厂商锁定，并支持 `S3G\\x01` 2-of-3 Shamir 家庭守护者恢复。",
         ),
         (
             "零追踪、零拷贝客户端",
@@ -313,8 +313,8 @@ const ZH: HomeCopy = HomeCopy {
 };
 
 const RU: HomeCopy = HomeCopy {
-    meta_title: "s3nomi — приватное S3-хранилище, финансирующее верифицируемую инфраструктуру",
-    meta_description: "S3-совместимое хранилище с шифрованием на стороне клиента в сети Autonomi. $100/год за 8.4 GiB/мес (100 GiB/год) и пакеты расширения $10/10 GiB, финансирующие формально верифицированный узел seL4.",
+    meta_title: "s3nomi — постквантовое, неизменяемое S3-хранилище с нулевым разглашением",
+    meta_description: "Постквантовое облачное хранилище и квантово-безопасный S3 в сети Autonomi. PQC шифрованный бэкап с неизменяемыми WORM-блоками и защитой от вымогателей — данные безопасны даже при взломе или закрытии s3nomi. $100/год за 8.4 GiB/мес (100 GiB/год).",
     hero_eyebrow: "Совместимо с S3 · Нулевое разглашение · Сеть Autonomi",
     hero_h1_before_em: "Приватное хранилище, финансирующее инфраструктуру, созданную для ",
     hero_h1_em: "верификации",
@@ -348,12 +348,12 @@ const RU: HomeCopy = HomeCopy {
             "Работает с AWS CLI, rclone и любым S3 SDK. Поддерживаются версионирование бакетов (с объединением в буфере по умолчанию или строгое), составная загрузка, зачёт конвергентной дедупликации фрагментов и бесплатный серверный `CopyObject`.",
         ),
         (
-            "Хранение в децентрализованной сети",
-            "Небольшие зашифрованные объекты (≤ 18 MB) буферизуются в энергозависимой RAM `tmpfs` (`/run/s3nomi-fastspool`) с задержкой пакетной отправки, зависящей от размера и нагрузки (`0s` при ≥ 18 MiB или ≥ 500 объектов, `60s` для 4–18 MiB, `15m–6h` до 4 MiB), после чего контейнеры Autonomi ~18 MiB распределяются по P2P-узлам, а более крупные объекты передаются напрямую потоком.",
+            "Неизменяемое хранилище Autonomi против вымогателей",
+            "Небольшие зашифрованные объекты (≤ 18 MB) буферизуются в энергозависимой RAM `tmpfs` (`/run/s3nomi-fastspool`) с задержкой пакетной отправки (`0s` при ≥ 18 MiB или ≥ 500 объектов, `60s` для 4–18 MiB, `15m–6h` до 4 MiB), после чего контейнеры Autonomi ~18 MiB распределяются по P2P-узлам, а крупные объекты передаются потоком. После фиксации (сразу через `x-s3nomi-sync: true` или после сброса пакета) фрагменты неизменяемы на уровне протокола: ни вымогатели с украденными S3-ключами, ни взломанный администратор не могут их стереть или изменить (данные в буфере до фиксации ещё не в сети).",
         ),
         (
-            "Восстановимость после сбоя",
-            "Каждая запись объекта, версия, маркер удаления и обновление бакета фиксируются как зашифрованный блок в гибридной постквантовой цепочке аварийного восстановления (запечатанные конверты `X25519 + ML-KEM-768`, `FIPS 203`, закреплённые подписанным `ML-DSA-65`, `FIPS 204` указателем Autonomi `Pointer`, чей 32-байтный ключ расшифровки восстановления хранится 100% офлайн от атак вида «перехватить сейчас, расшифровать позже» / HNDL), что позволяет с нуля пересобрать индекс Fjall LSM-tree, тогда как `.s3nomi-manifest.v3` обеспечивает автономное восстановление без шлюза, а `S3G\\x01` — восстановление Шамира 2 из 3 через семейных хранителей без серверного хранения ключей.",
+            "Переживает взлом, запросы и закрытие",
+            "Каждая запись объекта, версия, маркер удаления и обновление бакета фиксируются в гибридной постквантовой цепочке восстановления (`X25519 + ML-KEM-768`, `FIPS 203`, с подписью `ML-DSA-65`, `FIPS 204` на указателе Autonomi `Pointer`, чей 32-байтный ключ расшифровки хранится 100% офлайн против HNDL) для холодной пересборки Fjall LSM-tree. Даже если `s3nomi` взломан, получил запрос властей или закрылся навсегда, на серверах нет ни открытого текста, ни ключей хранилища — а `.s3nomi-manifest.v3` восстанавливает файлы напрямую с публичных узлов Autonomi без шлюза и без привязки к вендору (плюс `S3G\\x01` 2 из 3).",
         ),
         (
             "Без слежки и без лишнего копирования",
@@ -382,8 +382,8 @@ const RU: HomeCopy = HomeCopy {
 };
 
 const HI: HomeCopy = HomeCopy {
-    meta_title: "s3nomi — निजी S3 भंडारण जो सत्यापित बुनियादी ढाँचे को वित्तपोषित करता है",
-    meta_description: "Autonomi नेटवर्क पर S3-संगत, क्लाइंट-साइड एन्क्रिप्टेड भंडारण। 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष और $10/10 GiB टॉप-अप, जो औपचारिक रूप से सत्यापित seL4 नोड को वित्तपोषित करता है।",
+    meta_title: "s3nomi — पोस्ट-क्वांटम, अपरिवर्तनीय और शून्य-ज्ञान S3 क्लाउड स्टोरेज",
+    meta_description: "Autonomi पर पोस्ट-क्वांटम क्लाउड स्टोरेज व क्वांटम-सुरक्षित S3। अपरिवर्तनीय रैनसमवेयर-रोधी WORM चंक्स वाला PQC एन्क्रिप्टेड बैकअप — s3nomi के लीक या बंद होने पर भी डेटा सुरक्षित। 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष।",
     hero_eyebrow: "S3-संगत · शून्य-ज्ञान · Autonomi नेटवर्क",
     hero_h1_before_em: "ऐसा निजी भंडारण जो ",
     hero_h1_em: "सत्यापित",
@@ -417,12 +417,12 @@ const HI: HomeCopy = HomeCopy {
             "AWS CLI, rclone या किसी भी S3 SDK का उपयोग करें। यह बकेट वर्ज़निंग (डिफ़ॉल्ट स्पूल-संयोजित या सख्त), मल्टीपार्ट अपलोड, कन्वर्जेंट चंक डिडुप्लीकेशन क्रेडिट और शून्य-लागत सर्वर-साइड `CopyObject` का समर्थन करता है।",
         ),
         (
-            "विकेंद्रीकृत नेटवर्क पर संग्रहीत",
-            "छोटे एन्क्रिप्टेड ऑब्जेक्ट (≤ 18 MB) अस्थिर RAM `tmpfs` (`/run/s3nomi-fastspool`) में आकार और दबाव के अनुसार समायोजित बैचर प्रतीक्षा समय (`0s` ≥ 18 MiB या ≥ 500 आइटम पर, `60s` 4–18 MiB पर, `15m–6h` 4 MiB से कम पर) के साथ स्टेज होते हैं, जिसके बाद ~18 MiB के Autonomi कंटेनर P2P नोड्स पर वितरित हो जाते हैं, जबकि बड़े ऑब्जेक्ट सीधे स्ट्रीम होते हैं।",
+            "अपरिवर्तनीय, रैनसमवेयर-रोधी Autonomi स्टोरेज",
+            "छोटे एन्क्रिप्टेड ऑब्जेक्ट (≤ 18 MB) अस्थिर RAM `tmpfs` (`/run/s3nomi-fastspool`) में आकार व दबाव के अनुसार (`0s` ≥ 18 MiB या ≥ 500 आइटम पर, `60s` 4–18 MiB पर, `15m–6h` 4 MiB से कम पर) स्टेज होकर ~18 MiB Autonomi कंटेनरों में P2P नोड्स पर वितरित होते हैं, जबकि बड़े ऑब्जेक्ट सीधे स्ट्रीम होते हैं। कमिट होते ही (`x-s3nomi-sync: true` से तुरंत या बैच फ्लश के बाद) चंक प्रोटोकॉल स्तर पर अपरिवर्तनीय हो जाते हैं—न चोरी हुई S3 कुंजियों वाला रैनसमवेयर और न ही कोई एडमिन उन्हें मिटा या बदल सकता है (कमिट से पहले के स्पूल आइटम अभी नेटवर्क पर नहीं होते)।",
         ),
         (
-            "आपदा के बाद पुनर्निर्मित करने योग्य",
-            "प्रत्येक ऑब्जेक्ट लेखन, संस्करण, डिलीट मार्कर और बकेट अपडेट एक हाइब्रिड पोस्ट-क्वांटम आपदा-पुनर्प्राप्ति श्रृंखला में एन्क्रिप्टेड ब्लॉक के रूप में दर्ज होता है (`X25519 + ML-KEM-768`, `FIPS 203` सील्ड बॉक्स, जो `ML-DSA-65`, `FIPS 204`-हस्ताक्षरित Autonomi `Pointer` से जुड़े होते हैं और जिनका 32-बाइट रिकवरी डिक्रिप्शन सीड Harvest-Now, Decrypt-Later / HNDL विरोधियों से बचाने हेतु 100% ऑफ़लाइन रहता है) ताकि Fjall LSM-tree इंडेक्स को शून्य से फिर बनाया जा सके—जबकि `.s3nomi-manifest.v3` गेटवे-ऑफ़लाइन संप्रभु रिकवरी और `S3G\\x01` बिना सर्वर कस्टडी के 2-ऑफ़-3 शमीर पारिवारिक संरक्षक रिकवरी देता है।",
+            "लीक, कानूनी आदेश या बंद होने पर भी सुरक्षित",
+            "प्रत्येक ऑब्जेक्ट लेखन, संस्करण, डिलीट मार्कर व बकेट अपडेट हाइब्रिड पोस्ट-क्वांटम आपदा-पुनर्प्राप्ति श्रृंखला (`X25519 + ML-KEM-768`, `FIPS 203`, `ML-DSA-65`/`FIPS 204`-हस्ताक्षरित Autonomi `Pointer`, 32-बाइट रिकवरी सीड 100% ऑफ़लाइन HNDL सुरक्षा हेतु) में दर्ज होता है ताकि Fjall LSM-tree इंडेक्स को फिर बनाया जा सके। यदि `s3nomi` लीक हो जाए, बाध्य किया जाए या स्थायी रूप से बंद हो जाए, तो भी सर्वर पर कोई प्लेनटेक्स्ट या वॉल्ट कुंजी नहीं होती—और `.s3nomi-manifest.v3` बिना गेटवे व वेंडर लॉक-इन के सार्वजनिक Autonomi नोड्स से फ़ाइलें लौटाता है (`S3G\\x01` 2-ऑफ़-3 सहित)।",
         ),
         (
             "शून्य ट्रैकिंग, ज़ीरो-कॉपी क्लाइंट",

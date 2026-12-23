@@ -685,6 +685,8 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("q12_pq_protected_p1", f.q12_pq_protected_p1),
             ("q12_pq_grover_p2", f.q12_pq_grover_p2),
             ("q12_pq_boundaries_p3", f.q12_pq_boundaries_p3),
+            ("q14_breach_immutable_q", f.q14_breach_immutable_q),
+            ("q14_breach_immutable_a", f.q14_breach_immutable_a),
         ] {
             check_catalog_str("faq", loc, fld, v);
         }
@@ -2000,5 +2002,139 @@ async fn ssr_six_locale_abridged_default_and_advanced_toggle_parity() {
                 || html_404.contains("class=\"view-mode-form\" action=\"/\""),
             "404 DetailLevelToggle form must clamp action to / on {hostile_uri}"
         );
+    }
+}
+
+#[test]
+fn all_six_locales_seo_keywords_and_feature_lists_cover_three_pillars() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let kw = seo_keywords_for_locale(loc);
+        check_catalog_str("mod", loc, "seo_keywords_for_locale", kw);
+        assert!(
+            !kw.contains("守护人")
+                && !kw.contains("保管库")
+                && !kw.to_lowercase().contains("frase de paso")
+                && !kw.contains("حراس العائلة"),
+            "[{code}] seo_keywords_for_locale violates localized terminology rules"
+        );
+        for required_kw in [
+            "ML-KEM-768",
+            "ML-DSA-65",
+            "WORM",
+            "HNDL",
+            "Autonomi",
+            "rclone",
+            "restic",
+        ] {
+            assert!(
+                kw.contains(required_kw),
+                "[{code}] seo_keywords_for_locale missing `{required_kw}`"
+            );
+        }
+
+        let feats = seo_feature_list_for_locale(loc);
+        assert_eq!(
+            feats.len(),
+            4,
+            "[{code}] expected 4 Schema.org featureList entries"
+        );
+        for (idx, feat) in feats.iter().enumerate() {
+            check_catalog_str(
+                "mod",
+                loc,
+                &format!("seo_feature_list_for_locale[{idx}]"),
+                feat,
+            );
+            assert!(
+                !feat.contains("守护人")
+                    && !feat.contains("保管库")
+                    && !feat.to_lowercase().contains("frase de paso")
+                    && !feat.contains("حراس العائلة"),
+                "[{code}] seo_feature_list_for_locale[{idx}] violates localized terminology rules"
+            );
+        }
+        let feats_joined = feats.join(" ");
+        for required_feat in [
+            "ML-KEM-768",
+            "ML-DSA-65",
+            "HNDL",
+            "WORM",
+            "403 AccessDenied",
+            ".s3nomi-manifest.v3",
+            "Autonomi",
+        ] {
+            assert!(
+                feats_joined.contains(required_feat),
+                "[{code}] seo_feature_list_for_locale missing `{required_feat}`"
+            );
+        }
+
+        let fs = docs_faq_simple::faq_simple_copy(loc);
+        assert_eq!(
+            fs.items.len(),
+            14,
+            "[{code}] faq_simple_copy must contain 14 entries"
+        );
+        assert_eq!(
+            fs.items[13].anchor_id,
+            Some("immutable-breach-survival"),
+            "[{code}] 14th simple FAQ item must carry #immutable-breach-survival anchor"
+        );
+        check_catalog_str(
+            "docs_faq_simple",
+            loc,
+            "items[13].question",
+            fs.items[13].question,
+        );
+        check_catalog_str(
+            "docs_faq_simple",
+            loc,
+            "items[13].answer",
+            fs.items[13].answer,
+        );
+
+        let hs = home_mission_simple::home_simple_copy(loc);
+        let h = home::home_copy(loc);
+        for (surface, text) in [
+            ("home_simple.meta_description", hs.meta_description),
+            ("home.meta_description", h.meta_description),
+            (
+                "pricing_simple.meta_description",
+                pricing_download_simple::pricing_simple_copy(loc).meta_description,
+            ),
+            (
+                "pricing.meta_description",
+                pricing::pricing_copy(loc).meta_description,
+            ),
+            (
+                "docs_simple.meta_description",
+                docs_faq_simple::docs_simple_copy(loc).meta_description,
+            ),
+            (
+                "docs.meta_description",
+                docs::docs_copy(loc).meta_description,
+            ),
+            (
+                "faq_simple.meta_description",
+                docs_faq_simple::faq_simple_copy(loc).meta_description,
+            ),
+            ("faq.meta_description", faq::faq_copy(loc).meta_description),
+            (
+                "download_simple.meta_description",
+                pricing_download_simple::download_simple_copy(loc).meta_description,
+            ),
+        ] {
+            assert!(
+                !text.contains('`'),
+                "[{code}] {surface} is emitted inside HTML meta attribute and must not contain raw backticks"
+            );
+        }
+        for gib_surface in [hs.meta_description, h.meta_description] {
+            assert!(
+                gib_surface.contains("8.4 GiB") && gib_surface.contains("100 GiB"),
+                "[{code}] home meta_description must preserve binary 8.4 GiB and 100 GiB quota clarity"
+            );
+        }
     }
 }

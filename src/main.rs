@@ -6118,12 +6118,13 @@ mod server {
         let origin = s3nomi_site::legal::sanitize_public_site_origin(site_url);
         format!(
             "# s3nomi\n\n\
-> Zero-knowledge, client-side encrypted S3-compatible cloud storage on the decentralized Autonomi network.\n\n\
-## Technical Overview\n\
-- **Encryption:** Client-side `S3N\\x03` 8 MiB STREAM ChaCha20-Poly1305 AEAD, prefix-preserving SIV filename encryption (`pm: siv`) by default in `s3nomi_app` and `s3nomi-cli`, and hybrid post-quantum `X25519 + ML-KEM-768` (`age1pq1...`) CLI workflows. Keys never leave the client device.\n\
+> Post-quantum, immutable, zero-knowledge S3-compatible cloud storage on the decentralized Autonomi network.\n\n\
+## Core Security Guarantees\n\
+- **Post-Quantum Cloud Storage & Quantum-Safe S3 (PQC Encrypted Backup):** Client-side `S3N\\x03` 8 MiB STREAM ChaCha20-Poly1305 AEAD, prefix-preserving SIV filename encryption (`pm: siv`) by default in `s3nomi_app` and `s3nomi-cli`, hybrid post-quantum `X25519 + ML-KEM-768` (`FIPS 203`) disaster-recovery sealed boxes anchored by `ML-DSA-65` (`FIPS 204`) Autonomi `Pointer` signatures, `age1pq1...` CLI/disk workflows, `X25519MLKEM768` outbound TLS 1.3, and 2-of-2 `Ed25519 + ML-DSA-65` release attestation against Harvest-Now, Decrypt-Later (HNDL) adversaries.\n\
+- **Immutable & Ransomware-Proof Autonomi WORM Storage:** Once encrypted chunks commit to the decentralized Autonomi network (immediately via `x-s3nomi-sync: true` / `?sync=true` or after volatile RAM `tmpfs` `/run/s3nomi-fastspool` container batch flush), they are immutable at the protocol level—neither ransomware holding stolen S3 credentials nor a compromised server admin can erase or alter committed chunks (uncommitted spool items prior to commit are not yet on-network). Plaintext uploads are rejected with `403 AccessDenied`.\n\
+- **Breach & Provider-Shutdown Survival (Zero Vendor Lock-In):** Because encryption happens on your device and `s3nomi` never receives your Vault Key or passphrase, a breached or subpoenaed `s3nomi` server exposes zero plaintext and zero decryption keys. Committed ciphertext lives on public Autonomi peer-to-peer nodes; keeping an offline `.s3nomi-manifest.v3` Sovereign Recovery Manifest alongside your client key lets you fetch and decrypt every committed file directly from public Autonomi nodes (`QUIC` / `WebRTC Direct` / `s3nomi-cli`) with zero gateway involvement even if ransomware deletes your S3 bucket index or `s3nomi` shuts down permanently.\n\
 - **Zero-Email Architecture:** s3nomi stores zero customer email addresses and zero permanent visitor IP logs.\n\
-- **Compatibility:** Works with `s3nomi_app` (Linux, macOS, Windows, Android, Web Vault), `s3nomi-cli`, `aws-cli`, `rclone`, `restic`, and standard path-style S3 SDKs.\n\
-- **Disaster Recovery:** Supports out-of-band P2P manifest export (`.s3nomi-manifest.v3`) so files remain recoverable from public Autonomi nodes independently of the gateway.\n\
+- **Compatibility:** Works with `s3nomi_app` (Linux, macOS, Windows, Android, iOS, Web Vault), `s3nomi-cli`, `aws-cli`, `rclone`, `restic`, and standard path-style S3 SDKs.\n\
 - **Pricing (USD, non-EEA, final non-refundable sale):**\n\
   - Annual Auto-Renew: $100/year (100 GiB/year, 8.4 GiB per 30-day cycle)\n\
   - 1-Year Prepaid Pass: $100 one-time (100 GiB, 365 days, no auto-renew)\n\
@@ -14565,6 +14566,14 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
             let llms_body = llms_resp.text().await.unwrap();
             assert!(llms_body.contains("# s3nomi"));
             assert!(llms_body.contains("https://s3nomi.net/pricing"));
+            assert!(llms_body.contains("Post-Quantum Cloud Storage & Quantum-Safe S3"));
+            assert!(llms_body.contains("Immutable & Ransomware-Proof Autonomi WORM Storage"));
+            assert!(llms_body.contains("Breach & Provider-Shutdown Survival"));
+            assert!(llms_body.contains("ML-KEM-768"));
+            assert!(llms_body.contains("ML-DSA-65"));
+            assert!(llms_body.contains("x-s3nomi-sync: true"));
+            assert!(llms_body.contains("403 AccessDenied"));
+            assert!(llms_body.contains(".s3nomi-manifest.v3"));
             assert!(!llms_body.contains("autonomi.com"));
 
             for icon_path in ["/og-card.png", "/apple-touch-icon.png"] {

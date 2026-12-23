@@ -38,7 +38,7 @@ pub struct PricingSimpleCopy {
 }
 
 static PRICING_SIMPLE_EN: PricingSimpleCopy = PricingSimpleCopy {
-    meta_description: "Simple s3nomi storage pricing: $100/year for 8.4 GiB/month (100 GiB/year), plus optional $10 per 10 GiB top-ups with zero surprise overages.",
+    meta_description: "Post-quantum, immutable, ransomware-proof cloud storage pricing: $100/year for 8.4 GiB/month (100 GiB/year), $40 6-month pass, and $10 / 10 GiB top-ups. Zero-knowledge storage that survives breach or shutdown.",
     shared_features_h3: "Included with every plan",
     shared_ticks: [
         "8.4 GiB per month (100 GiB per year) of private encrypted storage for $100/year",
@@ -76,7 +76,7 @@ static PRICING_SIMPLE_EN: PricingSimpleCopy = PricingSimpleCopy {
 };
 
 static PRICING_SIMPLE_ES: PricingSimpleCopy = PricingSimpleCopy {
-    meta_description: "Precios simples de s3nomi: $100/año por 8.4 GiB/mes (100 GiB/año), más recargas opcionales de $10 por 10 GiB sin cargos sorpresa.",
+    meta_description: "Precios de almacenamiento en la nube poscuántico, inmutable y a prueba de ransomware: $100/año por 8.4 GiB/mes (100 GiB/año), pase de 6 meses de $40 y recargas de $10 por 10 GiB. Conocimiento cero, seguro ante brechas o cierre.",
     shared_features_h3: "Incluido en todos los planes",
     shared_ticks: [
         "8.4 GiB/mes (100 GiB/año) de almacenamiento privado cifrado por $100/año",
@@ -114,7 +114,7 @@ static PRICING_SIMPLE_ES: PricingSimpleCopy = PricingSimpleCopy {
 };
 
 static PRICING_SIMPLE_AR: PricingSimpleCopy = PricingSimpleCopy {
-    meta_description: "أسعار تخزين s3nomi البسيطة: 100 دولار سنوياً مقابل 8.4 GiB شهرياً (100 GiB سنوياً)، بالإضافة إلى شحنات اختيارية بقيمة 10 دولارات لكل 10 GiB دون رسوم مفاجئة.",
+    meta_description: "أسعار التخزين السحابي ما بعد الكمي وغير القابل للتغيير والمقاوم للفدية: 100 دولار سنوياً مقابل 8.4 GiB شهرياً (100 GiB سنوياً) وباقة 6 أشهر بـ 40 دولاراً وإضافات 10 دولارات لكل 10 GiB. معرفة صفرية تصمد أمام الاختراق أو الإغلاق.",
     shared_features_h3: "مشمول في جميع الباقات",
     shared_ticks: [
         "مساحة تخزين خاصة ومشفرة بسعة 8.4 GiB شهرياً (100 GiB سنوياً) مقابل 100 دولار سنوياً",
@@ -152,7 +152,7 @@ static PRICING_SIMPLE_AR: PricingSimpleCopy = PricingSimpleCopy {
 };
 
 static PRICING_SIMPLE_ZH: PricingSimpleCopy = PricingSimpleCopy {
-    meta_description: "s3nomi 简洁透明定价：$100/年享每月 8.4 GiB（每年 100 GiB），按需以每 10 GiB $10 扩容，绝无意外超额费用。",
+    meta_description: "后量子、不可变、防勒索软件云存储定价：$100/年享每月 8.4 GiB（每年 100 GiB），$40 半年通行证，及 $10/10 GiB 扩容包。零知识设计，无惧泄露或服务商关闭。",
     shared_features_h3: "所有方案均包含",
     shared_ticks: [
         "$100/年即享每月 8.4 GiB（每年 100 GiB）的私人加密存储空间",
@@ -190,7 +190,7 @@ static PRICING_SIMPLE_ZH: PricingSimpleCopy = PricingSimpleCopy {
 };
 
 static PRICING_SIMPLE_RU: PricingSimpleCopy = PricingSimpleCopy {
-    meta_description: "Простые тарифы s3nomi: $100/год за 8.4 GiB/месяц (100 GiB/год) и необязательные пополнения по $10 за 10 GiB без неожиданных доплат.",
+    meta_description: "Тарифы на постквантовое, неизменяемое хранилище с защитой от вымогателей: $100/год за 8.4 GiB/мес (100 GiB/год), пропуск на 6 мес. за $40 и пакеты $10 за 10 GiB. Нулевое разглашение, безопасно при взломе или закрытии.",
     shared_features_h3: "Включено в каждый тариф",
     shared_ticks: [
         "8.4 GiB/месяц (100 GiB/год) личного зашифрованного хранилища за $100/год",
@@ -228,7 +228,7 @@ static PRICING_SIMPLE_RU: PricingSimpleCopy = PricingSimpleCopy {
 };
 
 static PRICING_SIMPLE_HI: PricingSimpleCopy = PricingSimpleCopy {
-    meta_description: "s3nomi का सरल स्टोरेज मूल्य: 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष, और ज़रूरत होने पर $10 प्रति 10 GiB के वैकल्पिक टॉप-अप, बिना किसी अचानक शुल्क के।",
+    meta_description: "पोस्ट-क्वांटम, अपरिवर्तनीय और रैनसमवेयर-रोधी क्लाउड स्टोरेज मूल्य: 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष, $40 का 6-माह पास और $10 प्रति 10 GiB टॉप-अप। लीक या बंद होने पर भी सुरक्षित।",
     shared_features_h3: "हर प्लान में शामिल",
     shared_ticks: [
         "$100/वर्ष में 8.4 GiB/माह (100 GiB/वर्ष) निजी एन्क्रिप्टेड स्टोरेज",
@@ -309,7 +309,7 @@ pub struct DownloadSimpleCopy {
 }
 
 static DOWNLOAD_SIMPLE_EN: DownloadSimpleCopy = DownloadSimpleCopy {
-    meta_description: "Download the simple, private s3nomi app for Linux, macOS, Windows, Android, and iPhone & iPad—or open it right in your web browser.",
+    meta_description: "Download the zero-knowledge, post-quantum-safe s3nomi app for Linux, macOS, Windows, Android, iPhone & iPad, or Web Vault. Immutable ransomware-proof backups you can restore even if s3nomi shuts down.",
     eyebrow: "Private File Vault · Simple Apps for Every Device · No Tracking",
     hero_h1_before_em: "Download s3nomi—or open it in your ",
     hero_h1_em: "browser",
@@ -350,7 +350,7 @@ static DOWNLOAD_SIMPLE_EN: DownloadSimpleCopy = DownloadSimpleCopy {
 };
 
 static DOWNLOAD_SIMPLE_ES: DownloadSimpleCopy = DownloadSimpleCopy {
-    meta_description: "Descarga la app simple y privada de s3nomi para Linux, macOS, Windows, Android, iPhone y iPad, o ábrela directo en tu navegador.",
+    meta_description: "Descarga la app s3nomi poscuántica y de conocimiento cero para Linux, macOS, Windows, Android, iPhone y iPad, o Web Vault. Respaldos inmutables y a prueba de ransomware recuperables incluso si s3nomi cierra.",
     eyebrow: "Bóveda Privada de Archivos · Apps Simples para Cada Dispositivo · Sin Rastreo",
     hero_h1_before_em: "Descarga s3nomi o ábrelo en tu ",
     hero_h1_em: "navegador",
@@ -391,7 +391,7 @@ static DOWNLOAD_SIMPLE_ES: DownloadSimpleCopy = DownloadSimpleCopy {
 };
 
 static DOWNLOAD_SIMPLE_AR: DownloadSimpleCopy = DownloadSimpleCopy {
-    meta_description: "نزّل تطبيق s3nomi البسيط والخاص لأنظمة Linux وmacOS وWindows وAndroid وiPhone وiPad — أو افتحه مباشرة في متصفحك.",
+    meta_description: "نزّل تطبيق s3nomi الآمن كميًا وبمعرفة صفرية لأنظمة Linux وmacOS وWindows وAndroid وiPhone وiPad أو Web Vault. نسخ احتياطية غير قابلة للتغيير ومقاومة للفدية يمكن استعادتها حتى لو أُغلق s3nomi.",
     eyebrow: "خزنة ملفات خاصة · تطبيقات سهلة لكل جهاز · دون تتبع",
     hero_h1_before_em: "نزّل تطبيق s3nomi — أو افتحه في ",
     hero_h1_em: "متصفحك",
@@ -432,7 +432,7 @@ static DOWNLOAD_SIMPLE_AR: DownloadSimpleCopy = DownloadSimpleCopy {
 };
 
 static DOWNLOAD_SIMPLE_ZH: DownloadSimpleCopy = DownloadSimpleCopy {
-    meta_description: "下载简洁私密的 s3nomi 应用（支持 Linux、macOS、Windows、Android 以及 iPhone 与 iPad），或直接在浏览器中打开。",
+    meta_description: "下载零知识、抗量子的 s3nomi 应用（支持 Linux、macOS、Windows、Android、iPhone 与 iPad 或 Web Vault）。不可变防勒索软件备份，即使 s3nomi 关闭也能独立恢复。",
     eyebrow: "私人文件保险库 · 全平台简便应用 · 零追踪",
     hero_h1_before_em: "下载 s3nomi — 或直接在",
     hero_h1_em: "浏览器",
@@ -473,7 +473,7 @@ static DOWNLOAD_SIMPLE_ZH: DownloadSimpleCopy = DownloadSimpleCopy {
 };
 
 static DOWNLOAD_SIMPLE_RU: DownloadSimpleCopy = DownloadSimpleCopy {
-    meta_description: "Скачайте простое и приватное приложение s3nomi для Linux, macOS, Windows, Android, iPhone и iPad — или откройте его прямо в браузере.",
+    meta_description: "Скачайте квантово-безопасное приложение s3nomi с нулевым разглашением для Linux, macOS, Windows, Android, iPhone и iPad или Web Vault. Неизменяемые бэкапы от вымогателей с восстановлением даже при закрытии s3nomi.",
     eyebrow: "Личное хранилище · Простые приложения для всех устройств · Без слежки",
     hero_h1_before_em: "Скачайте s3nomi — или откройте в ",
     hero_h1_em: "браузере",
@@ -514,7 +514,7 @@ static DOWNLOAD_SIMPLE_RU: DownloadSimpleCopy = DownloadSimpleCopy {
 };
 
 static DOWNLOAD_SIMPLE_HI: DownloadSimpleCopy = DownloadSimpleCopy {
-    meta_description: "Linux, macOS, Windows, Android तथा iPhone व iPad के लिए सरल और निजी s3nomi ऐप डाउनलोड करें — या सीधे अपने ब्राउज़र में खोलें।",
+    meta_description: "Linux, macOS, Windows, Android, iPhone व iPad या Web Vault के लिए शून्य-ज्ञान, क्वांटम-सुरक्षित s3nomi ऐप डाउनलोड करें। अपरिवर्तनीय रैनसमवेयर-रोधी बैकअप जो s3nomi बंद होने पर भी पुनर्प्राप्त होते हैं।",
     eyebrow: "निजी फ़ाइल वॉल्ट · हर डिवाइस के लिए आसान ऐप · कोई ट्रैकिंग नहीं",
     hero_h1_before_em: "s3nomi डाउनलोड करें — या अपने ",
     hero_h1_em: "ब्राउज़र",

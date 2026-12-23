@@ -147,15 +147,23 @@ fn HreflangLinks(canonical_path: &'static str) -> impl IntoView {
     }
 }
 
-/// Search-engine crawler directives for indexable pages (`2` children `< 16`).
+/// Search-engine crawler directives and localized high-intent keywords for indexable pages
+/// (`3` children `< 16`). Keeping `<Meta name="keywords">` here keeps `PageMeta` at `13` children
+/// and leaves `NoIndexPageMeta` (`/welcome`, `404`) keyword-free.
 #[component]
 fn CrawlerDirectiveMeta() -> impl IntoView {
+    #[cfg(feature = "ssr")]
+    let keywords_prop: TextProp = crate::i18n::seo_keywords_for_locale(active_locale()).into();
+    #[cfg(not(feature = "ssr"))]
+    let keywords_prop: TextProp =
+        (move || crate::i18n::seo_keywords_for_locale(active_locale())).into();
     view! {
         <Meta
             name="robots"
             content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
         />
         <Meta name="applicable-device" content="pc,mobile" />
+        <Meta name="keywords" content=keywords_prop />
     }
 }
 
@@ -207,6 +215,9 @@ pub(crate) fn build_home_json_ld(loc: SiteLocale) -> String {
     let origin = crate::legal::active_site_origin();
     let legal = crate::legal::active_legal_config();
     let page_url = format!("{origin}{}", loc.localize_path("/"));
+    let description = home_simple_copy(loc).meta_description;
+    let keywords = crate::i18n::seo_keywords_for_locale(loc);
+    let feature_list = crate::i18n::seo_feature_list_for_locale(loc);
     serde_json::json!({
         "@context": "https://schema.org",
         "@graph": [
@@ -220,14 +231,19 @@ pub(crate) fn build_home_json_ld(loc: SiteLocale) -> String {
             {
                 "@type": "WebSite",
                 "name": "s3nomi",
+                "description": description,
                 "url": page_url,
                 "inLanguage": loc.code()
             },
             {
                 "@type": "SoftwareApplication",
                 "name": "s3nomi",
+                "description": description,
+                "keywords": keywords,
+                "featureList": feature_list,
                 "applicationCategory": "SecurityApplication",
                 "operatingSystem": "Linux, Windows, macOS, Android, iOS, Web",
+                "inLanguage": loc.code(),
                 "url": page_url
             }
         ]
@@ -238,10 +254,16 @@ pub(crate) fn build_home_json_ld(loc: SiteLocale) -> String {
 pub(crate) fn build_offer_json_ld(loc: SiteLocale, canonical_path: &str) -> String {
     let origin = crate::legal::active_site_origin();
     let page_url = format!("{origin}{}", loc.localize_path(canonical_path));
+    let description = pricing_simple_copy(loc).meta_description;
+    let keywords = crate::i18n::seo_keywords_for_locale(loc);
+    let feature_list = crate::i18n::seo_feature_list_for_locale(loc);
     serde_json::json!({
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": "s3nomi",
+        "description": description,
+        "keywords": keywords,
+        "featureList": feature_list,
         "applicationCategory": "SecurityApplication",
         "operatingSystem": "Linux, Windows, macOS, Android, iOS, Web",
         "url": page_url,
@@ -345,6 +367,10 @@ pub(crate) fn build_faq_json_ld(loc: SiteLocale, is_adv: bool) -> String {
                 ),
             ),
             (f.q13_giftcard_tor_q, f.q13_giftcard_tor_a.to_owned()),
+            (
+                f.q14_breach_immutable_q,
+                f.q14_breach_immutable_a.to_owned(),
+            ),
         ]
     };
     let entities: Vec<serde_json::Value> = pairs
@@ -377,6 +403,7 @@ pub(crate) fn build_docs_json_ld(loc: SiteLocale, headline: &str, description: &
         "@type": "TechArticle",
         "headline": headline,
         "description": description,
+        "keywords": crate::i18n::seo_keywords_for_locale(loc),
         "url": page_url,
         "inLanguage": loc.code()
     })
@@ -5114,12 +5141,14 @@ fn Mission() -> impl IntoView {
 fn Faq() -> impl IntoView {
     let manage_billing_open = RwSignal::new(false);
     let rotate_keys_open = RwSignal::new(false);
+    let immutable_breach_open = RwSignal::new(false);
     #[cfg(feature = "hydrate")]
     {
         let location = leptos_router::hooks::use_location();
         Effect::new(move |_| match location.hash.get().as_str() {
             "#manage-billing" => manage_billing_open.set(true),
             "#rotate-keys" => rotate_keys_open.set(true),
+            "#immutable-breach-survival" => immutable_breach_open.set(true),
             _ => {}
         });
     }
@@ -5160,11 +5189,14 @@ fn Faq() -> impl IntoView {
                         let id_attr = item.anchor_id;
                         let is_billing = id_attr == Some("manage-billing");
                         let is_rotate = id_attr == Some("rotate-keys");
+                        let is_immutable_breach = id_attr == Some("immutable-breach-survival");
                         let open_sig = move || {
                             if is_billing {
                                 manage_billing_open.get()
                             } else if is_rotate {
                                 rotate_keys_open.get()
+                            } else if is_immutable_breach {
+                                immutable_breach_open.get()
                             } else {
                                 false
                             }
@@ -5307,6 +5339,13 @@ fn Faq() -> impl IntoView {
                         <details>
                             <summary>{f.q13_giftcard_tor_q}</summary>
                             <p>{render_prose_with_ltr_code(f.q13_giftcard_tor_a)}</p>
+                        </details>
+                        <details
+                            id="immutable-breach-survival"
+                            prop:open=move || immutable_breach_open.get()
+                        >
+                            <summary>{f.q14_breach_immutable_q}</summary>
+                            <p>{render_prose_with_ltr_code(f.q14_breach_immutable_a)}</p>
                         </details>
                     </div>
                 </section>
@@ -12626,10 +12665,9 @@ mod tests {
         let (simple_home_st, simple_home_html) =
             render_ssr_for_test("/", legal.clone(), "https://s3nomi.net").await;
         assert_eq!(simple_home_st, axum::http::StatusCode::OK);
-        assert!(
-            simple_home_html
-                .contains("<title>s3nomi — private cloud storage that only you can read</title>")
-        );
+        assert!(simple_home_html.contains(
+            "<title>s3nomi — post-quantum, immutable, zero-knowledge cloud storage</title>"
+        ));
         assert!(simple_home_html.contains("name=\"s3nomi-view-mode\" content=\"simple\""));
         assert!(simple_home_html.contains("aria-pressed=\"false\""));
         assert!(!simple_home_html.contains("<pre"));
@@ -12654,7 +12692,7 @@ mod tests {
             render_ssr_for_test("/?view=advanced", legal.clone(), "https://s3nomi.net").await;
         assert_eq!(home_status, axum::http::StatusCode::OK);
         assert!(home_html.contains(
-            "<title>s3nomi — private S3 storage that funds verifiable infrastructure</title>"
+            "<title>s3nomi — post-quantum, immutable, zero-knowledge S3 cloud storage</title>"
         ));
         assert_eq!(home_html.matches("name=\"description\"").count(), 1);
         assert!(home_html.contains("rel=\"canonical\""));
@@ -17254,5 +17292,200 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn seo_meta_keywords_enriched_json_ld_and_immutable_breach_faq_render_across_all_locales()
+    {
+        let legal = crate::legal::LegalConfig::default();
+        let rel = crate::download::AppReleaseConfig::default();
+        let gate = crate::legal::CheckoutGatePublicConfig::default();
+        let origin = "https://s3nomi.net";
+
+        let extract_json_ld = |html: &str| -> serde_json::Value {
+            let start = html
+                .find("<script type=\"application/ld+json\"")
+                .expect("missing JSON-LD script tag");
+            let after_tag = html[start..]
+                .find('>')
+                .expect("unclosed JSON-LD script tag")
+                + start
+                + 1;
+            let end = html[after_tag..]
+                .find("</script>")
+                .expect("missing closing </script> for JSON-LD")
+                + after_tag;
+            let raw = html[after_tag..end].replace("<\\/", "</");
+            serde_json::from_str(&raw).expect("invalid JSON-LD payload")
+        };
+
+        for loc in crate::i18n::ALL_LOCALES {
+            let kw = crate::i18n::seo_keywords_for_locale(loc);
+
+            // 1. Indexable routes emit localized <meta name="keywords">
+            for base in ["/", "/pricing", "/download", "/docs", "/faq", "/mission"] {
+                let path = loc.localize_path(base);
+                let (st, html) = render_ssr_for_test_with_release_and_gate(
+                    &path,
+                    legal.clone(),
+                    rel.clone(),
+                    gate,
+                    origin,
+                )
+                .await;
+                assert_eq!(st, 200, "{path} must return 200 OK");
+                assert!(
+                    html.contains(&format!("name=\"keywords\" content=\"{kw}\"")),
+                    "{path} must emit localized <meta name=\"keywords\">"
+                );
+            }
+
+            // 2. /welcome and 404 remain free of <meta name="keywords">
+            let welcome_path = loc.localize_path("/welcome");
+            let (w_st, w_html) = render_ssr_for_test_with_release_and_gate(
+                &welcome_path,
+                legal.clone(),
+                rel.clone(),
+                gate,
+                origin,
+            )
+            .await;
+            assert_eq!(w_st, 200, "{welcome_path} must return 200 OK");
+            assert!(
+                !w_html.contains("name=\"keywords\""),
+                "{welcome_path} NoIndexPageMeta must not emit <meta name=\"keywords\">"
+            );
+
+            // 3. Home JSON-LD carries enriched WebSite & SoftwareApplication fields
+            let (_, home_html) = render_ssr_for_test_with_release_and_gate(
+                &loc.localize_path("/"),
+                legal.clone(),
+                rel.clone(),
+                gate,
+                origin,
+            )
+            .await;
+            let home_ld = extract_json_ld(&home_html);
+            let graph = home_ld["@graph"].as_array().expect("home @graph array");
+            let sw = graph
+                .iter()
+                .find(|n| n["@type"] == "SoftwareApplication")
+                .expect("SoftwareApplication node on home");
+            assert_eq!(sw["keywords"].as_str(), Some(kw));
+            assert_eq!(sw["inLanguage"].as_str(), Some(loc.code()));
+            assert!(
+                sw["description"].as_str().is_some_and(|s| !s.is_empty()),
+                "home SoftwareApplication must include localized description"
+            );
+            assert_eq!(
+                sw["featureList"].as_array().map(Vec::len),
+                Some(4),
+                "home SoftwareApplication must include 4-item featureList"
+            );
+            let ws = graph
+                .iter()
+                .find(|n| n["@type"] == "WebSite")
+                .expect("WebSite node on home");
+            assert!(
+                ws["description"].as_str().is_some_and(|s| !s.is_empty()),
+                "home WebSite must include localized description"
+            );
+
+            // 4. Offer JSON-LD on /pricing and /download
+            for offer_base in ["/pricing", "/download"] {
+                let (_, offer_html) = render_ssr_for_test_with_release_and_gate(
+                    &loc.localize_path(offer_base),
+                    legal.clone(),
+                    rel.clone(),
+                    gate,
+                    origin,
+                )
+                .await;
+                let offer_ld = extract_json_ld(&offer_html);
+                assert_eq!(offer_ld["@type"].as_str(), Some("SoftwareApplication"));
+                assert_eq!(offer_ld["keywords"].as_str(), Some(kw));
+                assert_eq!(offer_ld["featureList"].as_array().map(Vec::len), Some(4));
+                assert!(
+                    offer_ld["description"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
+                );
+            }
+
+            // 5. TechArticle JSON-LD on /docs
+            let (_, docs_html) = render_ssr_for_test_with_release_and_gate(
+                &loc.localize_path("/docs"),
+                legal.clone(),
+                rel.clone(),
+                gate,
+                origin,
+            )
+            .await;
+            let docs_ld = extract_json_ld(&docs_html);
+            assert_eq!(docs_ld["@type"].as_str(), Some("TechArticle"));
+            assert_eq!(docs_ld["keywords"].as_str(), Some(kw));
+
+            // 6. FAQ (Plain & Advanced) renders 14th immutability/breach-survival Q&A in visible DOM & JSON-LD
+            for is_adv in [false, true] {
+                let faq_path = if is_adv {
+                    format!("{}?view=advanced", loc.localize_path("/faq"))
+                } else {
+                    loc.localize_path("/faq")
+                };
+                let (faq_st, faq_html) = render_ssr_for_test_with_release_and_gate(
+                    &faq_path,
+                    legal.clone(),
+                    rel.clone(),
+                    gate,
+                    origin,
+                )
+                .await;
+                assert_eq!(faq_st, 200, "{faq_path} must return 200 OK");
+                assert!(
+                    faq_html.contains("id=\"immutable-breach-survival\""),
+                    "{faq_path} must render #immutable-breach-survival in SSR HTML"
+                );
+                let faq_ld = extract_json_ld(&faq_html);
+                assert_eq!(faq_ld["@type"].as_str(), Some("FAQPage"));
+                let entities = faq_ld["mainEntity"]
+                    .as_array()
+                    .expect("FAQPage mainEntity array");
+                assert_eq!(
+                    entities.len(),
+                    14,
+                    "{faq_path} FAQPage JSON-LD must expose 14 Question entries"
+                );
+                let expected_q = if is_adv {
+                    faq_copy(loc).q14_breach_immutable_q
+                } else {
+                    faq_simple_copy(loc).items[13].question
+                };
+                assert_eq!(
+                    entities[13]["name"].as_str(),
+                    Some(expected_q),
+                    "{faq_path} FAQPage JSON-LD 14th question mismatch"
+                );
+                assert!(
+                    faq_html.contains(expected_q),
+                    "{faq_path} visible HTML must contain localized 14th FAQ question"
+                );
+            }
+        }
+
+        // Verify 404 route also remains keyword-free
+        let (nf_st, nf_html) = render_ssr_for_test_with_release_and_gate(
+            "/nonexistent-seo-check-404",
+            legal,
+            rel,
+            gate,
+            origin,
+        )
+        .await;
+        assert_eq!(nf_st, 404);
+        assert!(
+            !nf_html.contains("name=\"keywords\""),
+            "404 NoIndexPageMeta must not emit <meta name=\"keywords\">"
+        );
     }
 }

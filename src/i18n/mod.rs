@@ -473,6 +473,76 @@ pub fn resolve_locale_from_path_and_query(path: &str, raw_query: Option<&str>) -
     SiteLocale::En
 }
 
+/// High-intent localized SEO `<meta name="keywords">` covering post-quantum cloud storage /
+/// quantum-safe S3, immutable ransomware-proof WORM backup, and zero-knowledge breach/shutdown-proof
+/// self-custody recovery across Google, Bing, Baidu, Yandex, and AI search engines.
+pub const fn seo_keywords_for_locale(loc: SiteLocale) -> &'static str {
+    match loc {
+        SiteLocale::En => {
+            "post-quantum cloud storage, quantum-safe S3, PQC encrypted backup, quantum-resistant cloud storage, harvest now decrypt later, HNDL protection, quantum-safe object storage, immutable cloud backup, immutable S3 storage, ransomware-proof cloud backup, WORM object storage, tamper-proof cloud storage, undeletable offsite backup, zero-knowledge S3, zero-trust cloud backup, breach-proof cloud storage, cloud backup survives provider shutdown, survives provider breach, provider-independent cloud backup, no vendor lock-in encrypted backup, self-custody cloud storage, client-side encrypted S3, rclone restic encrypted S3, Autonomi network, ML-KEM-768, ML-DSA-65"
+        }
+        SiteLocale::Es => {
+            "almacenamiento en la nube poscuántico, S3 resistente a la computación cuántica, respaldo cifrado PQC, almacenamiento de objetos seguro frente a la cuántica, cosecha ahora descifra después, protección HNDL, respaldo inmutable en la nube, almacenamiento S3 inmutable, respaldo a prueba de ransomware, almacenamiento de objetos WORM, almacenamiento a prueba de manipulación, respaldo externo indeleble, S3 de conocimiento cero, respaldo de confianza cero, almacenamiento resistente a brechas, respaldo que sobrevive al cierre del proveedor, respaldo independiente del proveedor, sin dependencia de proveedor, autocustodia en la nube, S3 cifrado del lado del cliente, rclone restic S3 cifrado, red Autonomi, ML-KEM-768, ML-DSA-65"
+        }
+        SiteLocale::Ar => {
+            "تخزين سحابي ما بعد كمي، تخزين S3 آمن كميًا، نسخ احتياطي مشفر PQC، تخزين كائنات مقاوم للكم، الحصاد الآن وفك التشفير لاحقًا، حماية HNDL، نسخ احتياطي غير قابل للتغيير، تخزين S3 غير قابل للتغيير، نسخ احتياطي مقاوم لبرامج الفدية، تخزين كائنات WORM، تخزين مقاوم للعبث، نسخ احتياطي خارجي غير قابل للحذف، S3 بمعرفة صفرية، نسخ احتياطي بثقة صفرية، تخزين محصن ضد الاختراق، نسخ احتياطي يصمد أمام إغلاق المزود، نسخ احتياطي مستقل عن المزود، بلا احتكار للمزود، حفظ ذاتي للبيانات، S3 مشفر من جهة العميل، rclone restic، شبكة Autonomi، ML-KEM-768، ML-DSA-65"
+        }
+        SiteLocale::Zh => {
+            "后量子云存储, 抗量子S3存储, PQC加密备份, 抗量子对象存储, 先窃取后解密, HNDL防护, 不可变云备份, 不可变S3存储, 防勒索软件云备份, WORM对象存储, 防篡改云存储, 不可删除异地备份, 零知识S3, 零信任云备份, 防泄露云存储, 服务商关闭后仍可恢复的备份, 无厂商锁定加密备份, 独立于服务商的云备份, 自托管密钥云存储, 客户端加密S3, rclone restic加密S3, Autonomi去中心化网络, ML-KEM-768, ML-DSA-65"
+        }
+        SiteLocale::Ru => {
+            "постквантовое облачное хранилище, квантово-безопасный S3, PQC шифрованное резервное копирование, квантово-устойчивое объектное хранилище, перехвати сейчас расшифруй потом, защита HNDL, неизменяемое облачное резервное копирование, неизменяемое S3-хранилище, защита от программ-вымогателей, WORM объектное хранилище, защита данных от подмены, неудаляемый внешний бэкап, S3 с нулевым разглашением, zero-trust резервное копирование, устойчивое к утечкам хранилище, бэкап переживающий закрытие провайдера, независимое от провайдера облако, без привязки к вендору, клиентское шифрование S3, rclone restic S3, сеть Autonomi, ML-KEM-768, ML-DSA-65"
+        }
+        SiteLocale::Hi => {
+            "पोस्ट-क्वांटम क्लाउड स्टोरेज, क्वांटम-सुरक्षित S3, PQC एन्क्रिप्टेड बैकअप, क्वांटम-रोधी ऑब्जेक्ट स्टोरेज, अभी चुराएँ बाद में डिक्रिप्ट करें, HNDL सुरक्षा, अपरिवर्तनीय क्लाउड बैकअप, अपरिवर्तनीय S3 स्टोरेज, रैनसमवेयर-रोधी क्लाउड बैकअप, WORM ऑब्जेक्ट स्टोरेज, छेड़छाड़-रोधी स्टोरेज, शून्य-ज्ञान S3, ज़ीरो-ट्रस्ट क्लाउड बैकअप, डेटा लीक से सुरक्षित स्टोरेज, प्रदाता बंद होने पर भी सुरक्षित बैकअप, बिना वेंडर लॉक-इन बैकअप, स्व-संरक्षित क्लाउड स्टोरेज, क्लाइंट-साइड एन्क्रिप्टेड S3, rclone restic, Autonomi नेटवर्क, ML-KEM-768, ML-DSA-65"
+        }
+    }
+}
+
+/// Localized Schema.org `SoftwareApplication.featureList` highlights covering post-quantum security,
+/// immutable ransomware-proof Autonomi WORM storage, zero-knowledge client-side S3 encryption,
+/// and breach/provider-shutdown-proof `.s3nomi-manifest.v3` direct P2P recovery.
+pub const fn seo_feature_list_for_locale(loc: SiteLocale) -> [&'static str; 4] {
+    match loc {
+        SiteLocale::En => [
+            "Post-quantum hybrid ML-KEM-768 (FIPS 203) and ML-DSA-65 (FIPS 204) protection against Harvest-Now, Decrypt-Later (HNDL) threats",
+            "Immutable, ransomware-proof WORM storage on the decentralized Autonomi network once committed",
+            "Zero-knowledge client-side encrypted S3-compatible storage (s3nomi_app, s3nomi-cli, rclone, restic, aws-cli) rejecting plaintext uploads with 403 AccessDenied",
+            "Breach- and provider-shutdown-proof recovery via offline .s3nomi-manifest.v3 directly from public Autonomi nodes with zero vendor lock-in",
+        ],
+        SiteLocale::Es => [
+            "Protección híbrida poscuántica ML-KEM-768 (FIPS 203) y ML-DSA-65 (FIPS 204) contra amenazas de cosecha ahora y descifrado futuro (HNDL)",
+            "Almacenamiento WORM inmutable y a prueba de ransomware en la red descentralizada Autonomi una vez confirmado",
+            "Almacenamiento compatible con S3 cifrado del lado del cliente y de conocimiento cero (s3nomi_app, s3nomi-cli, rclone, restic, aws-cli) que rechaza cargas en texto plano con 403 AccessDenied",
+            "Recuperación a prueba de brechas y cierre del proveedor mediante .s3nomi-manifest.v3 sin conexión directamente desde nodos públicos de Autonomi sin dependencia de proveedor",
+        ],
+        SiteLocale::Ar => [
+            "حماية هجينة ما بعد كمية بـ ML-KEM-768 (FIPS 203) وML-DSA-65 (FIPS 204) ضد هجمات الحصاد الآن وفك التشفير لاحقًا (HNDL)",
+            "تخزين WORM غير قابل للتغيير ومقاوم لبرامج الفدية على شبكة Autonomi اللامركزية بمجرد تثبيت البيانات",
+            "تخزين S3 متوافق ومشفّر من جهة العميل بمعرفة صفرية (s3nomi_app وs3nomi-cli وrclone وrestic وaws-cli) يرفض الرفع غير المشفر برمز 403 AccessDenied",
+            "استرداد صامد أمام الاختراق وإغلاق المزود عبر ملف .s3nomi-manifest.v3 دون اتصال مباشرة من عقد Autonomi العامة دون أي احتكار للمزود",
+        ],
+        SiteLocale::Zh => [
+            "采用 ML-KEM-768 (FIPS 203) 与 ML-DSA-65 (FIPS 204) 混合后量子保护，抵御“先窃取、后解密”(HNDL) 威胁",
+            "一旦提交即在去中心化 Autonomi 网络上实现不可变、防勒索软件的 WORM 存储",
+            "零知识客户端加密 S3 兼容存储（s3nomi_app、s3nomi-cli、rclone、restic、aws-cli），以 403 AccessDenied 拒绝明文上传",
+            "依托离线 .s3nomi-manifest.v3 直接从公共 Autonomi 节点恢复，无惧服务商泄露或永久关闭，零厂商锁定",
+        ],
+        SiteLocale::Ru => [
+            "Гибридная постквантовая защита ML-KEM-768 (FIPS 203) и ML-DSA-65 (FIPS 204) от угроз «перехвати сейчас — расшифруй потом» (HNDL)",
+            "Неизменяемое WORM-хранилище с защитой от программ-вымогателей в децентрализованной сети Autonomi после фиксации данных",
+            "S3-совместимое хранилище с нулевым разглашением и клиентским шифрованием (s3nomi_app, s3nomi-cli, rclone, restic, aws-cli), отклоняющее открытый текст с 403 AccessDenied",
+            "Устойчивое к утечкам и закрытию провайдера восстановление через офлайн .s3nomi-manifest.v3 напрямую с публичных узлов Autonomi без привязки к вендору",
+        ],
+        SiteLocale::Hi => [
+            "हार्वेस्ट-नाउ, डिक्रिप्ट-लेटर (HNDL) खतरों के विरुद्ध हाइब्रिड पोस्ट-क्वांटम ML-KEM-768 (FIPS 203) और ML-DSA-65 (FIPS 204) सुरक्षा",
+            "डेटा कमिट होते ही विकेंद्रीकृत Autonomi नेटवर्क पर अपरिवर्तनीय और रैनसमवेयर-रोधी WORM स्टोरेज",
+            "शून्य-ज्ञान क्लाइंट-साइड एन्क्रिप्टेड S3-संगत स्टोरेज (s3nomi_app, s3nomi-cli, rclone, restic, aws-cli) जो प्लेनटेक्स्ट अपलोड को 403 AccessDenied से अस्वीकार करता है",
+            "ऑफ़लाइन .s3nomi-manifest.v3 के साथ सार्वजनिक Autonomi नोड्स से सीधे रिकवरी — डेटा लीक या प्रदाता बंद होने पर भी सुरक्षित, बिना वेंडर लॉक-इन",
+        ],
+    }
+}
+
 pub fn extract_raw_query_value(raw_query: &str, key: &str) -> Option<String> {
     let q = raw_query.trim_start_matches('?');
     for pair in q.split('&') {

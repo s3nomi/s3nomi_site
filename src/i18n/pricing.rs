@@ -286,7 +286,7 @@ pub struct PricingCopy {
 
 static PRICING_EN: PricingCopy = PricingCopy {
     meta_title: "Pricing — s3nomi",
-    meta_description: "Simple s3nomi storage pricing: $100/year for 8.4 GiB/month (100 GiB/year) on the Autonomi network, plus optional $10 / 10 GiB top-ups with zero surprise overages.",
+    meta_description: "Post-quantum cloud storage & quantum-safe S3 pricing: $100/year for 8.4 GiB/month (100 GiB/year) on immutable ransomware-proof Autonomi storage, plus $10 / 10 GiB top-ups. Zero-knowledge, safe even if s3nomi is breached or shuts down.",
     h1: "Simple pricing. Top up only when you need to.",
     eea_note_strong: "Global non-EEA availability: ",
     eea_note_body: "US, UK (`GB`), Swiss (`CH`), Ukrainian (`UA`), Canadian (`CA`), and other non-EEA global cards are accepted across multi-currency Stripe Checkout. Purchases using a billing address or payment method issued in the 30 European Economic Area (EEA) countries (EU-27, Iceland, Liechtenstein, and Norway) are excluded at launch and automatically refunded.",
@@ -581,7 +581,7 @@ static PRICING_EN: PricingCopy = PricingCopy {
 
 static PRICING_ES: PricingCopy = PricingCopy {
     meta_title: "Precios — s3nomi",
-    meta_description: "Precios simples de almacenamiento s3nomi: $100 USD/año por 8.4 GiB/mes (100 GiB/año) en la red Autonomi, más recargas opcionales de $10 USD / 10 GiB sin cargos sorpresa por exceso.",
+    meta_description: "Precios de almacenamiento en la nube poscuántico y S3 seguro frente a la cuántica: $100 USD/año por 8.4 GiB/mes (100 GiB/año) en Autonomi inmutable a prueba de ransomware, más recargas de $10 USD / 10 GiB. Seguro incluso si s3nomi sufre una brecha o cierra.",
     h1: "Precios simples. Recarga solo cuando lo necesites.",
     eea_note_strong: "Disponibilidad global fuera del EEE: ",
     eea_note_body: "Se aceptan tarjetas de EE. UU., Reino Unido (`GB`), Suiza (`CH`), Ucrania (`UA`), Canadá (`CA`), América Latina y el resto del mundo fuera del EEE en Stripe Checkout multidivisa. Las compras con dirección de facturación o método de pago emitido en los 30 países del Espacio Económico Europeo (UE-27, Islandia, Liechtenstein y Noruega) están excluidas en el lanzamiento y se reembolsan automáticamente.",
@@ -876,7 +876,7 @@ static PRICING_ES: PricingCopy = PricingCopy {
 
 static PRICING_AR: PricingCopy = PricingCopy {
     meta_title: "الأسعار — s3nomi",
-    meta_description: "تسعير واضح لتخزين s3nomi: 100 دولار/سنة مقابل 8.4 GiB/شهر (100 GiB/سنة) على شبكة Autonomi، بالإضافة إلى شحنات اختيارية بقيمة 10 دولارات مقابل 10 GiB دون رسوم تجاوز مفاجئة.",
+    meta_description: "أسعار التخزين السحابي ما بعد الكمي وS3 الآمن كميًا: 100 دولار/سنة مقابل 8.4 GiB/شهر (100 GiB/سنة) على تخزين Autonomi غير القابل للتغيير والمقاوم للفدية، مع إضافات 10 دولارات / 10 GiB. آمن حتى لو اختُرق s3nomi أو أُغلق.",
     h1: "تسعير بسيط. اشحن سعتك فقط عند الحاجة.",
     eea_note_strong: "التوافر العالمي خارج المنطقة الاقتصادية الأوروبية (EEA): ",
     eea_note_body: "تُقبل البطاقات من الولايات المتحدة والمملكة المتحدة (`GB`) وسويسرا (`CH`) وأوكرانيا (`UA`) وكندا (`CA`) وسائر الدول خارج المنطقة الاقتصادية الأوروبية عبر Stripe Checkout متعدد العملات. تُستثنى المشتريات التي تستخدم عنوان فوترة أو وسيلة دفع صادرة من دول المنطقة الاقتصادية الأوروبية الثلاثين (الاتحاد الأوروبي-27 وأيسلندا وليختنشتاين والنرويج) عند الإطلاق وتُسترد تلقائياً.",
@@ -1171,7 +1171,7 @@ static PRICING_AR: PricingCopy = PricingCopy {
 
 static PRICING_ZH: PricingCopy = PricingCopy {
     meta_title: "定价 — s3nomi",
-    meta_description: "简单透明的 s3nomi 存储定价：$100/年即可在 Autonomi 网络上获得每月 8.4 GiB（每年 100 GiB）容量，外加可选 $10 / 10 GiB 扩容包，绝无意外超额费用。",
+    meta_description: "后量子云存储与抗量子 S3 定价：$100/年享每月 8.4 GiB（每年 100 GiB）不可变防勒索软件 Autonomi 存储，外加可选 $10/10 GiB 扩容包。零知识设计，即使 s3nomi 遭泄露或关闭依然安全。",
     h1: "简单定价，按需扩容。",
     eea_note_strong: "欧洲经济区（EEA）以外全球可用：",
     eea_note_body: "支持美国、英国（`GB`）、瑞士（`CH`）、乌克兰（`UA`）、加拿大（`CA`）及其他非 EEA 全球银行卡的多币种 Stripe Checkout 付款。使用欧洲经济区 30 国（欧盟 27 国、冰岛、列支敦士登和挪威）账单地址或签发支付方式的订单在上线阶段暂不支持，并将自动全额退款。",
@@ -1466,7 +1466,7 @@ static PRICING_ZH: PricingCopy = PricingCopy {
 
 static PRICING_RU: PricingCopy = PricingCopy {
     meta_title: "Тарифы — s3nomi",
-    meta_description: "Простой тариф хранилища s3nomi: $100/год за 8.4 GiB/мес (100 GiB/год) в сети Autonomi, плюс дополнительные пакеты $10 / 10 GiB без неожиданных доплат за превышение.",
+    meta_description: "Тарифы на постквантовое облачное хранилище и квантово-безопасный S3: $100/год за 8.4 GiB/мес (100 GiB/год) в неизменяемой сети Autonomi против вымогателей, плюс пакеты $10 / 10 GiB. Безопасно даже при взломе или закрытии s3nomi.",
     h1: "Простой тариф. Докупайте место только когда нужно.",
     eea_note_strong: "Доступность по миру вне ЕЭЗ (EEA): ",
     eea_note_body: "К оплате принимаются карты США, Великобритании (`GB`), Швейцарии (`CH`), Украины (`UA`), Канады (`CA`) и других стран вне ЕЭЗ через мультивалютный Stripe Checkout. Покупки с платёжным адресом или картой, выпущенной в 30 странах Европейской экономической зоны (ЕС-27, Исландия, Лихтенштейн и Норвегия), на запуске исключены и автоматически возвращаются.",
@@ -1761,7 +1761,7 @@ static PRICING_RU: PricingCopy = PricingCopy {
 
 static PRICING_HI: PricingCopy = PricingCopy {
     meta_title: "मूल्य निर्धारण — s3nomi",
-    meta_description: "सरल s3nomi स्टोरेज मूल्य निर्धारण: Autonomi नेटवर्क पर 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष, और बिना किसी अप्रत्याशित अतिरिक्त शुल्क के वैकल्पिक $10 / 10 GiB टॉप-अप।",
+    meta_description: "पोस्ट-क्वांटम क्लाउड स्टोरेज व क्वांटम-सुरक्षित S3 मूल्य: अपरिवर्तनीय रैनसमवेयर-रोधी Autonomi नेटवर्क पर 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष और $10 / 10 GiB टॉप-अप। s3nomi के लीक या बंद होने पर भी सुरक्षित।",
     h1: "सरल मूल्य निर्धारण। केवल आवश्यकता पड़ने पर टॉप-अप करें।",
     eea_note_strong: "गैर-EEA वैश्विक उपलब्धता: ",
     eea_note_body: "मल्टी-करेंसी Stripe Checkout में US, UK (`GB`), स्विट्ज़रलैंड (`CH`), यूक्रेन (`UA`), कनाडा (`CA`), भारत और अन्य गैर-EEA वैश्विक कार्ड स्वीकार किए जाते हैं। लॉन्च के समय 30 यूरोपीय आर्थिक क्षेत्र (EEA) देशों (EU-27, आइसलैंड, लिकटेंस्टीन और नॉर्वे) के बिलिंग पते या भुगतान माध्यम से की गई खरीदारी बाहर रखी गई है और स्वतः रिफंड कर दी जाती है।",

@@ -90,7 +90,7 @@ pub struct DocsCopy {
 
 const EN: DocsCopy = DocsCopy {
     meta_title: "Developer docs: out-of-band reads — s3nomi",
-    meta_description: "Developer guide to s3nomi out-of-band Autonomi 4-coordinate DataMap reads, synchronous PutObject headers, zero-email account notices, and paginated/NDJSON bucket manifests.",
+    meta_description: "Developer guide to quantum-safe S3, immutable ransomware-proof Autonomi storage, synchronous PutObject (x-s3nomi-sync: true), 4-coordinate DataMap P2P reads, and breach/shutdown-proof .s3nomi-manifest.v3 recovery.",
     eyebrow: "For S3 endpoint developers",
     h1: "Out-of-band reads",
     lead: "The s3nomi gateway can tell you exactly where an object lives on the Autonomi network. Use that to fetch data directly from the network instead of streaming every byte back through the gateway.",
@@ -196,7 +196,7 @@ const EN: DocsCopy = DocsCopy {
 
 const ES: DocsCopy = DocsCopy {
     meta_title: "Documentación para desarrolladores: lecturas fuera de banda — s3nomi",
-    meta_description: "Guía para desarrolladores sobre lecturas DataMap de 4 coordenadas en Autonomi fuera de banda, encabezados PutObject síncronos, avisos de cuenta sin correo y manifiestos paginados/NDJSON.",
+    meta_description: "Guía para desarrolladores sobre S3 seguro frente a la cuántica, almacenamiento Autonomi inmutable a prueba de ransomware, PutObject síncrono (x-s3nomi-sync: true), lecturas P2P DataMap de 4 coordenadas y recuperación .s3nomi-manifest.v3 ante brechas o cierre.",
     eyebrow: "Para desarrolladores de puntos de conexión S3",
     h1: "Lecturas fuera de banda",
     lead: "La pasarela s3nomi puede indicarles exactamente dónde vive un objeto en la red Autonomi. Usen esa información para obtener los datos directamente de la red en lugar de transmitir cada byte de vuelta a través de la pasarela.",
@@ -302,7 +302,7 @@ const ES: DocsCopy = DocsCopy {
 
 const AR: DocsCopy = DocsCopy {
     meta_title: "وثائق المطورين: القراءة خارج النطاق — s3nomi",
-    meta_description: "دليل المطورين لقراءة DataMap رباعية الإحداثيات خارج النطاق على شبكة Autonomi، وترويسات PutObject المتزامنة، وإشعارات الحساب دون بريد إلكتروني، وقوائم البيان المقسّمة وNDJSON.",
+    meta_description: "دليل المطورين لتخزين S3 الآمن كميًا، وتخزين Autonomi غير القابل للتغيير والمقاوم للفدية، وPutObject المتزامن (x-s3nomi-sync: true)، وقراءات DataMap رباعية الإحداثيات، واسترداد .s3nomi-manifest.v3 ضد الاختراق أو الإغلاق.",
     eyebrow: "لمطوري نقاط نهاية S3",
     h1: "القراءة خارج النطاق",
     lead: "تستطيع بوابة s3nomi إخبارك بمكان وجود الكائن على شبكة Autonomi بالضبط. استخدم ذلك لجلب البيانات مباشرة من الشبكة بدل تمرير كل بايت عبر البوابة.",
@@ -408,7 +408,7 @@ const AR: DocsCopy = DocsCopy {
 
 const ZH: DocsCopy = DocsCopy {
     meta_title: "开发者文档：带外读取 — s3nomi",
-    meta_description: "s3nomi 开发者指南：带外 Autonomi 四坐标 DataMap 读取、同步 PutObject 响应头、无邮箱账户通知以及分页/NDJSON 存储桶清单。",
+    meta_description: "s3nomi 开发者指南：抗量子 S3、不可变防勒索软件 Autonomi 存储、同步 PutObject（x-s3nomi-sync: true）、四坐标 DataMap P2P 读取，以及无惧泄露或关闭的 .s3nomi-manifest.v3 恢复清单。",
     eyebrow: "面向 S3 端点开发者",
     h1: "带外读取",
     lead: "s3nomi 网关可以精确告诉您对象在 Autonomi 网络上的位置。利用这些信息直接从网络获取数据，而无需将每个字节都经由网关回传。",
@@ -514,7 +514,7 @@ const ZH: DocsCopy = DocsCopy {
 
 const RU: DocsCopy = DocsCopy {
     meta_title: "Документация для разработчиков: внесетевое чтение — s3nomi",
-    meta_description: "Руководство разработчика по внесетевому чтению 4-координатных DataMap из Autonomi, синхронным заголовкам PutObject, уведомлениям аккаунта без email и постраничным/NDJSON манифестам бакета.",
+    meta_description: "Руководство разработчика по квантово-безопасному S3, неизменяемому хранилищу Autonomi против вымогателей, синхронному PutObject (x-s3nomi-sync: true), 4-координатному P2P-чтению DataMap и восстановлению .s3nomi-manifest.v3 при взломе или закрытии.",
     eyebrow: "Для разработчиков S3-интеграций",
     h1: "Внесетевое чтение",
     lead: "Шлюз s3nomi точно сообщает, где объект хранится в сети Autonomi. Используйте эти координаты для прямой загрузки из сети вместо пропускания каждого байта обратно через шлюз.",
@@ -620,7 +620,7 @@ const RU: DocsCopy = DocsCopy {
 
 const HI: DocsCopy = DocsCopy {
     meta_title: "डेवलपर दस्तावेज़: आउट-ऑफ़-बैंड रीड्स — s3nomi",
-    meta_description: "s3nomi आउट-ऑफ़-बैंड Autonomi 4-निर्देशांक DataMap रीड्स, सिंक्रोनस PutObject हेडर, शून्य-ईमेल खाता सूचनाओं और पेजिनेटेड/NDJSON बकेट मैनिफ़ेस्ट के लिए डेवलपर गाइड।",
+    meta_description: "क्वांटम-सुरक्षित S3, अपरिवर्तनीय रैनसमवेयर-रोधी Autonomi स्टोरेज, सिंक्रोनस PutObject (x-s3nomi-sync: true), 4-निर्देशांक DataMap P2P रीड्स और लीक या बंद होने पर .s3nomi-manifest.v3 रिकवरी के लिए डेवलपर गाइड।",
     eyebrow: "S3 एंडपॉइंट डेवलपर्स के लिए",
     h1: "आउट-ऑफ़-बैंड रीड्स",
     lead: "s3nomi गेटवे आपको ठीक-ठीक बता सकता है कि Autonomi नेटवर्क पर कोई ऑब्जेक्ट कहाँ स्थित है। हर बाइट को गेटवे के ज़रिए वापस स्ट्रीम करने के बजाय सीधे नेटवर्क से डेटा लाने के लिए इसका उपयोग करें।",

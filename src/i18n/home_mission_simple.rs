@@ -46,8 +46,8 @@ pub struct HomeSimpleCopy {
 }
 
 const HOME_SIMPLE_EN: HomeSimpleCopy = HomeSimpleCopy {
-    meta_title: "s3nomi — private cloud storage that only you can read",
-    meta_description: "Simple, private file storage where your files and folder names are locked on your own device before upload. $100/year for 8.4 GiB/month (100 GiB/year), with $10 per 10 GiB top-ups.",
+    meta_title: "s3nomi — post-quantum, immutable, zero-knowledge cloud storage",
+    meta_description: "Quantum-safe S3 & PQC encrypted backup with immutable ransomware-proof Autonomi storage. Zero-knowledge: data stays safe and recoverable even if s3nomi is breached or shuts down. $100/year for 8.4 GiB/month (100 GiB/year).",
     hero_eyebrow: "Private storage · Locked on your device · Built on Autonomi",
     hero_h1_before_em: "Private storage that helps build software you can ",
     hero_h1_em: "trust",
@@ -84,16 +84,16 @@ const HOME_SIMPLE_EN: HomeSimpleCopy = HomeSimpleCopy {
             "We never store your email address, we set zero tracking cookies on this website, and our app sends no usage tracking back to us.",
         ),
         (
-            "Stored across a decentralized network",
-            "Instead of keeping all your files in one company's warehouse, locked bundles are spread across independent computers on the Autonomi network.",
+            "Immutable, ransomware-proof storage",
+            "Once your locked files finish saving to the decentralized Autonomi network (immediately in Sync mode or after short batching), they cannot be erased or altered—not even by ransomware with stolen account keys or a rogue admin. Files still waiting in temporary staging are not yet permanent.",
         ),
         (
             "Built for everyday accessibility",
             "Clean, familiar layouts on every screen with high-contrast color themes, large text scaling, big tap targets, and screen-reader support.",
         ),
         (
-            "Account recovery without server custody",
-            "Save your own recovery kit, or print optional 2-of-3 family recovery cards for people you trust to help restore your account key — s3nomi never keeps a copy.",
+            "Safe even if s3nomi is breached or shuts down",
+            "Because we never hold your keys or readable files, a breach exposes zero secrets. Keep an offline Recovery Manifest plus your own recovery kit (or optional 2-of-3 family recovery cards) to restore saved files directly from Autonomi even if ransomware deletes your S3 index or s3nomi closes permanently.",
         ),
     ],
     adv_prompt_features: "Want the full security architecture & technical details? Switch to Advanced view →",
@@ -114,8 +114,8 @@ const HOME_SIMPLE_EN: HomeSimpleCopy = HomeSimpleCopy {
 };
 
 const HOME_SIMPLE_ES: HomeSimpleCopy = HomeSimpleCopy {
-    meta_title: "s3nomi — almacenamiento en la nube privado que solo tú puedes leer",
-    meta_description: "Almacenamiento privado y sencillo donde tus archivos y nombres de carpetas se bloquean en tu propio dispositivo antes de subirlos. $100/año por 8.4 GiB/mes (100 GiB/año) y recargas de $10 por 10 GiB.",
+    meta_title: "s3nomi — almacenamiento en la nube poscuántico, inmutable y de conocimiento cero",
+    meta_description: "S3 seguro frente a la cuántica y respaldo cifrado PQC con almacenamiento Autonomi inmutable y a prueba de ransomware. Conocimiento cero: tus datos siguen a salvo y recuperables incluso si s3nomi sufre una brecha o cierra. $100/año por 8.4 GiB/mes (100 GiB/año).",
     hero_eyebrow: "Almacenamiento privado · Bloqueado en tu dispositivo · Red Autonomi",
     hero_h1_before_em: "Almacenamiento privado que ayuda a crear software en el que puedes ",
     hero_h1_em: "confiar",
@@ -152,16 +152,16 @@ const HOME_SIMPLE_ES: HomeSimpleCopy = HomeSimpleCopy {
             "Nunca guardamos tu correo electrónico, este sitio web no usa cookies de rastreo y nuestra app no nos envía datos de uso.",
         ),
         (
-            "Guardado en una red descentralizada",
-            "En lugar de concentrar tus archivos en el almacén de una sola empresa, los paquetes protegidos se reparten entre computadoras independientes de la red Autonomi.",
+            "Almacenamiento inmutable y a prueba de ransomware",
+            "Una vez que tus archivos bloqueados terminan de guardarse en la red descentralizada Autonomi (al instante en modo Sincrónico o tras un breve lote), nadie puede borrarlos ni alterarlos: ni el ransomware con claves robadas ni un administrador comprometido. Los archivos aún en espera temporal todavía no son permanentes.",
         ),
         (
             "Pensado para ser accesible",
             "Pantallas claras y familiares con temas de alto contraste, texto ampliable, botones grandes y compatibilidad con lectores de pantalla.",
         ),
         (
-            "Recuperación de cuenta sin custodia del servidor",
-            "Guarda tu propio kit de recuperación o imprime tarjetas opcionales de recuperación familiar 2 de 3 para personas de confianza que te ayuden a restaurar la llave de tu cuenta — s3nomi nunca guarda una copia.",
+            "A salvo incluso si s3nomi sufre una brecha o cierra",
+            "Como nunca tenemos tus llaves ni archivos legibles, una brecha no expone secretos. Guarda un Manifiesto de Recuperación sin conexión y tu kit (o tarjetas opcionales de recuperación familiar 2 de 3) para restaurar archivos directamente desde Autonomi aunque el ransomware borre tu índice S3 o s3nomi cierre permanentemente.",
         ),
     ],
     adv_prompt_features: "¿Quieres la arquitectura completa de seguridad y los detalles técnicos? Cambia a la vista Avanzada →",
@@ -182,8 +182,8 @@ const HOME_SIMPLE_ES: HomeSimpleCopy = HomeSimpleCopy {
 };
 
 const HOME_SIMPLE_AR: HomeSimpleCopy = HomeSimpleCopy {
-    meta_title: "s3nomi — تخزين سحابي خاص لا يقرأه سواك",
-    meta_description: "تخزين ملفات بسيط وخاص تُقفل فيه ملفاتك وأسماء مجلداتك على جهازك قبل رفعها. 100 دولار/سنة مقابل 8.4 GiB/شهر (100 GiB/سنة)، مع إضافات بقيمة 10 دولارات لكل 10 GiB.",
+    meta_title: "s3nomi — تخزين سحابي ما بعد كمي وغير قابل للتغيير وبمعرفة صفرية",
+    meta_description: "تخزين S3 آمن كميًا ونسخ احتياطي مشفر PQC على شبكة Autonomi غير قابلة للتغيير ومقاومة لبرامج الفدية. بمعرفة صفرية: تبقى بياناتك آمنة وقابلة للاسترداد حتى لو اختُرق s3nomi أو أُغلق. 100 دولار/سنة مقابل 8.4 GiB/شهر (100 GiB/سنة).",
     hero_eyebrow: "تخزين خاص · مقفل على جهازك · مبني على شبكة Autonomi",
     hero_h1_before_em: "تخزين خاص يساعد في بناء برمجيات يمكنك ",
     hero_h1_em: "الوثوق بها",
@@ -220,16 +220,16 @@ const HOME_SIMPLE_AR: HomeSimpleCopy = HomeSimpleCopy {
             "لا نحفظ بريدك الإلكتروني أبدًا، ولا يضع هذا الموقع أي ملفات تتبع، كما لا يرسل تطبيقنا أي بيانات استخدام إلينا.",
         ),
         (
-            "مخزّن عبر شبكة لا مركزية",
-            "بدلًا من حفظ جميع ملفاتك لدى شركة واحدة، تُوزّع الحزم المقفلة عبر أجهزة مستقلة على شبكة Autonomi.",
+            "تخزين غير قابل للتغيير ومقاوم لبرامج الفدية",
+            "بمجرد اكتمال حفظ ملفاتك المقفلة على شبكة Autonomi اللامركزية (فورًا في وضع المزامنة أو بعد تجميع قصير)، لا يمكن محوها أو تعديلها — لا من برامج الفدية حتى بمفاتيح مسروقة ولا من مسؤول خادم مخترق. أما الملفات التي لا تزال قيد التجميع المؤقت فليست دائمة بعد.",
         ),
         (
             "مصمم ليسهل على الجميع استخدامه",
             "واجهات واضحة ومألوفة مع ألوان عالية التباين، وإمكانية تكبير النص، وأزرار لمس كبيرة، ودعم لقارئات الشاشة.",
         ),
         (
-            "استرداد الحساب دون وصاية الخادم",
-            "احفظ حزمة الاسترداد الخاصة بك، أو اطبع بطاقات استرداد عائلي اختيارية بنظام 2 من 3 لأشخاص تثق بهم ليساعدوك في استعادة مفتاح حسابك — ولا يحتفظ s3nomi بأي نسخة أبدًا.",
+            "آمن حتى لو اختُرق s3nomi أو أُغلق نهائيًا",
+            "لأننا لا نحتفظ بمفاتيحك أو بملفات مقروءة، لا يكشف أي اختراق عن أسرارك. احتفظ ببيان استرداد دون اتصال وحزمة الاسترداد (أو بطاقات استرداد عائلي اختيارية 2 من 3) لاستعادة ملفاتك مباشرة من Autonomi حتى لو حذفت برامج الفدية فهرس S3 أو توقف s3nomi نهائيًا.",
         ),
     ],
     adv_prompt_features: "هل تريد بنية الأمان الكاملة والتفاصيل التقنية؟ انتقل إلى العرض المتقدم ←",
@@ -250,8 +250,8 @@ const HOME_SIMPLE_AR: HomeSimpleCopy = HomeSimpleCopy {
 };
 
 const HOME_SIMPLE_ZH: HomeSimpleCopy = HomeSimpleCopy {
-    meta_title: "s3nomi — 只有您能读取的私密云存储",
-    meta_description: "简单私密的文件存储：上传前在您自己的设备上锁定文件与文件夹名称。每年 $100 享每月 8.4 GiB（每年 100 GiB），可按 $10 / 10 GiB 随时扩容。",
+    meta_title: "s3nomi — 后量子、不可变、零知识加密云存储",
+    meta_description: "抗量子 S3 与 PQC 加密备份，基于不可变、防勒索软件的 Autonomi 网络。零知识设计：即使 s3nomi 遭泄露或关闭，您的数据依然安全且可恢复。每年 $100 享每月 8.4 GiB（每年 100 GiB）。",
     hero_eyebrow: "私密存储 · 在您的设备上锁定 · 基于 Autonomi 网络",
     hero_h1_before_em: "帮助打造值得您",
     hero_h1_em: "信赖",
@@ -288,16 +288,16 @@ const HOME_SIMPLE_ZH: HomeSimpleCopy = HomeSimpleCopy {
             "我们从不保存您的电子邮箱，本网站不设置任何追踪 Cookie，我们的应用也不会回传任何使用统计。",
         ),
         (
-            "分散存储在去中心化网络上",
-            "锁定后的文件包不会只放在某一家公司的机房里，而是分散保存在 Autonomi 网络中许多独立的计算机上。",
+            "不可变、防勒索软件的存储",
+            "锁定的文件一旦完成提交至去中心化 Autonomi 网络（同步模式下立即完成，或经短暂批量提交），任何人都无法删除或篡改——即便勒索软件窃取了账户密钥或管理员被攻破也不行。仍在临时队列等待提交的文件尚未永久保存。",
         ),
         (
             "为所有人而设计的无障碍体验",
             "清晰熟悉的界面布局，支持高对比度主题、大字号缩放、宽大触控按钮以及屏幕阅读器。",
         ),
         (
-            "无需服务器托管的账户恢复",
-            "您可以妥善保存自己的恢复套件，或打印可选的 2-of-3 家庭恢复卡交给信任的亲友，以便在需要时协助恢复账户密钥 — s3nomi 从不保留任何副本。",
+            "即使 s3nomi 遭泄露或关闭，数据依然安全",
+            "我们从不持有您的密钥或可读文件，因此服务器泄露不会暴露任何机密。离线保存恢复清单与您的恢复套件（或可选 2-of-3 家庭恢复卡），即使勒索软件删除 S3 索引或 s3nomi 永久关闭，也能直接从 Autonomi 恢复已保存的文件。",
         ),
     ],
     adv_prompt_features: "想查看完整的安全架构与技术细节？切换到高级视图 →",
@@ -318,8 +318,8 @@ const HOME_SIMPLE_ZH: HomeSimpleCopy = HomeSimpleCopy {
 };
 
 const HOME_SIMPLE_RU: HomeSimpleCopy = HomeSimpleCopy {
-    meta_title: "s3nomi — приватное облачное хранилище, которое можете читать только вы",
-    meta_description: "Простое и приватное хранилище, где ваши файлы и названия папок запираются на вашем устройстве до отправки. $100/год за 8.4 GiB/мес (100 GiB/год) и пакеты расширения $10 за 10 GiB.",
+    meta_title: "s3nomi — постквантовое, неизменяемое облачное хранилище с нулевым разглашением",
+    meta_description: "Квантово-безопасный S3 и PQC шифрованное резервное копирование с неизменяемой защитой от программ-вымогателей в сети Autonomi. Данные в безопасности и восстановимы даже при утечке или закрытии s3nomi. $100/год за 8.4 GiB/мес (100 GiB/год).",
     hero_eyebrow: "Приватное хранилище · Защита на вашем устройстве · Сеть Autonomi",
     hero_h1_before_em: "Приватное хранилище, помогающее создавать программы, которым можно ",
     hero_h1_em: "доверять",
@@ -356,16 +356,16 @@ const HOME_SIMPLE_RU: HomeSimpleCopy = HomeSimpleCopy {
             "Мы никогда не храним вашу электронную почту, сайт не ставит отслеживающих cookie, а приложение не отправляет нам статистику использования.",
         ),
         (
-            "Хранение в децентрализованной сети",
-            "Вместо одного хранилища у одной компании зашифрованные пакеты распределяются между независимыми компьютерами в сети Autonomi.",
+            "Неизменяемое хранилище с защитой от вымогателей",
+            "Как только зашифрованные файлы сохранены в децентрализованной сети Autonomi (сразу в режиме синхронной записи или после короткой пакетной отправки), их нельзя стереть или изменить — ни программам-вымогателям с украденными ключами, ни скомпрометированному администратору. Файлы, ожидающие в буфере, ещё не постоянны.",
         ),
         (
             "Удобство для каждого пользователя",
             "Понятный интерфейс на любом экране с высококонтрастными темами, крупным масштабированием текста, большими кнопками и поддержкой скринридеров.",
         ),
         (
-            "Восстановление без хранения ключей на сервере",
-            "Сохраните свой набор восстановления или распечатайте необязательные семейные карточки восстановления 2 из 3 для близких, которым доверяете, — s3nomi никогда не хранит копий.",
+            "Безопасно даже при взломе или закрытии s3nomi",
+            "Мы никогда не храним ваши ключи или читаемые файлы, поэтому утечка не раскрывает никаких секретов. Сохраните офлайн-манифест восстановления и свой набор восстановления (или семейные карточки 2 из 3), чтобы вернуть файлы напрямую из Autonomi, даже если вымогатели удалят индекс S3 или s3nomi закроется навсегда.",
         ),
     ],
     adv_prompt_features: "Нужна полная архитектура безопасности и технические подробности? Переключитесь в расширенный режим →",
@@ -386,8 +386,8 @@ const HOME_SIMPLE_RU: HomeSimpleCopy = HomeSimpleCopy {
 };
 
 const HOME_SIMPLE_HI: HomeSimpleCopy = HomeSimpleCopy {
-    meta_title: "s3nomi — निजी क्लाउड स्टोरेज जिसे केवल आप पढ़ सकते हैं",
-    meta_description: "सरल और निजी फ़ाइल स्टोरेज जहाँ आपकी फ़ाइलें और फ़ोल्डर नाम अपलोड से पहले आपके अपने डिवाइस पर लॉक हो जाते हैं। 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष और $10 प्रति 10 GiB टॉप-अप।",
+    meta_title: "s3nomi — पोस्ट-क्वांटम, अपरिवर्तनीय और शून्य-ज्ञान क्लाउड स्टोरेज",
+    meta_description: "क्वांटम-सुरक्षित S3 और PQC एन्क्रिप्टेड बैकअप, अपरिवर्तनीय रैनसमवेयर-रोधी Autonomi नेटवर्क के साथ। शून्य-ज्ञान सुरक्षा: s3nomi के लीक या बंद होने पर भी आपका डेटा सुरक्षित और पुनर्प्राप्त करने योग्य रहता है। 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष।",
     hero_eyebrow: "निजी स्टोरेज · आपके डिवाइस पर लॉक · Autonomi नेटवर्क पर आधारित",
     hero_h1_before_em: "निजी स्टोरेज जो ऐसे सॉफ़्टवेयर को बनाने में मदद करता है जिस पर आप ",
     hero_h1_em: "भरोसा",
@@ -424,16 +424,16 @@ const HOME_SIMPLE_HI: HomeSimpleCopy = HomeSimpleCopy {
             "हम कभी आपका ईमेल पता सहेजते नहीं हैं, यह वेबसाइट कोई ट्रैकिंग कुकी सेट नहीं करती, और हमारा ऐप कोई उपयोग जानकारी वापस नहीं भेजता।",
         ),
         (
-            "विकेंद्रीकृत नेटवर्क पर सुरक्षित",
-            "आपकी सारी फ़ाइलों को किसी एक कंपनी के गोदाम में रखने के बजाय, लॉक किए गए पैकेट Autonomi नेटवर्क के स्वतंत्र कंप्यूटरों में बाँट दिए जाते हैं।",
+            "अपरिवर्तनीय, रैनसमवेयर-रोधी स्टोरेज",
+            "एक बार आपकी लॉक फ़ाइलें विकेंद्रीकृत Autonomi नेटवर्क पर सहेजी जाती हैं (सिंक मोड में तुरंत या छोटे बैच के बाद), उन्हें न तो चोरी हुई कुंजियों वाला रैनसमवेयर और न ही कोई सर्वर एडमिन मिटा या बदल सकता है। अस्थायी कतार में प्रतीक्षारत फ़ाइलें अभी स्थायी नहीं हुई होतीं।",
         ),
         (
             "सभी के लिए सुलभ अनुभव",
             "हर स्क्रीन पर साफ़ और सरल लेआउट, उच्च-कॉन्ट्रास्ट रंग थीम, बड़े टेक्स्ट विकल्प, बड़े बटन और स्क्रीन-रीडर सहायता के साथ।",
         ),
         (
-            "बिना सर्वर कस्टडी के खाता रिकवरी",
-            "अपनी रिकवरी किट संभालकर रखें, या अपने भरोसेमंद लोगों के लिए वैकल्पिक 2-ऑफ़-3 पारिवारिक रिकवरी कार्ड प्रिंट करें — s3nomi कभी कोई कॉपी नहीं रखता।",
+            "s3nomi के लीक या बंद होने पर भी सुरक्षित",
+            "चूँकि हमारे पास कभी आपकी कुंजियाँ या पढ़ने योग्य फ़ाइलें नहीं होतीं, डेटा लीक होने पर भी कोई रहस्य उजागर नहीं होता। ऑफ़लाइन रिकवरी मैनिफ़ेस्ट और अपनी रिकवरी किट (या वैकल्पिक 2-ऑफ़-3 पारिवारिक रिकवरी कार्ड) सुरक्षित रखें ताकि रैनसमवेयर द्वारा S3 इंडेक्स हटाने या s3nomi के स्थायी रूप से बंद होने पर भी आप फ़ाइलें सीधे Autonomi से वापस पा सकें।",
         ),
     ],
     adv_prompt_features: "पूरा सुरक्षा ढाँचा और तकनीकी विवरण देखना चाहते हैं? एडवांस्ड व्यू पर जाएँ →",

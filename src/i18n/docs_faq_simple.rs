@@ -91,7 +91,7 @@ pub struct DocsSimpleCopy {
     pub cta_get_endpoint: &'static str,
 }
 
-/// Single plain-language FAQ entry matching the exact 13 slots of `faq_copy(locale)`.
+/// Single plain-language FAQ entry matching the exact 14 slots of `faq_copy(locale)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaqSimpleItem {
     pub anchor_id: Option<&'static str>,
@@ -103,7 +103,7 @@ pub struct FaqSimpleItem {
     pub adv_prompt: Option<&'static str>,
 }
 
-/// Plain-language Abridged copy for `/faq` (13 Q&As including `#manage-billing` and `#rotate-keys`).
+/// Plain-language Abridged copy for `/faq` (14 Q&As including `#manage-billing`, `#rotate-keys`, and `#immutable-breach-survival`).
 #[derive(Clone, Copy, Debug)]
 pub struct FaqSimpleCopy {
     pub meta_title: &'static str,
@@ -111,12 +111,12 @@ pub struct FaqSimpleCopy {
     pub h1: &'static str,
     pub adv_banner_prompt: &'static str,
     pub adv_banner_link_label: &'static str,
-    pub items: [FaqSimpleItem; 13],
+    pub items: [FaqSimpleItem; 14],
 }
 
 const DOCS_SIMPLE_EN: DocsSimpleCopy = DocsSimpleCopy {
     meta_title: "How it works — s3nomi",
-    meta_description: "A plain-language overview of how s3nomi stores encrypted files on Autonomi, how direct downloads work, and how a Recovery Manifest keeps your files reachable.",
+    meta_description: "Plain-language guide to post-quantum, immutable, ransomware-proof Autonomi storage, direct downloads, and how an offline Recovery Manifest keeps your files recoverable even if s3nomi shuts down.",
     eyebrow: "How s3nomi works",
     h1: "Plain-language guide",
     lead: "s3nomi connects familiar cloud-style storage to the decentralized Autonomi network. Your files are locked on your own device before upload, and you can download them straight from the network without bottlenecking through our gateway.",
@@ -234,7 +234,7 @@ const DOCS_SIMPLE_EN: DocsSimpleCopy = DocsSimpleCopy {
 
 const DOCS_SIMPLE_ES: DocsSimpleCopy = DocsSimpleCopy {
     meta_title: "Cómo funciona — s3nomi",
-    meta_description: "Explicación clara de cómo s3nomi guarda archivos cifrados en Autonomi, cómo funcionan las descargas directas y cómo un Manifiesto de Recuperación mantiene sus archivos accesibles.",
+    meta_description: "Explicación clara sobre almacenamiento Autonomi poscuántico, inmutable y a prueba de ransomware, descargas directas y cómo un Manifiesto de Recuperación sin conexión mantiene tus archivos recuperables incluso si s3nomi cierra.",
     eyebrow: "Cómo funciona s3nomi",
     h1: "Guía en lenguaje claro",
     lead: "s3nomi conecta un almacenamiento familiar tipo nube con la red descentralizada Autonomi. Sus archivos se bloquean en su propio dispositivo antes de subirlos y usted puede descargarlos directamente desde la red sin pasar por un cuello de botella en nuestra pasarela.",
@@ -352,7 +352,7 @@ const DOCS_SIMPLE_ES: DocsSimpleCopy = DocsSimpleCopy {
 
 const DOCS_SIMPLE_AR: DocsSimpleCopy = DocsSimpleCopy {
     meta_title: "كيف تعمل الخدمة — s3nomi",
-    meta_description: "شرح مبسّط لكيفية تخزين الملفات المشفّرة على شبكة Autonomi، وكيفية عمل التنزيل المباشر، وكيف يضمن بيان الاسترداد بقاء ملفاتك قابلة للوصول.",
+    meta_description: "شرح مبسّط لتخزين Autonomi ما بعد الكمي وغير القابل للتغيير والمقاوم للفدية، والتنزيل المباشر، وكيف يُبقي بيان الاسترداد دون اتصال ملفاتك قابلة للاستعادة حتى لو أُغلق s3nomi.",
     eyebrow: "كيف تعمل s3nomi",
     h1: "دليل مبسّط بلغة واضحة",
     lead: "تربط s3nomi بين التخزين السحابي المألوف وشبكة Autonomi اللامركزية. تُقفَل ملفاتك على جهازك قبل الرفع، ويمكنك تنزيلها مباشرةً من الشبكة دون المرور باختناق عبر بوابتنا.",
@@ -470,7 +470,7 @@ const DOCS_SIMPLE_AR: DocsSimpleCopy = DocsSimpleCopy {
 
 const DOCS_SIMPLE_ZH: DocsSimpleCopy = DocsSimpleCopy {
     meta_title: "工作原理 — s3nomi",
-    meta_description: "用通俗语言介绍 s3nomi 如何将加密文件存储到 Autonomi 网络、直接下载如何运作，以及恢复清单如何保障文件始终可取回。",
+    meta_description: "通俗介绍抗量子、不可变、防勒索软件的 Autonomi 存储、直接下载，以及离线恢复清单如何在 s3nomi 关闭后依然确保文件可取回。",
     eyebrow: "s3nomi 工作原理",
     h1: "通俗说明指南",
     lead: "s3nomi 将熟悉的云存储体验连接到去中心化的 Autonomi 网络。文件在离开设备前就已经加密锁定，下载时可直接从网络获取，不必卡在网关带宽上。",
@@ -588,7 +588,7 @@ const DOCS_SIMPLE_ZH: DocsSimpleCopy = DocsSimpleCopy {
 
 const DOCS_SIMPLE_RU: DocsSimpleCopy = DocsSimpleCopy {
     meta_title: "Как это работает — s3nomi",
-    meta_description: "Простое объяснение, как s3nomi хранит зашифрованные файлы в сети Autonomi, как работают прямые загрузки и как манифест восстановления сохраняет доступ к данным.",
+    meta_description: "Простое объяснение постквантового, неизменяемого хранилища Autonomi с защитой от вымогателей, прямых загрузок и офлайн-манифеста восстановления, сохраняющего файлы даже при закрытии s3nomi.",
     eyebrow: "Как работает s3nomi",
     h1: "Простое руководство",
     lead: "s3nomi соединяет привычное облачное хранилище с децентрализованной сетью Autonomi. Файлы шифруются прямо на вашем устройстве до отправки, а скачивать их можно напрямую из сети, не упираясь в пропускную способность шлюза.",
@@ -706,7 +706,7 @@ const DOCS_SIMPLE_RU: DocsSimpleCopy = DocsSimpleCopy {
 
 const DOCS_SIMPLE_HI: DocsSimpleCopy = DocsSimpleCopy {
     meta_title: "यह कैसे काम करता है — s3nomi",
-    meta_description: "सरल भाषा में समझें कि s3nomi आपकी एन्क्रिप्ट की गई फ़ाइलों को Autonomi नेटवर्क पर कैसे सहेजता है, सीधे डाउनलोड कैसे काम करते हैं और रिकवरी मैनिफ़ेस्ट फ़ाइलों को कैसे सुरक्षित रखता है।",
+    meta_description: "पोस्ट-क्वांटम, अपरिवर्तनीय और रैनसमवेयर-रोधी Autonomi स्टोरेज, सीधे डाउनलोड और ऑफ़लाइन रिकवरी मैनिफ़ेस्ट की सरल जानकारी — s3nomi बंद होने पर भी आपकी फ़ाइलें पुनर्प्राप्त करने योग्य रहती हैं।",
     eyebrow: "s3nomi कैसे काम करता है",
     h1: "सरल भाषा में मार्गदर्शिका",
     lead: "s3nomi जाने-पहचाने क्लाउड स्टोरेज को विकेंद्रीकृत Autonomi नेटवर्क से जोड़ता है। आपकी फ़ाइलें अपलोड होने से पहले ही आपके डिवाइस पर लॉक हो जाती हैं, और आप उन्हें गेटवे की भीड़ से गुज़रे बिना सीधे नेटवर्क से डाउनलोड कर सकते हैं।",
@@ -824,7 +824,7 @@ const DOCS_SIMPLE_HI: DocsSimpleCopy = DocsSimpleCopy {
 
 const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
     meta_title: "FAQ — s3nomi",
-    meta_description: "Quick, plain-language answers about s3nomi privacy, Autonomi storage, 8.4 GiB/month and 100 GiB/year quotas, billing, and key safety.",
+    meta_description: "Plain-language answers on post-quantum cloud storage, immutable ransomware-proof backups, staying safe if s3nomi is breached or shuts down, 8.4 GiB/month and 100 GiB/year quotas, billing, and key safety.",
     h1: "Frequently asked questions",
     adv_banner_prompt: "Want full cryptographic, header, and billing-rule specifications?",
     adv_banner_link_label: "Switch to Advanced view →",
@@ -952,12 +952,23 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
             link_label: Some("View Prepaid Pass options"),
             adv_prompt: None,
         },
+        FaqSimpleItem {
+            anchor_id: Some("immutable-breach-survival"),
+            question: "Are my backups immutable and ransomware-proof—and does my data stay safe if s3nomi is breached or shuts down?",
+            answer: "Yes. Once your locked files finish saving to the decentralized Autonomi network (immediately in Sync mode, or after short batching), they cannot be erased or altered—not by ransomware using stolen account keys, and not by a compromised server admin. Files still waiting in temporary staging are not yet permanent. Because s3nomi never receives your keys or readable files, a breach or legal demand exposes zero readable data and zero decryption keys. And if s3nomi ever goes offline permanently, keeping an offline Recovery Manifest alongside your recovery kit lets you download and unlock your saved files directly from public Autonomi nodes—even if ransomware deleted your S3 file list or s3nomi no longer exists.",
+            answer_note: None,
+            link_href: Some("/docs"),
+            link_label: Some("How offline recovery works"),
+            adv_prompt: Some(
+                "Switch to Advanced view for technical WORM & manifest recovery details →",
+            ),
+        },
     ],
 };
 
 const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
     meta_title: "Preguntas frecuentes — s3nomi",
-    meta_description: "Respuestas claras y breves sobre privacidad en s3nomi, almacenamiento Autonomi, cuotas de 8.4 GiB/mes y 100 GiB/año, facturación y seguridad de claves.",
+    meta_description: "Respuestas claras sobre almacenamiento poscuántico, respaldos inmutables y a prueba de ransomware, seguridad ante brechas o cierre de s3nomi, cuotas de 8.4 GiB/mes y 100 GiB/año y facturación.",
     h1: "Preguntas frecuentes",
     adv_banner_prompt: "¿Busca especificaciones completas de criptografía, encabezados y facturación?",
     adv_banner_link_label: "Cambiar a vista Avanzada →",
@@ -1091,12 +1102,23 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
             link_label: Some("Ver opciones de Pase Prepagado"),
             adv_prompt: None,
         },
+        FaqSimpleItem {
+            anchor_id: Some("immutable-breach-survival"),
+            question: "¿Mis respaldos son inmutables y a prueba de ransomware? ¿Mis datos siguen a salvo si s3nomi sufre una brecha o cierra?",
+            answer: "Sí. Una vez que tus archivos bloqueados terminan de guardarse en la red descentralizada Autonomi (al instante en modo Sincrónico o tras un breve lote), no se pueden borrar ni alterar: ni por ransomware con claves robadas ni por un administrador comprometido. Los archivos aún en espera temporal todavía no son permanentes. Como s3nomi nunca recibe tus llaves ni archivos legibles, una brecha o requerimiento legal expone cero datos legibles y cero claves de descifrado. Y si s3nomi deja de existir permanentemente, guardar un Manifiesto de Recuperación sin conexión junto con tu kit te permite descargar y desbloquear tus archivos directamente desde nodos públicos de Autonomi, incluso si el ransomware borró tu lista S3.",
+            answer_note: None,
+            link_href: Some("/docs"),
+            link_label: Some("Cómo funciona la recuperación sin conexión"),
+            adv_prompt: Some(
+                "Cambiar a vista Avanzada para detalles técnicos de WORM y manifiestos →",
+            ),
+        },
     ],
 };
 
 const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
     meta_title: "الأسئلة الشائعة — s3nomi",
-    meta_description: "إجابات سريعة وواضحة حول خصوصية s3nomi وتخزين Autonomi وحصص 8.4 GiB/شهر و100 GiB/سنة والفوترة وأمان المفاتيح.",
+    meta_description: "إجابات واضحة حول التخزين السحابي ما بعد الكمي، والنسخ الاحتياطي غير القابل للتغيير والمقاوم للفدية، وبقاء بياناتك آمنة لو اختُرق s3nomi أو أُغلق، وحصص 8.4 GiB/شهر و100 GiB/سنة والفوترة.",
     h1: "الأسئلة الشائعة",
     adv_banner_prompt: "هل تريد المواصفات الكاملة للتشفير والترويسات وقواعد الفوترة؟",
     adv_banner_link_label: "التبديل إلى العرض المتقدم ←",
@@ -1224,12 +1246,21 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
             link_label: Some("عرض خيارات البطاقات مسبقة الدفع"),
             adv_prompt: None,
         },
+        FaqSimpleItem {
+            anchor_id: Some("immutable-breach-survival"),
+            question: "هل نسخي الاحتياطية غير قابلة للتغيير ومقاومة لبرامج الفدية؟ وهل تبقى بياناتي آمنة لو اختُرق s3nomi أو أُغلق؟",
+            answer: "نعم. بمجرد اكتمال حفظ ملفاتك المقفلة على شبكة Autonomi اللامركزية (فورًا في وضع المزامنة أو بعد تجميع قصير)، لا يمكن مسحها أو تعديلها — لا عبر برامج الفدية بمفاتيح مسروقة ولا عبر مسؤول خادم مخترق. أما الملفات التي لا تزال في الانتظار المؤقت فليست دائمة بعد. ولأن s3nomi لا يستلم مفاتيحك أو ملفاتك المقروءة أبدًا، فإن أي اختراق أو أمر قانوني لا يكشف أي بيانات مقروءة أو مفاتيح فك تشفير. وإذا توقف s3nomi نهائيًا، فإن حفظ بيان استرداد دون اتصال مع حزمة الاسترداد يتيح لك تنزيل ملفاتك وفتحها مباشرة من عقد Autonomi العامة، حتى لو حذفت برامج الفدية قائمة ملفات S3 الخاصة بك.",
+            answer_note: None,
+            link_href: Some("/docs"),
+            link_label: Some("كيف يعمل الاسترداد دون اتصال"),
+            adv_prompt: Some("انتقل إلى العرض المتقدم لتفاصيل WORM وبيان الاسترداد التقنية ←"),
+        },
     ],
 };
 
 const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
     meta_title: "常见问题 — s3nomi",
-    meta_description: "关于 s3nomi 隐私保护、Autonomi 存储、8.4 GiB/月与 100 GiB/年配额、账单管理及密钥安全的简明解答。",
+    meta_description: "关于后量子云存储、不可变防勒索软件备份、s3nomi 遭泄露或关闭后的数据安全、8.4 GiB/月与 100 GiB/年配额、账单与密钥安全的简明解答。",
     h1: "常见问题",
     adv_banner_prompt: "想查看完整的加密、请求头与计费规则说明？",
     adv_banner_link_label: "切换到高级视图 →",
@@ -1357,12 +1388,21 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
             link_label: Some("查看预付通行证选项"),
             adv_prompt: None,
         },
+        FaqSimpleItem {
+            anchor_id: Some("immutable-breach-survival"),
+            question: "我的备份是否不可变且防勒索软件？如果 s3nomi 遭泄露或关闭，数据是否依然安全？",
+            answer: "是的。锁定的文件一旦完成保存至去中心化 Autonomi 网络（同步模式下立即完成，或经短暂批处理后），就无法被删除或篡改——即便勒索软件窃取了账户密钥或管理员账号被攻破也不行。仍在临时队列等待提交的文件尚未永久上链。由于 s3nomi 从未收到您的密钥或可读文件，服务器泄露或法律传票都不会暴露任何明文数据或解密密钥。若 s3nomi 永久下线，只需提前离线保存恢复清单与恢复套件，即可直接从公共 Autonomi 节点下载并解锁已保存的文件——即使勒索软件删除了您的 S3 文件列表也没有影响。",
+            answer_note: None,
+            link_href: Some("/docs"),
+            link_label: Some("了解离线恢复如何运作"),
+            adv_prompt: Some("切换到高级视图查看 WORM 与恢复清单技术细节 →"),
+        },
     ],
 };
 
 const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
     meta_title: "Частые вопросы — s3nomi",
-    meta_description: "Короткие и понятные ответы о приватности s3nomi, хранилище Autonomi, квотах 8.4 GiB/мес и 100 GiB/год, оплате и защите ключей.",
+    meta_description: "Понятные ответы о постквантовом облачном хранилище, неизменяемых бэкапах от вымогателей, сохранности данных при взломе или закрытии s3nomi, квотах 8.4 GiB/мес и 100 GiB/год и защите ключей.",
     h1: "Частые вопросы",
     adv_banner_prompt: "Нужны полные спецификации криптографии, заголовков и тарифов?",
     adv_banner_link_label: "Переключиться в расширенный режим →",
@@ -1502,12 +1542,23 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
             link_label: Some("Посмотреть предоплаченные пропуска"),
             adv_prompt: None,
         },
+        FaqSimpleItem {
+            anchor_id: Some("immutable-breach-survival"),
+            question: "Неизменяемы ли мои резервные копии и защищены ли от вымогателей? Останутся ли данные в безопасности при взломе или закрытии s3nomi?",
+            answer: "Да. Как только зашифрованные файлы сохранены в децентрализованной сети Autonomi (сразу в режиме синхронной записи или после короткой пакетной отправки), их нельзя стереть или изменить — ни программам-вымогателям с украденными ключами, ни взломанному администратору. Файлы, ожидающие в буфере, ещё не постоянны. Поскольку s3nomi никогда не получает ваши ключи или читаемые файлы, взлом или запрос властей не раскрывает ни данных, ни ключей расшифровки. А если s3nomi закроется навсегда, офлайн-манифест восстановления и набор восстановления позволят скачать и открыть файлы напрямую с публичных узлов Autonomi, даже если вымогатели удалили список файлов S3.",
+            answer_note: None,
+            link_href: Some("/docs"),
+            link_label: Some("Как работает офлайн-восстановление"),
+            adv_prompt: Some(
+                "Переключиться в расширенный режим для технических деталей WORM и манифестов →",
+            ),
+        },
     ],
 };
 
 const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
     meta_title: "अक्सर पूछे जाने वाले प्रश्न — s3nomi",
-    meta_description: "s3nomi की गोपनीयता, Autonomi स्टोरेज, 8.4 GiB/माह और 100 GiB/वर्ष कोटा, बिलिंग और कुंजी सुरक्षा पर सरल और स्पष्ट उत्तर।",
+    meta_description: "पोस्ट-क्वांटम क्लाउड स्टोरेज, अपरिवर्तनीय रैनसमवेयर-रोधी बैकअप, s3nomi के लीक या बंद होने पर सुरक्षा, 8.4 GiB/माह व 100 GiB/वर्ष कोटा और कुंजी सुरक्षा पर सरल उत्तर।",
     h1: "अक्सर पूछे जाने वाले प्रश्न",
     adv_banner_prompt: "क्या आप क्रिप्टोग्राफ़ी, हेडर और बिलिंग नियमों का पूरा तकनीकी विवरण चाहते हैं?",
     adv_banner_link_label: "उन्नत दृश्य पर जाएँ →",
@@ -1634,6 +1685,15 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
             link_href: Some("/pricing#renew-pass"),
             link_label: Some("प्रीपेड पास विकल्प देखें"),
             adv_prompt: None,
+        },
+        FaqSimpleItem {
+            anchor_id: Some("immutable-breach-survival"),
+            question: "क्या मेरे बैकअप अपरिवर्तनीय और रैनसमवेयर-रोधी हैं—और क्या s3nomi के लीक या बंद होने पर मेरा डेटा सुरक्षित रहेगा?",
+            answer: "हाँ। एक बार आपकी लॉक फ़ाइलें विकेंद्रीकृत Autonomi नेटवर्क पर सहेजी जाती हैं (सिंक मोड में तुरंत या छोटे बैच के बाद), उन्हें न तो चोरी हुई कुंजियों वाला रैनसमवेयर और न ही कोई एडमिन मिटा या बदल सकता है। अस्थायी कतार में इंतज़ार कर रही फ़ाइलें अभी स्थायी नहीं हुई होतीं। चूँकि s3nomi को कभी आपकी कुंजियाँ या पढ़ने योग्य फ़ाइलें नहीं मिलतीं, इसलिए लीक या कानूनी आदेश से कोई पढ़ने योग्य डेटा या डिक्रिप्शन कुंजी उजागर नहीं होती। और यदि s3nomi स्थायी रूप से बंद भी हो जाए, तो अपनी रिकवरी किट के साथ ऑफ़लाइन रिकवरी मैनिफ़ेस्ट सहेजकर आप सार्वजनिक Autonomi नोड्स से सीधे अपनी फ़ाइलें डाउनलोड और खोल सकते हैं—भले ही रैनसमवेयर ने आपकी S3 फ़ाइल सूची हटा दी हो।",
+            answer_note: None,
+            link_href: Some("/docs"),
+            link_label: Some("जानें ऑफ़लाइन रिकवरी कैसे काम करती है"),
+            adv_prompt: Some("WORM और मैनिफ़ेस्ट रिकवरी के तकनीकी विवरण के लिए उन्नत दृश्य पर जाएँ →"),
         },
     ],
 };
