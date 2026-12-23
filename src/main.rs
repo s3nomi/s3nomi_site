@@ -1,4 +1,4 @@
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 #[cfg(feature = "ssr")]
 mod server {
@@ -488,6 +488,20 @@ mod server {
         ))
     }
 
+    /// Returns `true` strictly when `url` is a plain `http://` loopback URL (`127.0.0.1`,
+    /// `localhost`, or `[::1]`, with optional non-zero port). Rejects `https://` and spoofing
+    /// domains such as `http://localhost.evil.example`.
+    pub(crate) fn is_loopback_site_url(url: &str) -> bool {
+        let Some(rest) = url.trim().strip_prefix("http://") else {
+            return false;
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return false;
+        }
+        is_loopback_authority(authority)
+    }
+
     pub(crate) fn is_effective_production_for_build(
         leptos_env: &Env,
         stripe_cfg: &StripeConfig,
@@ -496,10 +510,16 @@ mod server {
         is_release_build: bool,
     ) -> bool {
         let allow_dev = matches!(parse_allow_dev_env(raw_allow_dev), Ok(true));
+        let release_loopback_devnet = is_release_build
+            && matches!(leptos_env, Env::DEV)
+            && stripe_cfg.devnet_sandbox
+            && !is_explicit_mainnet_devnet_env(raw_s3nomi_devnet)
+            && is_loopback_site_url(&stripe_cfg.site_url)
+            && !stripe_cfg.is_live_key();
         !matches!(leptos_env, Env::DEV)
-            || stripe_cfg.is_live_key()
+            || (!stripe_cfg.devnet_sandbox && stripe_cfg.is_live_key())
             || is_explicit_mainnet_devnet_env(raw_s3nomi_devnet)
-            || (is_release_build && !allow_dev)
+            || (is_release_build && !allow_dev && !release_loopback_devnet)
     }
 
     pub(crate) const DEFAULT_LOG_FILTER: &str = "warn,s3nomi_site=info";
@@ -613,12 +633,29 @@ mod server {
             raw_allow_dev,
             is_release_build,
         );
+        let is_devnet_alpha_prod = effective_production
+            && !matches!(leptos_env, Env::DEV)
+            && (stripe_cfg.devnet_sandbox || checkout_gate.is_devnet_mode());
         let mut fatal_dev_error = false;
+        let mut warnings = Vec::new();
         let mut problems = if effective_production {
-            let mut p = stripe_cfg.validate_production();
+            let mut p = if is_devnet_alpha_prod {
+                stripe_cfg.validate_production_devnet_alpha()
+            } else {
+                stripe_cfg.validate_production()
+            };
             p.extend(admin_cfg.validate_production());
             p.extend(legal_cfg.validate_production(Some(&stripe_cfg.site_url)));
-            p.extend(app_release_cfg.validate_production());
+            if is_devnet_alpha_prod {
+                p.extend(app_release_cfg.validate_production_devnet_alpha());
+                for var in app_release_cfg.missing_platform_sha256_vars() {
+                    warnings.push(format!(
+                        "{var} is unset in public devnet alpha mode (LEPTOS_ENV=PROD + S3NOMI_DEVNET=true); release downloads lack pinned checksum verification until configured"
+                    ));
+                }
+            } else {
+                p.extend(app_release_cfg.validate_production());
+            }
             p.extend(orders::validate_public_s3_endpoint_env(true));
             if let Some(err) = blind_index_resolution.explicit_error {
                 p.push(err);
@@ -627,6 +664,11 @@ mod server {
             }
             if let Err(err) = checkout_gate.validate() {
                 p.push(err);
+            } else if is_devnet_alpha_prod && !checkout_gate.has_configured_verifier() {
+                p.push(
+                    "S3NOMI_BETA_INVITE_CODE or S3NOMI_BETA_INVITE_CODE_FILE must be configured when LEPTOS_ENV=PROD and S3NOMI_DEVNET=true (public devnet alpha fails closed without invites)"
+                        .into(),
+                );
             }
             if let Err(err) = stripe::validate_trusted_proxy_cidrs_from_env() {
                 p.push(err);
@@ -682,9 +724,18 @@ mod server {
         let mut seen = std::collections::HashSet::new();
         problems.retain(|m| seen.insert(m.clone()));
 
-        let mut warnings = Vec::new();
         if let Some(ttl_warn) = ttl_resolution.warning {
             warnings.push(ttl_warn);
+        }
+        if (checkout_gate.is_devnet_mode() || stripe_cfg.devnet_sandbox)
+            && !checkout_gate.has_configured_verifier()
+            && checkout_gate.config_error().is_none()
+        {
+            warnings.push(
+                "S3NOMI_DEVNET=true enables invitation-only alpha mode automatically, \
+                 but S3NOMI_BETA_INVITE_CODE[_FILE] is not set; new checkouts fail closed until configured"
+                    .into(),
+            );
         }
         StartupValidationReport {
             effective_production,
@@ -1087,6 +1138,11 @@ mod server {
             self.effective_production
                 || !matches!(self.leptos.env, Env::DEV)
                 || self.stripe.is_live_key()
+        }
+
+        pub(crate) fn is_devnet_alpha_mode(&self) -> bool {
+            (self.checkout_gate.is_devnet_mode() || self.stripe.devnet_sandbox)
+                && !self.stripe.is_live_key()
         }
     }
 
@@ -2207,10 +2263,69 @@ mod server {
             return Ok(false);
         }
         if is_json {
-            let mut val: serde_json::Value =
-                serde_json::from_str(trimmed).map_err(|_| "invalid JSON checkout payload")?;
-            let res = parse_checkout_bool_value_from_json(&val, field_name, err_label);
-            orders::zeroize_json_value(&mut val);
+            struct UniqueFieldSeed<'a>(&'a str);
+            impl<'de> serde::de::DeserializeSeed<'de> for UniqueFieldSeed<'_> {
+                type Value = Option<serde_json::Value>;
+                fn deserialize<D: serde::Deserializer<'de>>(
+                    self,
+                    deserializer: D,
+                ) -> Result<Self::Value, D::Error> {
+                    struct UniqueObjVisitor<'a>(&'a str);
+                    impl<'de> serde::de::Visitor<'de> for UniqueObjVisitor<'_> {
+                        type Value = Option<serde_json::Value>;
+                        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                            f.write_str("a JSON object")
+                        }
+                        fn visit_map<M: serde::de::MapAccess<'de>>(
+                            self,
+                            mut map: M,
+                        ) -> Result<Self::Value, M::Error> {
+                            let mut found: Option<serde_json::Value> = None;
+                            while let Some(k) = map.next_key::<String>()? {
+                                let v = map.next_value::<serde_json::Value>()?;
+                                if k == self.0 {
+                                    if found.is_some() {
+                                        return Err(serde::de::Error::custom(
+                                            "duplicate JSON field",
+                                        ));
+                                    }
+                                    found = Some(v);
+                                }
+                            }
+                            Ok(found)
+                        }
+                    }
+                    deserializer.deserialize_map(UniqueObjVisitor(self.0))
+                }
+            }
+            let mut de = serde_json::Deserializer::from_str(trimmed);
+            let mut opt_val =
+                serde::de::DeserializeSeed::deserialize(UniqueFieldSeed(field_name), &mut de)
+                    .map_err(|e| {
+                        if e.to_string().contains("duplicate JSON field") {
+                            "duplicate form field"
+                        } else {
+                            "invalid JSON checkout payload"
+                        }
+                    })?;
+            de.end().map_err(|_| "invalid JSON checkout payload")?;
+            let res = match opt_val.as_ref() {
+                None | Some(serde_json::Value::Null) => Ok(false),
+                Some(serde_json::Value::Bool(b)) => Ok(*b),
+                Some(serde_json::Value::Number(n)) if n.as_u64() == Some(1) => Ok(true),
+                Some(serde_json::Value::Number(n)) if n.as_u64() == Some(0) => Ok(false),
+                Some(serde_json::Value::String(s)) => {
+                    match s.trim().to_ascii_lowercase().as_str() {
+                        "1" | "on" | "true" => Ok(true),
+                        "" | "0" | "off" | "false" => Ok(false),
+                        _ => Err(err_label),
+                    }
+                }
+                _ => Err(err_label),
+            };
+            if let Some(ref mut v) = opt_val {
+                orders::zeroize_json_value(v);
+            }
             return res;
         }
         match parse_unique_form_field_zeroizing(body_str, field_name)? {
@@ -2230,6 +2345,134 @@ mod server {
             "confirm_immediate_provisioning",
             "unrecognized immediate-provisioning confirmation flag",
         )
+    }
+
+    fn checkout_redirect_base_url(st: &AppState, headers: &HeaderMap) -> String {
+        let fallback = st.stripe.site_url.trim_end_matches('/');
+        if st.is_production() {
+            return fallback.to_string();
+        }
+        let origins: Vec<_> = headers.get_all(axum::http::header::ORIGIN).iter().collect();
+        if origins.len() != 1 {
+            return fallback.to_string();
+        }
+        let Ok(raw) = origins[0].to_str() else {
+            return fallback.to_string();
+        };
+        let sanitized = s3nomi_site::legal::sanitize_public_site_origin(raw);
+        let is_loopback_http = sanitized.strip_prefix("http://").is_some_and(|rest| {
+            rest == "127.0.0.1"
+                || rest == "localhost"
+                || rest == "[::1]"
+                || rest
+                    .strip_prefix("127.0.0.1:")
+                    .or_else(|| rest.strip_prefix("localhost:"))
+                    .or_else(|| rest.strip_prefix("[::1]:"))
+                    .is_some_and(|p| {
+                        !p.is_empty()
+                            && p.bytes().all(|b| b.is_ascii_digit())
+                            && p.parse::<u16>().is_ok_and(|n| n > 0)
+                    })
+        });
+        if is_loopback_http {
+            sanitized
+        } else {
+            fallback.to_string()
+        }
+    }
+
+    fn build_payment_element_json_response(
+        pe: stripe::PaymentElementBootstrap,
+        claim_url: String,
+    ) -> Response {
+        let mut payload = serde_json::json!({
+            "status": "ok",
+            "mode": "payment_element",
+            "session_id": pe.session_id,
+            "claim_url": claim_url,
+            "client_secret": pe.client_secret,
+            "publishable_key": pe.publishable_key,
+            "amount_cents": pe.amount_cents,
+            "currency": pe.currency,
+        });
+        let raw_bytes = match serde_json::to_vec(&payload) {
+            Ok(v) => Zeroizing::new(v),
+            Err(_) => {
+                orders::zeroize_json_value(&mut payload);
+                let mut err = (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(serde_json::json!({ "status": "unavailable" })),
+                )
+                    .into_response();
+                insert_no_store_no_referrer_headers(err.headers_mut());
+                return err;
+            }
+        };
+        orders::zeroize_json_value(&mut payload);
+        let mut resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )
+            .body(Body::from(Bytes::from_owner(raw_bytes)))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        insert_no_store_no_referrer_headers(resp.headers_mut());
+        resp
+    }
+
+    fn parse_checkout_skip_stripe_flag(
+        body_str: &str,
+        is_json: bool,
+    ) -> Result<bool, &'static str> {
+        parse_checkout_bool_flag(
+            body_str,
+            is_json,
+            "skip_stripe",
+            "unrecognized skip_stripe flag",
+        )
+    }
+
+    fn parse_checkout_payment_element_flag(body_str: &str, is_json: bool) -> bool {
+        if !is_json {
+            return false;
+        }
+        parse_checkout_bool_flag(
+            body_str,
+            true,
+            "payment_element",
+            "unrecognized payment_element flag",
+        )
+        .unwrap_or(false)
+    }
+
+    fn parse_checkout_promo_code_zeroizing(
+        body_str: &str,
+        is_json: bool,
+    ) -> Result<Option<Zeroizing<String>>, &'static str> {
+        let trimmed = body_str.trim();
+        if trimmed.is_empty() || !is_json {
+            return Ok(None);
+        }
+        let mut val: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|_| "invalid JSON checkout payload")?;
+        let res = match val.as_object() {
+            None => Err("checkout JSON payload must be an object"),
+            Some(obj) => match obj.get("promo_code") {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::String(s)) => {
+                    let t = s.trim();
+                    if t.is_empty() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(Zeroizing::new(t.to_owned())))
+                    }
+                }
+                _ => Err("promo_code field must be a string"),
+            },
+        };
+        orders::zeroize_json_value(&mut val);
+        res
     }
 
     fn parse_checkout_invite_code_zeroizing(
@@ -2464,6 +2707,7 @@ mod server {
                 &format!("{pricing_href}?checkout_error=checkout_paused"),
             );
         }
+        let mut single_use_digest: Option<[u8; 32]> = None;
         if st.checkout_gate.is_invite_required() {
             if let Err(retry_secs) = st.rate_limiter.check_beta_invite_backoff(&client_key) {
                 let p = pricing_copy(req_loc);
@@ -2503,25 +2747,71 @@ mod server {
                     );
                 }
             };
-            if !st
+            match st
                 .checkout_gate
-                .verify_invite_code(invite_candidate.as_str())
+                .classify_invite_code(invite_candidate.as_str())
             {
-                let _ = st.rate_limiter.record_beta_invite_failure(&client_key);
+                stripe::InviteMatch::Invalid => {
+                    let _ = st.rate_limiter.record_beta_invite_failure(&client_key);
+                    let p = pricing_copy(req_loc);
+                    return render_checkout_guard_error_for_locale(
+                        req_loc,
+                        StatusCode::FORBIDDEN,
+                        "invalid_invite_code",
+                        None,
+                        p.guard_invalid_invite_h1,
+                        &format_backtick_html_escaped(p.checkout_error_invalid_invite),
+                        prefers_json,
+                        &st.legal,
+                        &format!("{pricing_href}?checkout_error=invalid_invite_code"),
+                    );
+                }
+                stripe::InviteMatch::MultiUse => {
+                    st.rate_limiter.record_beta_invite_valid(&client_key);
+                }
+                stripe::InviteMatch::SingleUse => {
+                    single_use_digest = Some(orders::blind_single_use_invite_digest(
+                        &st.stripe.orders_path,
+                        invite_candidate.as_str(),
+                    ));
+                }
+            }
+        }
+        let skip_stripe = match parse_checkout_skip_stripe_flag(body_str, is_json_ct) {
+            Ok(v) => v,
+            Err(_) => {
                 let p = pricing_copy(req_loc);
                 return render_checkout_guard_error_for_locale(
                     req_loc,
-                    StatusCode::FORBIDDEN,
-                    "invalid_invite_code",
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
                     None,
-                    p.guard_invalid_invite_h1,
-                    &format_backtick_html_escaped(p.checkout_error_invalid_invite),
+                    p.guard_invalid_checkout_h1,
+                    &format_backtick_html_escaped(p.guard_dup_form_msg),
                     prefers_json,
                     &st.legal,
-                    &format!("{pricing_href}?checkout_error=invalid_invite_code"),
+                    &pricing_href,
                 );
             }
-            st.rate_limiter.record_beta_invite_valid(&client_key);
+        };
+        if skip_stripe
+            && !(st.is_devnet_alpha_mode()
+                && !st.stripe.is_live_key()
+                && st.checkout_gate.is_invite_required())
+        {
+            let p = pricing_copy(req_loc);
+            let alpha_copy = s3nomi_site::i18n::pricing::alpha_invite_modal_copy(req_loc);
+            return render_checkout_guard_error_for_locale(
+                req_loc,
+                StatusCode::FORBIDDEN,
+                "skip_stripe_forbidden",
+                None,
+                p.guard_invalid_checkout_h1,
+                &format_backtick_html_escaped(alpha_copy.err_skip_forbidden),
+                prefers_json,
+                &st.legal,
+                &pricing_href,
+            );
         }
         match parse_checkout_waiver_flag(body_str, is_json_ct) {
             Ok(true) => {}
@@ -2591,21 +2881,338 @@ mod server {
                 &pricing_href,
             );
         }
+        let use_payment_element = !skip_stripe
+            && is_json_ct
+            && prefers_json
+            && parse_checkout_payment_element_flag(body_str, true)
+            && st.stripe.has_valid_publishable_key();
+        let pe_promo_code = if use_payment_element {
+            match parse_checkout_promo_code_zeroizing(body_str, true) {
+                Ok(opt) => opt,
+                Err(_) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(serde_json::json!({ "status": "invalid_promo_code" })),
+                    )
+                        .into_response();
+                }
+            }
+        } else {
+            None
+        };
+
+        let mut consumed_once_invite: Option<[u8; 32]> = None;
+        let mut reserved_once_invite: Option<[u8; 32]> = None;
+        if let Some(digest) = single_use_digest {
+            let orders_path = st.stripe.orders_path.clone();
+            let orders_path_inner = orders_path.clone();
+            if skip_stripe {
+                match orders::run_queue_blocking_io(&orders_path, move || {
+                    orders::try_consume_single_use_invite_on_disk(&orders_path_inner, &digest)
+                })
+                .await
+                {
+                    Ok(true) => {
+                        consumed_once_invite = Some(digest);
+                        st.rate_limiter.record_beta_invite_valid(&client_key);
+                    }
+                    Ok(false) => {
+                        let _ = st.rate_limiter.record_beta_invite_failure(&client_key);
+                        let p = pricing_copy(req_loc);
+                        return render_checkout_guard_error_for_locale(
+                            req_loc,
+                            StatusCode::FORBIDDEN,
+                            "invalid_invite_code",
+                            None,
+                            p.guard_invalid_invite_h1,
+                            &format_backtick_html_escaped(p.checkout_error_invalid_invite),
+                            prefers_json,
+                            &st.legal,
+                            &format!("{pricing_href}?checkout_error=invalid_invite_code"),
+                        );
+                    }
+                    Err(e) => {
+                        let reference = error_ref();
+                        tracing::error!(
+                            error_ref = %reference,
+                            "failed persisting single-use invite consumption: {e}"
+                        );
+                        let p = pricing_copy(req_loc);
+                        return render_checkout_guard_error_for_locale(
+                            req_loc,
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "checkout_unavailable",
+                            None,
+                            p.guard_invalid_checkout_h1,
+                            &format_backtick_html_escaped(p.checkout_failed_msg),
+                            prefers_json,
+                            &st.legal,
+                            &pricing_href,
+                        );
+                    }
+                }
+            } else {
+                // Stripe Payment Element / Hosted Checkout: do NOT permanently burn `.invites.used`
+                // before payment completes. Check disk read-only and hold a bounded 30m in-memory
+                // reservation; settle burns permanently and cancel/fail/expire/API-error releases.
+                match orders::run_queue_blocking_io(&orders_path, move || {
+                    orders::is_single_use_invite_consumed_on_disk(&orders_path_inner, &digest)
+                })
+                .await
+                {
+                    Ok(false) => {
+                        if !st.stripe_lookup_guard.try_reserve_once_invite(&digest) {
+                            let _ = st.rate_limiter.record_beta_invite_failure(&client_key);
+                            let p = pricing_copy(req_loc);
+                            return render_checkout_guard_error_for_locale(
+                                req_loc,
+                                StatusCode::FORBIDDEN,
+                                "invalid_invite_code",
+                                None,
+                                p.guard_invalid_invite_h1,
+                                &format_backtick_html_escaped(p.checkout_error_invalid_invite),
+                                prefers_json,
+                                &st.legal,
+                                &format!("{pricing_href}?checkout_error=invalid_invite_code"),
+                            );
+                        }
+                        reserved_once_invite = Some(digest);
+                        st.rate_limiter.record_beta_invite_valid(&client_key);
+                    }
+                    Ok(true) => {
+                        let _ = st.rate_limiter.record_beta_invite_failure(&client_key);
+                        let p = pricing_copy(req_loc);
+                        return render_checkout_guard_error_for_locale(
+                            req_loc,
+                            StatusCode::FORBIDDEN,
+                            "invalid_invite_code",
+                            None,
+                            p.guard_invalid_invite_h1,
+                            &format_backtick_html_escaped(p.checkout_error_invalid_invite),
+                            prefers_json,
+                            &st.legal,
+                            &format!("{pricing_href}?checkout_error=invalid_invite_code"),
+                        );
+                    }
+                    Err(e) => {
+                        let reference = error_ref();
+                        tracing::error!(
+                            error_ref = %reference,
+                            "failed checking single-use invite sidecar: {e}"
+                        );
+                        let p = pricing_copy(req_loc);
+                        return render_checkout_guard_error_for_locale(
+                            req_loc,
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "checkout_unavailable",
+                            None,
+                            p.guard_invalid_checkout_h1,
+                            &format_backtick_html_escaped(p.checkout_failed_msg),
+                            prefers_json,
+                            &st.legal,
+                            &pricing_href,
+                        );
+                    }
+                }
+            }
+        }
+        let once_invite_hex: Option<String> = reserved_once_invite.map(hex::encode);
+        let rollback_invite = async |orders_path: &str, consumed: Option<[u8; 32]>| {
+            if let Some(digest) = consumed {
+                let p1 = orders_path.to_owned();
+                let p2 = p1.clone();
+                let _ = orders::run_queue_blocking_io(&p1, move || {
+                    orders::try_unconsume_single_use_invite_on_disk(&p2, &digest)
+                })
+                .await;
+            }
+        };
+
+        if skip_stripe {
+            let Ok(session_id) = stripe::mint_devnet_skip_session_id() else {
+                rollback_invite(&st.stripe.orders_path, consumed_once_invite).await;
+                let reference = error_ref();
+                tracing::error!(error_ref = %reference, "CSPRNG failed minting devnet skip session");
+                let mut resp = (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(serde_json::json!({
+                        "status": "checkout_unavailable",
+                        "error_ref": reference,
+                    })),
+                )
+                    .into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            };
+            let mut rand_bytes = [0u8; 12];
+            if getrandom::getrandom(&mut rand_bytes).is_err() {
+                rollback_invite(&st.stripe.orders_path, consumed_once_invite).await;
+                let reference = error_ref();
+                tracing::error!(error_ref = %reference, "CSPRNG failed minting devnet skip ids");
+                let mut resp = (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(serde_json::json!({
+                        "status": "checkout_unavailable",
+                        "error_ref": reference,
+                    })),
+                )
+                    .into_response();
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+            let hex24 = hex::encode(rand_bytes);
+            let evt_id = format!("evt_devskip_{hex24}");
+            let customer_id = format!("cus_devskip_{hex24}");
+            let sub_id = pass_plan.is_none().then(|| format!("sub_devskip_{hex24}"));
+            let mut record = serde_json::json!({
+                "event_id": evt_id,
+                "session_id": session_id,
+                "order_type": "subscription",
+                "access_key_id": serde_json::Value::Null,
+                "customer": customer_id,
+                "subscription": sub_id,
+                "status": "pending_provisioning",
+            });
+            match pass_plan {
+                Some(plan) => {
+                    record["quota_gb"] = serde_json::json!(plan.quota_gb().to_string());
+                    record["monthly_quota_gb"] = serde_json::json!(plan.monthly_quota_gb());
+                    record["auto_renew"] = serde_json::json!(false);
+                    record["duration_days"] = serde_json::json!(plan.duration_days());
+                }
+                None => {
+                    record["quota_gb"] = serde_json::json!(s3nomi_site::app::QUOTA_GB.to_string());
+                    record["monthly_quota_gb"] =
+                        serde_json::json!(s3nomi_site::app::MONTHLY_QUOTA_GB);
+                }
+            }
+            if let Err(e) = st.orders.append(evt_id, &record).await {
+                rollback_invite(&st.stripe.orders_path, consumed_once_invite).await;
+                let reference = error_ref();
+                tracing::error!(error_ref = %reference, "devnet skip order enqueue failed: {e}");
+                let mut resp = if prefers_json {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({
+                            "status": "checkout_unavailable",
+                            "error_ref": reference,
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    Redirect::to(&format!("{pricing_href}?error=1&ref={reference}")).into_response()
+                };
+                insert_no_store_no_referrer_headers(resp.headers_mut());
+                return resp;
+            }
+            st.stripe_lookup_guard.record_minted_session(&session_id);
+            st.rate_limiter
+                .record_minted_checkout_session(&client_key, &session_id);
+            st.rate_limiter.mark_checkout_session_completed(&session_id);
+            let welcome_url = format!(
+                "{}{}?session_id={session_id}",
+                checkout_redirect_base_url(&st, &parts.headers),
+                req_loc.localize_path("/welcome")
+            );
+            let mut resp = if prefers_json {
+                (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "status": "ok",
+                        "mode": "devnet_skip",
+                        "session_id": session_id,
+                        "url": welcome_url,
+                    })),
+                )
+                    .into_response()
+            } else {
+                Redirect::to(&welcome_url).into_response()
+            };
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
+
+        if use_payment_element {
+            let promo_code = pe_promo_code;
+            let pe_res = match pass_plan {
+                Some(plan) => {
+                    stripe::create_pass_payment_element_with_invite_tracked(
+                        &st.stripe,
+                        plan,
+                        promo_code.as_deref().map(String::as_str),
+                        once_invite_hex.as_deref(),
+                        Some(&st.stripe_lookup_guard),
+                    )
+                    .await
+                }
+                None => {
+                    stripe::create_subscription_payment_element_with_invite_tracked(
+                        &st.stripe,
+                        promo_code.as_deref().map(String::as_str),
+                        once_invite_hex.as_deref(),
+                        Some(&st.stripe_lookup_guard),
+                    )
+                    .await
+                }
+            };
+            let mut resp = match pe_res {
+                Ok(pe) => {
+                    st.rate_limiter
+                        .record_minted_checkout_session(&client_key, &pe.session_id);
+                    let claim_url = format!(
+                        "{}{}?session_id={}",
+                        checkout_redirect_base_url(&st, &parts.headers),
+                        req_loc.localize_path("/welcome"),
+                        pe.session_id
+                    );
+                    return build_payment_element_json_response(pe, claim_url);
+                }
+                Err(stripe::PaymentElementCreateError::InvalidPromoCode) => {
+                    if let Some(d) = reserved_once_invite {
+                        st.stripe_lookup_guard.release_once_invite(&d);
+                    }
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(serde_json::json!({ "status": "invalid_promo_code" })),
+                    )
+                        .into_response()
+                }
+                Err(stripe::PaymentElementCreateError::Other(e)) => {
+                    if let Some(d) = reserved_once_invite {
+                        st.stripe_lookup_guard.release_once_invite(&d);
+                    }
+                    let reference = error_ref();
+                    tracing::error!(error_ref = %reference, "payment element checkout failed: {e}");
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(serde_json::json!({
+                            "status": "checkout_unavailable",
+                            "error_ref": reference,
+                        })),
+                    )
+                        .into_response()
+                }
+            };
+            insert_no_store_no_referrer_headers(resp.headers_mut());
+            return resp;
+        }
 
         let session_res = match pass_plan {
             Some(plan) => {
-                stripe::create_pass_checkout_session_with_locale_tracked(
+                stripe::create_pass_checkout_session_with_locale_and_invite_tracked(
                     &st.stripe,
                     plan,
                     req_loc,
+                    once_invite_hex.as_deref(),
                     Some(&st.stripe_lookup_guard),
                 )
                 .await
             }
             None => {
-                stripe::create_checkout_session_with_locale_tracked(
+                stripe::create_checkout_session_with_locale_and_invite_tracked(
                     &st.stripe,
                     req_loc,
+                    once_invite_hex.as_deref(),
                     Some(&st.stripe_lookup_guard),
                 )
                 .await
@@ -2618,7 +3225,7 @@ mod server {
                     .record_minted_checkout_session(&client_key, &sid);
                 let claim_url = format!(
                     "{}{}?session_id={sid}",
-                    st.stripe.site_url.trim_end_matches('/'),
+                    checkout_redirect_base_url(&st, &parts.headers),
                     req_loc.localize_path("/welcome")
                 );
                 if prefers_json {
@@ -2650,6 +3257,9 @@ mod server {
                 }
             }
             Err(e) => {
+                if let Some(d) = reserved_once_invite {
+                    st.stripe_lookup_guard.release_once_invite(&d);
+                }
                 let reference = error_ref();
                 tracing::error!(error_ref = %reference, "checkout failed: {e}");
                 if prefers_json {
@@ -2811,9 +3421,11 @@ mod server {
             }
         };
 
-        if !stripe::is_valid_stripe_checkout_session_id(&st.stripe, &sid)
-            || !st.stripe_lookup_guard.is_locally_minted(&sid)
-        {
+        let sid_allowed = stripe::is_valid_stripe_claim_session_id(&st.stripe, &sid)
+            || (st.is_devnet_alpha_mode()
+                && !st.stripe.is_live_key()
+                && stripe::is_valid_devnet_skip_session_id(&sid));
+        if !sid_allowed || !st.stripe_lookup_guard.is_locally_minted(&sid) {
             let p = pricing_copy(req_loc);
             return render_checkout_guard_error_for_locale(
                 req_loc,
@@ -2911,6 +3523,7 @@ mod server {
         };
 
         let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
+        let topup_want_pe = parse_checkout_payment_element_flag(&form_str, is_json_ct);
         let (waiver_res, parsed_ak, mut parsed_sk, parsed_qty, json_qty_type_invalid, req_loc) =
             if is_json_ct {
                 let trimmed = form_str.trim();
@@ -3054,13 +3667,30 @@ mod server {
             }
         }
 
+        let use_topup_pe =
+            is_json_ct && prefers_json && topup_want_pe && st.stripe.has_valid_publishable_key();
+        let topup_err_resp =
+            |status: StatusCode, code: &str, ak: &str, qty: Option<u32>, err_ref: Option<&str>| {
+                if use_topup_pe {
+                    let mut payload = serde_json::json!({ "status": code });
+                    if let Some(r) = err_ref.filter(|s| !s.is_empty()) {
+                        payload["error_ref"] = serde_json::json!(r);
+                    }
+                    let mut resp = (status, axum::Json(payload)).into_response();
+                    insert_no_store_no_referrer_headers(resp.headers_mut());
+                    resp
+                } else {
+                    build_topup_error_redirect_for_locale(req_loc, code, ak, qty, err_ref)
+                }
+            };
+
         let (Ok(ak_field), Ok(sk_field), Ok(qty_field)) = (&parsed_ak, &mut parsed_sk, &parsed_qty)
         else {
             if let Ok(Some(s)) = &mut parsed_sk {
                 s.zeroize();
             }
             let _ = st.rate_limiter.record_topup_invalid_key(&client_key, None);
-            return build_topup_error_redirect_for_locale(req_loc, "invalid_key", "", None, None);
+            return topup_err_resp(StatusCode::BAD_REQUEST, "invalid_key", "", None, None);
         };
 
         let ak_raw = ak_field
@@ -3074,8 +3704,8 @@ mod server {
             if let Some(ref mut s) = sk {
                 s.zeroize();
             }
-            return build_topup_error_redirect_for_locale(
-                req_loc,
+            return topup_err_resp(
+                StatusCode::BAD_REQUEST,
                 "invalid_quantity",
                 &ak_norm,
                 None,
@@ -3088,8 +3718,8 @@ mod server {
                     if let Some(ref mut s) = sk {
                         s.zeroize();
                     }
-                    return build_topup_error_redirect_for_locale(
-                        req_loc,
+                    return topup_err_resp(
+                        StatusCode::BAD_REQUEST,
                         "invalid_quantity",
                         &ak_norm,
                         None,
@@ -3104,8 +3734,8 @@ mod server {
                 s.zeroize();
             }
             let _ = st.rate_limiter.record_topup_invalid_key(&client_key, None);
-            return build_topup_error_redirect_for_locale(
-                req_loc,
+            return topup_err_resp(
+                StatusCode::BAD_REQUEST,
                 "invalid_key",
                 &ak_norm,
                 Some(quantity),
@@ -3120,8 +3750,8 @@ mod server {
             let _ = st
                 .rate_limiter
                 .record_topup_invalid_key(&client_key, Some(&ak_norm));
-            return build_topup_error_redirect_for_locale(
-                req_loc,
+            return topup_err_resp(
+                StatusCode::UNAUTHORIZED,
                 "secret_mismatch",
                 &ak_norm,
                 Some(quantity),
@@ -3212,8 +3842,8 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
+                return topup_err_resp(
+                    StatusCode::UNAUTHORIZED,
                     "invalid_key",
                     &ak_norm,
                     Some(quantity),
@@ -3224,8 +3854,8 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, Some(&ak_norm));
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
+                return topup_err_resp(
+                    StatusCode::UNAUTHORIZED,
                     "secret_mismatch",
                     &ak_norm,
                     Some(quantity),
@@ -3236,8 +3866,8 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
+                return topup_err_resp(
+                    StatusCode::FORBIDDEN,
                     "expired_subscription",
                     &ak_norm,
                     Some(quantity),
@@ -3248,8 +3878,8 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
+                return topup_err_resp(
+                    StatusCode::FORBIDDEN,
                     "deactivated_key",
                     &ak_norm,
                     Some(quantity),
@@ -3260,8 +3890,8 @@ mod server {
                 let _ = st
                     .rate_limiter
                     .record_topup_invalid_key(&client_key, has_secret.then_some(&ak_norm));
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
+                return topup_err_resp(
+                    StatusCode::FORBIDDEN,
                     "inactive_account",
                     &ak_norm,
                     Some(quantity),
@@ -3274,8 +3904,8 @@ mod server {
                     error_ref = %reference,
                     "top-up key validation unavailable (failing closed): {reason}"
                 );
-                return build_topup_error_redirect_for_locale(
-                    req_loc,
+                return topup_err_resp(
+                    StatusCode::SERVICE_UNAVAILABLE,
                     "unavailable",
                     &ak_norm,
                     Some(quantity),
@@ -3308,6 +3938,65 @@ mod server {
         } else {
             None
         };
+        if use_topup_pe {
+            let pe = match stripe::create_topup_payment_element_tracked(
+                &st.stripe,
+                &ak_norm,
+                quantity,
+                stripe_customer_id,
+                secret_authenticated,
+                Some(&st.stripe_lookup_guard),
+            )
+            .await
+            {
+                Ok(pe) => {
+                    st.rate_limiter
+                        .record_minted_checkout_session(&client_key, &pe.session_id);
+                    pe
+                }
+                Err(e) => {
+                    let reference = error_ref();
+                    tracing::error!(error_ref = %reference, "top-up payment element failed: {e}");
+                    return topup_err_resp(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "unavailable",
+                        &ak_norm,
+                        Some(quantity),
+                        Some(&reference),
+                    );
+                }
+            };
+            if !secret_authenticated {
+                let orders_path = st.stripe.orders_path.clone();
+                let orders_path_inner = orders_path.clone();
+                let sid_owned = pe.session_id.clone();
+                if let Err(e) = orders::run_queue_blocking_io(&orders_path, move || {
+                    orders::record_secretless_topup_marker(&orders_path_inner, &sid_owned)
+                })
+                .await
+                {
+                    let reference = error_ref();
+                    tracing::error!(
+                        error_ref = %reference,
+                        "cannot persist secretless top-up marker: {e}"
+                    );
+                    return topup_err_resp(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "unavailable",
+                        &ak_norm,
+                        Some(quantity),
+                        Some(&reference),
+                    );
+                }
+            }
+            let claim_url = format!(
+                "{}{}?session_id={}",
+                checkout_redirect_base_url(&st, &parts.headers),
+                req_loc.localize_path("/welcome"),
+                pe.session_id
+            );
+            return build_payment_element_json_response(pe, claim_url);
+        }
         let (minted_session_id, checkout_url) =
             match stripe::create_topup_checkout_session_with_auth_quantity_and_locale_tracked(
                 &st.stripe,
@@ -3427,6 +4116,7 @@ mod server {
         };
 
         let mut form_str = Zeroizing::new(String::from_utf8_lossy(&body).into_owned());
+        let renew_want_pe = parse_checkout_payment_element_flag(&form_str, is_json_ct);
         let (waiver_res, parsed_ak, mut parsed_sk, parsed_plan, req_loc) = if is_json_ct {
             let trimmed = form_str.trim();
             if trimmed.is_empty() {
@@ -3690,6 +4380,46 @@ mod server {
         let stripe_customer_id = validated_tenant_id
             .as_deref()
             .filter(|id| stripe::is_valid_stripe_customer_id(id));
+        let use_renew_pe =
+            is_json_ct && prefers_json && renew_want_pe && st.stripe.has_valid_publishable_key();
+        if use_renew_pe {
+            let pe = match stripe::create_renew_payment_element_tracked(
+                &st.stripe,
+                &ak_norm,
+                plan,
+                stripe_customer_id,
+                true,
+                Some(&st.stripe_lookup_guard),
+            )
+            .await
+            {
+                Ok(pe) => {
+                    st.rate_limiter
+                        .record_minted_checkout_session(&client_key, &pe.session_id);
+                    pe
+                }
+                Err(e) => {
+                    let reference = error_ref();
+                    tracing::error!(
+                        error_ref = %reference,
+                        "pass renewal payment element failed: {e}"
+                    );
+                    return renew_error_resp(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "unavailable",
+                        &ak_norm,
+                        Some(&reference),
+                    );
+                }
+            };
+            let claim_url = format!(
+                "{}{}?session_id={}",
+                checkout_redirect_base_url(&st, &parts.headers),
+                req_loc.localize_path("/welcome"),
+                pe.session_id
+            );
+            return build_payment_element_json_response(pe, claim_url);
+        }
         let (_minted_session_id, checkout_url) =
             match stripe::create_renew_checkout_session_with_auth_plan_and_locale_tracked(
                 &st.stripe,
@@ -3955,7 +4685,7 @@ mod server {
 
         let Some(cid) = tenant_id
             .as_deref()
-            .filter(|id| stripe::is_valid_stripe_customer_id(id))
+            .filter(|id| stripe::is_bindable_stripe_customer_id(id))
         else {
             let mut resp = if prefers_json {
                 (
@@ -4121,6 +4851,106 @@ mod server {
         let event_type = event["type"].as_str().unwrap_or("");
         if matches!(
             event_type,
+            "payment_intent.canceled"
+                | "payment_intent.payment_failed"
+                | "checkout.session.expired"
+        ) {
+            if let Some(live) = event.get("livemode").and_then(serde_json::Value::as_bool) {
+                if st.stripe.is_live_key() && !live {
+                    return StatusCode::BAD_REQUEST;
+                }
+                if st.stripe.is_test_key() && live {
+                    return StatusCode::BAD_REQUEST;
+                }
+            }
+            if let Some(digest) =
+                orders::extract_once_invite_digest_from_json(&event["data"]["object"])
+            {
+                st.stripe_lookup_guard.release_once_invite(&digest);
+            }
+            return StatusCode::OK;
+        }
+        let mut paid_once_invite_digest: Option<[u8; 32]> = None;
+        if event_type == "payment_intent.succeeded"
+            && event["data"]["object"]["metadata"][stripe::PAYMENT_ELEMENT_CLAIM_CAP_META_KEY]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|c| !c.is_empty())
+        {
+            if let Some(live) = event.get("livemode").and_then(serde_json::Value::as_bool) {
+                if st.stripe.is_live_key() && !live {
+                    tracing::warn!("rejected test-mode payment_intent webhook in live mode");
+                    return StatusCode::BAD_REQUEST;
+                }
+                if st.stripe.is_test_key() && live {
+                    tracing::warn!("rejected live-mode payment_intent webhook in test mode");
+                    return StatusCode::BAD_REQUEST;
+                }
+            }
+            let Ok(mut wrapped) = stripe::wrap_payment_element_intent_as_session(
+                &event["data"]["object"],
+                None,
+                event.get("livemode").and_then(serde_json::Value::as_bool),
+                Some(&st.stripe),
+            ) else {
+                tracing::warn!("rejected malformed Payment Element payment_intent webhook");
+                return StatusCode::BAD_REQUEST;
+            };
+            match stripe::classify_s3nomi_session_ownership(&wrapped, Some(&st.stripe)) {
+                stripe::SessionOwnership::S3nomi(_) => {}
+                stripe::SessionOwnership::Foreign => return StatusCode::OK,
+                stripe::SessionOwnership::Invalid(reason) => {
+                    tracing::warn!("rejected invalid Payment Element webhook: {reason}");
+                    return StatusCode::BAD_REQUEST;
+                }
+            }
+            if let Err(e) =
+                stripe::hydrate_checkout_session_payment_details_for_eea(&st.stripe, &mut wrapped)
+                    .await
+            {
+                tracing::error!("cannot hydrate Payment Element intent details for EEA check: {e}");
+                return StatusCode::INTERNAL_SERVER_ERROR;
+            }
+            let eea = stripe::inspect_checkout_session_eea_details(&wrapped);
+            if eea.eea_excluded {
+                if let Err(e) = orders::enforce_eea_excluded_checkout_session(
+                    &st.stripe,
+                    Some(&st.stripe_lookup_guard),
+                    &eea,
+                )
+                .await
+                {
+                    tracing::error!("cannot enforce EEA exclusion on Payment Element webhook: {e}");
+                    return StatusCode::INTERNAL_SERVER_ERROR;
+                }
+                return StatusCode::OK;
+            }
+            if let Some(sid) = wrapped["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| stripe::is_valid_checkout_session_id(s))
+            {
+                st.rate_limiter.mark_checkout_session_completed(sid);
+            }
+            paid_once_invite_digest = orders::extract_once_invite_digest_from_json(&wrapped);
+            if stripe::is_prepaid_topup_over_cap(&wrapped) {
+                if let Err(e) = orders::enforce_prepaid_cap_exceeded_checkout_session(
+                    &st.stripe,
+                    Some(&st.stripe_lookup_guard),
+                    &wrapped,
+                )
+                .await
+                {
+                    tracing::error!(
+                        "cannot enforce prepaid cap refund on Payment Element webhook: {e}"
+                    );
+                    return StatusCode::INTERNAL_SERVER_ERROR;
+                }
+                return StatusCode::OK;
+            }
+        }
+        if matches!(
+            event_type,
             "checkout.session.completed" | "checkout.session.async_payment_succeeded"
         ) {
             if let Some(live) = event.get("livemode").and_then(serde_json::Value::as_bool) {
@@ -4190,6 +5020,8 @@ mod server {
                 )
             {
                 st.rate_limiter.mark_checkout_session_completed(sid);
+                paid_once_invite_digest =
+                    orders::extract_once_invite_digest_from_json(&event["data"]["object"]);
             }
             if stripe::is_prepaid_topup_over_cap(&event["data"]["object"]) {
                 if let Err(e) = orders::enforce_prepaid_cap_exceeded_checkout_session(
@@ -4408,6 +5240,21 @@ mod server {
                 tracing::error!("cannot record order: {e}");
                 return StatusCode::INTERNAL_SERVER_ERROR; // Stripe will retry
             }
+            if let Some(digest) = paid_once_invite_digest {
+                let orders_path = st.stripe.orders_path.clone();
+                let orders_path_inner = orders_path.clone();
+                if let Err(e) = orders::run_queue_blocking_io(&orders_path, move || {
+                    orders::try_consume_single_use_invite_on_disk(&orders_path_inner, &digest)
+                        .map(|_| ())
+                })
+                .await
+                {
+                    tracing::error!(
+                        "cannot persist single-use invite burn on webhook settlement: {e}"
+                    );
+                }
+                st.stripe_lookup_guard.release_once_invite(&digest);
+            }
             if record["order_type"].as_str() == Some("deactivate") {
                 let orders_path = st.stripe.orders_path.clone();
                 let orders_path_inner = orders_path.clone();
@@ -4577,7 +5424,9 @@ mod server {
         let ct_lc = content_type.trim().to_ascii_lowercase();
         if ct_lc.starts_with("text/html") || ct_lc.starts_with("application/xhtml+xml") {
             let production = st.is_production();
-            let connect_src = if !production && std::env::var_os("LEPTOS_WATCH").is_some() {
+            let allow_stripe_elements =
+                st.stripe.has_valid_publishable_key() && !is_welcome_or_api_path(path);
+            let mut connect_src = if !production && std::env::var_os("LEPTOS_WATCH").is_some() {
                 let rp = st
                     .leptos
                     .reload_external_port
@@ -4585,6 +5434,33 @@ mod server {
                 format!("'self' ws://127.0.0.1:{rp} ws://localhost:{rp} ws://[::1]:{rp}")
             } else {
                 "'self'".to_string()
+            };
+            if allow_stripe_elements {
+                connect_src.push_str(
+                    " https://api.stripe.com https://r.stripe.com https://q.stripe.com https://errors.stripe.com https://ppm.stripe.com https://merchant-ui-api.stripe.com https://m.stripe.network https://m.stripe.com",
+                );
+            }
+            let script_src = if allow_stripe_elements {
+                format!(
+                    "'self' 'nonce-{csp_nonce}' 'wasm-unsafe-eval' https://js.stripe.com https://*.js.stripe.com https://m.stripe.network"
+                )
+            } else {
+                format!("'self' 'nonce-{csp_nonce}' 'wasm-unsafe-eval'")
+            };
+            let style_src_attr = if allow_stripe_elements {
+                "; style-src-attr 'unsafe-inline'"
+            } else {
+                ""
+            };
+            let img_src = if allow_stripe_elements {
+                "'self' data: https://*.stripe.com"
+            } else {
+                "'self' data:"
+            };
+            let frame_src = if allow_stripe_elements {
+                "https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com https://m.stripe.network https://m.stripe.com"
+            } else {
+                "'none'"
             };
             let custom_portal_origin = st
                 .app_release
@@ -4608,7 +5484,7 @@ mod server {
                 fa
             };
             let dynamic_csp = format!(
-                "default-src 'none'; script-src 'self' 'nonce-{csp_nonce}' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src {connect_src}; manifest-src 'self'; object-src 'none'; media-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action {form_action}"
+                "default-src 'none'; script-src {script_src}; style-src 'self'{style_src_attr}; img-src {img_src}; font-src 'self'; connect-src {connect_src}; manifest-src 'self'; object-src 'none'; media-src 'none'; frame-src {frame_src}; frame-ancestors 'none'; base-uri 'self'; form-action {form_action}"
             );
             HeaderValue::from_str(&dynamic_csp)
                 .unwrap_or_else(|_| HeaderValue::from_static(ZERO_JS_STANDALONE_CSP))
@@ -4842,7 +5718,8 @@ mod server {
         let trimmed_path = path.trim_end_matches('/');
         let is_pair_route = trimmed_path == "/api/pair" || path.starts_with("/api/pair/");
         let is_rotate_route = trimmed_path == "/account/rotate-key";
-        let web_app_norm = normalize_origin_scheme_authority(&st.app_release.web_app_url);
+        let web_app_norm =
+            normalize_origin_scheme_authority(&resolve_effective_web_app_url(&st, req.headers()));
         let origin_is_web_app = single_origin.is_some() && single_origin == web_app_norm;
         let allow_cross_origin_resource = is_pair_route
             || (is_rotate_route
@@ -5459,6 +6336,25 @@ mod server {
             == Some(site_norm.as_str())
     }
 
+    fn is_dev_loopback_web_vault_origin(
+        norm_orig: &str,
+        site_url: &str,
+        production: bool,
+        headers: &HeaderMap,
+    ) -> bool {
+        let has_proxy_headers = headers.contains_key("forwarded")
+            || headers.contains_key("x-forwarded-for")
+            || headers.contains_key("x-real-ip")
+            || headers.contains_key("x-forwarded-proto");
+        !production
+            && !has_proxy_headers
+            && is_loopback_site_url(site_url)
+            && matches!(
+                norm_orig,
+                "http://127.0.0.1:18088" | "http://localhost:18088" | "http://[::1]:18088"
+            )
+    }
+
     fn resolve_matched_pair_cors_origin(
         headers: &HeaderMap,
         st: &AppState,
@@ -5469,12 +6365,19 @@ mod server {
             return Ok(None);
         };
         let site_origin = normalize_origin_scheme_authority(&st.stripe.site_url);
-        let web_app_origin = normalize_origin_scheme_authority(&st.app_release.web_app_url);
+        let web_app_origin =
+            normalize_origin_scheme_authority(&resolve_effective_web_app_url(st, headers));
         let (_, loopback_origin) = compute_dev_loopback_origin(headers, st.is_production())?;
 
         let is_site_or_loopback = site_origin.as_deref() == Some(norm_orig.as_str())
             || loopback_origin.as_deref() == Some(norm_orig.as_str());
-        let is_web_app = web_app_origin.as_deref() == Some(norm_orig.as_str());
+        let is_web_app = web_app_origin.as_deref() == Some(norm_orig.as_str())
+            || is_dev_loopback_web_vault_origin(
+                &norm_orig,
+                &st.stripe.site_url,
+                st.is_production(),
+                headers,
+            );
 
         if !is_site_or_loopback && !is_web_app {
             return Ok(None);
@@ -5490,6 +6393,30 @@ mod server {
             }
         }
         Ok(Some(norm_orig))
+    }
+
+    fn direct_single_host_header(headers: &HeaderMap) -> Option<&str> {
+        let has_proxy_headers = headers.contains_key("forwarded")
+            || headers.contains_key("x-forwarded-for")
+            || headers.contains_key("x-real-ip")
+            || headers.contains_key("x-forwarded-proto");
+        if has_proxy_headers {
+            return None;
+        }
+        single_header_str(headers, &axum::http::header::HOST)
+            .ok()
+            .flatten()
+    }
+
+    fn resolve_effective_web_app_url(st: &AppState, headers: &HeaderMap) -> String {
+        st.app_release
+            .resolve_localhost_devnet_app_release_config(
+                st.is_production(),
+                st.is_devnet_alpha_mode(),
+                &st.stripe.site_url,
+                direct_single_host_header(headers),
+            )
+            .web_app_url
     }
 
     pub(crate) fn verify_pair_or_json_rotate_origin(
@@ -5542,7 +6469,8 @@ mod server {
         if let Some(norm_orig) = origin_opt {
             let is_site_or_loopback = site_origin.as_deref() == Some(norm_orig.as_str())
                 || loopback_origin.as_deref() == Some(norm_orig.as_str());
-            let is_web_app = web_app_origin.as_deref() == Some(norm_orig.as_str());
+            let is_web_app = web_app_origin.as_deref() == Some(norm_orig.as_str())
+                || is_dev_loopback_web_vault_origin(&norm_orig, site_url, production, headers);
             if is_site_or_loopback {
                 if sfs_opt.is_some_and(|s| !s.eq_ignore_ascii_case("same-origin")) {
                     return false;
@@ -5558,6 +6486,7 @@ mod server {
                 if let Some(ref_norm) = ref_norm_opt
                     && web_app_origin.as_deref() != Some(ref_norm.as_str())
                     && site_origin.as_deref() != Some(ref_norm.as_str())
+                    && !is_dev_loopback_web_vault_origin(&ref_norm, site_url, production, headers)
                 {
                     return false;
                 }
@@ -5633,7 +6562,8 @@ mod server {
         if let Some(norm_orig) = origin_opt {
             let is_site_or_loopback = site_origin.as_deref() == Some(norm_orig.as_str())
                 || loopback_origin.as_deref() == Some(norm_orig.as_str());
-            let is_web_app = web_app_origin.as_deref() == Some(norm_orig.as_str());
+            let is_web_app = web_app_origin.as_deref() == Some(norm_orig.as_str())
+                || is_dev_loopback_web_vault_origin(&norm_orig, site_url, production, headers);
             if is_site_or_loopback {
                 if sfs_opt.is_some_and(|s| !s.eq_ignore_ascii_case("same-origin")) {
                     return false;
@@ -5649,6 +6579,7 @@ mod server {
                 if let Some(ref_norm) = ref_norm_opt
                     && web_app_origin.as_deref() != Some(ref_norm.as_str())
                     && site_origin.as_deref() != Some(ref_norm.as_str())
+                    && !is_dev_loopback_web_vault_origin(&ref_norm, site_url, production, headers)
                 {
                     return false;
                 }
@@ -6203,7 +7134,7 @@ mod server {
                              <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                              <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                              <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
-                             <dt>{}</dt><dd><code dir=\"ltr\">us-east-1</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">eu-north-1</code></dd>\
                              <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                              <dt>{}</dt><dd>{}</dd>\
                              <dt>{}</dt><dd>{}</dd>\
@@ -6470,7 +7401,7 @@ mod server {
                              <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                              <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                              <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
-                             <dt>{}</dt><dd><code dir=\"ltr\">us-east-1</code></dd>\
+                             <dt>{}</dt><dd><code dir=\"ltr\">eu-north-1</code></dd>\
                              <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
                          </dl>\
                          <h3>{}</h3>\
@@ -6579,7 +7510,7 @@ mod server {
             verify_pair_or_json_rotate_origin(
                 req.headers(),
                 &st.stripe.site_url,
-                &st.app_release.web_app_url,
+                &resolve_effective_web_app_url(&st, req.headers()),
                 st.is_production(),
                 true,
             )
@@ -6912,7 +7843,12 @@ mod server {
                     creds,
                     output_mode,
                     &st.legal,
-                    &st.app_release,
+                    &st.app_release.resolve_localhost_devnet_app_release_config(
+                        st.is_production(),
+                        st.is_devnet_alpha_mode(),
+                        &st.stripe.site_url,
+                        direct_single_host_header(&parts.headers),
+                    ),
                 )
             }
             KeyRotationOutcome::RateLimited { retry_after_secs } => {
@@ -7947,7 +8883,12 @@ mod server {
                 &st.legal,
             );
         }
-        if !orders::is_valid_checkout_session_id(sid) {
+        if !orders::is_valid_checkout_session_id(sid)
+            || (sid.starts_with(stripe::DEVNET_SKIP_SESSION_PREFIX)
+                && (!st.is_devnet_alpha_mode()
+                    || st.stripe.is_live_key()
+                    || !stripe::is_valid_devnet_skip_session_id(sid)))
+        {
             return render_claim_error_response_for_locale(
                 req_loc,
                 StatusCode::BAD_REQUEST,
@@ -7990,7 +8931,12 @@ mod server {
                 creds,
                 output_mode,
                 &st.legal,
-                &st.app_release,
+                &st.app_release.resolve_localhost_devnet_app_release_config(
+                    st.is_production(),
+                    st.is_devnet_alpha_mode(),
+                    &st.stripe.site_url,
+                    direct_single_host_header(&parts.headers),
+                ),
             ),
             SecretClaimAttempt::NeedsAdminRecovery {
                 metadata,
@@ -8035,7 +8981,12 @@ mod server {
                                     },
                                     output_mode,
                                     &st.legal,
-                                    &st.app_release,
+                                    &st.app_release.resolve_localhost_devnet_app_release_config(
+                                        st.is_production(),
+                                        st.is_devnet_alpha_mode(),
+                                        &st.stripe.site_url,
+                                        direct_single_host_header(&parts.headers),
+                                    ),
                                 )
                             }
                             Ok(false) => {
@@ -8236,6 +9187,19 @@ mod server {
             .and_then(|q| parse_query_or_form_field_zeroizing(q, "session_id"))
             .map(|z| z.as_str().to_string())
             .unwrap_or_default();
+        if sid_owned
+            .trim()
+            .starts_with(stripe::DEVNET_SKIP_SESSION_PREFIX)
+            && (!st.is_devnet_alpha_mode()
+                || st.stripe.is_live_key()
+                || !stripe::is_valid_devnet_skip_session_id(&sid_owned))
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                headers,
+                axum::Json(serde_json::json!({ "status": "invalid_session_id" })),
+            );
+        }
 
         match orders::resolve_order_status(
             &st.stripe,
@@ -8497,7 +9461,7 @@ mod server {
         if !verify_pair_or_json_rotate_origin(
             req.headers(),
             &st.stripe.site_url,
-            &st.app_release.web_app_url,
+            &resolve_effective_web_app_url(&st, req.headers()),
             st.is_production(),
             true,
         ) {
@@ -8650,7 +9614,7 @@ mod server {
         if !verify_pair_lookup_origin(
             req.headers(),
             &st.stripe.site_url,
-            &st.app_release.web_app_url,
+            &resolve_effective_web_app_url(&st, req.headers()),
             st.is_production(),
         ) {
             return pair_json_response(
@@ -8740,7 +9704,7 @@ mod server {
         if !verify_pair_or_json_rotate_origin(
             req.headers(),
             &st.stripe.site_url,
-            &st.app_release.web_app_url,
+            &resolve_effective_web_app_url(&st, req.headers()),
             st.is_production(),
             true,
         ) {
@@ -8925,7 +9889,7 @@ mod server {
         if !verify_pair_or_json_rotate_origin(
             req.headers(),
             &st.stripe.site_url,
-            &st.app_release.web_app_url,
+            &resolve_effective_web_app_url(&st, req.headers()),
             st.is_production(),
             true,
         ) {
@@ -9117,6 +10081,64 @@ mod server {
         }
     }
 
+    async fn inject_standalone_alpha_banner_if_devnet(
+        State(st): State<AppState>,
+        req: Request,
+        next: Next,
+    ) -> Response {
+        let req_locale = s3nomi_site::i18n::resolve_locale_from_path_and_query(
+            req.uri().path(),
+            req.uri().query(),
+        );
+        let resp = next.run(req).await;
+        if !st.is_devnet_alpha_mode() || resp.extensions().get::<StandaloneZeroJsHtml>().is_none() {
+            return resp;
+        }
+        let is_html = resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| {
+                ct.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("text/html")
+            });
+        if !is_html {
+            return resp;
+        }
+        let (mut parts, body) = resp.into_parts();
+        let Ok(raw_bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await else {
+            let mut err_resp = StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            insert_no_store_no_referrer_headers(err_resp.headers_mut());
+            return err_resp;
+        };
+        let Ok(html) = std::str::from_utf8(&raw_bytes) else {
+            return Response::from_parts(parts, Body::from(raw_bytes));
+        };
+        let marker = "<header class=\"site-header\">";
+        let Some(idx) = html.find(marker) else {
+            return Response::from_parts(parts, Body::from(raw_bytes));
+        };
+        let c = chrome_copy(req_locale);
+        let banner = format!(
+            "<div class=\"alpha-test-banner\" role=\"region\" aria-label=\"{}\">\
+                 <div class=\"wrap alpha-test-banner-inner\">\
+                     <span class=\"alpha-test-badge\">{}</span>\
+                     <span>{}</span>\
+                 </div>\
+             </div>",
+            escape_html_zeroizing(c.alpha_banner_region_aria).as_str(),
+            escape_html_zeroizing(c.alpha_banner_badge).as_str(),
+            escape_html_zeroizing(c.alpha_banner_text).as_str(),
+        );
+        let mut out = Zeroizing::new(String::with_capacity(html.len() + banner.len()));
+        out.push_str(&html[..idx + marker.len()]);
+        out.push_str(&banner);
+        out.push_str(&html[idx + marker.len()..]);
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+        Response::from_parts(parts, Body::from(Bytes::from_owner(out)))
+    }
+
     pub(crate) fn build_app_router(state: AppState) -> Router {
         let leptos_options = state.leptos.clone();
         let routes = cached_leptos_route_list();
@@ -9126,9 +10148,15 @@ mod server {
         let admin_cap = WelcomeAdminRecoveryCap(state.admin.can_talk_to_local_admin());
         let legal_ctx = state.legal.clone();
         let app_release_ctx = state.app_release.clone();
+        let devnet_alpha_flag = state.is_devnet_alpha_mode();
+        let effective_prod_flag = state.is_production();
         let checkout_gate_ctx = s3nomi_site::legal::CheckoutGatePublicConfig {
             checkout_paused: state.checkout_gate.is_paused(),
             beta_invite_required: state.checkout_gate.is_invite_required(),
+            devnet_alpha_mode: state.is_devnet_alpha_mode(),
+        };
+        let stripe_public_ctx = s3nomi_site::legal::StripePublicConfig {
+            publishable_key: stripe_ctx.sanitized_publishable_key(),
         };
         let site_origin_ctx = s3nomi_site::legal::SiteOrigin(
             s3nomi_site::legal::sanitize_public_site_origin(&stripe_ctx.site_url),
@@ -9161,8 +10189,18 @@ mod server {
             provide_context(lookup_guard_ctx.clone());
             provide_context(admin_cap);
             provide_context(legal_ctx.clone());
-            provide_context(app_release_ctx.clone());
+            let req_host = req_parts
+                .as_ref()
+                .and_then(|p| direct_single_host_header(&p.headers));
+            let req_app_release = app_release_ctx.resolve_localhost_devnet_app_release_config(
+                effective_prod_flag,
+                devnet_alpha_flag,
+                &site_origin_ctx.0,
+                req_host,
+            );
+            provide_context(req_app_release);
             provide_context(checkout_gate_ctx);
+            provide_context(stripe_public_ctx.clone());
             provide_context(site_origin_ctx.clone());
         };
 
@@ -9355,6 +10393,10 @@ mod server {
             .layer(middleware::from_fn_with_state(
                 rate_limit_state,
                 pre_permit_ssr_rate_limit,
+            ))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                inject_standalone_alpha_banner_if_devnet,
             ))
             .layer(middleware::from_fn_with_state(
                 outer_state,
@@ -9954,6 +10996,9 @@ mod server {
                     portal_config_id: None,
                     automatic_tax: false,
                     automatic_tax_error: None,
+                    publishable_key: None,
+                    devnet_sandbox: false,
+                    devnet_sandbox_error: None,
                     orders_path: orders_path.into(),
                 },
                 stripe_lookup_guard: stripe::StripeLookupGuard::new(),
@@ -11241,6 +12286,9 @@ mod server {
                 portal_config_id: None,
                 automatic_tax: false,
                 automatic_tax_error: None,
+                publishable_key: None,
+                devnet_sandbox: false,
+                devnet_sandbox_error: None,
                 orders_path: "data/orders.jsonl".into(),
             };
             let valid_legal = LegalConfig::default();
@@ -13054,6 +14102,9 @@ mod server {
                 portal_config_id: None,
                 automatic_tax: false,
                 automatic_tax_error: None,
+                publishable_key: None,
+                devnet_sandbox: false,
+                devnet_sandbox_error: None,
                 orders_path: "data/orders.jsonl".into(),
             };
             let valid_prod_admin = AdminAuthConfig {
@@ -16081,6 +17132,7 @@ mod server {
                 "SITE_URL",
                 "STRIPE_SECRET_KEY",
                 "STRIPE_SECRET_KEY_FILE",
+                "STRIPE_PUBLISHABLE_KEY",
                 "STRIPE_WEBHOOK_SECRET",
                 "STRIPE_WEBHOOK_SECRET_FILE",
                 "STRIPE_API_BASE",
@@ -16091,6 +17143,16 @@ mod server {
                 "STRIPE_PORTAL_CONFIG_ID",
                 "STRIPE_PORTAL_LOGIN_URL",
                 "STRIPE_AUTOMATIC_TAX",
+                "STRIPE_TEST_SECRET_KEY",
+                "STRIPE_TEST_SECRET_KEY_FILE",
+                "STRIPE_TEST_PUBLISHABLE_KEY",
+                "STRIPE_TEST_WEBHOOK_SECRET",
+                "STRIPE_TEST_WEBHOOK_SECRET_FILE",
+                "STRIPE_TEST_PRICE_ID",
+                "STRIPE_TEST_PASS_PRICE_ID",
+                "STRIPE_TEST_STARTER_PASS_PRICE_ID",
+                "STRIPE_TEST_TOPUP_PRICE_ID",
+                "STRIPE_TEST_PORTAL_CONFIG_ID",
                 "S3NOMI_ADMIN_URL",
                 "S3NOMI_BIND",
                 "S3NOMI_ADMIN_TOKEN",
@@ -16120,7 +17182,7 @@ mod server {
                 "S3NOMI_BETA_INVITE_CODE_FILE",
                 "RUST_LOG",
             ];
-            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 58);
+            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 69);
 
             let doc = |target: &str| -> &'static str {
                 FOURTEEN_DOC_SUITE
@@ -17551,6 +18613,9 @@ mod server {
                     portal_config_id: None,
                     automatic_tax: false,
                     automatic_tax_error: None,
+                    publishable_key: None,
+                    devnet_sandbox: false,
+                    devnet_sandbox_error: None,
                     orders_path: orders_path.clone(),
                 },
                 stripe_lookup_guard: stripe::StripeLookupGuard::new(),
@@ -19224,6 +20289,9 @@ mod server {
                 portal_config_id: None,
                 automatic_tax: false,
                 automatic_tax_error: None,
+                publishable_key: None,
+                devnet_sandbox: false,
+                devnet_sandbox_error: None,
                 orders_path: "data/orders.jsonl".into(),
             };
             let valid_admin = AdminAuthConfig {
@@ -23075,6 +24143,9 @@ mod server {
                     portal_config_id: None,
                     automatic_tax: false,
                     automatic_tax_error: None,
+                    publishable_key: None,
+                    devnet_sandbox: false,
+                    devnet_sandbox_error: None,
                     orders_path: orders_path.clone(),
                 },
                 stripe_lookup_guard: lookup_guard,
@@ -23435,6 +24506,9 @@ mod server {
                 portal_config_id: None,
                 automatic_tax: false,
                 automatic_tax_error: None,
+                publishable_key: None,
+                devnet_sandbox: false,
+                devnet_sandbox_error: None,
                 orders_path: orders_path.to_string_lossy().into_owned(),
             };
             let app_state = AppState {
@@ -23750,6 +24824,9 @@ mod server {
                     portal_config_id: None,
                     automatic_tax: false,
                     automatic_tax_error: None,
+                    publishable_key: None,
+                    devnet_sandbox: false,
+                    devnet_sandbox_error: None,
                     orders_path: orders_path.to_string_lossy().into_owned(),
                 },
                 stripe_lookup_guard: stripe::StripeLookupGuard::new(),
@@ -24540,6 +25617,1022 @@ mod server {
             site_srv.abort();
             admin_srv.abort();
             let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn csp_allows_stripe_js_on_public_spa_routes_and_locks_down_welcome_and_zero_js() {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi-csp-pe-test-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl");
+            let mut st =
+                make_test_state(&orders_path.to_string_lossy(), "http://127.0.0.1:9", None).await;
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_test_csp_scope_123456"));
+            st.stripe.publishable_key = Some("pk_test_CspScopeTestKey1234567890".into());
+
+            for path in [
+                "/",
+                "/pricing",
+                "/es/",
+                "/ar/pricing",
+                "/docs",
+                "/download",
+                "/privacy",
+            ] {
+                let csp = build_csp_header_value(&st, path, "nonce123", false, "text/html")
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                assert!(
+                    csp.contains("https://js.stripe.com"),
+                    "{path} must allow js.stripe.com when publishable_key is set: {csp}"
+                );
+                assert!(
+                    csp.contains("https://hooks.stripe.com"),
+                    "{path} must allow hooks.stripe.com when publishable_key is set: {csp}"
+                );
+                assert!(
+                    csp.contains("https://api.stripe.com"),
+                    "{path} must allow api.stripe.com when publishable_key is set: {csp}"
+                );
+            }
+
+            for path in [
+                "/welcome",
+                "/es/welcome",
+                "/api/order-status",
+                "/account/status",
+            ] {
+                let csp = build_csp_header_value(&st, path, "nonce123", false, "text/html")
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                assert!(
+                    !csp.contains("js.stripe.com"),
+                    "{path} must NOT load js.stripe.com: {csp}"
+                );
+                assert!(
+                    !csp.contains("api.stripe.com"),
+                    "{path} must NOT connect to api.stripe.com: {csp}"
+                );
+                assert!(
+                    csp.contains("frame-src 'none'"),
+                    "{path} must keep frame-src 'none': {csp}"
+                );
+            }
+
+            let zero_js_csp =
+                build_csp_header_value(&st, "/welcome/claim-secret", "nonce123", true, "text/html")
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+            assert!(!zero_js_csp.contains("js.stripe.com"));
+            assert!(zero_js_csp.contains("frame-src 'none'"));
+
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn payment_intent_succeeded_webhook_triggers_eea_and_prepaid_cap_auto_refunds() {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi-pe-wh-test-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl");
+            let refunds = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let refunds_clone = refunds.clone();
+
+            let mock_stripe = axum::Router::new().route(
+                "/v1/refunds",
+                post(move |req: axum::http::Request<axum::body::Body>| {
+                    let refunds = refunds_clone.clone();
+                    async move {
+                        let body = axum::body::to_bytes(req.into_body(), 1024 * 64)
+                            .await
+                            .unwrap();
+                        refunds
+                            .lock()
+                            .unwrap()
+                            .push(String::from_utf8_lossy(&body).to_string());
+                        axum::Json(
+                            serde_json::json!({ "id": "re_test_auto_1", "status": "succeeded" }),
+                        )
+                    }
+                }),
+            );
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                axum::serve(stripe_listener, mock_stripe).await.unwrap();
+            });
+
+            let wh_secret = "whsec_test_pe_webhook_123456";
+            let mut st =
+                make_test_state(&orders_path.to_string_lossy(), "http://127.0.0.1:9", None).await;
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            st.stripe.webhook_secret = Some(stripe::shared_secret(wh_secret));
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_test_pe_wh_123456"));
+            st.stripe.publishable_key = Some("pk_test_pe_wh_1234567890".into());
+
+            let router = build_app_router(st);
+            let site_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = site_listener.local_addr().unwrap();
+            let site_srv = tokio::spawn(async move {
+                let _ = axum::serve(site_listener, router).await;
+            });
+
+            let client = test_reqwest_builder().build().unwrap();
+            let cap = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_";
+            let sign = |payload: &str| {
+                let ts = orders::current_unix_secs();
+                let mut mac =
+                    <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(wh_secret.as_bytes())
+                        .unwrap();
+                mac.update(format!("{ts}.{payload}").as_bytes());
+                let sig = hex::encode(mac.finalize().into_bytes());
+                format!("t={ts},v1={sig}")
+            };
+
+            // 1. EEA-excluded country (DE) must auto-refund without queueing an order.
+            let eea_event = serde_json::json!({
+                "id": "evt_pe_eea_1",
+                "type": "payment_intent.succeeded",
+                "livemode": false,
+                "data": {
+                    "object": {
+                        "id": "pi_pe_eea_1",
+                        "object": "payment_intent",
+                        "livemode": false,
+                        "status": "succeeded",
+                        "amount": 10000,
+                        "customer": "cus_pe_eea_1",
+                        "metadata": {
+                            "order_type": "subscription",
+                            "s3nomi_claim_cap": cap
+                        },
+                        "latest_charge": {
+                            "id": "ch_pe_eea_1",
+                            "billing_details": { "address": { "country": "DE" } }
+                        }
+                    }
+                }
+            })
+            .to_string();
+            let resp_eea = client
+                .post(format!("http://{site_addr}/stripe/webhook"))
+                .header("content-type", "application/json")
+                .header("stripe-signature", sign(&eea_event))
+                .body(eea_event)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp_eea.status(), reqwest::StatusCode::OK);
+
+            // 2. Prepaid top-up over 2-pack cap (qty=3) must auto-refund without queueing an order.
+            let prepaid_event = serde_json::json!({
+                "id": "evt_pe_prepaid_1",
+                "type": "payment_intent.succeeded",
+                "livemode": false,
+                "data": {
+                    "object": {
+                        "id": "pi_pe_prepaid_1",
+                        "object": "payment_intent",
+                        "livemode": false,
+                        "status": "succeeded",
+                        "amount": 3000,
+                        "customer": "cus_pe_prepaid_1",
+                        "metadata": {
+                            "order_type": "topup",
+                            "access_key_id": "AKIA1234567890ABCDEF",
+                            "topup_quantity": "3",
+                            "unit_quota_gb": "10",
+                            "quota_gb": "30",
+                            "s3nomi_claim_cap": cap
+                        },
+                        "latest_charge": {
+                            "id": "ch_pe_prepaid_1",
+                            "billing_details": { "address": { "country": "US" } },
+                            "payment_method_details": {
+                                "card": { "funding": "prepaid", "country": "US" }
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string();
+            let resp_prepaid = client
+                .post(format!("http://{site_addr}/stripe/webhook"))
+                .header("content-type", "application/json")
+                .header("stripe-signature", sign(&prepaid_event))
+                .body(prepaid_event)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp_prepaid.status(), reqwest::StatusCode::OK);
+
+            let recorded_refunds = refunds.lock().unwrap().clone();
+            assert_eq!(
+                recorded_refunds.len(),
+                2,
+                "expected refunds for both EEA and prepaid-cap PaymentIntent webhooks, got: {recorded_refunds:?}"
+            );
+            assert!(
+                recorded_refunds
+                    .iter()
+                    .any(|b| b.contains("pi_pe_eea_1") || b.contains("ch_pe_eea_1"))
+            );
+            assert!(
+                recorded_refunds
+                    .iter()
+                    .any(|b| b.contains("pi_pe_prepaid_1") || b.contains("ch_pe_prepaid_1"))
+            );
+
+            let orders_raw = std::fs::read_to_string(&orders_path).unwrap_or_default();
+            assert!(
+                orders_raw.trim().is_empty(),
+                "refunded PaymentIntent webhooks must not queue orders: {orders_raw}"
+            );
+
+            site_srv.abort();
+            stripe_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn devnet_skip_stripe_checkout_verifies_invite_enqueues_order_and_blocks_non_devnet()
+        {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi-devnet-skip-test-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl");
+
+            // 1. Non-devnet mode MUST reject skip_stripe with 403 skip_stripe_forbidden.
+            let mut non_devnet_st =
+                make_test_state(&orders_path.to_string_lossy(), "http://127.0.0.1:9", None).await;
+            non_devnet_st.stripe.site_url = "https://s3nomi.net".into();
+            non_devnet_st.checkout_gate =
+                stripe::BetaCheckoutGate::from_codes_csv(false, "SHARED-1").unwrap();
+            let nd_router = build_app_router(non_devnet_st);
+            let nd_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let nd_addr = nd_listener.local_addr().unwrap();
+            let nd_srv = tokio::spawn(async move {
+                let _ = axum::serve(nd_listener, nd_router).await;
+            });
+            let client = test_reqwest_builder().build().unwrap();
+            let forbid_resp = client
+                .post(format!("http://{nd_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "confirm_immediate_provisioning": true,
+                        "invite_code": "SHARED-1",
+                        "skip_stripe": true,
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(forbid_resp.status(), reqwest::StatusCode::FORBIDDEN);
+            let forbid_json: serde_json::Value = forbid_resp.json().await.unwrap();
+            assert_eq!(forbid_json["status"], "skip_stripe_forbidden");
+            nd_srv.abort();
+
+            // 2. Devnet mode rejects bad invite, accepts valid invite, enqueues zero-email order.
+            let mut dev_st =
+                make_test_state(&orders_path.to_string_lossy(), "http://127.0.0.1:9", None).await;
+            dev_st.stripe.site_url = "https://s3nomi.net".into();
+            dev_st.checkout_gate =
+                stripe::BetaCheckoutGate::with_devnet_codes_csv(false, true, "DEV-ALPHA").unwrap();
+            let dev_router = build_app_router(dev_st);
+            let dev_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let dev_addr = dev_listener.local_addr().unwrap();
+            let dev_srv = tokio::spawn(async move {
+                let _ = axum::serve(dev_listener, dev_router).await;
+            });
+
+            let bad_resp = client
+                .post(format!("http://{dev_addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.21")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "confirm_immediate_provisioning": true,
+                        "invite_code": "WRONG",
+                        "skip_stripe": true,
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+            let ok_resp = client
+                .post(format!("http://{dev_addr}/checkout/pass"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.22")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "confirm_immediate_provisioning": true,
+                        "invite_code": "DEV-ALPHA",
+                        "plan": "starter",
+                        "skip_stripe": true,
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+            let ok_json: serde_json::Value = ok_resp.json().await.unwrap();
+            assert_eq!(ok_json["mode"], "devnet_skip");
+            let sid = ok_json["session_id"].as_str().unwrap();
+            assert!(stripe::is_valid_devnet_skip_session_id(sid));
+            assert!(
+                ok_json["url"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("/welcome?session_id={sid}"))
+            );
+
+            let raw_orders = std::fs::read_to_string(&orders_path).unwrap();
+            let rec: serde_json::Value = serde_json::from_str(raw_orders.trim()).unwrap();
+            assert!(rec.get("email").is_none());
+            assert_eq!(rec["session_id"], sid);
+            assert_eq!(rec["quota_gb"], "40");
+            assert_eq!(rec["auto_renew"], false);
+
+            dev_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn devnet_once_invite_code_allows_first_checkout_and_rejects_reuse_across_requests() {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi-once-invite-test-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl");
+            let mut st =
+                make_test_state(&orders_path.to_string_lossy(), "http://127.0.0.1:9", None).await;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.checkout_gate = stripe::BetaCheckoutGate::with_devnet_codes_csv(
+                false,
+                true,
+                "once:ALICE-ONE-01, SHARED-OK",
+            )
+            .unwrap();
+            let router = build_app_router(st);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+            let client = test_reqwest_builder().build().unwrap();
+
+            // Duplicate JSON skip_stripe keys must be rejected without burning the invite code.
+            let dup_json = client
+                .post(format!("http://{addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.29")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(r#"{"confirm_immediate_provisioning":true,"invite_code":"ALICE-ONE-01","skip_stripe":false,"skip_stripe":true,"lang":"en"}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dup_json.status(), reqwest::StatusCode::BAD_REQUEST);
+
+            // Missing waiver MUST NOT consume ALICE-ONE-01.
+            let no_waiver = client
+                .post(format!("http://{addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.30")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "confirm_immediate_provisioning": false,
+                        "invite_code": "ALICE-ONE-01",
+                        "skip_stripe": true,
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(no_waiver.status(), reqwest::StatusCode::BAD_REQUEST);
+
+            let first = client
+                .post(format!("http://{addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.31")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "confirm_immediate_provisioning": true,
+                        "invite_code": "ALICE-ONE-01",
+                        "skip_stripe": true,
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(first.status(), reqwest::StatusCode::OK);
+
+            let reuse = client
+                .post(format!("http://{addr}/checkout"))
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.32")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "confirm_immediate_provisioning": true,
+                        "invite_code": "ALICE-ONE-01",
+                        "skip_stripe": true,
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(reuse.status(), reqwest::StatusCode::FORBIDDEN);
+            let reuse_json: serde_json::Value = reuse.json().await.unwrap();
+            assert_eq!(reuse_json["status"], "invalid_invite_code");
+
+            // Shared code stays reusable across multiple requests.
+            for idx in 0..2 {
+                let shared = client
+                    .post(format!("http://{addr}/checkout"))
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", format!("198.51.100.{}", 40 + idx))
+                    .header("accept", "application/json")
+                    .header("content-type", "application/json")
+                    .body(
+                        serde_json::json!({
+                            "confirm_immediate_provisioning": true,
+                            "invite_code": "SHARED-OK",
+                            "skip_stripe": true,
+                            "lang": "en"
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(shared.status(), reqwest::StatusCode::OK);
+            }
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[test]
+        fn public_devnet_alpha_and_release_loopback_devnet_startup_rules() {
+            let valid_legal = LegalConfig {
+                company_name: "s3nomi LLC".into(),
+                company_address: "Bremerton, WA".into(),
+                governing_state: "Washington".into(),
+                contact_email: "legal@s3nomi.net".into(),
+                allow_external_email_domain: false,
+            };
+            let valid_admin = AdminAuthConfig {
+                admin_url: "http://127.0.0.1:8080".into(),
+                admin_token: Some(Zeroizing::new("real_alpha_admin_tok_12345".into())),
+                admin_token_error: None,
+            };
+            let invite_gate =
+                stripe::BetaCheckoutGate::with_devnet_codes_csv(false, true, "ALPHA-1").unwrap();
+            let empty_gate =
+                stripe::BetaCheckoutGate::with_devnet_codes_csv(false, true, "").unwrap();
+            let blind_ok = orders::BlindIndexKeyResolution {
+                key: Some(Zeroizing::new([0x42u8; 32])),
+                explicit_error: None,
+                missing_for_prod: None,
+            };
+            let mut sandbox_stripe = StripeConfig {
+                secret_key: Some(stripe::shared_secret("sk_test_alpha_secret_12345")),
+                secret_key_error: None,
+                webhook_secret: Some(stripe::shared_secret("whsec_alpha_secret_12345")),
+                webhook_secret_error: None,
+                site_url: "https://alpha.s3nomi.net".into(),
+                api_base: "https://api.stripe.com".into(),
+                publishable_key: Some("pk_test_alpha_pub_12345".into()),
+                devnet_sandbox: true,
+                ..StripeConfig::default()
+            };
+            let no_hashes = AppReleaseConfig::default();
+
+            let ok_rep = evaluate_startup_config_for_build_with_checkout_gate(
+                &Env::PROD,
+                &sandbox_stripe,
+                &valid_admin,
+                &valid_legal,
+                &no_hashes,
+                &invite_gate,
+                Some("true"),
+                None,
+                true,
+                orders::SecretKeyTtlResolution {
+                    ttl_secs: 900,
+                    warning: None,
+                },
+                blind_ok.clone(),
+            );
+            assert!(ok_rep.effective_production);
+            assert!(ok_rep.problems.is_empty(), "{:?}", ok_rep.problems);
+            assert_eq!(ok_rep.warnings.len(), 4, "{:?}", ok_rep.warnings);
+
+            let no_inv_rep = evaluate_startup_config_for_build_with_checkout_gate(
+                &Env::PROD,
+                &sandbox_stripe,
+                &valid_admin,
+                &valid_legal,
+                &no_hashes,
+                &empty_gate,
+                Some("true"),
+                None,
+                true,
+                orders::SecretKeyTtlResolution {
+                    ttl_secs: 900,
+                    warning: None,
+                },
+                blind_ok.clone(),
+            );
+            assert!(
+                no_inv_rep
+                    .problems
+                    .iter()
+                    .any(|p| p.contains("S3NOMI_BETA_INVITE_CODE")),
+                "{:?}",
+                no_inv_rep.problems
+            );
+
+            let bad_hash = AppReleaseConfig {
+                sha256_linux: Some("0".repeat(64)),
+                ..AppReleaseConfig::default()
+            };
+            let bad_hash_rep = evaluate_startup_config_for_build_with_checkout_gate(
+                &Env::PROD,
+                &sandbox_stripe,
+                &valid_admin,
+                &valid_legal,
+                &bad_hash,
+                &invite_gate,
+                Some("true"),
+                None,
+                true,
+                orders::SecretKeyTtlResolution {
+                    ttl_secs: 900,
+                    warning: None,
+                },
+                blind_ok,
+            );
+            assert!(
+                bad_hash_rep
+                    .problems
+                    .iter()
+                    .any(|p| p.contains("S3NOMI_SHA256_LINUX")),
+                "{:?}",
+                bad_hash_rep.problems
+            );
+
+            // Release build with LEPTOS_ENV=DEV + S3NOMI_DEVNET=true allows loopback SITE_URL only.
+            sandbox_stripe.site_url = "http://127.0.0.1:3000".into();
+            assert!(!is_effective_production_for_build(
+                &Env::DEV,
+                &sandbox_stripe,
+                Some("true"),
+                None,
+                true,
+            ));
+            sandbox_stripe.site_url = "http://localhost:3000".into();
+            assert!(!is_effective_production_for_build(
+                &Env::DEV,
+                &sandbox_stripe,
+                Some("true"),
+                None,
+                true,
+            ));
+            sandbox_stripe.site_url = "http://[::1]:3000".into();
+            assert!(!is_effective_production_for_build(
+                &Env::DEV,
+                &sandbox_stripe,
+                Some("true"),
+                None,
+                true,
+            ));
+            sandbox_stripe.site_url = "https://alpha.s3nomi.net".into();
+            assert!(is_effective_production_for_build(
+                &Env::DEV,
+                &sandbox_stripe,
+                Some("true"),
+                None,
+                true,
+            ));
+            sandbox_stripe.site_url = "http://localhost.evil.example".into();
+            assert!(is_effective_production_for_build(
+                &Env::DEV,
+                &sandbox_stripe,
+                Some("true"),
+                None,
+                true,
+            ));
+        }
+
+        #[tokio::test]
+        async fn stripe_payment_element_csp_allows_stripe_origins_and_excludes_welcome_and_api() {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi-csp-pe-test-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let mut st = make_test_state(
+                &tmp_dir.join("orders.jsonl").to_string_lossy(),
+                "http://127.0.0.1:9",
+                None,
+            )
+            .await;
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_test_csp_123456"));
+            st.stripe.publishable_key = Some("pk_test_csp_123456".into());
+
+            let pricing_csp =
+                build_csp_header_value(&st, "/pricing", "nonce123", false, "text/html")
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+            for expected in [
+                "https://js.stripe.com",
+                "https://m.stripe.network",
+                "https://hooks.stripe.com",
+                "https://m.stripe.com",
+                "https://api.stripe.com",
+                "https://r.stripe.com",
+                "https://q.stripe.com",
+                "https://errors.stripe.com",
+                "https://ppm.stripe.com",
+                "https://merchant-ui-api.stripe.com",
+                "style-src-attr 'unsafe-inline'",
+            ] {
+                assert!(
+                    pricing_csp.contains(expected),
+                    "missing {expected} in pricing CSP: {pricing_csp}"
+                );
+            }
+
+            for locked_path in ["/welcome", "/api/order-status", "/account/status"] {
+                let locked_csp =
+                    build_csp_header_value(&st, locked_path, "nonce123", false, "text/html")
+                        .to_str()
+                        .unwrap()
+                        .to_owned();
+                assert!(!locked_csp.contains("js.stripe.com"), "{locked_csp}");
+                assert!(!locked_csp.contains("m.stripe.network"), "{locked_csp}");
+                assert!(!locked_csp.contains("style-src-attr"), "{locked_csp}");
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn single_use_invite_reserves_during_stripe_checkout_releases_on_cancel_and_burns_on_paid_webhook()
+         {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi-once-lifecycle-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl");
+            let orders_str = orders_path.to_string_lossy().into_owned();
+
+            let mock_stripe = axum::Router::new().fallback(
+                |req: axum::http::Request<axum::body::Body>| async move {
+                    let path = req.uri().path().to_owned();
+                    let body = axum::body::to_bytes(req.into_body(), 1024 * 64)
+                        .await
+                        .unwrap();
+                    let body_str = String::from_utf8_lossy(&body);
+                    assert!(
+                        !body_str.contains("ONCE-RETRY-01"),
+                        "raw invite code must never be sent to Stripe: {body_str}"
+                    );
+                    if path == "/v1/checkout/sessions" {
+                        (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "cs_test_once_lifecycle_0001",
+                                "url": "https://checkout.stripe.com/c/pay/cs_test_once_lifecycle_0001"
+                            })),
+                        )
+                    } else if path == "/v1/checkout/sessions/cs_test_once_lifecycle_0001" {
+                        (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "cs_test_once_lifecycle_0001",
+                                "mode": "subscription",
+                                "payment_status": "paid",
+                                "customer": "cus_once_paid_1",
+                                "subscription": "sub_once_paid_1",
+                                "payment_method_types": ["card"],
+                                "customer_details": {
+                                    "address": { "country": "US" }
+                                },
+                                "payment_intent": {
+                                    "id": "pi_once_paid_1",
+                                    "latest_charge": {
+                                        "id": "ch_once_paid_1",
+                                        "billing_details": {
+                                            "address": { "country": "US" }
+                                        },
+                                        "payment_method_details": {
+                                            "type": "card",
+                                            "card": { "country": "US" }
+                                        }
+                                    }
+                                }
+                            })),
+                        )
+                    } else {
+                        (StatusCode::NOT_FOUND, axum::Json(serde_json::json!({})))
+                    }
+                },
+            );
+            let stripe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stripe_addr = stripe_listener.local_addr().unwrap();
+            let stripe_srv = tokio::spawn(async move {
+                let _ = axum::serve(stripe_listener, mock_stripe).await;
+            });
+
+            let mut st = make_test_state(&orders_str, "http://127.0.0.1:9", None).await;
+            st.stripe.secret_key = Some(stripe::shared_secret("sk_test_once_lifecycle_12345"));
+            st.stripe.webhook_secret = Some(stripe::shared_secret("whsec_once_lifecycle_12345"));
+            st.stripe.site_url = "https://alpha.s3nomi.net".into();
+            st.stripe.api_base = format!("http://{stripe_addr}");
+            st.effective_production = true;
+            st.checkout_gate =
+                stripe::BetaCheckoutGate::with_devnet_codes_csv(false, true, "once:ONCE-RETRY-01")
+                    .unwrap();
+            let guard = st.stripe_lookup_guard.clone();
+            let router = build_app_router(st);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+
+            let client = test_reqwest_builder().build().unwrap();
+            let digest = orders::blind_single_use_invite_digest(&orders_str, "ONCE-RETRY-01");
+            let digest_hex = hex::encode(digest);
+
+            // 1. First Hosted Checkout reserves in memory WITHOUT burning `.invites.used`.
+            let r1 = client
+                .post(format!("http://{addr}/checkout"))
+                .header("origin", "https://alpha.s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.70")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "confirm_immediate_provisioning": true,
+                        "invite_code": "ONCE-RETRY-01",
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r1.status(), reqwest::StatusCode::OK);
+            assert!(
+                !orders::is_single_use_invite_consumed_on_disk(&orders_str, &digest).unwrap(),
+                "must NOT burn .invites.used before Stripe payment settles"
+            );
+            assert!(guard.is_once_invite_reserved_at(&digest, std::time::Instant::now()));
+
+            // 2. Concurrent attempt while reserved is rejected.
+            let r_dup = client
+                .post(format!("http://{addr}/checkout"))
+                .header("origin", "https://alpha.s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.71")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "confirm_immediate_provisioning": true,
+                        "invite_code": "ONCE-RETRY-01",
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_dup.status(), reqwest::StatusCode::FORBIDDEN);
+
+            // 3. Cancellation webhook releases reservation without burning `.invites.used`.
+            let now_ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            let cancel_body = serde_json::json!({
+                "id": "evt_cancel_once_1",
+                "type": "payment_intent.canceled",
+                "livemode": false,
+                "data": {
+                    "object": {
+                        "id": "pi_cancel_once_1",
+                        "metadata": {
+                            stripe::ONCE_INVITE_DIGEST_META_KEY: digest_hex
+                        }
+                    }
+                }
+            })
+            .to_string();
+            let cancel_resp = client
+                .post(format!("http://{addr}/stripe/webhook"))
+                .header("content-type", "application/json")
+                .header(
+                    "stripe-signature",
+                    sign_webhook("whsec_once_lifecycle_12345", now_ts, cancel_body.as_bytes()),
+                )
+                .body(cancel_body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(cancel_resp.status(), reqwest::StatusCode::OK);
+            assert!(!guard.is_once_invite_reserved_at(&digest, std::time::Instant::now()));
+            assert!(!orders::is_single_use_invite_consumed_on_disk(&orders_str, &digest).unwrap());
+
+            // 4. Retry succeeds after cancellation!
+            let r_retry = client
+                .post(format!("http://{addr}/checkout"))
+                .header("origin", "https://alpha.s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.72")
+                .header("accept", "application/json")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "confirm_immediate_provisioning": true,
+                        "invite_code": "ONCE-RETRY-01",
+                        "lang": "en"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r_retry.status(), reqwest::StatusCode::OK);
+
+            // 5. Paid webhook settles and permanently burns `.invites.used` and clears reservation.
+            let paid_body = serde_json::json!({
+                "id": "evt_paid_once_1",
+                "type": "checkout.session.completed",
+                "livemode": false,
+                "data": {
+                    "object": {
+                        "id": "cs_test_once_lifecycle_0001",
+                        "mode": "subscription",
+                        "payment_status": "paid",
+                        "customer": "cus_once_paid_1",
+                        "subscription": "sub_once_paid_1",
+                        "payment_method_types": ["card"],
+                        "customer_details": {
+                            "address": { "country": "US" }
+                        },
+                        "payment_intent": {
+                            "id": "pi_once_paid_1",
+                            "latest_charge": {
+                                "id": "ch_once_paid_1",
+                                "billing_details": {
+                                    "address": { "country": "US" }
+                                },
+                                "payment_method_details": {
+                                    "type": "card",
+                                    "card": { "country": "US" }
+                                }
+                            }
+                        },
+                        "metadata": {
+                            "order_type": "subscription",
+                            stripe::ONCE_INVITE_DIGEST_META_KEY: digest_hex
+                        }
+                    }
+                }
+            })
+            .to_string();
+            let paid_resp = client
+                .post(format!("http://{addr}/stripe/webhook"))
+                .header("content-type", "application/json")
+                .header(
+                    "stripe-signature",
+                    sign_webhook("whsec_once_lifecycle_12345", now_ts, paid_body.as_bytes()),
+                )
+                .body(paid_body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(paid_resp.status(), reqwest::StatusCode::OK);
+            assert!(orders::is_single_use_invite_consumed_on_disk(&orders_str, &digest).unwrap());
+            assert!(!guard.is_once_invite_reserved_at(&digest, std::time::Instant::now()));
+
+            srv.abort();
+            stripe_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[test]
+        fn pair_cors_allows_any_loopback_web_vault_origin_in_dev_only() {
+            for origin in [
+                "http://127.0.0.1:18088",
+                "http://localhost:18088",
+                "http://[::1]:18088",
+            ] {
+                let mut headers = HeaderMap::new();
+                headers.insert(axum::http::header::ORIGIN, HeaderValue::from_static(origin));
+                headers.insert(
+                    HeaderName::from_static("sec-fetch-site"),
+                    HeaderValue::from_static("same-site"),
+                );
+                assert!(
+                    verify_pair_or_json_rotate_origin(
+                        &headers,
+                        "http://127.0.0.1:3000",
+                        "https://app.s3nomi.net",
+                        false,
+                        true,
+                    ),
+                    "expected {origin} allowed in loopback dev mode"
+                );
+                assert!(
+                    verify_pair_lookup_origin(
+                        &headers,
+                        "http://127.0.0.1:3000",
+                        "https://app.s3nomi.net",
+                        false,
+                    ),
+                    "expected {origin} lookup allowed in loopback dev mode"
+                );
+                assert!(
+                    !verify_pair_or_json_rotate_origin(
+                        &headers,
+                        "https://s3nomi.net",
+                        "https://app.s3nomi.net",
+                        true,
+                        true,
+                    ),
+                    "expected {origin} rejected in production"
+                );
+            }
         }
     }
 }

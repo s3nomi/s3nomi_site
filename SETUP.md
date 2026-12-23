@@ -82,6 +82,13 @@ STRIPE_PRICE_ID="price_REPLACE_ANNUAL_100_USD"
 # STRIPE_STARTER_PASS_PRICE_ID="price_REPLACE_STARTER_40_USD"
 STRIPE_TOPUP_PRICE_ID="price_REPLACE_TOPUP_10_USD"
 STRIPE_AUTOMATIC_TAX="true"
+# Optional non-secret publishable key (pk_live_... in PROD) enabling embedded zero-email
+# Stripe.js Payment Element checkouts on `/` and `/pricing` (No-JS Hosted Checkout always works):
+# STRIPE_PUBLISHABLE_KEY="pk_live_REPLACE_ME"
+# Optional Stripe sandbox overrides automatically selected when S3NOMI_DEVNET=true:
+# STRIPE_TEST_SECRET_KEY="sk_test_..."
+# STRIPE_TEST_PUBLISHABLE_KEY="pk_test_..."
+# STRIPE_TEST_WEBHOOK_SECRET="whsec_..."
 # Optional Billing Portal config & custom portal CSP origin allowlist:
 # STRIPE_PORTAL_CONFIG_ID="bpc_..."
 # STRIPE_PORTAL_LOGIN_URL="https://billing.stripe.com/p/login/..."
@@ -108,7 +115,11 @@ RUST_LOG="warn,s3nomi_site=info"
 
 > **Blind-Index Key Sharing (`S3NOMI_BLIND_INDEX_KEY_FILE`):** Production startup (`validate_production`) requires a non-zero, non-default 64-hex `S3NOMI_BLIND_INDEX_KEY` or `S3NOMI_BLIND_INDEX_KEY_FILE` (`0400` or `0440` regular non-symlink file readable by `s3nomi_site` and `s3nomi_provisioner`) matching `s3nomi` so `pr1:<64-hex>` payment-reference blind-indexed sidecar markers and `QueueRetentionPolicy` compactions (`> 2,048` completed orders, `24h` claimed `.results.jsonl` pruning, `30d` unclaimed stubs) remain 100% aligned while omitting the `"email"` key on `100%` of `orders.jsonl` records and storing `0` subscriber emails or email hashes on disk.
 
-> **Closed-Beta Invite Secret Mounting (`S3NOMI_BETA_INVITE_CODE_FILE`):** To gate `POST /checkout` during closed beta without touching `s3nomi_site.env` on every invite rotation, mount a `0400`/`0440` regular non-symlink file (`O_NOFOLLOW`, `<= 4 KiB`) at `/run/s3nomi-secrets-site/beta_invite_code.key` containing one or comma-separated active invite codes (hashed into `Zeroizing` keyed-`BLAKE3` digests and verified via `subtle::ConstantTimeEq`). Leave `S3NOMI_CHECKOUT_PAUSED`, `S3NOMI_BETA_INVITE_CODE_FILE`, and `S3NOMI_BETA_INVITE_CODE` unset/commented for friction-free general availability (`0` extra UI fields on `/pricing`).
+> **Closed-Beta & Devnet Alpha Invite Codes (`S3NOMI_BETA_INVITE_CODE` / `S3NOMI_BETA_INVITE_CODE_FILE`):** Whenever `S3NOMI_DEVNET=true`, invitation-only alpha mode turns **ON automatically** (`<meta name="s3nomi-devnet-alpha" content="true">`): if neither `S3NOMI_BETA_INVITE_CODE` nor `S3NOMI_BETA_INVITE_CODE_FILE` is configured, `s3nomi_site` boots cleanly (`/healthz` `200 OK`) with a warning and rejects all checkouts fail-closed until at least one code is set. Every page renders a 6-locale **"Alpha Test Mode Only"** banner, and checkout opens an accessible pre-checkout **Alpha Invitation & Disclaimer Modal** letting invited testers choose either **Continue to Stripe Test Screen** (`Payment Element` sandbox) or **Skip Payment & Claim Test Account** (`skip_stripe: true` -> mints `cs_test_skip_<43_b64url>` directly into `orders.jsonl`, strictly blocked whenever `S3NOMI_DEVNET != true`). Two provisioning patterns are supported (zero extra env var names; mode `0400`/`0440`, `O_NOFOLLOW`, `<= 4 KiB` for `S3NOMI_BETA_INVITE_CODE_FILE`):
+> - **One shared multi-use code for all alpha testers:** `S3NOMI_BETA_INVITE_CODE="ALPHA-TEAM-2026"` (or comma-separated `CODE1,CODE2`).
+> - **One single-use code per alpha tester (`once:` prefix):** `S3NOMI_BETA_INVITE_CODE="once:ALPHA-ALICE-01,once:ALPHA-BOB-02"` (testers enter `ALPHA-ALICE-01` without `once:`). Consumed digests are recorded atomically as keyed-`BLAKE3` (`S3NOMI_BLIND_INDEX_KEY`) entries in mode-`0600` `<ORDERS_FILE>.invites.used` so each `once:` code can claim at most 1 account.
+>
+> In production (`S3NOMI_DEVNET=false`), leave `S3NOMI_CHECKOUT_PAUSED`, `S3NOMI_BETA_INVITE_CODE_FILE`, and `S3NOMI_BETA_INVITE_CODE` unset/commented for friction-free general availability (`0` extra UI fields on `/pricing`).
 
 ---
 
@@ -156,11 +167,11 @@ External S3 tools default to virtual-hosted-style URLs (`{bucket}.s3.s3nomi.net`
 - **AWS CLI v2:**
   ```bash
   aws configure set default.s3.addressing_style path
-  aws s3 ls s3://$S3NOMI_BUCKET --endpoint-url https://s3.s3nomi.net --region us-east-1
+  aws s3 ls s3://$S3NOMI_BUCKET --endpoint-url https://s3.s3nomi.net --region eu-north-1
   ```
-- **rclone (`~/.config/rclone/rclone.conf`):** Set `force_path_style = true` alongside `endpoint = https://s3.s3nomi.net` and `region = us-east-1`.
+- **rclone (`~/.config/rclone/rclone.conf`):** Set `force_path_style = true` alongside `endpoint = https://s3.s3nomi.net` and `region = eu-north-1`.
 - **restic:** Pass `-o s3.bucket-lookup=path` (e.g., `restic -r s3:https://s3.s3nomi.net/$S3NOMI_BUCKET -o s3.bucket-lookup=path snapshots`).
-- **Python `boto3`:** Configure `Config(s3={"addressing_style": "path"}, read_timeout=300)` against `endpoint_url="https://s3.s3nomi.net"` and `region_name="us-east-1"`.
+- **Python `boto3`:** Configure `Config(s3={"addressing_style": "path"}, read_timeout=300)` against `endpoint_url="https://s3.s3nomi.net"` and `region_name="eu-north-1"`.
 - **`s3nomi-cli`:** Uses path-style addressing against `https://s3.s3nomi.net` natively out of the box (with client-side `S3N\x03` encryption and prefix-preserving SIV paths enabled by default).
 
 ---

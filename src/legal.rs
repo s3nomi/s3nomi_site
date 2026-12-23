@@ -16,8 +16,8 @@ use crate::i18n::legal::{
     law_enforcement_copy, legal_precedence_notice, privacy_copy, terms_copy,
 };
 use crate::i18n::legal_simple::{
-    LegalPlainSummaryCopy, law_enforcement_plain_summary, privacy_plain_summary,
-    terms_plain_summary,
+    LegalPlainSummaryCopy, law_enforcement_plain_summary, limits_plain_summary,
+    privacy_plain_summary, terms_plain_summary,
 };
 use crate::i18n::{
     SiteLocale, active_detail_mode, active_locale, preserve_view_mode_href,
@@ -34,6 +34,7 @@ pub const COMPANY_ADDRESS: &str = DEFAULT_COMPANY_ADDRESS;
 pub const GOVERNING_STATE: &str = DEFAULT_GOVERNING_STATE;
 pub const LEGAL_EMAIL: &str = DEFAULT_CONTACT_EMAIL;
 pub const UPDATED: &str = "December 12, 2026";
+pub const UPDATED_ISO: &str = "2026-12-12";
 
 pub const META_LEGAL_COMPANY: &str = "s3nomi-legal-company";
 pub const META_LEGAL_ADDRESS: &str = "s3nomi-legal-address";
@@ -42,6 +43,8 @@ pub const META_LEGAL_EMAIL: &str = "s3nomi-legal-email";
 pub const META_SITE_URL: &str = "s3nomi-site-url";
 pub const META_CHECKOUT_PAUSED: &str = "s3nomi-checkout-paused";
 pub const META_BETA_INVITE_REQUIRED: &str = "s3nomi-beta-invite";
+pub const META_DEVNET_ALPHA_MODE: &str = "s3nomi-devnet-alpha";
+pub const META_STRIPE_PUBLISHABLE_KEY: &str = "s3nomi-stripe-pk";
 pub const DEFAULT_PUBLIC_SITE_URL: &str = "https://s3nomi.net";
 
 /// Public closed-beta checkout gate flags emitted via `<meta name="s3nomi-*">` tags and
@@ -50,6 +53,35 @@ pub const DEFAULT_PUBLIC_SITE_URL: &str = "https://s3nomi.net";
 pub struct CheckoutGatePublicConfig {
     pub checkout_paused: bool,
     pub beta_invite_required: bool,
+    pub devnet_alpha_mode: bool,
+}
+
+/// Non-secret Stripe publishable key (`pk_live_...` / `pk_test_...`) emitted via
+/// `<meta name="s3nomi-stripe-pk">` so hydrated WASM checkout forms can mount Stripe.js
+/// `Payment Element` directly without exposing any secret keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StripePublicConfig {
+    pub publishable_key: Option<String>,
+}
+
+/// Validates and normalizes a non-secret Stripe publishable key (`pk_live_...` or `pk_test_...`),
+/// returning `None` when empty, malformed, containing non-key characters, or using a placeholder.
+pub fn sanitize_stripe_publishable_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 16 || trimmed.len() > 256 {
+        return None;
+    }
+    let body = trimmed
+        .strip_prefix("pk_live_")
+        .or_else(|| trimmed.strip_prefix("pk_test_"))?;
+    if body.len() < 8
+        || body.chars().all(|c| c == '.')
+        || contains_placeholder_or_template_marker(body)
+        || !body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 /// Validated, trailing-slash-free public site origin (`http(s)://host[:port]`) used for
@@ -530,11 +562,27 @@ static HYDRATED_CHECKOUT_GATE_CONFIG: std::sync::OnceLock<CheckoutGatePublicConf
     std::sync::OnceLock::new();
 
 #[cfg(feature = "hydrate")]
+static HYDRATED_STRIPE_PUBLIC_CONFIG: std::sync::OnceLock<StripePublicConfig> =
+    std::sync::OnceLock::new();
+
+#[cfg(feature = "hydrate")]
 fn read_checkout_gate_from_dom_meta() -> CheckoutGatePublicConfig {
     CheckoutGatePublicConfig {
         checkout_paused: read_dom_meta_content(META_CHECKOUT_PAUSED).as_deref() == Some("1"),
         beta_invite_required: read_dom_meta_content(META_BETA_INVITE_REQUIRED).as_deref()
             == Some("1"),
+        devnet_alpha_mode: matches!(
+            read_dom_meta_content(META_DEVNET_ALPHA_MODE).as_deref(),
+            Some("true" | "1")
+        ),
+    }
+}
+
+#[cfg(feature = "hydrate")]
+fn read_stripe_public_config_from_dom_meta() -> StripePublicConfig {
+    StripePublicConfig {
+        publishable_key: read_dom_meta_content(META_STRIPE_PUBLISHABLE_KEY)
+            .and_then(|s| sanitize_stripe_publishable_key(&s)),
     }
 }
 
@@ -578,6 +626,7 @@ pub fn init_hydrated_legal_config_from_dom() {
     let _ = HYDRATED_LEGAL_CONFIG.get_or_init(read_legal_config_from_dom_meta);
     let _ = HYDRATED_SITE_ORIGIN.get_or_init(read_site_origin_from_dom_meta);
     let _ = HYDRATED_CHECKOUT_GATE_CONFIG.get_or_init(read_checkout_gate_from_dom_meta);
+    let _ = HYDRATED_STRIPE_PUBLIC_CONFIG.get_or_init(read_stripe_public_config_from_dom_meta);
 }
 
 /// Resolves the active `LegalConfig` for component rendering across both SSR and WASM hydration.
@@ -629,6 +678,28 @@ pub fn active_checkout_gate_config() -> CheckoutGatePublicConfig {
     }
 }
 
+/// Resolves the active public Stripe publishable key across SSR and WASM hydration.
+pub fn active_stripe_public_config() -> StripePublicConfig {
+    if let Some(cfg) = use_context::<StripePublicConfig>() {
+        return StripePublicConfig {
+            publishable_key: cfg
+                .publishable_key
+                .as_deref()
+                .and_then(sanitize_stripe_publishable_key),
+        };
+    }
+    #[cfg(feature = "hydrate")]
+    {
+        HYDRATED_STRIPE_PUBLIC_CONFIG
+            .get_or_init(read_stripe_public_config_from_dom_meta)
+            .clone()
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        StripePublicConfig::default()
+    }
+}
+
 #[component]
 fn Clause(#[prop(into)] n: &'static str, children: Children) -> impl IntoView {
     view! { <p><strong>{n}" "</strong>{children()}</p> }
@@ -669,10 +740,14 @@ fn LegalPrecedenceCallout(loc: SiteLocale, en_path: &'static str) -> impl IntoVi
 }
 
 #[component]
-fn LegalPlainSummaryCard(summary: &'static LegalPlainSummaryCopy) -> impl IntoView {
+fn LegalPlainSummaryCard(
+    summary: &'static LegalPlainSummaryCopy,
+    #[prop(default = true)] show_adv_prompt: bool,
+) -> impl IntoView {
     let bullet_items = summary
         .bullets
-        .into_iter()
+        .iter()
+        .copied()
         .map(|b| view! { <li>{b}</li> })
         .collect_view();
     view! {
@@ -681,9 +756,11 @@ fn LegalPlainSummaryCard(summary: &'static LegalPlainSummaryCopy) -> impl IntoVi
             <h2>{summary.heading}</h2>
             <p class="fine">{summary.disclaimer}</p>
             <ul class="ticks">{bullet_items}</ul>
-            <p class="adv-prompt-row">
-                <InlineAdvancedSwitch label=summary.adv_prompt />
-            </p>
+            {show_adv_prompt.then(|| view! {
+                <p class="adv-prompt-row">
+                    <InlineAdvancedSwitch label=summary.adv_prompt />
+                </p>
+            })}
         </section>
     }
 }
@@ -907,6 +984,97 @@ fn TermsTerminationDisputesChanges(
 }
 
 #[component]
+pub fn TermsOverlayContent() -> impl IntoView {
+    move || {
+        let loc = active_locale();
+        let is_adv = active_detail_mode().is_advanced();
+        let t = terms_copy(loc);
+        let p = privacy_copy(loc);
+        let legal = active_legal_config();
+        let company_intro = legal.company_name.clone();
+        let privacy_company_intro = legal.company_name.clone();
+
+        let terms_key_points = (!is_adv).then(|| {
+            view! {
+                <LegalPlainSummaryCard summary=terms_plain_summary(loc) show_adv_prompt=false />
+            }
+            .into_any()
+        });
+
+        let privacy_section = if is_adv {
+            view! {
+                <section class="tos-overlay-privacy-section">
+                    <hr class="tos-overlay-divider" />
+                    <h2 id="tos-priv-top">{p.h1}</h2>
+                    <p class="fine">{p.last_updated_prefix}{p.updated_date}</p>
+                    <p class="lead">
+                        {p.intro_before_company}
+                        <strong>{privacy_company_intro}</strong>
+                        {render_prose_with_ltr_code(p.intro_after_company)}
+                    </p>
+                    <PrivacyCollectionAndRamSections loc=loc id_prefix="tos-priv-" />
+                    <PrivacyZeroCustodyAndOpsecSections loc=loc id_prefix="tos-priv-" />
+                    <PrivacySharingRightsAndContact
+                        loc=loc
+                        company_name=legal.company_name.clone()
+                        company_address=legal.company_address.clone()
+                        contact_email=legal.contact_email.clone()
+                        id_prefix="tos-priv-"
+                    />
+                </section>
+            }
+            .into_any()
+        } else {
+            view! {
+                <section class="tos-overlay-privacy-section">
+                    <hr class="tos-overlay-divider" />
+                    <h2 id="tos-priv-top">{p.h1}</h2>
+                    <LegalPlainSummaryCard summary=privacy_plain_summary(loc) show_adv_prompt=false />
+                    <LegalPlainSummaryCard summary=limits_plain_summary(loc) show_adv_prompt=false />
+                </section>
+            }
+            .into_any()
+        };
+
+        view! {
+            <article class="prose legal tos-overlay-article">
+                {terms_key_points}
+                <LegalPrecedenceCallout loc=loc en_path="/terms" />
+                <p class="fine">{t.last_updated_prefix}{t.updated_date}</p>
+                <p>
+                    {t.intro_before_company}
+                    <strong>{company_intro}</strong>
+                    {render_prose_with_ltr_code(t.intro_after_company)}
+                </p>
+                {view! { <TermsServiceAndAccounts loc=loc contact_email=legal.contact_email.clone() /> }.into_any()}
+                {view! { <TermsEncryptionSection loc=loc /> }.into_any()}
+                {view! { <TermsBillingSection loc=loc /> }.into_any()}
+                {view! { <TermsNetworkFundingLiability loc=loc /> }.into_any()}
+                {view! {
+                    <TermsAupAndDmcaSection
+                        loc=loc
+                        company_name=legal.company_name.clone()
+                        company_address=legal.company_address.clone()
+                        contact_email=legal.contact_email.clone()
+                    />
+                }.into_any()}
+                {view! {
+                    <TermsTerminationDisputesChanges
+                        loc=loc
+                        company_name=legal.company_name
+                        company_address=legal.company_address
+                        governing_state=legal.governing_state
+                        contact_email=legal.contact_email
+                    />
+                }.into_any()}
+                {privacy_section}
+            </article>
+        }
+        .into_any()
+    }
+}
+
+#[component]
 pub fn Terms() -> impl IntoView {
     view! {
         <PageMeta
@@ -977,7 +1145,10 @@ fn PrivacyToc(loc: SiteLocale) -> impl IntoView {
 }
 
 #[component]
-fn PrivacyCollectionAndRamSections(loc: SiteLocale) -> impl IntoView {
+fn PrivacyCollectionAndRamSections(
+    loc: SiteLocale,
+    #[prop(default = "")] id_prefix: &'static str,
+) -> impl IntoView {
     let p = privacy_copy(loc);
     let s1_list = p
         .s1_bullets
@@ -1005,17 +1176,20 @@ fn PrivacyCollectionAndRamSections(loc: SiteLocale) -> impl IntoView {
         .collect_view();
     view! {
         <section>
-            <h2 id="collect">{p.h2_1}</h2>
+            <h2 id=format!("{id_prefix}collect")>{p.h2_1}</h2>
             <ul>{s1_list}</ul>
 
-            <h2 id="ram-and-logs">{p.h2_2}</h2>
+            <h2 id=format!("{id_prefix}ram-and-logs")>{p.h2_2}</h2>
             <ul>{s2_list}</ul>
         </section>
     }
 }
 
 #[component]
-fn PrivacyZeroCustodyAndOpsecSections(loc: SiteLocale) -> impl IntoView {
+fn PrivacyZeroCustodyAndOpsecSections(
+    loc: SiteLocale,
+    #[prop(default = "")] id_prefix: &'static str,
+) -> impl IntoView {
     let p = privacy_copy(loc);
     let web_app_url = crate::download::active_app_release_config().web_app_url;
     let s5_list = p
@@ -1024,18 +1198,25 @@ fn PrivacyZeroCustodyAndOpsecSections(loc: SiteLocale) -> impl IntoView {
         .map(|item| view! { <li>{render_prose_with_ltr_code(item)}</li> })
         .collect_view();
     let web_vault_bullet = format_privacy_web_vault_bullet(loc, &web_app_url);
+    let limits_list = p
+        .s4_limits_bullets
+        .into_iter()
+        .map(|item| view! { <li>{render_prose_with_ltr_code(item)}</li> })
+        .collect_view();
     view! {
         <section>
-            <h2 id="cannot-see">{p.h2_3}</h2>
+            <h2 id=format!("{id_prefix}cannot-see")>{p.h2_3}</h2>
             <p>{render_prose_with_ltr_code(p.s3_p)}</p>
 
-            <h2 id="opsec">{p.h2_4}</h2>
+            <h2 id=format!("{id_prefix}opsec")>{p.h2_4}</h2>
             <p class="alert" role="note">
                 <strong>{p.s4_alert_strong}</strong>
                 {render_prose_with_ltr_code(p.s4_alert_body)}
             </p>
+            <h3>{p.s4_limits_h3}</h3>
+            <ul>{limits_list}</ul>
 
-            <h2 id="site-and-app">{p.h2_5}</h2>
+            <h2 id=format!("{id_prefix}site-and-app")>{p.h2_5}</h2>
             <ul>
                 {s5_list}
                 <li>
@@ -1053,27 +1234,28 @@ fn PrivacySharingRightsAndContact(
     company_name: String,
     company_address: String,
     contact_email: String,
+    #[prop(default = "")] id_prefix: &'static str,
 ) -> impl IntoView {
     let p = privacy_copy(loc);
     let mailto_rights = format!("mailto:{contact_email}");
     let email_rights = contact_email.clone();
     view! {
         <section>
-            <h2 id="sharing-and-law">{p.h2_6}</h2>
+            <h2 id=format!("{id_prefix}sharing-and-law")>{p.h2_6}</h2>
             <p>
                 {render_prose_with_ltr_code(p.s6_before_link)}
                 <A href=preserve_view_mode_href(&loc.localize_path("/law-enforcement"), active_detail_mode())>{p.s6_link_label}</A>
                 {render_prose_with_ltr_code(p.s6_after_link)}
             </p>
 
-            <h2 id="rights">{p.h2_7}</h2>
+            <h2 id=format!("{id_prefix}rights")>{p.h2_7}</h2>
             <p>
                 {render_prose_with_ltr_code(p.s7_before_email)}
                 <a href=mailto_rights>{email_rights}</a>
                 {render_prose_with_ltr_code(p.s7_after_email)}
             </p>
 
-            <h2 id="contact">{p.h2_8}</h2>
+            <h2 id=format!("{id_prefix}contact")>{p.h2_8}</h2>
             <LegalAddressBlock
                 company_name=company_name
                 company_address=company_address
@@ -1108,6 +1290,7 @@ pub fn Privacy() -> impl IntoView {
                     </p>
                     {(!active_detail_mode().is_advanced()).then(|| view! {
                         <LegalPlainSummaryCard summary=privacy_plain_summary(loc) />
+                        <LegalPlainSummaryCard summary=limits_plain_summary(loc) />
                     })}
                     <PrivacyToc loc=loc />
                     <PrivacyCollectionAndRamSections loc=loc />
@@ -1541,7 +1724,8 @@ mod tests {
         assert!(terms_html.contains("~$8.33/month"));
         assert!(terms_html.contains("$10.00 USD per +10 GiB"));
         assert!(terms_html.contains("30 EEA jurisdictions"));
-        assert!(terms_html.contains("14-day cooling-off"));
+        assert!(terms_html.contains("final and non-refundable"));
+        assert!(!terms_html.contains("14-day"));
         assert!(terms_html.contains("64 MiB/month Sovereign Manifest Rescue Reserve"));
         assert!(terms_html.contains("LapsedNaturalExpiry"));
         assert!(terms_html.contains("PaymentRevoked"));

@@ -46,12 +46,12 @@ pub const META_SHA256_CLI: &str = "s3nomi-sha256-cli";
 /// Compiled-in BLAKE3 fingerprint of the air-gapped offline composite
 /// `Ed25519 + FIPS 204 ML-DSA-65` release root public key (`../s3nomi_app` `39.2`).
 pub const RELEASE_ROOT_COMPOSITE_FINGERPRINT: &str =
-    "b589e79b50af1af8e29b6a8c6ffde22a916550f8871595ebe3343e9abe2f2b24";
+    "a76bacae3f24b200e7bf2a3e70ccbb35cfc33367e3fba7592e73294a15118838";
 
 /// Decentralized Autonomi `ML-DSA-65` `Pointer` witness address corroborating each
 /// `release-manifest.v1.json` outside centralized WebPKI/DNS/CDN infrastructure.
 pub const RELEASE_AUTONOMI_POINTER_WITNESS: &str =
-    "33aab38792217fa59fe26ec296bd302d122f298bbda9eccba0cbd4eefaff6c3a";
+    "05b5b14ac887c3aac3b9234bb1cd857e6d95b4ba0cdf7ae1233f607c8a40569e";
 
 /// Out-of-band Codeberg Releases mirror for cross-checking `release-manifest.v1.json` and
 /// `SHA256SUMS` outside primary CDN infrastructure.
@@ -375,6 +375,91 @@ pub fn validate_sha256_digest(raw_hex: &str, var_name: &str) -> Result<String, S
 }
 
 impl AppReleaseConfig {
+    /// Resolves effective Web Vault and release download URLs for a request. In production or
+    /// outside devnet alpha mode, returns `sanitized_for_render()` unchanged so Hetzner
+    /// production always stays pinned to `https://app.s3nomi.net` and GitHub Releases.
+    /// In devnet alpha mode on a loopback host (`localhost`, `127.0.0.1`, `[::1]`), rewrites
+    /// default/loopback-18088 Web Vault and release URLs to `http://<loopback_host>:18088` and
+    /// `http://<loopback_host>:18088/releases/v<app_version>` so local VM testing works with
+    /// zero manual URL drift.
+    pub fn resolve_localhost_devnet_app_release_config(
+        &self,
+        effective_production: bool,
+        devnet_alpha_mode: bool,
+        site_url: &str,
+        host_header: Option<&str>,
+    ) -> AppReleaseConfig {
+        let mut cfg = self.sanitized_for_render();
+        if effective_production || !devnet_alpha_mode {
+            return cfg;
+        }
+        let is_ascii_digits_port = |p: &str| {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0)
+        };
+        let extract_loopback_host = |authority: &str| -> Option<&'static str> {
+            let trimmed = authority.trim();
+            let host = if let Some(after_bracket) = trimmed.strip_prefix('[') {
+                let (v6, rem) = after_bracket.split_once(']')?;
+                if !rem.is_empty() && !rem.strip_prefix(':').is_some_and(is_ascii_digits_port) {
+                    return None;
+                }
+                if v6 == "::1" {
+                    return Some("[::1]");
+                }
+                return None;
+            } else {
+                match trimmed.split_once(':') {
+                    Some((h, p)) if is_ascii_digits_port(p) => h,
+                    Some(_) => return None,
+                    None => trimmed,
+                }
+            };
+            if host.eq_ignore_ascii_case("localhost") {
+                Some("localhost")
+            } else if host == "127.0.0.1" {
+                Some("127.0.0.1")
+            } else {
+                None
+            }
+        };
+        let extract_site_loopback_host = |url: &str| -> Option<&'static str> {
+            let rest = url
+                .trim()
+                .strip_prefix("http://")
+                .or_else(|| url.trim().strip_prefix("https://"))?;
+            let authority = rest.split(['/', '?', '#']).next()?;
+            extract_loopback_host(authority)
+        };
+        let Some(site_lh) = extract_site_loopback_host(site_url) else {
+            return cfg;
+        };
+        let lh = host_header
+            .and_then(extract_loopback_host)
+            .unwrap_or(site_lh);
+        let is_loopback_18088 = |u: &str| -> bool {
+            let t = u.trim();
+            t == "http://127.0.0.1:18088"
+                || t == "http://localhost:18088"
+                || t == "http://[::1]:18088"
+                || t.starts_with("http://127.0.0.1:18088/")
+                || t.starts_with("http://localhost:18088/")
+                || t.starts_with("http://[::1]:18088/")
+        };
+        if cfg.web_app_url == DEFAULT_WEB_APP_URL || is_loopback_18088(&cfg.web_app_url) {
+            cfg.web_app_url = format!("http://{lh}:18088");
+        }
+        let default_rel = default_github_releases_base_url(&cfg.app_version);
+        if cfg.releases_base_url == default_rel
+            || (is_loopback_18088(&cfg.releases_base_url)
+                && cfg.releases_base_url.contains("/releases/"))
+        {
+            cfg.releases_base_url = format!("http://{lh}:18088/releases/v{}", cfg.app_version);
+        }
+        cfg
+    }
+
     #[cfg(feature = "ssr")]
     pub fn from_env() -> Self {
         Self::from_env_with(crate::orders::read_utf8_env_zeroizing)
@@ -438,14 +523,37 @@ impl AppReleaseConfig {
     }
 
     pub fn validate(&self) -> Vec<String> {
-        self.validate_inner(false)
+        self.validate_inner(false, false)
     }
 
     pub fn validate_production(&self) -> Vec<String> {
-        self.validate_inner(true)
+        self.validate_inner(true, true)
     }
 
-    fn validate_inner(&self, production: bool) -> Vec<String> {
+    /// Validates public HTTPS devnet alpha release settings: keeps all HTTPS/URL/version/portal
+    /// production checks and strictly validates every non-empty `S3NOMI_SHA256_*` digest, while
+    /// allowing unset platform digests (which the server reports via `tracing::warn!`).
+    pub fn validate_production_devnet_alpha(&self) -> Vec<String> {
+        self.validate_inner(true, false)
+    }
+
+    /// Returns env var names for platform SHA-256 digests that are currently unset/empty.
+    pub fn missing_platform_sha256_vars(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        for (opt_hash, var) in [
+            (&self.sha256_linux, "S3NOMI_SHA256_LINUX"),
+            (&self.sha256_macos, "S3NOMI_SHA256_MACOS"),
+            (&self.sha256_windows, "S3NOMI_SHA256_WINDOWS"),
+            (&self.sha256_android, "S3NOMI_SHA256_ANDROID"),
+        ] {
+            if opt_hash.is_none() {
+                missing.push(var);
+            }
+        }
+        missing
+    }
+
+    fn validate_inner(&self, production: bool, require_platform_hashes: bool) -> Vec<String> {
         let mut problems = Vec::new();
         if let Err(e) =
             validate_app_external_url(&self.web_app_url, "S3NOMI_WEB_APP_URL", production)
@@ -491,7 +599,7 @@ impl AppReleaseConfig {
                         problems.push(e);
                     }
                 }
-                None if production => {
+                None if require_platform_hashes => {
                     problems.push(format!(
                         "{var} must be set to a verified 64-character hexadecimal SHA-256 digest in production"
                     ));
@@ -687,6 +795,7 @@ pub fn WelcomeAppQuickstart(
     secret_claimable: bool,
     #[prop(optional)] revealed_secret: Option<zeroize::Zeroizing<String>>,
     #[prop(optional)] hydrated: Option<RwSignal<bool>>,
+    #[prop(optional)] saved_confirmed: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let rel = active_app_release_config();
     let web_url = rel.web_app_url;
@@ -810,23 +919,81 @@ pub fn WelcomeAppQuickstart(
                     <p class="adv-prompt-row">
                         <InlineAdvancedSwitch label=ws.adv_prompt_quickstart anchor="app-quickstart" />
                     </p>
+                    {saved_confirmed.map(|confirmed| {
+                        view! {
+                            <div class="creds-confirm-box">
+                                <label class="checkbox-row" for="confirm-secret-saved-quickstart">
+                                    <input
+                                        id="confirm-secret-saved-quickstart"
+                                        type="checkbox"
+                                        prop:checked=move || confirmed.get()
+                                        on:change=move |ev| confirmed.set(event_target_checked(&ev))
+                                    />
+                                    <span>{move || render_prose_with_ltr_code(crate::i18n::welcome::welcome_copy(active_locale()).confirm_saved_checkbox)}</span>
+                                </label>
+                                <p id="confirm-secret-hint-quickstart" class="fine">
+                                    {move || {
+                                        let w = crate::i18n::welcome::welcome_copy(active_locale());
+                                        if confirmed.get() {
+                                            w.confirm_saved_recorded
+                                        } else {
+                                            w.confirm_saved_guard_active
+                                        }
+                                    }}
+                                </p>
+                            </div>
+                        }
+                    })}
                     <div class="cta-row">
-                        <a
-                            class="btn btn-primary"
-                            href=preserve_view_mode_href(&loc.localize_path("/download#platforms"), mode)
-                            target="_blank"
-                            rel="noopener noreferrer"
-                        >
-                            {ws.download_app_btn}
-                        </a>
-                        <a
-                            class="btn btn-ghost"
-                            href=web_url_btn
-                            target="_blank"
-                            rel="noopener noreferrer"
-                        >
-                            {ws.launch_web_btn}
-                        </a>
+                        {move || {
+                            let locked = saved_confirmed.is_some_and(|sig| !sig.get());
+                            let cur_loc = active_locale();
+                            let cur_mode = active_detail_mode();
+                            let cur_ws = welcome_simple_copy(cur_loc);
+                            if locked {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="btn btn-primary"
+                                        disabled=true
+                                        aria-disabled="true"
+                                        aria-describedby="confirm-secret-hint-quickstart"
+                                    >
+                                        {cur_ws.download_app_btn}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost"
+                                        disabled=true
+                                        aria-disabled="true"
+                                        aria-describedby="confirm-secret-hint-quickstart"
+                                    >
+                                        {cur_ws.launch_web_btn}
+                                    </button>
+                                }
+                                .into_any()
+                            } else {
+                                view! {
+                                    <a
+                                        class="btn btn-primary"
+                                        href=preserve_view_mode_href(&cur_loc.localize_path("/download#platforms"), cur_mode)
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                    >
+                                        {cur_ws.download_app_btn}
+                                    </a>
+                                    <a
+                                        class="btn btn-ghost"
+                                        href=web_url_btn.clone()
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                    >
+                                        {cur_ws.launch_web_btn}
+                                    </a>
+                                }
+                                .into_any()
+                            }
+                        }}
                     </div>
                 </div>
             }
@@ -935,23 +1102,81 @@ pub fn WelcomeAppQuickstart(
                 <p class="fine">{render_prose_with_ltr_code(dl.path_privacy_note)}</p>
                 <p class="fine">{grover_view}</p>
                 <p class="fine">{render_prose_with_ltr_code(dl.family_safety_callout)}</p>
+                {saved_confirmed.map(|confirmed| {
+                    view! {
+                        <div class="creds-confirm-box">
+                            <label class="checkbox-row" for="confirm-secret-saved-quickstart">
+                                <input
+                                    id="confirm-secret-saved-quickstart"
+                                    type="checkbox"
+                                    prop:checked=move || confirmed.get()
+                                    on:change=move |ev| confirmed.set(event_target_checked(&ev))
+                                />
+                                <span>{move || render_prose_with_ltr_code(crate::i18n::welcome::welcome_copy(active_locale()).confirm_saved_checkbox)}</span>
+                            </label>
+                            <p id="confirm-secret-hint-quickstart" class="fine">
+                                {move || {
+                                    let w = crate::i18n::welcome::welcome_copy(active_locale());
+                                    if confirmed.get() {
+                                        w.confirm_saved_recorded
+                                    } else {
+                                        w.confirm_saved_guard_active
+                                    }
+                                }}
+                            </p>
+                        </div>
+                    }
+                })}
                 <div class="cta-row">
-                    <a
-                        class="btn btn-primary"
-                        href=preserve_view_mode_href(&loc.localize_path("/download#platforms"), mode)
-                        target="_blank"
-                        rel="noopener noreferrer"
-                    >
-                        {dl.download_app_new_tab}
-                    </a>
-                    <a
-                        class="btn btn-ghost"
-                        href=web_url_btn
-                        target="_blank"
-                        rel="noopener noreferrer"
-                    >
-                        {dl.launch_web_new_tab}
-                    </a>
+                    {move || {
+                        let locked = saved_confirmed.is_some_and(|sig| !sig.get());
+                        let cur_loc = active_locale();
+                        let cur_mode = active_detail_mode();
+                        let cur_dl = download_copy(cur_loc);
+                        if locked {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="btn btn-primary"
+                                    disabled=true
+                                    aria-disabled="true"
+                                    aria-describedby="confirm-secret-hint-quickstart"
+                                >
+                                    {cur_dl.download_app_new_tab}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn btn-ghost"
+                                    disabled=true
+                                    aria-disabled="true"
+                                    aria-describedby="confirm-secret-hint-quickstart"
+                                >
+                                    {cur_dl.launch_web_new_tab}
+                                </button>
+                            }
+                            .into_any()
+                        } else {
+                            view! {
+                                <a
+                                    class="btn btn-primary"
+                                    href=preserve_view_mode_href(&cur_loc.localize_path("/download#platforms"), cur_mode)
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    {cur_dl.download_app_new_tab}
+                                </a>
+                                <a
+                                    class="btn btn-ghost"
+                                    href=web_url_btn.clone()
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    {cur_dl.launch_web_new_tab}
+                                </a>
+                            }
+                            .into_any()
+                        }
+                    }}
                 </div>
             </div>
         }
@@ -1779,6 +2004,101 @@ mod tests {
     }
 
     #[cfg(feature = "ssr")]
+    #[test]
+    fn resolve_localhost_devnet_app_release_config_routes_loopback_and_isolates_prod() {
+        let base = AppReleaseConfig::default();
+
+        let dev_localhost = base.resolve_localhost_devnet_app_release_config(
+            false,
+            true,
+            "http://127.0.0.1:13000",
+            Some("localhost:13000"),
+        );
+        assert_eq!(dev_localhost.web_app_url, "http://localhost:18088");
+        assert_eq!(
+            dev_localhost.releases_base_url,
+            "http://localhost:18088/releases/v1.0.0"
+        );
+
+        let dev_127 = base.resolve_localhost_devnet_app_release_config(
+            false,
+            true,
+            "http://127.0.0.1:13000",
+            Some("127.0.0.1:13000"),
+        );
+        assert_eq!(dev_127.web_app_url, "http://127.0.0.1:18088");
+        assert_eq!(
+            dev_127.releases_base_url,
+            "http://127.0.0.1:18088/releases/v1.0.0"
+        );
+
+        // Production MUST ignore devnet flag and loopback Host headers.
+        let prod = base.resolve_localhost_devnet_app_release_config(
+            true,
+            true,
+            "https://s3nomi.net",
+            Some("localhost:13000"),
+        );
+        assert_eq!(prod.web_app_url, DEFAULT_WEB_APP_URL);
+        assert_eq!(
+            prod.releases_base_url,
+            default_github_releases_base_url(&base.app_version)
+        );
+
+        // Non-devnet mode MUST leave default URLs untouched.
+        let non_dev = base.resolve_localhost_devnet_app_release_config(
+            false,
+            false,
+            "http://127.0.0.1:13000",
+            Some("localhost:13000"),
+        );
+        assert_eq!(non_dev.web_app_url, DEFAULT_WEB_APP_URL);
+
+        // Custom operator URLs must be preserved in devnet mode.
+        let custom = AppReleaseConfig {
+            web_app_url: "https://vault.custom-mirror.org".into(),
+            releases_base_url: "https://dl.custom-mirror.org/v1.0.0".into(),
+            ..AppReleaseConfig::default()
+        };
+        let dev_custom = custom.resolve_localhost_devnet_app_release_config(
+            false,
+            true,
+            "http://127.0.0.1:13000",
+            Some("localhost:13000"),
+        );
+        assert_eq!(dev_custom.web_app_url, "https://vault.custom-mirror.org");
+        assert_eq!(
+            dev_custom.releases_base_url,
+            "https://dl.custom-mirror.org/v1.0.0"
+        );
+
+        // Public internet alpha site_url must NEVER be rewritten to localhost:18088 via spoofed Host.
+        let public_alpha = base.resolve_localhost_devnet_app_release_config(
+            false,
+            true,
+            "https://alpha.s3nomi.net",
+            Some("localhost:13000"),
+        );
+        assert_eq!(public_alpha.web_app_url, DEFAULT_WEB_APP_URL);
+        assert_eq!(
+            public_alpha.releases_base_url,
+            default_github_releases_base_url(&base.app_version)
+        );
+
+        // Non-digit port signs (e.g. `localhost:+13000`) must be rejected, falling back to site_url.
+        let plus_port = base.resolve_localhost_devnet_app_release_config(
+            false,
+            true,
+            "http://127.0.0.1:13000",
+            Some("localhost:+13000"),
+        );
+        assert_eq!(plus_port.web_app_url, "http://127.0.0.1:18088");
+        assert_eq!(
+            plus_port.releases_base_url,
+            "http://127.0.0.1:18088/releases/v1.0.0"
+        );
+    }
+
     #[test]
     fn derives_github_releases_base_url_from_app_version_when_unset() {
         let derived = AppReleaseConfig::from_env_with(|k| match k {

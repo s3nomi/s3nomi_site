@@ -19,7 +19,7 @@ from botocore.config import Config
 s3 = boto3.client(
     "s3",
     endpoint_url=os.environ.get("AWS_ENDPOINT_URL", "https://s3.s3nomi.net"),
-    region_name="us-east-1",
+    region_name="eu-north-1",
     aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
     aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
     # Explicit path-style (addressing_style = "path", https://s3.s3nomi.net/{bucket}) avoids
@@ -637,11 +637,11 @@ mod unit_tests {
         }
 
         // 2. Python `SYNC_PUT`: path-style S3 config, 300s read_timeout (> 240s gateway sync cap),
-        //    explicit us-east-1 region, env-sourced credentials/bucket, per-call Metadata sync flag,
+        //    explicit eu-north-1 region, env-sourced credentials/bucket, per-call Metadata sync flag,
         //    and 4-coordinate `x-amz-meta-standalone` extraction
         assert!(SYNC_PUT.contains("s3={\"addressing_style\": \"path\"}"));
         assert!(SYNC_PUT.contains("read_timeout=300"));
-        assert!(SYNC_PUT.contains("region_name=\"us-east-1\""));
+        assert!(SYNC_PUT.contains("region_name=\"eu-north-1\""));
         assert!(SYNC_PUT.contains("Metadata={\"s3nomi-sync\": \"true\"}"));
         assert!(SYNC_PUT.contains("x-amz-meta-standalone"));
         assert!(SYNC_PUT.contains("x-s3nomi-standalone: true"));

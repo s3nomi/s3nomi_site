@@ -32,6 +32,9 @@ pub struct ChromeCopy {
     pub view_pricing: &'static str,
     pub rate_limit_title: &'static str,
     pub rate_limit_h1: &'static str,
+    pub alpha_banner_region_aria: &'static str,
+    pub alpha_banner_badge: &'static str,
+    pub alpha_banner_text: &'static str,
 }
 
 const EN: ChromeCopy = ChromeCopy {
@@ -65,6 +68,9 @@ const EN: ChromeCopy = ChromeCopy {
     view_pricing: "View pricing",
     rate_limit_title: "Too Many Requests — S3nomi",
     rate_limit_h1: "Too Many Requests",
+    alpha_banner_region_aria: "Alpha test mode notice",
+    alpha_banner_badge: "ALPHA TEST MODE ONLY",
+    alpha_banner_text: "Autonomi Devnet test environment — invitation required. Stored data is temporary and may be wiped at any time; test checkouts never charge real payment cards.",
 };
 
 const ES: ChromeCopy = ChromeCopy {
@@ -98,6 +104,9 @@ const ES: ChromeCopy = ChromeCopy {
     view_pricing: "Ver precios",
     rate_limit_title: "Demasiadas solicitudes — S3nomi",
     rate_limit_h1: "Demasiadas solicitudes",
+    alpha_banner_region_aria: "Aviso de modo de prueba alfa",
+    alpha_banner_badge: "SOLO MODO DE PRUEBA ALFA",
+    alpha_banner_text: "Entorno de pruebas Autonomi Devnet — se requiere invitación. Los datos almacenados son temporales y pueden borrarse en cualquier momento; los pagos de prueba nunca cobran tarjetas reales.",
 };
 
 const AR: ChromeCopy = ChromeCopy {
@@ -131,6 +140,9 @@ const AR: ChromeCopy = ChromeCopy {
     view_pricing: "عرض الأسعار",
     rate_limit_title: "طلبات كثيرة جدًا — S3nomi",
     rate_limit_h1: "طلبات كثيرة جدًا",
+    alpha_banner_region_aria: "إشعار وضع الاختبار الأولي ألفا",
+    alpha_banner_badge: "وضع اختبار ألفا فقط",
+    alpha_banner_text: "بيئة اختبار Autonomi Devnet — تتطلب دعوة. البيانات المخزّنة مؤقتة وقد تُمسح في أي وقت؛ عمليات الدفع التجريبية لا تخصم أبدًا من البطاقات الحقيقية.",
 };
 
 const ZH: ChromeCopy = ChromeCopy {
@@ -164,6 +176,9 @@ const ZH: ChromeCopy = ChromeCopy {
     view_pricing: "查看定价",
     rate_limit_title: "请求过多 — S3nomi",
     rate_limit_h1: "请求过多",
+    alpha_banner_region_aria: "Alpha 测试模式通知",
+    alpha_banner_badge: "仅限 ALPHA 测试模式",
+    alpha_banner_text: "Autonomi Devnet 测试环境 — 需要邀请码。存储的数据为临时数据，随时可能被清除；测试结账绝不会向真实银行卡扣款。",
 };
 
 const RU: ChromeCopy = ChromeCopy {
@@ -197,6 +212,9 @@ const RU: ChromeCopy = ChromeCopy {
     view_pricing: "Посмотреть тарифы",
     rate_limit_title: "Слишком много запросов — S3nomi",
     rate_limit_h1: "Слишком много запросов",
+    alpha_banner_region_aria: "Уведомление о режиме альфа-тестирования",
+    alpha_banner_badge: "ТОЛЬКО РЕЖИМ АЛЬФА-ТЕСТА",
+    alpha_banner_text: "Тестовая среда Autonomi Devnet — требуется приглашение. Хранимые данные временные и могут быть удалены в любой момент; тестовые платежи никогда не списывают средства с реальных карт.",
 };
 
 const HI: ChromeCopy = ChromeCopy {
@@ -230,6 +248,9 @@ const HI: ChromeCopy = ChromeCopy {
     view_pricing: "मूल्य निर्धारण देखें",
     rate_limit_title: "बहुत अधिक अनुरोध — S3nomi",
     rate_limit_h1: "बहुत अधिक अनुरोध",
+    alpha_banner_region_aria: "अल्फ़ा परीक्षण मोड सूचना",
+    alpha_banner_badge: "केवल अल्फ़ा परीक्षण मोड",
+    alpha_banner_text: "Autonomi Devnet परीक्षण वातावरण — निमंत्रण आवश्यक है। संग्रहीत डेटा अस्थायी है और किसी भी समय मिटाया जा सकता है; परीक्षण चेकआउट कभी भी वास्तविक कार्ड से शुल्क नहीं लेते।",
 };
 
 pub const fn chrome_copy(locale: SiteLocale) -> &'static ChromeCopy {

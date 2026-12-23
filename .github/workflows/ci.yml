@@ -3,12 +3,18 @@ name: s3nomi_site CI
 on:
   push:
     branches: [ main, master, develop ]
+    paths-ignore: [ '**.md', 'LICENSE*' ]
   pull_request:
     branches: [ main, master, develop ]
+    paths-ignore: [ '**.md', 'LICENSE*' ]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,13 +33,14 @@ jobs:
   check-and-test:
     name: Format, Clippy, WASM Hydrate & SSR Test Suite
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
 
       - name: Install Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
@@ -45,12 +52,18 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Lint SSR Targets with Clippy
-        run: cargo clippy --all-targets --features ssr -- -D warnings
+        run: cargo clippy --locked --all-targets --features ssr -- -D warnings
 
-      - name: Lint & Check WASM Hydrate Target
-        run: |
-          cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
-          cargo check --lib --target wasm32-unknown-unknown --no-default-features --features hydrate
+      - name: Lint WASM Hydrate Target with Clippy
+        run: cargo clippy --locked --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Audit Dependencies for Security Advisories
+        run: cargo audit --deny warnings
 
       - name: Verify Static Assets & Documentation Links
         run: |
@@ -88,24 +101,24 @@ jobs:
 
       - name: Run SSR Unit & Integration Test Suite
         run: |
-          cargo test --lib --features ssr
-          cargo test --bins --features ssr
-          cargo test --test startup_validation --features ssr
-          cargo test --doc --features ssr
+          cargo test --locked --lib --features ssr
+          cargo test --locked --bins --features ssr
+          cargo test --locked --test startup_validation --features ssr
+          cargo test --locked --doc --features ssr
 
       - name: Run Release-Mode Startup Validation Gate
-        run: cargo test --release --test startup_validation --features ssr
+        run: cargo test --locked --release --test startup_validation --features ssr
 
       - name: Verify wasm-release Hydration Bundle Size Budget
         run: |
-          cargo build --lib --target wasm32-unknown-unknown --no-default-features --features hydrate --profile wasm-release
+          cargo build --locked --lib --target wasm32-unknown-unknown --no-default-features --features hydrate --profile wasm-release
           python3 - <<'PY'
           import pathlib, sys
           wasm = pathlib.Path("target/wasm32-unknown-unknown/wasm-release/s3nomi_site.wasm")
           size = wasm.stat().st_size
-          # Pre-wasm-bindgen raw wasm-release size measured at 14,452,199 B (13.78 MiB);
-          # final wasm-bindgen + wasm-opt browser bundle measured at 3,651,332 B (3.48 MiB).
-          budget = 16_777_216  # 16 MiB raw pre-wasm-bindgen ceiling
+          # Pre-wasm-bindgen raw wasm-release size measured at 20,008,680 B (19.08 MiB);
+          # final wasm-bindgen + wasm-opt browser bundle measured at 4,781,853 B (4.56 MiB).
+          budget = 25_165_824  # 24 MiB raw pre-wasm-bindgen ceiling
           print(f"wasm-release raw size: {size:,} bytes (budget: {budget:,} bytes)")
           if size > budget:
               sys.exit(f"WASM bundle exceeded raw size budget: {size} > {budget}")

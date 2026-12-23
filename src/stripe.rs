@@ -38,7 +38,7 @@ pub const EEA_EXCLUDED_REFUND_META_KEY: &str = "s3nomi_eea_excluded";
 /// `charge.refunded` / `charge.dispute.created` webhooks never trigger a bogus `"revoke_topup"`.
 pub const PREPAID_CAP_EXCEEDED_REFUND_META_KEY: &str = "s3nomi_prepaid_cap_exceeded";
 
-const EEA_ONLY_PAYMENT_METHOD_TYPES: [&str; 7] = [
+const EEA_ONLY_PAYMENT_METHOD_TYPES: [&str; 12] = [
     "bancontact",
     "ideal",
     "eps",
@@ -46,6 +46,11 @@ const EEA_ONLY_PAYMENT_METHOD_TYPES: [&str; 7] = [
     "blik",
     "giropay",
     "sofort",
+    "multibanco",
+    "twint",
+    "mobilepay",
+    "alma",
+    "revolut_pay",
 ];
 
 /// Returns `true` when `code` (trimmed, ASCII-uppercased) is one of the 30 excluded EEA ISO-3166-1
@@ -221,7 +226,38 @@ pub struct StripeConfig {
     /// and send `customer_update[address]=auto` iff `customer` is bound.
     pub automatic_tax: bool,
     pub automatic_tax_error: Option<String>,
+    /// Optional non-secret Stripe publishable key (`pk_live_...` or `pk_test_...`) enabling
+    /// embedded zero-email `Payment Element` checkouts on `/` and `/pricing`.
+    pub publishable_key: Option<String>,
+    /// `true` when `S3NOMI_DEVNET` is explicitly truthy (`1`/`true`), automatically
+    /// selecting `STRIPE_TEST_*` sandbox credentials and forbidding live Stripe keys.
+    pub devnet_sandbox: bool,
+    pub devnet_sandbox_error: Option<String>,
     pub orders_path: String,
+}
+
+impl Default for StripeConfig {
+    fn default() -> Self {
+        Self {
+            secret_key: None,
+            secret_key_error: None,
+            webhook_secret: None,
+            webhook_secret_error: None,
+            site_url: "http://127.0.0.1:3000".into(),
+            api_base: DEFAULT_STRIPE_API_BASE.into(),
+            price_id: None,
+            pass_price_id: None,
+            starter_pass_price_id: None,
+            topup_price_id: None,
+            portal_config_id: None,
+            automatic_tax: false,
+            automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
+            orders_path: "data/orders.jsonl".into(),
+        }
+    }
 }
 
 impl std::fmt::Debug for StripeConfig {
@@ -246,6 +282,9 @@ impl std::fmt::Debug for StripeConfig {
             .field("portal_config_id", &self.portal_config_id)
             .field("automatic_tax", &self.automatic_tax)
             .field("automatic_tax_error", &self.automatic_tax_error)
+            .field("publishable_key", &self.publishable_key)
+            .field("devnet_sandbox", &self.devnet_sandbox)
+            .field("devnet_sandbox_error", &self.devnet_sandbox_error)
             .field("orders_path", &self.orders_path)
             .finish()
     }
@@ -468,18 +507,102 @@ impl StripeConfig {
                 }
             }
         }
-        let (secret_key, secret_key_error) = get_secret(
-            &mut lookup,
-            &mut read_file,
-            "STRIPE_SECRET_KEY",
-            "STRIPE_SECRET_KEY_FILE",
-        );
-        let (webhook_secret, webhook_secret_error) = get_secret(
-            &mut lookup,
-            &mut read_file,
-            "STRIPE_WEBHOOK_SECRET",
-            "STRIPE_WEBHOOK_SECRET_FILE",
-        );
+        let (devnet_sandbox, devnet_sandbox_error) =
+            match parse_bool_env_flag(lookup("S3NOMI_DEVNET"), "S3NOMI_DEVNET") {
+                Ok(v) => (v, None),
+                Err(err) => (false, Some(err)),
+            };
+
+        let mut used_test_secret_override = false;
+        let (secret_key, secret_key_error) = if devnet_sandbox {
+            let (test_sk, test_sk_err) = get_secret(
+                &mut lookup,
+                &mut read_file,
+                "STRIPE_TEST_SECRET_KEY",
+                "STRIPE_TEST_SECRET_KEY_FILE",
+            );
+            if test_sk.is_some() || test_sk_err.is_some() {
+                let (base_sk, _) = get_secret(
+                    &mut lookup,
+                    &mut read_file,
+                    "STRIPE_SECRET_KEY",
+                    "STRIPE_SECRET_KEY_FILE",
+                );
+                if base_sk.as_deref().is_some_and(|k| {
+                    let t = k.trim();
+                    t.starts_with("sk_live_") || t.starts_with("rk_live_")
+                }) {
+                    used_test_secret_override = true;
+                }
+                (test_sk, test_sk_err)
+            } else {
+                get_secret(
+                    &mut lookup,
+                    &mut read_file,
+                    "STRIPE_SECRET_KEY",
+                    "STRIPE_SECRET_KEY_FILE",
+                )
+            }
+        } else {
+            get_secret(
+                &mut lookup,
+                &mut read_file,
+                "STRIPE_SECRET_KEY",
+                "STRIPE_SECRET_KEY_FILE",
+            )
+        };
+
+        let (webhook_secret, webhook_secret_error) = if devnet_sandbox {
+            let (test_wh, test_wh_err) = get_secret(
+                &mut lookup,
+                &mut read_file,
+                "STRIPE_TEST_WEBHOOK_SECRET",
+                "STRIPE_TEST_WEBHOOK_SECRET_FILE",
+            );
+            if test_wh.is_some() || test_wh_err.is_some() {
+                (test_wh, test_wh_err)
+            } else if used_test_secret_override {
+                (None, None)
+            } else {
+                get_secret(
+                    &mut lookup,
+                    &mut read_file,
+                    "STRIPE_WEBHOOK_SECRET",
+                    "STRIPE_WEBHOOK_SECRET_FILE",
+                )
+            }
+        } else {
+            get_secret(
+                &mut lookup,
+                &mut read_file,
+                "STRIPE_WEBHOOK_SECRET",
+                "STRIPE_WEBHOOK_SECRET_FILE",
+            )
+        };
+
+        let publishable_key = if devnet_sandbox {
+            if let Some(test_pk) = get_plain(&mut lookup, "STRIPE_TEST_PUBLISHABLE_KEY") {
+                Some(test_pk)
+            } else {
+                get_plain(&mut lookup, "STRIPE_PUBLISHABLE_KEY")
+                    .filter(|pk| !(used_test_secret_override && pk.trim().starts_with("pk_live_")))
+            }
+        } else {
+            get_plain(&mut lookup, "STRIPE_PUBLISHABLE_KEY")
+        };
+
+        let resolve_id = |lookup: &mut F, test_var: &str, std_var: &str| -> Option<String> {
+            if devnet_sandbox {
+                if let Some(test_id) = get_plain(lookup, test_var) {
+                    return Some(test_id);
+                }
+                if used_test_secret_override {
+                    return None;
+                }
+            }
+            get_plain(lookup, std_var)
+        };
+
         let (automatic_tax, automatic_tax_error) =
             match parse_bool_env_flag(lookup("STRIPE_AUTOMATIC_TAX"), "STRIPE_AUTOMATIC_TAX") {
                 Ok(v) => (v, None),
@@ -496,13 +619,32 @@ impl StripeConfig {
             api_base: get_plain(&mut lookup, "STRIPE_API_BASE")
                 .map(|s| trim_origin_trailing_slashes(&s))
                 .unwrap_or_else(|| DEFAULT_STRIPE_API_BASE.into()),
-            price_id: get_plain(&mut lookup, "STRIPE_PRICE_ID"),
-            pass_price_id: get_plain(&mut lookup, "STRIPE_PASS_PRICE_ID"),
-            starter_pass_price_id: get_plain(&mut lookup, "STRIPE_STARTER_PASS_PRICE_ID"),
-            topup_price_id: get_plain(&mut lookup, "STRIPE_TOPUP_PRICE_ID"),
-            portal_config_id: get_plain(&mut lookup, "STRIPE_PORTAL_CONFIG_ID"),
+            price_id: resolve_id(&mut lookup, "STRIPE_TEST_PRICE_ID", "STRIPE_PRICE_ID"),
+            pass_price_id: resolve_id(
+                &mut lookup,
+                "STRIPE_TEST_PASS_PRICE_ID",
+                "STRIPE_PASS_PRICE_ID",
+            ),
+            starter_pass_price_id: resolve_id(
+                &mut lookup,
+                "STRIPE_TEST_STARTER_PASS_PRICE_ID",
+                "STRIPE_STARTER_PASS_PRICE_ID",
+            ),
+            topup_price_id: resolve_id(
+                &mut lookup,
+                "STRIPE_TEST_TOPUP_PRICE_ID",
+                "STRIPE_TOPUP_PRICE_ID",
+            ),
+            portal_config_id: resolve_id(
+                &mut lookup,
+                "STRIPE_TEST_PORTAL_CONFIG_ID",
+                "STRIPE_PORTAL_CONFIG_ID",
+            ),
             automatic_tax,
             automatic_tax_error,
+            publishable_key,
+            devnet_sandbox,
+            devnet_sandbox_error,
             orders_path: get_plain(&mut lookup, "ORDERS_FILE")
                 .unwrap_or_else(|| "data/orders.jsonl".into()),
         }
@@ -517,9 +659,52 @@ impl StripeConfig {
     }
 
     /// Returns `true` when loading `STRIPE_SECRET_KEY[_FILE]` or `STRIPE_WEBHOOK_SECRET[_FILE]`
-    /// encountered an explicit error (missing/unreadable/symlink/oversized/non-regular/conflict/non-UTF-8).
+    /// encountered an explicit error (missing/unreadable/symlink/oversized/non-regular/conflict/non-UTF-8)
+    /// or when `S3NOMI_DEVNET=true` conflicts with a live Stripe key.
     pub fn has_explicit_secret_error(&self) -> bool {
-        self.secret_key_error.is_some() || self.webhook_secret_error.is_some()
+        self.secret_key_error.is_some()
+            || self.webhook_secret_error.is_some()
+            || self.devnet_sandbox_error.is_some()
+            || (self.devnet_sandbox && self.is_live_key())
+            || (self.devnet_sandbox
+                && self
+                    .publishable_key
+                    .as_deref()
+                    .is_some_and(|pk| pk.trim().starts_with("pk_live_")))
+            || self.has_publishable_key_mode_mismatch()
+    }
+
+    fn has_publishable_key_mode_mismatch(&self) -> bool {
+        let Some(pk) = self.publishable_key.as_deref().map(str::trim) else {
+            return false;
+        };
+        (self.is_live_key() && pk.starts_with("pk_test_"))
+            || (self.is_test_key() && pk.starts_with("pk_live_"))
+    }
+
+    /// Returns the validated non-secret Stripe publishable key (`pk_live_...` / `pk_test_...`)
+    /// only when it is syntactically well-formed, aligned with `secret_key` live/test mode,
+    /// and never `pk_live_` while `devnet_sandbox` is active.
+    pub fn sanitized_publishable_key(&self) -> Option<String> {
+        let pk = self
+            .publishable_key
+            .as_deref()
+            .and_then(crate::legal::sanitize_stripe_publishable_key)?;
+        if self.devnet_sandbox && pk.starts_with("pk_live_") {
+            return None;
+        }
+        if self.is_live_key() && !pk.starts_with("pk_live_") {
+            return None;
+        }
+        if self.is_test_key() && !pk.starts_with("pk_test_") {
+            return None;
+        }
+        self.secret_key.as_ref()?;
+        Some(pk)
+    }
+
+    pub fn has_valid_publishable_key(&self) -> bool {
+        self.sanitized_publishable_key().is_some()
     }
 
     /// Returns a shallow clone with `webhook_secret` cleared so Leptos SSR route contexts
@@ -666,6 +851,50 @@ impl StripeConfig {
         if let Some(ref err) = self.automatic_tax_error {
             problems.push(err.clone());
         }
+        if let Some(ref err) = self.devnet_sandbox_error {
+            problems.push(err.clone());
+        }
+        if self.devnet_sandbox && self.is_live_key() {
+            problems.push(
+                "S3NOMI_DEVNET=true requires a Stripe sandbox test key (sk_test_/rk_test_ or STRIPE_TEST_SECRET_KEY); refusing live Stripe key in devnet"
+                    .into(),
+            );
+        }
+        if let Some(ref raw_pk) = self.publishable_key {
+            let pk = raw_pk.trim();
+            if raw_pk == INVALID_UTF8_SENTINEL {
+                problems.push("STRIPE_PUBLISHABLE_KEY contains invalid non-UTF-8 bytes".into());
+            } else if !is_visible_ascii_token(pk) {
+                problems.push(
+                    "STRIPE_PUBLISHABLE_KEY must contain only visible ASCII characters without whitespace"
+                        .into(),
+                );
+            } else if !(pk.starts_with("pk_live_") || pk.starts_with("pk_test_")) {
+                problems.push("STRIPE_PUBLISHABLE_KEY must start with pk_live_ or pk_test_".into());
+            } else if crate::legal::sanitize_stripe_publishable_key(pk).is_none() {
+                problems.push(
+                    "STRIPE_PUBLISHABLE_KEY is incomplete or uses a placeholder value".into(),
+                );
+            } else {
+                if self.devnet_sandbox && pk.starts_with("pk_live_") {
+                    problems.push(
+                        "S3NOMI_DEVNET=true requires a Stripe sandbox publishable key (pk_test_ or STRIPE_TEST_PUBLISHABLE_KEY); refusing pk_live_ in devnet"
+                            .into(),
+                    );
+                }
+                if self.is_live_key() && pk.starts_with("pk_test_") {
+                    problems.push(
+                        "STRIPE_PUBLISHABLE_KEY (pk_test_) does not match live STRIPE_SECRET_KEY"
+                            .into(),
+                    );
+                } else if self.is_test_key() && pk.starts_with("pk_live_") {
+                    problems.push(
+                        "STRIPE_PUBLISHABLE_KEY (pk_live_) does not match test STRIPE_SECRET_KEY"
+                            .into(),
+                    );
+                }
+            }
+        }
         if self.site_url == INVALID_UTF8_SENTINEL {
             problems.push("SITE_URL contains invalid non-UTF-8 bytes".into());
         } else if !(self.site_url.starts_with("http://") || self.site_url.starts_with("https://")) {
@@ -717,6 +946,70 @@ impl StripeConfig {
                 "STRIPE_WEBHOOK_SECRET uses the hardcoded staging secret in production".into(),
             );
         }
+        if let Some(ref pk) = self.publishable_key
+            && pk != INVALID_UTF8_SENTINEL
+            && pk.trim().starts_with("pk_test_")
+        {
+            problems.push("STRIPE_PUBLISHABLE_KEY is a test-mode key in production".into());
+        }
+        problems
+    }
+
+    /// Production-edge checks for public HTTPS devnet alpha mode (`LEPTOS_ENV=PROD` +
+    /// `S3NOMI_DEVNET=true`):
+    /// - Enforces non-loopback `https://` `SITE_URL` and default `STRIPE_API_BASE`.
+    /// - Unconditionally rejects any live Stripe key (`sk_live_`, `rk_live_`, `pk_live_`).
+    /// - Allows either an empty Stripe secret key (for `skip_stripe`-only invite testing) OR
+    ///   Stripe Sandbox test keys (`sk_test_`/`rk_test_`) paired with a valid non-demo `whsec_`
+    ///   webhook secret (and optional `pk_test_` publishable key + `price_` IDs).
+    /// - Allows `STRIPE_AUTOMATIC_TAX` to be either `true` or `false`.
+    pub fn validate_production_devnet_alpha(&self) -> Vec<String> {
+        let mut problems = self.validate();
+        let allow_empty_stripe = self.secret_key_str().is_none() && self.secret_key_error.is_none();
+        if allow_empty_stripe {
+            problems.retain(|p| {
+                p != "STRIPE_SECRET_KEY is not set" && p != "STRIPE_WEBHOOK_SECRET is not set"
+            });
+        }
+        if !self.site_url.starts_with("https://") {
+            problems.push("SITE_URL must be https:// in production".into());
+        }
+        if site_url_points_to_local_or_private(&self.site_url) {
+            problems
+                .push("SITE_URL points at localhost or a non-public address in production".into());
+        }
+        if self.api_base.trim_end_matches('/') != DEFAULT_STRIPE_API_BASE {
+            problems.push("STRIPE_API_BASE must be https://api.stripe.com in production".into());
+        }
+        if let Some(k) = self.secret_key_str()
+            && k != INVALID_UTF8_SENTINEL
+        {
+            if k.starts_with("sk_live_") || k.starts_with("rk_live_") {
+                problems.push(
+                    "S3NOMI_DEVNET=true requires a Stripe sandbox test key (sk_test_/rk_test_ or STRIPE_TEST_SECRET_KEY); refusing live Stripe key in devnet"
+                        .into(),
+                );
+            } else if !(k.starts_with("sk_test_") || k.starts_with("rk_test_")) {
+                problems.push(
+                    "STRIPE_SECRET_KEY must start with sk_test_ or rk_test_ in devnet alpha mode"
+                        .into(),
+                );
+            }
+        }
+        if self.webhook_secret_str() == Some(INSECURE_STAGING_WEBHOOK_SECRET) {
+            problems.push(
+                "STRIPE_WEBHOOK_SECRET uses the hardcoded staging secret in production".into(),
+            );
+        }
+        if let Some(ref pk) = self.publishable_key
+            && pk != INVALID_UTF8_SENTINEL
+            && pk.trim().starts_with("pk_live_")
+        {
+            problems.push(
+                "S3NOMI_DEVNET=true requires a Stripe sandbox publishable key (pk_test_ or STRIPE_TEST_PUBLISHABLE_KEY); refusing pk_live_ in devnet"
+                    .into(),
+            );
+        }
         problems
     }
 }
@@ -729,23 +1022,31 @@ fn read_beta_invite_file_zeroizing(path: &str) -> Result<Zeroizing<Vec<u8>>, Str
     crate::orders::read_secret_file_zeroizing(path, "S3NOMI_BETA_INVITE_CODE_FILE")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteMatch {
+    Invalid,
+    MultiUse,
+    SingleUse,
+}
+
 #[derive(Clone)]
 struct BetaInviteVerifier {
     hash_key: Zeroizing<[u8; 32]>,
-    digests: Vec<Zeroizing<[u8; 32]>>,
+    entries: Vec<(Zeroizing<[u8; 32]>, bool)>,
 }
 
 impl std::fmt::Debug for BetaInviteVerifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BetaInviteVerifier")
             .field("hash_key", &"[REDACTED]")
-            .field("digests", &"[REDACTED]")
+            .field("entries", &"[REDACTED]")
             .finish()
     }
 }
 
 fn compile_invite_verifier(raw_csv: &str) -> Result<Option<Arc<BetaInviteVerifier>>, String> {
-    let mut count = 0usize;
+    let mut parsed_entries: Vec<(&str, bool)> = Vec::new();
+    let mut seen_codes: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for token in raw_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         if token.len() > BETA_INVITE_CODE_MAX_BYTES || token.bytes().any(|b| b.is_ascii_control()) {
             return Err(
@@ -753,22 +1054,34 @@ fn compile_invite_verifier(raw_csv: &str) -> Result<Option<Arc<BetaInviteVerifie
                     .into(),
             );
         }
-        count += 1;
+        let (code, single_use) = if let Some(rest) = token.strip_prefix("once:") {
+            let trimmed_code = rest.trim();
+            if trimmed_code.is_empty() {
+                return Err("S3NOMI_BETA_INVITE_CODE once: entry must not be empty".into());
+            }
+            (trimmed_code, true)
+        } else {
+            (token, false)
+        };
+        if !seen_codes.insert(code) {
+            return Err("S3NOMI_BETA_INVITE_CODE contains duplicate invite code entries".into());
+        }
+        parsed_entries.push((code, single_use));
     }
-    if count == 0 {
+    if parsed_entries.is_empty() {
         return Ok(None);
     }
     let mut hash_key = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(hash_key.as_mut())
         .map_err(|e| format!("CSPRNG failed while initializing beta invite verifier: {e}"))?;
-    let mut digests = Vec::with_capacity(count);
-    for code in raw_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    let mut entries = Vec::with_capacity(parsed_entries.len());
+    for (code, single_use) in parsed_entries {
         let mut hash = blake3::keyed_hash(&hash_key, code.as_bytes());
         let digest = Zeroizing::new(*hash.as_bytes());
         hash.zeroize();
-        digests.push(digest);
+        entries.push((digest, single_use));
     }
-    Ok(Some(Arc::new(BetaInviteVerifier { hash_key, digests })))
+    Ok(Some(Arc::new(BetaInviteVerifier { hash_key, entries })))
 }
 
 fn parse_bool_env_flag(
@@ -807,12 +1120,15 @@ fn push_gate_error(slot: &mut Option<String>, msg: String) {
     }
 }
 
-/// Optional closed-beta launch gate controlling new-account checkout pauses (`S3NOMI_CHECKOUT_PAUSED`)
-/// and constant-time invite verification (`S3NOMI_BETA_INVITE_CODE_FILE` / `S3NOMI_BETA_INVITE_CODE`).
+/// Optional closed-beta / devnet-alpha launch gate controlling new-account checkout pauses
+/// (`S3NOMI_CHECKOUT_PAUSED`) and constant-time invite verification (`S3NOMI_BETA_INVITE_CODE_FILE`
+/// / `S3NOMI_BETA_INVITE_CODE`). When `S3NOMI_DEVNET=true`, invitation-only mode is automatically
+/// enabled and `once:<CODE>` single-use entries are supported alongside shared codes.
 /// Defaults to general availability (`is_paused() == false`, `is_invite_required() == false`).
 #[derive(Clone, Default)]
 pub struct BetaCheckoutGate {
     checkout_paused: bool,
+    devnet_mode: bool,
     invite_required: bool,
     verifier: Option<Arc<BetaInviteVerifier>>,
     config_error: Option<String>,
@@ -822,6 +1138,7 @@ impl std::fmt::Debug for BetaCheckoutGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BetaCheckoutGate")
             .field("checkout_paused", &self.checkout_paused)
+            .field("devnet_mode", &self.devnet_mode)
             .field("invite_required", &self.invite_required)
             .field("verifier", &self.verifier.as_ref().map(|_| "[REDACTED]"))
             .field("config_error", &self.config_error)
@@ -847,11 +1164,20 @@ impl BetaCheckoutGate {
         R: FnMut(&str) -> Result<Zeroizing<Vec<u8>>, String>,
     {
         let mut config_error = None;
-        let checkout_paused = match parse_checkout_paused_flag(lookup("S3NOMI_CHECKOUT_PAUSED")) {
+        let mut checkout_paused = match parse_checkout_paused_flag(lookup("S3NOMI_CHECKOUT_PAUSED"))
+        {
             Ok(paused) => paused,
             Err(err) => {
                 push_gate_error(&mut config_error, err);
                 true
+            }
+        };
+        let devnet_mode = match parse_bool_env_flag(lookup("S3NOMI_DEVNET"), "S3NOMI_DEVNET") {
+            Ok(devnet) => devnet,
+            Err(err) => {
+                push_gate_error(&mut config_error, err);
+                checkout_paused = true;
+                false
             }
         };
 
@@ -906,11 +1232,12 @@ impl BetaCheckoutGate {
                     (true, None)
                 }
             },
-            Ok(None) => (false, None),
+            Ok(None) => (devnet_mode, None),
         };
 
         Self {
             checkout_paused,
+            devnet_mode,
             invite_required,
             verifier,
             config_error,
@@ -925,10 +1252,19 @@ impl BetaCheckoutGate {
     }
 
     pub fn from_codes_csv(paused: bool, raw_csv: &str) -> Result<Self, String> {
+        Self::with_devnet_codes_csv(paused, false, raw_csv)
+    }
+
+    pub fn with_devnet_codes_csv(
+        paused: bool,
+        devnet_mode: bool,
+        raw_csv: &str,
+    ) -> Result<Self, String> {
         if raw_csv.is_empty() {
             return Ok(Self {
                 checkout_paused: paused,
-                invite_required: false,
+                devnet_mode,
+                invite_required: devnet_mode,
                 verifier: None,
                 config_error: None,
             });
@@ -941,6 +1277,7 @@ impl BetaCheckoutGate {
         };
         Ok(Self {
             checkout_paused: paused,
+            devnet_mode,
             invite_required: true,
             verifier: Some(verifier),
             config_error: None,
@@ -951,8 +1288,16 @@ impl BetaCheckoutGate {
         self.checkout_paused
     }
 
+    pub fn is_devnet_mode(&self) -> bool {
+        self.devnet_mode
+    }
+
     pub fn is_invite_required(&self) -> bool {
         self.invite_required
+    }
+
+    pub fn has_configured_verifier(&self) -> bool {
+        self.verifier.is_some()
     }
 
     pub fn config_error(&self) -> Option<&str> {
@@ -967,17 +1312,17 @@ impl BetaCheckoutGate {
         }
     }
 
-    /// Constant-time verification over keyed 32-byte BLAKE3 digests of configured invite codes.
-    /// Fails closed whenever configuration is invalid or an invite verifier is absent while required.
-    pub fn verify_invite_code(&self, candidate: &str) -> bool {
+    /// Constant-time classification over keyed 32-byte BLAKE3 digests of configured invite codes,
+    /// distinguishing shared multi-use codes from `once:` single-use entries.
+    pub fn classify_invite_code(&self, candidate: &str) -> InviteMatch {
         if self.config_error.is_some() {
-            return false;
+            return InviteMatch::Invalid;
         }
         if !self.invite_required {
-            return true;
+            return InviteMatch::MultiUse;
         }
         let Some(v) = &self.verifier else {
-            return false;
+            return InviteMatch::Invalid;
         };
         let trimmed = candidate.trim();
         let valid_shape = subtle::Choice::from(
@@ -988,32 +1333,207 @@ impl BetaCheckoutGate {
         let mut hash = blake3::keyed_hash(&v.hash_key, trimmed.as_bytes());
         let cand_digest = Zeroizing::new(*hash.as_bytes());
         hash.zeroize();
-        let mut matched = subtle::Choice::from(0u8);
-        for d in &v.digests {
-            matched |= d.as_slice().ct_eq(cand_digest.as_slice());
+        let mut matched_multi = subtle::Choice::from(0u8);
+        let mut matched_single = subtle::Choice::from(0u8);
+        for (d, single_use) in &v.entries {
+            let eq = d.as_slice().ct_eq(cand_digest.as_slice());
+            let is_single = subtle::Choice::from(*single_use as u8);
+            matched_single |= eq & is_single;
+            matched_multi |= eq & !is_single;
         }
-        bool::from(matched & valid_shape)
+        if bool::from(matched_multi & valid_shape) {
+            InviteMatch::MultiUse
+        } else if bool::from(matched_single & valid_shape) {
+            InviteMatch::SingleUse
+        } else {
+            InviteMatch::Invalid
+        }
+    }
+
+    /// Constant-time verification over keyed 32-byte BLAKE3 digests of configured invite codes.
+    /// Fails closed whenever configuration is invalid or an invite verifier is absent while required.
+    pub fn verify_invite_code(&self, candidate: &str) -> bool {
+        !matches!(self.classify_invite_code(candidate), InviteMatch::Invalid)
     }
 }
 
-/// Validates that `id` is a syntactically well-formed Checkout Session identifier (`cs_` prefix,
-/// length `4..=128`, ASCII `[A-Za-z0-9_-]`). Rejects `evt_*` and `in_*` references so non-secret
-/// event/invoice IDs can never be used as bearer capability tokens on `/welcome` or `/api/order-status`.
+/// Metadata key stamped onto Stripe Checkout Sessions, PaymentIntents, Subscriptions, and Invoices
+/// holding **only** the keyed-BLAKE3 hex digest (never the raw invite code) of a `once:<CODE>`
+/// single-use invitation so it is permanently burned on paid settlement and never on abandonment.
+pub const ONCE_INVITE_DIGEST_META_KEY: &str = "s3nomi_once_invite_digest";
+
+/// In-memory TTL for a reserved `once:<CODE>` single-use invitation while awaiting Stripe checkout
+/// payment completion or cancellation/expiration.
+pub const PENDING_ONCE_INVITE_TTL: Duration = Duration::from_secs(30 * 60);
+
+const MAX_PENDING_ONCE_INVITES: usize = 4_096;
+
+/// Immutable Stripe dispute-evidence metadata keys confirming explicit pre-checkout scrollwrap +
+/// clickwrap Terms of Service acceptance and unconditional final-sale refund waiver.
+pub const TOS_ACCEPTED_META_KEY: &str = "s3nomi_tos_accepted";
+pub const TOS_VERSION_META_KEY: &str = "s3nomi_tos_version";
+pub const REFUND_WAIVER_META_KEY: &str = "s3nomi_refund_waiver";
+pub const REFUND_WAIVER_META_VALUE: &str = "final_non_refundable_scrollwrap";
+
+fn append_tos_evidence_metadata(form: &mut Vec<(String, String)>, nested_prefix: Option<&str>) {
+    let tos_ver = crate::legal::UPDATED_ISO;
+    form.push((format!("metadata[{TOS_ACCEPTED_META_KEY}]"), "true".into()));
+    form.push((format!("metadata[{TOS_VERSION_META_KEY}]"), tos_ver.into()));
+    form.push((
+        format!("metadata[{REFUND_WAIVER_META_KEY}]"),
+        REFUND_WAIVER_META_VALUE.into(),
+    ));
+    if let Some(pfx) = nested_prefix {
+        form.push((format!("{pfx}[{TOS_ACCEPTED_META_KEY}]"), "true".into()));
+        form.push((format!("{pfx}[{TOS_VERSION_META_KEY}]"), tos_ver.into()));
+        form.push((
+            format!("{pfx}[{REFUND_WAIVER_META_KEY}]"),
+            REFUND_WAIVER_META_VALUE.into(),
+        ));
+    }
+}
+
+/// Metadata key stamped onto Payment Element `PaymentIntent`s (and `Subscription`s) holding the
+/// 256-bit (43-char base64url) bearer capability token required to poll `/api/order-status` or
+/// claim `AWS_SECRET_ACCESS_KEY` on `/welcome`.
+pub const PAYMENT_ELEMENT_CLAIM_CAP_META_KEY: &str = "s3nomi_claim_cap";
+
+fn is_valid_claim_cap_43(s: &str) -> bool {
+    s.len() == 43
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Parses a Payment Element capability session identifier (`pei_{live|test}_{43_b64url}_{pi_id}`),
+/// returning `(is_live, claim_cap_43, payment_intent_id)`.
+pub fn parse_payment_element_session_id(id: &str) -> Option<(bool, &str, &str)> {
+    let trimmed = id.trim();
+    if trimmed.len() > 128 {
+        return None;
+    }
+    let (is_live, rest) = if let Some(r) = trimmed.strip_prefix("pei_live_") {
+        (true, r)
+    } else {
+        let r = trimmed.strip_prefix("pei_test_")?;
+        (false, r)
+    };
+    if rest.len() < 48 || rest.as_bytes().get(43) != Some(&b'_') {
+        return None;
+    }
+    let cap = &rest[..43];
+    let pi_id = &rest[44..];
+    if !is_valid_claim_cap_43(cap) || !is_valid_stripe_payment_intent_id(pi_id) {
+        return None;
+    }
+    Some((is_live, cap, pi_id))
+}
+
+pub fn is_valid_payment_element_session_id(id: &str) -> bool {
+    parse_payment_element_session_id(id).is_some()
+}
+
+pub fn is_valid_stripe_payment_element_session_id(cfg: &StripeConfig, session_id: &str) -> bool {
+    let Some((is_live_sid, _, _)) = parse_payment_element_session_id(session_id) else {
+        return false;
+    };
+    if cfg.is_live_key() && !is_live_sid {
+        return false;
+    }
+    if cfg.is_test_key() && is_live_sid {
+        return false;
+    }
+    true
+}
+
+pub fn is_valid_stripe_claim_session_id(cfg: &StripeConfig, session_id: &str) -> bool {
+    is_valid_stripe_checkout_session_id(cfg, session_id)
+        || is_valid_stripe_payment_element_session_id(cfg, session_id)
+}
+
+fn verify_payment_element_claim_cap_ct(expected_cap: &str, actual_cap: &str) -> bool {
+    expected_cap.len() == 43
+        && actual_cap.len() == 43
+        && bool::from(expected_cap.as_bytes().ct_eq(actual_cap.as_bytes()))
+}
+
+pub fn reconstruct_payment_element_session_id_from_meta(
+    meta_sources: &[&serde_json::Value],
+    payment_intent_id: Option<&str>,
+    livemode: Option<bool>,
+    cfg: Option<&StripeConfig>,
+) -> Option<String> {
+    if let Some(explicit) = non_empty_field(meta_sources, "session_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|id| is_valid_checkout_session_id(id))
+    {
+        return Some(explicit.to_owned());
+    }
+    let cap = non_empty_field(meta_sources, PAYMENT_ELEMENT_CLAIM_CAP_META_KEY)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|c| is_valid_claim_cap_43(c))?;
+    let pi_id = payment_intent_id
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_payment_intent_id(id))?;
+    let is_live = livemode.or_else(|| {
+        cfg.and_then(|c| {
+            if c.is_live_key() {
+                Some(true)
+            } else if c.is_test_key() {
+                Some(false)
+            } else {
+                None
+            }
+        })
+    })?;
+    let mode_tag = if is_live { "live" } else { "test" };
+    let candidate = format!("pei_{mode_tag}_{cap}_{pi_id}");
+    is_valid_payment_element_session_id(&candidate).then_some(candidate)
+}
+
+/// Validates that `id` is a syntactically well-formed Checkout Session (`cs_` prefix) or
+/// 256-bit Payment Element capability identifier (`pei_{live|test}_{43_b64url}_{pi_id}`),
+/// length `4..=128`, ASCII `[A-Za-z0-9_-]`. Rejects bare `pi_*`, `evt_*`, and `in_*` references so
+/// non-secret payment/event/invoice IDs can never be used as bearer capability tokens on `/welcome`.
 pub fn is_valid_checkout_session_id(id: &str) -> bool {
     let trimmed = id.trim();
-    trimmed.len() >= 4
+    (trimmed.len() >= 4
         && trimmed.len() <= 128
         && trimmed.starts_with("cs_")
         && trimmed
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        || is_valid_payment_element_session_id(trimmed)
+}
+
+pub const DEVNET_SKIP_SESSION_PREFIX: &str = "cs_test_skip_";
+
+pub fn is_valid_devnet_skip_session_id(sid: &str) -> bool {
+    let trimmed = sid.trim();
+    trimmed.len() == DEVNET_SKIP_SESSION_PREFIX.len() + 43
+        && trimmed
+            .strip_prefix(DEVNET_SKIP_SESSION_PREFIX)
+            .is_some_and(is_valid_claim_cap_43)
+}
+
+pub fn mint_devnet_skip_session_id() -> Result<String, String> {
+    let mut raw = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(raw.as_mut())
+        .map_err(|e| format!("CSPRNG failed minting devnet skip session_id: {e}"))?;
+    let cap = crate::vault_kit::encode_base64url_nopad(raw.as_ref())
+        .map_err(|e| format!("base64url encoding failed for devnet skip session_id: {e}"))?;
+    Ok(format!("{DEVNET_SKIP_SESSION_PREFIX}{}", cap.as_str()))
 }
 
 /// Validates that `session_id` is eligible for an outbound `GET /v1/checkout/sessions/{id}` call to Stripe:
 /// requires `cs_live_` or `cs_test_` prefix, total length `20..=128`, ASCII `[A-Za-z0-9_-]`, and
-/// live/test prefix alignment with `cfg.secret_key`.
+/// live/test prefix alignment with `cfg.secret_key`. Never permits `cs_test_skip_*` devnet skip tokens.
 pub fn is_valid_stripe_checkout_session_id(cfg: &StripeConfig, session_id: &str) -> bool {
     let sid = session_id.trim();
+    if sid.starts_with(DEVNET_SKIP_SESSION_PREFIX) {
+        return false;
+    }
     if sid.len() < 20
         || sid.len() > 128
         || !sid
@@ -1565,6 +2085,7 @@ struct StripeLookupGuardInner {
     ip_hasher: EphemeralIpHasher,
     minted_sessions: HashMap<String, Instant>,
     negative_cache: HashMap<String, Instant>,
+    pending_once_invites: HashMap<[u8; 32], Instant>,
     local_probe_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     per_ip_buckets: HashMap<[u8; 16], TokenBucket>,
     minted_global: TokenBucket,
@@ -1576,6 +2097,7 @@ impl StripeLookupGuardInner {
         self.ip_hasher.maybe_rotate(now);
         self.minted_sessions.retain(|_, exp| *exp > now);
         self.negative_cache.retain(|_, exp| *exp > now);
+        self.pending_once_invites.retain(|_, exp| *exp > now);
         sweep_token_buckets(&mut self.local_probe_ip_buckets, now);
         sweep_token_buckets(&mut self.per_ip_buckets, now);
     }
@@ -1678,6 +2200,7 @@ impl StripeLookupGuard {
             ip_hasher: EphemeralIpHasher::new_at(now),
             minted_sessions: HashMap::new(),
             negative_cache: HashMap::new(),
+            pending_once_invites: HashMap::new(),
             local_probe_ip_buckets: HashMap::new(),
             per_ip_buckets: HashMap::new(),
             minted_global: TokenBucket::new(limits.minted_burst, now),
@@ -1807,6 +2330,44 @@ impl StripeLookupGuard {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.negative_cache.remove(sid);
         g.minted_sessions.remove(sid);
+    }
+
+    /// Acquires a bounded in-memory pending reservation for a `once:<CODE>` invite digest
+    /// (`PENDING_ONCE_INVITE_TTL` = 30m) so concurrent checkouts cannot double-spend the code
+    /// before payment settles while abandoned/declined checkouts never permanently burn it.
+    pub fn try_reserve_once_invite(&self, digest: &[u8; 32]) -> bool {
+        self.try_reserve_once_invite_at(digest, Instant::now())
+    }
+
+    pub fn try_reserve_once_invite_at(&self, digest: &[u8; 32], now: Instant) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&exp) = g.pending_once_invites.get(digest) {
+            if exp > now {
+                return false;
+            }
+            g.pending_once_invites.remove(digest);
+        }
+        if g.pending_once_invites.len() >= MAX_PENDING_ONCE_INVITES {
+            g.pending_once_invites.retain(|_, exp| *exp > now);
+            if g.pending_once_invites.len() >= MAX_PENDING_ONCE_INVITES {
+                return false;
+            }
+        }
+        g.pending_once_invites
+            .insert(*digest, now + PENDING_ONCE_INVITE_TTL);
+        true
+    }
+
+    pub fn release_once_invite(&self, digest: &[u8; 32]) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.pending_once_invites.remove(digest);
+    }
+
+    pub fn is_once_invite_reserved_at(&self, digest: &[u8; 32], now: Instant) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.pending_once_invites
+            .get(digest)
+            .is_some_and(|&exp| exp > now)
     }
 
     pub fn check_before_stripe_lookup(
@@ -3243,6 +3804,17 @@ pub async fn create_checkout_session_with_locale_tracked(
     locale: crate::i18n::SiteLocale,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<(String, String), String> {
+    create_checkout_session_with_locale_and_invite_tracked(cfg, locale, None, guard).await
+}
+
+/// Like [`create_checkout_session_with_locale_tracked`], attaching an optional keyed-BLAKE3
+/// single-use invite digest (`s3nomi_once_invite_digest`, never raw invite code) to metadata.
+pub async fn create_checkout_session_with_locale_and_invite_tracked(
+    cfg: &StripeConfig,
+    locale: crate::i18n::SiteLocale,
+    once_invite_digest_hex: Option<&str>,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<(String, String), String> {
     let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
     let base_site = cfg.site_url.trim_end_matches('/');
     let pfx = locale.path_prefix();
@@ -3254,13 +3826,20 @@ pub async fn create_checkout_session_with_locale_tracked(
             "success_url".into(),
             format!("{base_site}{pfx}/welcome?session_id={{CHECKOUT_SESSION_ID}}"),
         ),
-        ("cancel_url".into(), format!("{base_site}{pfx}/pricing")),
-        ("allow_promotion_codes".into(), "true".into()),
+        (
+            "cancel_url".into(),
+            format!("{base_site}{pfx}/pricing?annual_fallback=1"),
+        ),
         ("billing_address_collection".into(), "required".into()),
+        (
+            "payment_method_options[card][request_three_d_secure]".into(),
+            "any".into(),
+        ),
         (
             "custom_text[submit][message]".into(),
             format!(
-                "By subscribing you agree to the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy). \
+                "Immediate provisioning: all sales are final and non-refundable upon checkout. \
+                 By subscribing you accept the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy). \
                  Data is encrypted client-side; we cannot recover lost keys."
             ),
         ),
@@ -3305,6 +3884,20 @@ pub async fn create_checkout_session_with_locale_tracked(
         }
     }
 
+    if let Some(hex_digest) = once_invite_digest_hex
+        .map(str::trim)
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        form.push((
+            format!("metadata[{ONCE_INVITE_DIGEST_META_KEY}]"),
+            hex_digest.to_ascii_lowercase(),
+        ));
+        form.push((
+            format!("subscription_data[metadata][{ONCE_INVITE_DIGEST_META_KEY}]"),
+            hex_digest.to_ascii_lowercase(),
+        ));
+    }
+    append_tos_evidence_metadata(&mut form, Some("subscription_data[metadata]"));
     append_automatic_tax_params(cfg, &mut form);
     let res = send_checkout_form(cfg, key, &form, guard).await;
     for (_, val) in &mut form {
@@ -3455,6 +4048,19 @@ pub async fn create_pass_checkout_session_with_locale_tracked(
     locale: crate::i18n::SiteLocale,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<(String, String), String> {
+    create_pass_checkout_session_with_locale_and_invite_tracked(cfg, plan, locale, None, guard)
+        .await
+}
+
+/// Like [`create_pass_checkout_session_with_locale_tracked`], attaching an optional keyed-BLAKE3
+/// single-use invite digest (`s3nomi_once_invite_digest`, never raw invite code) to metadata.
+pub async fn create_pass_checkout_session_with_locale_and_invite_tracked(
+    cfg: &StripeConfig,
+    plan: CheckoutPassPlan,
+    locale: crate::i18n::SiteLocale,
+    once_invite_digest_hex: Option<&str>,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<(String, String), String> {
     let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
     let base_site = cfg.site_url.trim_end_matches('/');
     let pfx = locale.path_prefix();
@@ -3471,12 +4077,12 @@ pub async fn create_pass_checkout_session_with_locale_tracked(
             format!("{base_site}{pfx}/welcome?session_id={{CHECKOUT_SESSION_ID}}"),
         ),
         ("cancel_url".into(), format!("{base_site}{pfx}/pricing")),
-        ("allow_promotion_codes".into(), "true".into()),
         ("billing_address_collection".into(), "required".into()),
         (
             "custom_text[submit][message]".into(),
             format!(
-                "One-time prepaid pass (no auto-renew). By purchasing you agree to the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy). \
+                "One-time prepaid pass (no auto-renew). Immediate provisioning: all sales are final and non-refundable upon checkout. \
+                 By purchasing you accept the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy). \
                  Data is encrypted client-side; we cannot recover lost keys."
             ),
         ),
@@ -3504,6 +4110,20 @@ pub async fn create_pass_checkout_session_with_locale_tracked(
             duration_str,
         ),
     ];
+    if let Some(hex_digest) = once_invite_digest_hex
+        .map(str::trim)
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        form.push((
+            format!("metadata[{ONCE_INVITE_DIGEST_META_KEY}]"),
+            hex_digest.to_ascii_lowercase(),
+        ));
+        form.push((
+            format!("payment_intent_data[metadata][{ONCE_INVITE_DIGEST_META_KEY}]"),
+            hex_digest.to_ascii_lowercase(),
+        ));
+    }
+    append_tos_evidence_metadata(&mut form, Some("payment_intent_data[metadata]"));
     append_pass_plan_line_item(cfg, plan, &mut form);
     append_automatic_tax_params(cfg, &mut form);
 
@@ -3546,8 +4166,15 @@ pub async fn create_renew_checkout_session_with_auth_plan_and_locale_tracked(
             format!("{base_site}{pfx}/welcome?session_id={{CHECKOUT_SESSION_ID}}"),
         ),
         ("cancel_url".into(), format!("{base_site}{pfx}/pricing")),
-        ("allow_promotion_codes".into(), "true".into()),
         ("billing_address_collection".into(), "required".into()),
+        (
+            "custom_text[submit][message]".into(),
+            format!(
+                "One-time pass renewal (no auto-renew). Immediate provisioning: all sales are final and non-refundable upon checkout. \
+                 By purchasing you accept the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy). \
+                 Data is encrypted client-side; we cannot recover lost keys."
+            ),
+        ),
         ("client_reference_id".into(), ak.clone()),
         ("line_items[0][quantity]".into(), "1".into()),
         ("metadata[order_type]".into(), "renewal".into()),
@@ -3586,10 +4213,11 @@ pub async fn create_renew_checkout_session_with_auth_plan_and_locale_tracked(
     if secret_authenticated
         && let Some(cid) = customer_id
             .map(str::trim)
-            .filter(|c| is_valid_stripe_customer_id(c))
+            .filter(|c| is_bindable_stripe_customer_id(c))
     {
         form.push(("customer".into(), cid.to_owned()));
     }
+    append_tos_evidence_metadata(&mut form, Some("payment_intent_data[metadata]"));
     append_pass_plan_line_item(cfg, plan, &mut form);
     append_automatic_tax_params(cfg, &mut form);
 
@@ -3599,7 +4227,7 @@ pub async fn create_renew_checkout_session_with_auth_plan_and_locale_tracked(
             if secret_authenticated
                 && customer_id
                     .map(str::trim)
-                    .is_some_and(is_valid_stripe_customer_id)
+                    .is_some_and(is_bindable_stripe_customer_id)
                 && err.contains("resource_missing") =>
         {
             form.retain(|(k, _)| k != "customer" && k != "customer_update[address]");
@@ -3648,6 +4276,11 @@ pub fn is_valid_stripe_customer_id(customer_id: &str) -> bool {
         && trimmed[4..]
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+pub fn is_bindable_stripe_customer_id(customer_id: &str) -> bool {
+    let trimmed = customer_id.trim();
+    is_valid_stripe_customer_id(trimmed) && !trimmed.starts_with("cus_devskip_")
 }
 
 /// Validates that `charge_id` is a syntactically well-formed Stripe Charge ID
@@ -3790,17 +4423,18 @@ pub async fn create_topup_checkout_session_with_auth_quantity_and_locale_tracked
             "cancel_url".into(),
             format!("{base_site}{pfx}/pricing#topup"),
         ),
-        ("allow_promotion_codes".into(), "true".into()),
         ("billing_address_collection".into(), "required".into()),
         (
             "custom_text[submit][message]".into(),
             format!(
-                "Applies {total_quota_gb} GiB directly to S3 Access Key {ak} (current month's allowance + annual cap, \
-                 carrying over until exhausted or the end of your annual term). Subject to the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy)."
+                "Applies {total_quota_gb} GiB directly to S3 Access Key {ak}. Immediate provisioning: all sales are final and non-refundable upon checkout. \
+                 By purchasing you accept the Terms ({base_site}{pfx}/terms) and Privacy Policy ({base_site}{pfx}/privacy). \
+                 Data is encrypted client-side; we cannot recover lost keys."
             ),
         ),
         ("line_items[0][quantity]".into(), quantity.to_string()),
         ("metadata[order_type]".into(), "topup".into()),
+        ("metadata[auto_renew]".into(), "false".into()),
         ("metadata[access_key_id]".into(), ak.clone()),
         ("metadata[unit_quota_gb]".into(), TOPUP_QUOTA_GB.to_string()),
         ("metadata[topup_quantity]".into(), quantity.to_string()),
@@ -3809,6 +4443,10 @@ pub async fn create_topup_checkout_session_with_auth_quantity_and_locale_tracked
         (
             "payment_intent_data[metadata][order_type]".into(),
             "topup".into(),
+        ),
+        (
+            "payment_intent_data[metadata][auto_renew]".into(),
+            "false".into(),
         ),
         (
             "payment_intent_data[metadata][access_key_id]".into(),
@@ -3831,6 +4469,7 @@ pub async fn create_topup_checkout_session_with_auth_quantity_and_locale_tracked
             auth_flag.into(),
         ),
     ];
+    append_tos_evidence_metadata(&mut base_form, Some("payment_intent_data[metadata]"));
     match &cfg.topup_price_id {
         Some(id) => {
             base_form.push(("line_items[0][price]".into(), id.clone()));
@@ -3862,7 +4501,7 @@ pub async fn create_topup_checkout_session_with_auth_quantity_and_locale_tracked
     if secret_authenticated
         && let Some(cid) = customer_id
             .map(str::trim)
-            .filter(|c| is_valid_stripe_customer_id(c))
+            .filter(|c| is_bindable_stripe_customer_id(c))
     {
         let mut with_customer = base_form.clone();
         with_customer.push(("customer".into(), cid.to_owned()));
@@ -3982,7 +4621,7 @@ pub async fn create_billing_portal_session_for_locale(
     locale: crate::i18n::SiteLocale,
 ) -> Result<String, BillingPortalError> {
     let cid = customer_id.trim();
-    if !is_valid_stripe_customer_id(cid) {
+    if !is_bindable_stripe_customer_id(cid) {
         return Err(BillingPortalError::InvalidCustomerId);
     }
     let key = cfg
@@ -4106,11 +4745,1731 @@ pub enum CheckoutSessionLookup {
 /// - Requires strict `cs_live_` / `cs_test_` prefix & length (`20..=128`) aligned with `STRIPE_SECRET_KEY`,
 /// - Verifies that the returned Checkout Session belongs to `s3nomi_site` (`metadata.order_type`, `mode`, `price_id`, `success_url`, `livemode`),
 /// - Returns `Ok(NonExistent)` **only** on HTTP `404` and propagates `401`/`403`/`429`/`5xx` as `Err(...)` so transient Stripe errors are never treated or cached as `NotFound`.
+///
+/// Client bootstrap payload returned to hydrated WASM forms for embedded zero-email
+/// Stripe.js `Payment Element` checkouts (`ZeroizeOnDrop` + redacted `Debug`).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct PaymentElementBootstrap {
+    pub session_id: String,
+    pub client_secret: String,
+    pub publishable_key: String,
+    pub amount_cents: u64,
+    pub currency: String,
+}
+
+impl std::fmt::Debug for PaymentElementBootstrap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaymentElementBootstrap")
+            .field("session_id", &"[REDACTED]")
+            .field("client_secret", &"[REDACTED]")
+            .field("publishable_key", &self.publishable_key)
+            .field("amount_cents", &self.amount_cents)
+            .field("currency", &self.currency)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaymentElementCreateError {
+    InvalidPromoCode,
+    Other(String),
+}
+
+impl std::fmt::Display for PaymentElementCreateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPromoCode => write!(f, "invalid or inactive promotion code"),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+fn mint_payment_element_claim_cap() -> Result<Zeroizing<String>, String> {
+    let mut raw = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(raw.as_mut())
+        .map_err(|e| format!("CSPRNG failed minting claim capability token: {e}"))?;
+    crate::vault_kit::encode_base64url_nopad(raw.as_ref())
+        .map_err(|e| format!("base64url encoding failed for claim capability token: {e}"))
+}
+
+fn validate_payment_intent_client_secret(raw: &str, expected_pi_id: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() > 256 || !is_visible_ascii_token(trimmed) {
+        return None;
+    }
+    let (pi_part, secret_tail) = trimmed.split_once("_secret_")?;
+    if pi_part != expected_pi_id
+        || secret_tail.len() < 12
+        || !secret_tail
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+async fn send_stripe_form_json(
+    cfg: &StripeConfig,
+    key: &str,
+    path: &str,
+    form: &[(String, String)],
+    idempotency_key: Option<&str>,
+) -> Result<(reqwest::StatusCode, serde_json::Value), String> {
+    let key = key.trim();
+    if !is_visible_ascii_token(key) {
+        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+    }
+    let endpoint = format!("{}{path}", cfg.api_base.trim_end_matches('/'));
+    let mut req = http_client()?.post(&endpoint).bearer_auth(key).form(form);
+    if let Some(idem) = idempotency_key {
+        req = req.header("Idempotency-Key", idem);
+    }
+    let resp = req.send().await.map_err(|e| {
+        format!(
+            "stripe request failed: {}",
+            format_reqwest_error_without_url(e)
+        )
+    })?;
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.map_err(|e| {
+        format!(
+            "bad stripe response: {}",
+            format_reqwest_error_without_url(e)
+        )
+    })?;
+    Ok((status, body))
+}
+
+fn format_stripe_api_error(status: reqwest::StatusCode, body: &serde_json::Value) -> String {
+    let err_type = sanitize_stripe_error_token(body["error"]["type"].as_str(), "api_error");
+    let err_code = sanitize_stripe_error_token(body["error"]["code"].as_str(), "unknown");
+    let err_param = sanitize_stripe_error_token(body["error"]["param"].as_str(), "none");
+    format!("stripe error {status} (type={err_type}, code={err_code}, param={err_param})")
+}
+
+async fn best_effort_delete_stripe_resource(cfg: &StripeConfig, key: &str, path: &str) {
+    let key = key.trim();
+    if !is_visible_ascii_token(key) {
+        return;
+    }
+    let endpoint = format!("{}{path}", cfg.api_base.trim_end_matches('/'));
+    if let Ok(client) = http_client() {
+        let _ = client.delete(&endpoint).bearer_auth(key).send().await;
+    }
+}
+
+async fn best_effort_void_stripe_invoice(cfg: &StripeConfig, key: &str, inv_id: &str) {
+    let key = key.trim();
+    if !is_visible_ascii_token(key) || !is_valid_stripe_invoice_id(inv_id) {
+        return;
+    }
+    let endpoint = format!(
+        "{}/v1/invoices/{inv_id}/void",
+        cfg.api_base.trim_end_matches('/')
+    );
+    if let Ok(client) = http_client() {
+        let _ = client.post(&endpoint).bearer_auth(key).send().await;
+    }
+}
+
+async fn fetch_stripe_price_product_id(
+    cfg: &StripeConfig,
+    key: &str,
+    price_id: &str,
+) -> Result<String, String> {
+    let key = key.trim();
+    let price_id = price_id.trim();
+    if !is_visible_ascii_token(key) {
+        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+    }
+    if !is_valid_stripe_prefixed_id(price_id, "price_") {
+        return Err("invalid STRIPE_PRICE_ID format".into());
+    }
+    let url = format!(
+        "{}/v1/prices/{price_id}",
+        cfg.api_base.trim_end_matches('/')
+    );
+    let resp = http_client()?
+        .get(&url)
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "stripe price lookup failed: {}",
+                format_reqwest_error_without_url(e)
+            )
+        })?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "stripe price lookup returned HTTP {}",
+            resp.status()
+        ));
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| {
+        format!(
+            "bad stripe price response: {}",
+            format_reqwest_error_without_url(e)
+        )
+    })?;
+    body["product"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_prefixed_id(id, "prod_"))
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "stripe price response missing valid prod_ id".to_string())
+}
+
+async fn create_anonymous_stripe_customer(
+    cfg: &StripeConfig,
+    key: &str,
+    order_type: &str,
+    auto_renew: bool,
+) -> Result<String, String> {
+    let form = [
+        ("metadata[order_type]".to_owned(), order_type.to_owned()),
+        (
+            "metadata[auto_renew]".to_owned(),
+            if auto_renew { "true" } else { "false" }.to_owned(),
+        ),
+        ("metadata[s3nomi_zero_email]".to_owned(), "1".to_owned()),
+    ];
+    let (status, body) = send_stripe_form_json(cfg, key, "/v1/customers", &form, None).await?;
+    if !status.is_success() {
+        return Err(format_stripe_api_error(status, &body));
+    }
+    body["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_customer_id(id))
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "stripe customer creation response missing valid cus_ id".into())
+}
+
+async fn resolve_or_create_annual_subscription_product_id(
+    cfg: &StripeConfig,
+    key: &str,
+) -> Result<String, String> {
+    static PRODUCT_CACHE: OnceLock<Mutex<HashMap<(String, bool), String>>> = OnceLock::new();
+    let cache_key = (
+        cfg.api_base.trim_end_matches('/').to_owned(),
+        cfg.is_live_key(),
+    );
+    if let Some(cached) = PRODUCT_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&cache_key)
+        .cloned()
+    {
+        return Ok(cached);
+    }
+
+    let list_url = format!(
+        "{}/v1/products?active=true&limit=20",
+        cfg.api_base.trim_end_matches('/')
+    );
+    if let Ok(resp) = http_client()?
+        .get(&list_url)
+        .bearer_auth(key.trim())
+        .send()
+        .await
+        && resp.status().is_success()
+        && let Ok(list_body) = resp.json::<serde_json::Value>().await
+        && let Some(items) = list_body["data"].as_array()
+    {
+        for item in items {
+            if item["metadata"]["s3nomi_product"].as_str() == Some("annual_100gib")
+                && let Some(pid) = item["id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| is_valid_stripe_prefixed_id(s, "prod_"))
+            {
+                PRODUCT_CACHE
+                    .get_or_init(|| Mutex::new(HashMap::new()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(cache_key, pid.to_owned());
+                return Ok(pid.to_owned());
+            }
+        }
+    }
+
+    let create_form = [
+        (
+            "name".to_owned(),
+            format!("S3nomi {QUOTA_GB} GiB annual ({MONTHLY_QUOTA_GB} GiB/month)"),
+        ),
+        (
+            "description".to_owned(),
+            "S3-compatible private storage (8.4 GiB/mo, 100 GiB/yr); funds formally verified seL4 node development"
+                .to_owned(),
+        ),
+        (
+            "metadata[s3nomi_product]".to_owned(),
+            "annual_100gib".to_owned(),
+        ),
+    ];
+    let (status, body) = send_stripe_form_json(
+        cfg,
+        key,
+        "/v1/products",
+        &create_form,
+        Some("s3nomi-annual-100gib-product-v1"),
+    )
+    .await?;
+    if !status.is_success() {
+        return Err(format_stripe_api_error(status, &body));
+    }
+    let pid = body["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| is_valid_stripe_prefixed_id(s, "prod_"))
+        .ok_or_else(|| "stripe product creation response missing valid prod_ id".to_string())?
+        .to_owned();
+    PRODUCT_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cache_key, pid.clone());
+    Ok(pid)
+}
+
+#[derive(Debug)]
+struct ResolvedPromoDiscount {
+    promo_id: String,
+    percent_off: Option<f64>,
+    amount_off_cents: Option<u64>,
+}
+
+async fn resolve_active_promotion_code(
+    cfg: &StripeConfig,
+    key: &str,
+    raw_code: &str,
+    order_amount_cents: u64,
+    target_product_id: Option<&str>,
+) -> Result<ResolvedPromoDiscount, PaymentElementCreateError> {
+    let code = raw_code.trim();
+    if code.is_empty()
+        || code.len() > 64
+        || !code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    let url = format!(
+        "{}/v1/promotion_codes?code={code}&active=true&limit=1&expand[]=data.coupon.applies_to",
+        cfg.api_base.trim_end_matches('/')
+    );
+    let resp = http_client()
+        .map_err(PaymentElementCreateError::Other)?
+        .get(&url)
+        .bearer_auth(key.trim())
+        .send()
+        .await
+        .map_err(|e| {
+            PaymentElementCreateError::Other(format!(
+                "stripe promotion code lookup failed: {}",
+                format_reqwest_error_without_url(e)
+            ))
+        })?;
+    if !resp.status().is_success() {
+        return Err(PaymentElementCreateError::Other(format!(
+            "stripe promotion code lookup returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| {
+        PaymentElementCreateError::Other(format!(
+            "bad stripe promotion code response: {}",
+            format_reqwest_error_without_url(e)
+        ))
+    })?;
+    let Some(entry) = body["data"].as_array().and_then(|a| a.first()) else {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    };
+    if entry.get("active") == Some(&serde_json::Value::Bool(false)) {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    if entry
+        .get("customer")
+        .is_some_and(|v| !v.is_null() && v.as_str().is_some_and(|s| !s.trim().is_empty()))
+    {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    let now_secs = crate::orders::current_unix_secs();
+    if let Some(exp) = entry["expires_at"].as_u64()
+        && now_secs >= exp
+    {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    if let Some(max_red) = entry["max_redemptions"].as_u64()
+        && let Some(times) = entry["times_redeemed"].as_u64()
+        && times >= max_red
+    {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    let restrictions = &entry["restrictions"];
+    if restrictions["first_time_transaction"] == serde_json::Value::Bool(true) {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    if let Some(min_amt) = restrictions["minimum_amount"].as_u64() {
+        let min_cur_is_usd = restrictions["minimum_amount_currency"]
+            .as_str()
+            .map(|c| c.eq_ignore_ascii_case("usd"))
+            .unwrap_or(true);
+        if !min_cur_is_usd || order_amount_cents < min_amt {
+            return Err(PaymentElementCreateError::InvalidPromoCode);
+        }
+    }
+    let promo_id = entry["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_prefixed_id(id, "promo_"))
+        .ok_or(PaymentElementCreateError::InvalidPromoCode)?
+        .to_owned();
+    let coupon = if entry["promotion"]["coupon"].is_object() {
+        &entry["promotion"]["coupon"]
+    } else {
+        &entry["coupon"]
+    };
+    if coupon.get("valid") == Some(&serde_json::Value::Bool(false)) {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    if let Some(redeem_by) = coupon["redeem_by"].as_u64()
+        && now_secs >= redeem_by
+    {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    if let Some(max_red) = coupon["max_redemptions"].as_u64()
+        && let Some(times) = coupon["times_redeemed"].as_u64()
+        && times >= max_red
+    {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    if let Some(products) = coupon["applies_to"]["products"].as_array()
+        && !products.is_empty()
+    {
+        let matched = target_product_id.is_some_and(|tp| {
+            products
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|p| p.trim() == tp)
+        });
+        if !matched {
+            return Err(PaymentElementCreateError::InvalidPromoCode);
+        }
+    }
+    let percent_off = coupon["percent_off"]
+        .as_f64()
+        .filter(|p| p.is_finite() && *p > 0.0 && *p <= 100.0);
+    let amount_off_cents = coupon["amount_off"].as_u64().filter(|&a| {
+        a > 0
+            && coupon["currency"]
+                .as_str()
+                .map(|c| c.eq_ignore_ascii_case("usd"))
+                .unwrap_or(true)
+    });
+    Ok(ResolvedPromoDiscount {
+        promo_id,
+        percent_off,
+        amount_off_cents,
+    })
+}
+
+fn apply_promo_discount_cents(
+    base_cents: u64,
+    promo: &ResolvedPromoDiscount,
+) -> Result<u64, PaymentElementCreateError> {
+    let discounted = if let Some(pct) = promo.percent_off {
+        let factor = ((100.0 - pct) / 100.0).clamp(0.0, 1.0);
+        ((base_cents as f64) * factor).round() as u64
+    } else if let Some(off) = promo.amount_off_cents {
+        base_cents.saturating_sub(off)
+    } else {
+        base_cents
+    };
+    if discounted < 50 {
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+    Ok(discounted)
+}
+
+/// Creates a zero-email recurring annual subscription (`$100/yr`) backed by an incomplete
+/// `Subscription` + `PaymentIntent` for Stripe.js `Payment Element`, enforcing
+/// `request_three_d_secure = "any"` strictly on recurring subscriptions.
+pub async fn create_subscription_payment_element_tracked(
+    cfg: &StripeConfig,
+    promo_code: Option<&str>,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<PaymentElementBootstrap, PaymentElementCreateError> {
+    create_subscription_payment_element_with_invite_tracked(cfg, promo_code, None, guard).await
+}
+
+/// Like [`create_subscription_payment_element_tracked`], attaching an optional keyed-BLAKE3
+/// single-use invite digest (`s3nomi_once_invite_digest`, never raw invite code) to metadata.
+pub async fn create_subscription_payment_element_with_invite_tracked(
+    cfg: &StripeConfig,
+    promo_code: Option<&str>,
+    once_invite_digest_hex: Option<&str>,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<PaymentElementBootstrap, PaymentElementCreateError> {
+    let key = cfg
+        .secret_key_str()
+        .ok_or_else(|| PaymentElementCreateError::Other("STRIPE_SECRET_KEY not set".into()))?;
+    let publishable_key = cfg.sanitized_publishable_key().ok_or_else(|| {
+        PaymentElementCreateError::Other("STRIPE_PUBLISHABLE_KEY not configured".into())
+    })?;
+    let base_cents = u64::from(PRICE_USD) * 100;
+    let promo_code_trimmed = promo_code.map(str::trim).filter(|s| !s.is_empty());
+    let resolved_prod_id = match (&cfg.price_id, promo_code_trimmed) {
+        (None, _) => Some(
+            resolve_or_create_annual_subscription_product_id(cfg, key)
+                .await
+                .map_err(PaymentElementCreateError::Other)?,
+        ),
+        (Some(price_id), Some(_)) => Some(
+            fetch_stripe_price_product_id(cfg, key, price_id)
+                .await
+                .map_err(PaymentElementCreateError::Other)?,
+        ),
+        (Some(_), None) => None,
+    };
+    let promo = match promo_code_trimmed {
+        Some(raw) => {
+            let resolved = resolve_active_promotion_code(
+                cfg,
+                key,
+                raw,
+                base_cents,
+                resolved_prod_id.as_deref(),
+            )
+            .await?;
+            let _ = apply_promo_discount_cents(base_cents, &resolved)?;
+            Some(resolved)
+        }
+        None => None,
+    };
+    let claim_cap = mint_payment_element_claim_cap().map_err(PaymentElementCreateError::Other)?;
+    let cus_id = create_anonymous_stripe_customer(cfg, key, "subscription", true)
+        .await
+        .map_err(PaymentElementCreateError::Other)?;
+
+    let mut sub_form: Vec<(String, String)> = vec![
+        ("customer".into(), cus_id.clone()),
+        ("payment_behavior".into(), "default_incomplete".into()),
+        (
+            "payment_settings[save_default_payment_method]".into(),
+            "on_subscription".into(),
+        ),
+        (
+            "payment_settings[payment_method_types][0]".into(),
+            "card".into(),
+        ),
+        (
+            "payment_settings[payment_method_options][card][request_three_d_secure]".into(),
+            "any".into(),
+        ),
+        ("metadata[order_type]".into(), "subscription".into()),
+        ("metadata[quota_gb]".into(), QUOTA_GB.to_string()),
+        ("metadata[monthly_quota_gb]".into(), MONTHLY_QUOTA_GB.into()),
+        (
+            format!("metadata[{PAYMENT_ELEMENT_CLAIM_CAP_META_KEY}]"),
+            claim_cap.as_str().to_owned(),
+        ),
+        ("expand[0]".into(), "latest_invoice".into()),
+    ];
+    append_tos_evidence_metadata(&mut sub_form, None);
+    let clean_once_invite = once_invite_digest_hex
+        .map(str::trim)
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase);
+    if let Some(ref hex_digest) = clean_once_invite {
+        sub_form.push((
+            format!("metadata[{ONCE_INVITE_DIGEST_META_KEY}]"),
+            hex_digest.clone(),
+        ));
+    }
+    if let Some(ref p) = promo {
+        sub_form.push(("discounts[0][promotion_code]".into(), p.promo_id.clone()));
+    }
+    match &cfg.price_id {
+        Some(id) => {
+            sub_form.push(("items[0][price]".into(), id.clone()));
+            sub_form.push(("metadata[price_id]".into(), id.clone()));
+        }
+        None => {
+            let prod_id = resolved_prod_id.unwrap_or_default();
+            sub_form.extend([
+                ("items[0][price_data][currency]".into(), "usd".into()),
+                (
+                    "items[0][price_data][unit_amount]".into(),
+                    base_cents.to_string(),
+                ),
+                (
+                    "items[0][price_data][recurring][interval]".into(),
+                    "year".into(),
+                ),
+                ("items[0][price_data][product]".into(), prod_id),
+            ]);
+        }
+    }
+
+    let (sub_status, mut sub_body) =
+        match send_stripe_form_json(cfg, key, "/v1/subscriptions", &sub_form, None).await {
+            Ok(v) => v,
+            Err(e) => {
+                best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}"))
+                    .await;
+                return Err(PaymentElementCreateError::Other(e));
+            }
+        };
+    for (_, v) in &mut sub_form {
+        v.zeroize();
+    }
+    if !sub_status.is_success() {
+        let err = format_stripe_api_error(sub_status, &sub_body);
+        crate::orders::zeroize_json_value(&mut sub_body);
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+        return Err(PaymentElementCreateError::Other(err));
+    }
+    let Some(sub_id) = sub_body["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_subscription_id(id))
+        .map(ToOwned::to_owned)
+    else {
+        crate::orders::zeroize_json_value(&mut sub_body);
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+        return Err(PaymentElementCreateError::Other(
+            "stripe subscription response missing valid sub_ id".into(),
+        ));
+    };
+    let latest_inv = &sub_body["latest_invoice"];
+    let inv_amount_due = latest_inv["amount_due"].as_u64().unwrap_or(base_cents);
+    if inv_amount_due < 50 {
+        crate::orders::zeroize_json_value(&mut sub_body);
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/subscriptions/{sub_id}")).await;
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+        return Err(PaymentElementCreateError::InvalidPromoCode);
+    }
+
+    let mut extracted_cs: Option<(String, String)> = None;
+    if let Some(cs_raw) = latest_inv["confirmation_secret"]["client_secret"]
+        .as_str()
+        .or_else(|| latest_inv["payment_intent"]["client_secret"].as_str())
+        && let Some((pi_prefix, _)) = cs_raw.trim().split_once("_secret_")
+        && is_valid_stripe_payment_intent_id(pi_prefix)
+        && let Some(valid_cs) = validate_payment_intent_client_secret(cs_raw, pi_prefix)
+    {
+        extracted_cs = Some((pi_prefix.to_owned(), valid_cs));
+    }
+
+    let pi_id_opt = extracted_cs.as_ref().map(|(p, _)| p.clone()).or_else(|| {
+        str_or_obj_id(&latest_inv["payment_intent"])
+            .filter(|id| is_valid_stripe_payment_intent_id(id))
+            .map(ToOwned::to_owned)
+    });
+    let latest_inv_id_opt = str_or_obj_id(latest_inv)
+        .filter(|id| is_valid_stripe_invoice_id(id))
+        .map(ToOwned::to_owned);
+    crate::orders::zeroize_json_value(&mut sub_body);
+
+    let pi_id = match pi_id_opt {
+        Some(p) => p,
+        None => {
+            let Some(inv_id) = latest_inv_id_opt else {
+                best_effort_delete_stripe_resource(
+                    cfg,
+                    key,
+                    &format!("/v1/subscriptions/{sub_id}"),
+                )
+                .await;
+                best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}"))
+                    .await;
+                return Err(PaymentElementCreateError::Other(
+                    "stripe subscription missing latest_invoice id".into(),
+                ));
+            };
+            let inv_url = format!(
+                "{}/v1/invoices/{inv_id}?expand[]=confirmation_secret",
+                cfg.api_base.trim_end_matches('/')
+            );
+            let inv_fetch = async {
+                let inv_resp = http_client()?
+                    .get(&inv_url)
+                    .bearer_auth(key.trim())
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "stripe invoice confirmation_secret fetch failed: {}",
+                            format_reqwest_error_without_url(e)
+                        )
+                    })?;
+                if !inv_resp.status().is_success() {
+                    return Err(format!(
+                        "stripe invoice confirmation_secret fetch returned HTTP {}",
+                        inv_resp.status()
+                    ));
+                }
+                let mut inv_body: serde_json::Value = inv_resp.json().await.map_err(|e| {
+                    format!(
+                        "bad stripe invoice response: {}",
+                        format_reqwest_error_without_url(e)
+                    )
+                })?;
+                let cs_res = inv_body["confirmation_secret"]["client_secret"]
+                    .as_str()
+                    .or_else(|| inv_body["payment_intent"]["client_secret"].as_str())
+                    .map(str::to_owned);
+                crate::orders::zeroize_json_value(&mut inv_body);
+                let cs_raw =
+                    cs_res.ok_or("stripe invoice missing confirmation_secret client_secret")?;
+                let (pi_prefix, _) = cs_raw
+                    .trim()
+                    .split_once("_secret_")
+                    .ok_or("malformed confirmation_secret client_secret")?;
+                if !is_valid_stripe_payment_intent_id(pi_prefix) {
+                    return Err("invalid payment_intent id in confirmation_secret".into());
+                }
+                let valid_cs = validate_payment_intent_client_secret(&cs_raw, pi_prefix)
+                    .ok_or("invalid payment_intent client_secret")?;
+                Ok::<(String, String), String>((pi_prefix.to_owned(), valid_cs))
+            }
+            .await;
+            match inv_fetch {
+                Ok((p, cs)) => {
+                    extracted_cs = Some((p.clone(), cs));
+                    p
+                }
+                Err(e) => {
+                    best_effort_delete_stripe_resource(
+                        cfg,
+                        key,
+                        &format!("/v1/subscriptions/{sub_id}"),
+                    )
+                    .await;
+                    best_effort_delete_stripe_resource(
+                        cfg,
+                        key,
+                        &format!("/v1/customers/{cus_id}"),
+                    )
+                    .await;
+                    return Err(PaymentElementCreateError::Other(e));
+                }
+            }
+        }
+    };
+
+    let mode_tag = if cfg.is_live_key() { "live" } else { "test" };
+    let session_id = format!("pei_{mode_tag}_{}_{pi_id}", claim_cap.as_str());
+    let mut pi_update_form: Vec<(String, String)> = vec![
+        ("metadata[order_type]".into(), "subscription".into()),
+        ("metadata[auto_renew]".into(), "true".into()),
+        ("metadata[quota_gb]".into(), QUOTA_GB.to_string()),
+        ("metadata[monthly_quota_gb]".into(), MONTHLY_QUOTA_GB.into()),
+        ("metadata[subscription_id]".into(), sub_id.clone()),
+        ("metadata[session_id]".into(), session_id.clone()),
+        (
+            format!("metadata[{PAYMENT_ELEMENT_CLAIM_CAP_META_KEY}]"),
+            claim_cap.as_str().to_owned(),
+        ),
+        (
+            "payment_method_options[card][request_three_d_secure]".into(),
+            "any".into(),
+        ),
+    ];
+    append_tos_evidence_metadata(&mut pi_update_form, None);
+    if let Some(ref hex_digest) = clean_once_invite {
+        pi_update_form.push((
+            format!("metadata[{ONCE_INVITE_DIGEST_META_KEY}]"),
+            hex_digest.clone(),
+        ));
+    }
+    if let Some(ref id) = cfg.price_id {
+        pi_update_form.push(("metadata[price_id]".into(), id.clone()));
+    }
+    let (pi_status, mut pi_body) = match send_stripe_form_json(
+        cfg,
+        key,
+        &format!("/v1/payment_intents/{pi_id}"),
+        &pi_update_form,
+        None,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            for (_, v) in &mut pi_update_form {
+                v.zeroize();
+            }
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/subscriptions/{sub_id}"))
+                .await;
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(e));
+        }
+    };
+    for (_, v) in &mut pi_update_form {
+        v.zeroize();
+    }
+    if !pi_status.is_success() {
+        let err = format_stripe_api_error(pi_status, &pi_body);
+        crate::orders::zeroize_json_value(&mut pi_body);
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/subscriptions/{sub_id}")).await;
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+        return Err(PaymentElementCreateError::Other(err));
+    }
+    let client_secret_opt = pi_body["client_secret"]
+        .as_str()
+        .and_then(|s| validate_payment_intent_client_secret(s, &pi_id))
+        .or_else(|| extracted_cs.map(|(_, cs)| cs));
+    let amount_cents = pi_body["amount"].as_u64().unwrap_or(inv_amount_due);
+    let currency = pi_body["currency"]
+        .as_str()
+        .unwrap_or("usd")
+        .to_ascii_lowercase();
+    crate::orders::zeroize_json_value(&mut pi_body);
+    let Some(client_secret) = client_secret_opt else {
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/subscriptions/{sub_id}")).await;
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+        return Err(PaymentElementCreateError::Other(
+            "stripe subscription payment_intent missing valid client_secret".into(),
+        ));
+    };
+    if let Some(g) = guard {
+        g.record_minted_session(&session_id);
+    }
+    Ok(PaymentElementBootstrap {
+        session_id,
+        client_secret,
+        publishable_key,
+        amount_cents,
+        currency,
+    })
+}
+
+/// Returns `true` when Stripe rejects `allowed_payment_method_types[0]=card` on an account pinned
+/// to an older pre-2026-09-30 ("Endive") API version (`HTTP 400` + `parameter_unknown` or
+/// `"Received unknown parameter"` targeting `allowed_payment_method_types`).
+fn is_unsupported_allowed_payment_method_types_error(
+    status: reqwest::StatusCode,
+    body: &serde_json::Value,
+) -> bool {
+    if status != reqwest::StatusCode::BAD_REQUEST {
+        return false;
+    }
+    let err = &body["error"];
+    let param_matches = err["param"]
+        .as_str()
+        .is_some_and(|p| p.trim().starts_with("allowed_payment_method_types"));
+    let code_is_unknown = err["code"].as_str() == Some("parameter_unknown");
+    let msg = err["message"].as_str().unwrap_or("");
+    let msg_mentions = msg.contains("allowed_payment_method_types");
+    (param_matches && (code_is_unknown || msg.contains("unknown parameter") || msg.is_empty()))
+        || (msg_mentions && (code_is_unknown || msg.contains("Received unknown parameter")))
+}
+
+/// Issues `POST /v1/payment_intents` using `allowed_payment_method_types[0]=card` (required on
+/// Stripe 2026-09-30 "Endive"+), transparently retrying if (a) a bound `customer` no longer exists
+/// or (b) an older pre-2026-09-30 account returns `parameter_unknown` for
+/// `allowed_payment_method_types` (falling back once to `payment_method_types[0]=card`).
+async fn send_payment_intent_create_with_pm_fallback(
+    cfg: &StripeConfig,
+    key: &str,
+    form: &mut Vec<(String, String)>,
+    has_bound_customer: bool,
+) -> Result<(reqwest::StatusCode, serde_json::Value), String> {
+    let mut dropped_customer = !has_bound_customer;
+    let mut fell_back_pm_param = false;
+    loop {
+        let (status, body) =
+            send_stripe_form_json(cfg, key, "/v1/payment_intents", form, None).await?;
+        if status.is_success() {
+            return Ok((status, body));
+        }
+        if !dropped_customer && is_missing_stripe_customer_error(status, &body) {
+            form.retain(|(k, _)| k != "customer");
+            dropped_customer = true;
+            continue;
+        }
+        if !fell_back_pm_param && is_unsupported_allowed_payment_method_types_error(status, &body) {
+            for (k, _) in form.iter_mut() {
+                if k == "allowed_payment_method_types[0]" {
+                    *k = "payment_method_types[0]".into();
+                }
+            }
+            fell_back_pm_param = true;
+            continue;
+        }
+        return Ok((status, body));
+    }
+}
+
+/// Creates a zero-email one-time Prepaid Pass `PaymentIntent` (`$40` Starter / `$100` Annual)
+/// leaving 3DS on `"automatic"` so non-3DS retail prepaid gift cards succeed smoothly.
+pub async fn create_pass_payment_element_tracked(
+    cfg: &StripeConfig,
+    plan: CheckoutPassPlan,
+    promo_code: Option<&str>,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<PaymentElementBootstrap, PaymentElementCreateError> {
+    create_pass_payment_element_with_invite_tracked(cfg, plan, promo_code, None, guard).await
+}
+
+/// Like [`create_pass_payment_element_tracked`], attaching an optional keyed-BLAKE3
+/// single-use invite digest (`s3nomi_once_invite_digest`, never raw invite code) to metadata.
+pub async fn create_pass_payment_element_with_invite_tracked(
+    cfg: &StripeConfig,
+    plan: CheckoutPassPlan,
+    promo_code: Option<&str>,
+    once_invite_digest_hex: Option<&str>,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<PaymentElementBootstrap, PaymentElementCreateError> {
+    let key = cfg
+        .secret_key_str()
+        .ok_or_else(|| PaymentElementCreateError::Other("STRIPE_SECRET_KEY not set".into()))?;
+    let publishable_key = cfg.sanitized_publishable_key().ok_or_else(|| {
+        PaymentElementCreateError::Other("STRIPE_PUBLISHABLE_KEY not configured".into())
+    })?;
+    let base_cents = u64::from(plan.price_usd()) * 100;
+    let promo = match promo_code.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let resolved = resolve_active_promotion_code(cfg, key, raw, base_cents, None).await?;
+            let _ = apply_promo_discount_cents(base_cents, &resolved)?;
+            Some(resolved)
+        }
+        None => None,
+    };
+    let claim_cap = mint_payment_element_claim_cap().map_err(PaymentElementCreateError::Other)?;
+    let cus_id = create_anonymous_stripe_customer(cfg, key, "subscription", false)
+        .await
+        .map_err(PaymentElementCreateError::Other)?;
+
+    let desc = format!(
+        "S3nomi one-time prepaid pass ({} GiB total, {} GiB/30d, {} days, no auto-renew)",
+        plan.quota_gb(),
+        plan.monthly_quota_gb(),
+        plan.duration_days()
+    );
+    let clean_once_invite = once_invite_digest_hex
+        .map(str::trim)
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase);
+    let mode_tag = if cfg.is_live_key() { "live" } else { "test" };
+
+    if let Some(resolved_promo) = promo {
+        let ii_form = [
+            ("customer".to_owned(), cus_id.clone()),
+            ("amount".to_owned(), base_cents.to_string()),
+            ("currency".to_owned(), "usd".to_owned()),
+            ("description".to_owned(), desc),
+        ];
+        let (ii_status, mut ii_body) =
+            match send_stripe_form_json(cfg, key, "/v1/invoiceitems", &ii_form, None).await {
+                Ok(v) => v,
+                Err(e) => {
+                    best_effort_delete_stripe_resource(
+                        cfg,
+                        key,
+                        &format!("/v1/customers/{cus_id}"),
+                    )
+                    .await;
+                    return Err(PaymentElementCreateError::Other(e));
+                }
+            };
+        if !ii_status.is_success() {
+            let err = format_stripe_api_error(ii_status, &ii_body);
+            crate::orders::zeroize_json_value(&mut ii_body);
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(err));
+        }
+        crate::orders::zeroize_json_value(&mut ii_body);
+
+        let mut inv_form: Vec<(String, String)> = vec![
+            ("customer".into(), cus_id.clone()),
+            ("collection_method".into(), "charge_automatically".into()),
+            (
+                "discounts[0][promotion_code]".into(),
+                resolved_promo.promo_id.clone(),
+            ),
+            ("metadata[order_type]".into(), "subscription".into()),
+            ("metadata[auto_renew]".into(), "false".into()),
+            ("metadata[quota_gb]".into(), plan.quota_gb().to_string()),
+            (
+                "metadata[monthly_quota_gb]".into(),
+                plan.monthly_quota_gb().to_string(),
+            ),
+            (
+                "metadata[duration_days]".into(),
+                plan.duration_days().to_string(),
+            ),
+            (
+                format!("metadata[{PAYMENT_ELEMENT_CLAIM_CAP_META_KEY}]"),
+                claim_cap.as_str().to_owned(),
+            ),
+        ];
+        append_tos_evidence_metadata(&mut inv_form, None);
+        if let Some(ref hex_digest) = clean_once_invite {
+            inv_form.push((
+                format!("metadata[{ONCE_INVITE_DIGEST_META_KEY}]"),
+                hex_digest.clone(),
+            ));
+        }
+        if let Some(pid) = plan.configured_price_id(cfg) {
+            inv_form.push(("metadata[price_id]".into(), pid.to_owned()));
+        }
+        let (inv_status, mut inv_body) =
+            match send_stripe_form_json(cfg, key, "/v1/invoices", &inv_form, None).await {
+                Ok(v) => v,
+                Err(e) => {
+                    for (_, v) in &mut inv_form {
+                        v.zeroize();
+                    }
+                    best_effort_delete_stripe_resource(
+                        cfg,
+                        key,
+                        &format!("/v1/customers/{cus_id}"),
+                    )
+                    .await;
+                    return Err(PaymentElementCreateError::Other(e));
+                }
+            };
+        for (_, v) in &mut inv_form {
+            v.zeroize();
+        }
+        if !inv_status.is_success() {
+            let err = format_stripe_api_error(inv_status, &inv_body);
+            crate::orders::zeroize_json_value(&mut inv_body);
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(err));
+        }
+        let inv_id_opt = inv_body["id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| is_valid_stripe_invoice_id(id))
+            .map(ToOwned::to_owned);
+        crate::orders::zeroize_json_value(&mut inv_body);
+        let Some(inv_id) = inv_id_opt else {
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(
+                "stripe invoice response missing valid in_ id".into(),
+            ));
+        };
+
+        let (fin_status, mut fin_body) = match send_stripe_form_json(
+            cfg,
+            key,
+            &format!("/v1/invoices/{inv_id}/finalize?expand[]=confirmation_secret&expand[]=payment_intent"),
+            &[],
+            None,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}"))
+                    .await;
+                return Err(PaymentElementCreateError::Other(e));
+            }
+        };
+        if !fin_status.is_success() {
+            let err = format_stripe_api_error(fin_status, &fin_body);
+            crate::orders::zeroize_json_value(&mut fin_body);
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(err));
+        }
+        let amount_due = fin_body["amount_due"].as_u64().unwrap_or(base_cents);
+        if amount_due < 50 {
+            crate::orders::zeroize_json_value(&mut fin_body);
+            best_effort_void_stripe_invoice(cfg, key, &inv_id).await;
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::InvalidPromoCode);
+        }
+        let cs_opt = fin_body["confirmation_secret"]["client_secret"]
+            .as_str()
+            .or_else(|| fin_body["payment_intent"]["client_secret"].as_str())
+            .map(str::to_owned);
+        let currency_fallback = fin_body["currency"]
+            .as_str()
+            .unwrap_or("usd")
+            .to_ascii_lowercase();
+        crate::orders::zeroize_json_value(&mut fin_body);
+        let Some(cs_raw) = cs_opt else {
+            best_effort_void_stripe_invoice(cfg, key, &inv_id).await;
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(
+                "finalized pass invoice missing confirmation_secret client_secret".into(),
+            ));
+        };
+        let Some((pi_id, _)) = cs_raw.trim().split_once("_secret_") else {
+            best_effort_void_stripe_invoice(cfg, key, &inv_id).await;
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(
+                "malformed confirmation_secret client_secret".into(),
+            ));
+        };
+        if !is_valid_stripe_payment_intent_id(pi_id) {
+            best_effort_void_stripe_invoice(cfg, key, &inv_id).await;
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(
+                "invalid payment_intent id in confirmation_secret".into(),
+            ));
+        }
+        let pi_id = pi_id.to_owned();
+        let Some(valid_cs) = validate_payment_intent_client_secret(&cs_raw, &pi_id) else {
+            best_effort_void_stripe_invoice(cfg, key, &inv_id).await;
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(
+                "invalid payment_intent client_secret".into(),
+            ));
+        };
+        let session_id = format!("pei_{mode_tag}_{}_{pi_id}", claim_cap.as_str());
+        let mut pi_update_form: Vec<(String, String)> = vec![
+            ("metadata[order_type]".into(), "subscription".into()),
+            ("metadata[auto_renew]".into(), "false".into()),
+            ("metadata[quota_gb]".into(), plan.quota_gb().to_string()),
+            (
+                "metadata[monthly_quota_gb]".into(),
+                plan.monthly_quota_gb().to_string(),
+            ),
+            (
+                "metadata[duration_days]".into(),
+                plan.duration_days().to_string(),
+            ),
+            ("metadata[session_id]".into(), session_id.clone()),
+            ("metadata[promotion_code]".into(), resolved_promo.promo_id),
+            (
+                format!("metadata[{PAYMENT_ELEMENT_CLAIM_CAP_META_KEY}]"),
+                claim_cap.as_str().to_owned(),
+            ),
+        ];
+        append_tos_evidence_metadata(&mut pi_update_form, None);
+        if let Some(ref hex_digest) = clean_once_invite {
+            pi_update_form.push((
+                format!("metadata[{ONCE_INVITE_DIGEST_META_KEY}]"),
+                hex_digest.clone(),
+            ));
+        }
+        if let Some(pid) = plan.configured_price_id(cfg) {
+            pi_update_form.push(("metadata[price_id]".into(), pid.to_owned()));
+        }
+        let (pi_status, mut pi_body) = match send_stripe_form_json(
+            cfg,
+            key,
+            &format!("/v1/payment_intents/{pi_id}"),
+            &pi_update_form,
+            None,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                for (_, v) in &mut pi_update_form {
+                    v.zeroize();
+                }
+                best_effort_void_stripe_invoice(cfg, key, &inv_id).await;
+                best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}"))
+                    .await;
+                return Err(PaymentElementCreateError::Other(e));
+            }
+        };
+        for (_, v) in &mut pi_update_form {
+            v.zeroize();
+        }
+        if !pi_status.is_success() {
+            let err = format_stripe_api_error(pi_status, &pi_body);
+            crate::orders::zeroize_json_value(&mut pi_body);
+            best_effort_void_stripe_invoice(cfg, key, &inv_id).await;
+            best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+            return Err(PaymentElementCreateError::Other(err));
+        }
+        let client_secret = pi_body["client_secret"]
+            .as_str()
+            .and_then(|s| validate_payment_intent_client_secret(s, &pi_id))
+            .unwrap_or(valid_cs);
+        let amount_cents = pi_body["amount"].as_u64().unwrap_or(amount_due);
+        let currency = pi_body["currency"]
+            .as_str()
+            .map(str::to_ascii_lowercase)
+            .unwrap_or(currency_fallback);
+        crate::orders::zeroize_json_value(&mut pi_body);
+        if let Some(g) = guard {
+            g.record_minted_session(&session_id);
+        }
+        return Ok(PaymentElementBootstrap {
+            session_id,
+            client_secret,
+            publishable_key,
+            amount_cents,
+            currency,
+        });
+    }
+
+    let mut form: Vec<(String, String)> = vec![
+        ("amount".into(), base_cents.to_string()),
+        ("currency".into(), "usd".into()),
+        ("customer".into(), cus_id.clone()),
+        ("allowed_payment_method_types[0]".into(), "card".into()),
+        ("description".into(), desc),
+        ("metadata[order_type]".into(), "subscription".into()),
+        ("metadata[auto_renew]".into(), "false".into()),
+        ("metadata[quota_gb]".into(), plan.quota_gb().to_string()),
+        (
+            "metadata[monthly_quota_gb]".into(),
+            plan.monthly_quota_gb().to_string(),
+        ),
+        (
+            "metadata[duration_days]".into(),
+            plan.duration_days().to_string(),
+        ),
+        (
+            format!("metadata[{PAYMENT_ELEMENT_CLAIM_CAP_META_KEY}]"),
+            claim_cap.as_str().to_owned(),
+        ),
+    ];
+    append_tos_evidence_metadata(&mut form, None);
+    if let Some(ref hex_digest) = clean_once_invite {
+        form.push((
+            format!("metadata[{ONCE_INVITE_DIGEST_META_KEY}]"),
+            hex_digest.clone(),
+        ));
+    }
+    if let Some(pid) = plan.configured_price_id(cfg) {
+        form.push(("metadata[price_id]".into(), pid.to_owned()));
+    }
+    let (status, mut body) =
+        match send_payment_intent_create_with_pm_fallback(cfg, key, &mut form, false).await {
+            Ok(v) => v,
+            Err(e) => {
+                for (_, v) in &mut form {
+                    v.zeroize();
+                }
+                best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}"))
+                    .await;
+                return Err(PaymentElementCreateError::Other(e));
+            }
+        };
+    for (_, v) in &mut form {
+        v.zeroize();
+    }
+    if !status.is_success() {
+        let err = format_stripe_api_error(status, &body);
+        crate::orders::zeroize_json_value(&mut body);
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+        return Err(PaymentElementCreateError::Other(err));
+    }
+    let pi_id_opt = body["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_payment_intent_id(id))
+        .map(ToOwned::to_owned);
+    let client_secret_opt = pi_id_opt.as_deref().and_then(|pi_id| {
+        body["client_secret"]
+            .as_str()
+            .and_then(|s| validate_payment_intent_client_secret(s, pi_id))
+    });
+    let amount_cents = body["amount"].as_u64().unwrap_or(base_cents);
+    let currency = body["currency"]
+        .as_str()
+        .unwrap_or("usd")
+        .to_ascii_lowercase();
+    crate::orders::zeroize_json_value(&mut body);
+    let Some(pi_id) = pi_id_opt else {
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+        return Err(PaymentElementCreateError::Other(
+            "stripe payment_intent response missing valid pi_ id".into(),
+        ));
+    };
+    let Some(client_secret) = client_secret_opt else {
+        best_effort_delete_stripe_resource(cfg, key, &format!("/v1/customers/{cus_id}")).await;
+        return Err(PaymentElementCreateError::Other(
+            "stripe payment_intent response missing valid client_secret".into(),
+        ));
+    };
+    let session_id = format!("pei_{mode_tag}_{}_{pi_id}", claim_cap.as_str());
+    if let Some(g) = guard {
+        g.record_minted_session(&session_id);
+    }
+    Ok(PaymentElementBootstrap {
+        session_id,
+        client_secret,
+        publishable_key,
+        amount_cents,
+        currency,
+    })
+}
+
+/// Creates a zero-email one-time manual pass renewal `PaymentIntent` (`order_type = "renewal"`)
+/// leaving 3DS on `"automatic"` for prepaid card compatibility.
+pub async fn create_renew_payment_element_tracked(
+    cfg: &StripeConfig,
+    access_key_id: &str,
+    plan: CheckoutPassPlan,
+    customer_id: Option<&str>,
+    secret_authenticated: bool,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<PaymentElementBootstrap, String> {
+    let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
+    let publishable_key = cfg
+        .sanitized_publishable_key()
+        .ok_or("STRIPE_PUBLISHABLE_KEY not configured")?;
+    let ak = normalize_access_key_id(access_key_id);
+    if !is_valid_access_key_id(&ak) {
+        return Err("invalid AWS_ACCESS_KEY_ID format (expected AKIA...)".into());
+    }
+    let claim_cap = mint_payment_element_claim_cap()?;
+    let amount_cents = u64::from(plan.price_usd()) * 100;
+    let auth_flag = if secret_authenticated { "1" } else { "0" };
+
+    let mut form: Vec<(String, String)> = vec![
+        ("amount".into(), amount_cents.to_string()),
+        ("currency".into(), "usd".into()),
+        ("allowed_payment_method_types[0]".into(), "card".into()),
+        (
+            "description".into(),
+            format!(
+                "S3nomi pass renewal for {ak} ({} GiB, {} days)",
+                plan.quota_gb(),
+                plan.duration_days()
+            ),
+        ),
+        ("metadata[order_type]".into(), "renewal".into()),
+        ("metadata[auto_renew]".into(), "false".into()),
+        ("metadata[access_key_id]".into(), ak),
+        ("metadata[quota_gb]".into(), plan.quota_gb().to_string()),
+        (
+            "metadata[monthly_quota_gb]".into(),
+            plan.monthly_quota_gb().to_string(),
+        ),
+        (
+            "metadata[duration_days]".into(),
+            plan.duration_days().to_string(),
+        ),
+        (
+            "metadata[secret_authenticated]".into(),
+            auth_flag.to_owned(),
+        ),
+        (
+            format!("metadata[{PAYMENT_ELEMENT_CLAIM_CAP_META_KEY}]"),
+            claim_cap.as_str().to_owned(),
+        ),
+    ];
+    append_tos_evidence_metadata(&mut form, None);
+    if let Some(pid) = plan.configured_price_id(cfg) {
+        form.push(("metadata[price_id]".into(), pid.to_owned()));
+    }
+    let has_bound_customer = secret_authenticated
+        && customer_id
+            .map(str::trim)
+            .is_some_and(is_bindable_stripe_customer_id);
+    if has_bound_customer && let Some(cid) = customer_id.map(str::trim) {
+        form.push(("customer".into(), cid.to_owned()));
+    }
+    let (status, mut body) =
+        send_payment_intent_create_with_pm_fallback(cfg, key, &mut form, has_bound_customer)
+            .await?;
+    for (_, v) in &mut form {
+        v.zeroize();
+    }
+    if !status.is_success() {
+        let err = format_stripe_api_error(status, &body);
+        crate::orders::zeroize_json_value(&mut body);
+        return Err(err);
+    }
+    let pi_id_opt = body["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_payment_intent_id(id))
+        .map(ToOwned::to_owned);
+    let client_secret_opt = pi_id_opt.as_deref().and_then(|pi_id| {
+        body["client_secret"]
+            .as_str()
+            .and_then(|s| validate_payment_intent_client_secret(s, pi_id))
+    });
+    let resp_amount_cents = body["amount"].as_u64().unwrap_or(amount_cents);
+    let resp_currency = body["currency"]
+        .as_str()
+        .unwrap_or("usd")
+        .to_ascii_lowercase();
+    crate::orders::zeroize_json_value(&mut body);
+    let pi_id = pi_id_opt
+        .ok_or_else(|| "stripe payment_intent response missing valid pi_ id".to_string())?;
+    let client_secret = client_secret_opt
+        .ok_or_else(|| "stripe payment_intent response missing valid client_secret".to_string())?;
+    let mode_tag = if cfg.is_live_key() { "live" } else { "test" };
+    let session_id = format!("pei_{mode_tag}_{}_{pi_id}", claim_cap.as_str());
+    if let Some(g) = guard {
+        g.record_minted_session(&session_id);
+    }
+    Ok(PaymentElementBootstrap {
+        session_id,
+        client_secret,
+        publishable_key,
+        amount_cents: resp_amount_cents,
+        currency: resp_currency,
+    })
+}
+
+/// Creates a zero-email one-time capacity top-up `PaymentIntent` (`order_type = "topup"`)
+/// preserving strict anti-griefing `cus_*` isolation when `secret_authenticated == false`
+/// and leaving 3DS on `"automatic"` for prepaid gift card compatibility.
+pub async fn create_topup_payment_element_tracked(
+    cfg: &StripeConfig,
+    access_key_id: &str,
+    quantity: u32,
+    customer_id: Option<&str>,
+    secret_authenticated: bool,
+    guard: Option<&StripeLookupGuard>,
+) -> Result<PaymentElementBootstrap, String> {
+    if !(1..=MAX_TOPUP_QUANTITY).contains(&quantity) {
+        return Err(format!(
+            "invalid top-up quantity {quantity}: must be between 1 and {MAX_TOPUP_QUANTITY}"
+        ));
+    }
+    let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
+    let publishable_key = cfg
+        .sanitized_publishable_key()
+        .ok_or("STRIPE_PUBLISHABLE_KEY not configured")?;
+    let ak = normalize_access_key_id(access_key_id);
+    if !is_valid_access_key_id(&ak) {
+        return Err(
+            "invalid access_key_id: must start with AKIA and contain 16..=36 alphanumeric characters"
+                .into(),
+        );
+    }
+    let claim_cap = mint_payment_element_claim_cap()?;
+    let total_quota_gb = u64::from(TOPUP_QUOTA_GB) * u64::from(quantity);
+    let amount_cents = u64::from(TOPUP_PRICE_USD) * 100 * u64::from(quantity);
+    let auth_flag = if secret_authenticated { "1" } else { "0" };
+
+    let mut form: Vec<(String, String)> = vec![
+        ("amount".into(), amount_cents.to_string()),
+        ("currency".into(), "usd".into()),
+        ("allowed_payment_method_types[0]".into(), "card".into()),
+        (
+            "description".into(),
+            format!("S3nomi {total_quota_gb} GiB storage quota top-up ({ak})"),
+        ),
+        ("metadata[order_type]".into(), "topup".into()),
+        ("metadata[auto_renew]".into(), "false".into()),
+        ("metadata[access_key_id]".into(), ak),
+        ("metadata[unit_quota_gb]".into(), TOPUP_QUOTA_GB.to_string()),
+        ("metadata[topup_quantity]".into(), quantity.to_string()),
+        ("metadata[quota_gb]".into(), total_quota_gb.to_string()),
+        (
+            "metadata[secret_authenticated]".into(),
+            auth_flag.to_owned(),
+        ),
+        (
+            format!("metadata[{PAYMENT_ELEMENT_CLAIM_CAP_META_KEY}]"),
+            claim_cap.as_str().to_owned(),
+        ),
+    ];
+    append_tos_evidence_metadata(&mut form, None);
+    if let Some(ref id) = cfg.topup_price_id {
+        form.push(("metadata[price_id]".into(), id.clone()));
+    }
+    let has_bound_customer = secret_authenticated
+        && customer_id
+            .map(str::trim)
+            .is_some_and(is_bindable_stripe_customer_id);
+    if has_bound_customer && let Some(cid) = customer_id.map(str::trim) {
+        form.push(("customer".into(), cid.to_owned()));
+    }
+    let (status, mut body) =
+        send_payment_intent_create_with_pm_fallback(cfg, key, &mut form, has_bound_customer)
+            .await?;
+    for (_, v) in &mut form {
+        v.zeroize();
+    }
+    if !status.is_success() {
+        let err = format_stripe_api_error(status, &body);
+        crate::orders::zeroize_json_value(&mut body);
+        return Err(err);
+    }
+    let pi_id_opt = body["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| is_valid_stripe_payment_intent_id(id))
+        .map(ToOwned::to_owned);
+    let client_secret_opt = pi_id_opt.as_deref().and_then(|pi_id| {
+        body["client_secret"]
+            .as_str()
+            .and_then(|s| validate_payment_intent_client_secret(s, pi_id))
+    });
+    let resp_amount_cents = body["amount"].as_u64().unwrap_or(amount_cents);
+    let resp_currency = body["currency"]
+        .as_str()
+        .unwrap_or("usd")
+        .to_ascii_lowercase();
+    crate::orders::zeroize_json_value(&mut body);
+    let pi_id = pi_id_opt
+        .ok_or_else(|| "stripe payment_intent response missing valid pi_ id".to_string())?;
+    let client_secret = client_secret_opt
+        .ok_or_else(|| "stripe payment_intent response missing valid client_secret".to_string())?;
+    let mode_tag = if cfg.is_live_key() { "live" } else { "test" };
+    let session_id = format!("pei_{mode_tag}_{}_{pi_id}", claim_cap.as_str());
+    if let Some(g) = guard {
+        g.record_minted_session(&session_id);
+    }
+    Ok(PaymentElementBootstrap {
+        session_id,
+        client_secret,
+        publishable_key,
+        amount_cents: resp_amount_cents,
+        currency: resp_currency,
+    })
+}
+
+fn scrub_payment_intent_emails_in_place(val: &mut serde_json::Value) {
+    if let Some(obj) = val.as_object_mut() {
+        for key in ["receipt_email", "customer_email", "email"] {
+            if let Some(mut removed) = obj.remove(key) {
+                crate::orders::zeroize_json_value(&mut removed);
+            }
+        }
+        if let Some(bd) = obj.get_mut("billing_details") {
+            scrub_payment_intent_emails_in_place(bd);
+        }
+        if let Some(meta) = obj.get_mut("metadata") {
+            scrub_payment_intent_emails_in_place(meta);
+        }
+        if let Some(pm) = obj.get_mut("payment_method") {
+            scrub_payment_intent_emails_in_place(pm);
+        }
+        if let Some(lc) = obj.get_mut("latest_charge") {
+            scrub_payment_intent_emails_in_place(lc);
+        }
+        if let Some(ch) = obj.get_mut("charge") {
+            scrub_payment_intent_emails_in_place(ch);
+        }
+        if let Some(charges) = obj
+            .get_mut("charges")
+            .and_then(|c| c.get_mut("data"))
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for item in charges {
+                scrub_payment_intent_emails_in_place(item);
+            }
+        }
+    }
+}
+
+/// Converts a verified Payment Element `PaymentIntent` JSON object into a canonical
+/// `checkout.session`-compatible JSON envelope (zeroizing any client-submitted `receipt_email` or
+/// `billing_details.email` immediately) so EEA exclusion, prepaid top-up cap auto-refunds, and
+/// order queue normalization execute identically across Hosted Checkout and Payment Element rails.
+pub fn wrap_payment_element_intent_as_session(
+    pi: &serde_json::Value,
+    expected_session_id: Option<&str>,
+    fallback_livemode: Option<bool>,
+    cfg: Option<&StripeConfig>,
+) -> Result<serde_json::Value, &'static str> {
+    if let Some(obj) = pi.get("object").and_then(serde_json::Value::as_str)
+        && obj != "payment_intent"
+    {
+        return Err("object is not payment_intent");
+    }
+    let Some(pi_id) = str_or_obj_id(pi).filter(|id| is_valid_stripe_payment_intent_id(id)) else {
+        return Err("payment_intent missing valid pi_ id");
+    };
+    let Some(actual_cap) = pi["metadata"][PAYMENT_ELEMENT_CLAIM_CAP_META_KEY]
+        .as_str()
+        .map(str::trim)
+        .filter(|c| is_valid_claim_cap_43(c))
+    else {
+        return Err("payment_intent missing s3nomi_claim_cap");
+    };
+    let livemode_opt = pi
+        .get("livemode")
+        .and_then(serde_json::Value::as_bool)
+        .or(fallback_livemode);
+    if let (Some(c), Some(live)) = (cfg, livemode_opt) {
+        if c.is_live_key() && !live {
+            return Err("test-mode payment_intent rejected in live mode");
+        }
+        if c.is_test_key() && live {
+            return Err("live-mode payment_intent rejected in test mode");
+        }
+    }
+    let session_id = if let Some(exp) = expected_session_id {
+        let Some((exp_live, exp_cap, exp_pi)) = parse_payment_element_session_id(exp) else {
+            return Err("invalid payment element session_id");
+        };
+        if exp_pi != pi_id {
+            return Err("payment_intent id mismatch");
+        }
+        if let Some(live) = livemode_opt
+            && live != exp_live
+        {
+            return Err("payment_intent livemode mismatch");
+        }
+        if !verify_payment_element_claim_cap_ct(exp_cap, actual_cap) {
+            return Err("payment_intent claim capability mismatch");
+        }
+        exp.trim().to_owned()
+    } else {
+        let is_live = livemode_opt
+            .or_else(|| {
+                cfg.and_then(|c| {
+                    if c.is_live_key() {
+                        Some(true)
+                    } else if c.is_test_key() {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .ok_or("missing payment_intent livemode")?;
+        format!(
+            "pei_{}_{actual_cap}_{pi_id}",
+            if is_live { "live" } else { "test" }
+        )
+    };
+
+    let mut pi_clean = pi.clone();
+    scrub_payment_intent_emails_in_place(&mut pi_clean);
+
+    let is_no_autorenew = match &pi_clean["metadata"]["auto_renew"] {
+        serde_json::Value::Bool(false) => true,
+        serde_json::Value::String(v) if v.trim().eq_ignore_ascii_case("false") => true,
+        _ => false,
+    };
+    let raw_ot = pi_clean["metadata"]["order_type"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("");
+    let mode = if raw_ot.eq_ignore_ascii_case("subscription") && !is_no_autorenew {
+        "subscription"
+    } else {
+        "payment"
+    };
+    let (payment_status, status) = match pi_clean["status"].as_str().unwrap_or("") {
+        "succeeded" => ("paid", "complete"),
+        "processing" => ("unpaid", "complete"),
+        "canceled" => ("unpaid", "expired"),
+        _ => ("unpaid", "open"),
+    };
+    let subscription_val = pi_clean["metadata"]["subscription_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| is_valid_stripe_subscription_id(s))
+        .map(|s| serde_json::Value::String(s.to_owned()))
+        .unwrap_or_else(|| pi_clean["subscription"].clone());
+
+    let billing_country = [
+        &pi_clean["latest_charge"]["billing_details"]["address"]["country"],
+        &pi_clean["payment_method"]["billing_details"]["address"]["country"],
+        &pi_clean["charges"]["data"]
+            .get(0)
+            .unwrap_or(&serde_json::Value::Null)["billing_details"]["address"]["country"],
+    ]
+    .into_iter()
+    .find_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+    .map(|c| serde_json::json!({ "address": { "country": c } }))
+    .unwrap_or(serde_json::Value::Null);
+
+    let mut wrapped = serde_json::json!({
+        "id": session_id,
+        "object": "checkout.session",
+        "mode": mode,
+        "payment_status": payment_status,
+        "status": status,
+        "amount_total": pi_clean["amount"],
+        "customer": pi_clean["customer"],
+        "subscription": subscription_val,
+        "invoice": pi_clean["invoice"],
+        "payment_method_types": pi_clean["payment_method_types"],
+        "billing_details": billing_country,
+        "metadata": pi_clean["metadata"],
+        "latest_charge": pi_clean["latest_charge"],
+        "payment_method": pi_clean["payment_method"],
+        "payment_intent": pi_clean,
+    });
+    if let Some(live) = livemode_opt {
+        wrapped["livemode"] = serde_json::Value::Bool(live);
+    }
+    Ok(wrapped)
+}
+
+async fn fetch_payment_element_session_status(
+    cfg: &StripeConfig,
+    session_id: &str,
+) -> Result<CheckoutSessionLookup, String> {
+    let sid = session_id.trim();
+    if !is_valid_stripe_payment_element_session_id(cfg, sid) {
+        return Ok(CheckoutSessionLookup::NotFound);
+    }
+    let Some((_, _, pi_id)) = parse_payment_element_session_id(sid) else {
+        return Ok(CheckoutSessionLookup::NotFound);
+    };
+    let Some(key) = cfg.secret_key_str().map(str::trim) else {
+        return Ok(CheckoutSessionLookup::NotFound);
+    };
+    if !is_visible_ascii_token(key) {
+        return Err("STRIPE_SECRET_KEY contains invalid characters".into());
+    }
+    let url = format!(
+        "{}/v1/payment_intents/{pi_id}?expand[]=latest_charge&expand[]=payment_method",
+        cfg.api_base.trim_end_matches('/')
+    );
+    let resp = http_client()?
+        .get(&url)
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "stripe payment_intent fetch failed: {}",
+                format_reqwest_error_without_url(e)
+            )
+        })?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(CheckoutSessionLookup::NonExistent);
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "stripe payment_intent fetch returned HTTP {status}"
+        ));
+    }
+    let mut body: serde_json::Value = resp.json().await.map_err(|e| {
+        format!(
+            "bad stripe payment_intent response: {}",
+            format_reqwest_error_without_url(e)
+        )
+    })?;
+    let wrapped_res = wrap_payment_element_intent_as_session(&body, Some(sid), None, Some(cfg));
+    crate::orders::zeroize_json_value(&mut body);
+    let Ok(wrapped) = wrapped_res else {
+        return Ok(CheckoutSessionLookup::NotFound);
+    };
+    let lookup = classify_checkout_session_json_with_cfg(wrapped, Some(cfg))?;
+    match lookup {
+        CheckoutSessionLookup::Paid(mut s) => {
+            hydrate_checkout_session_payment_details_for_eea(cfg, &mut s).await?;
+            Ok(CheckoutSessionLookup::Paid(s))
+        }
+        CheckoutSessionLookup::AwaitingAsyncPayment(mut s) => {
+            hydrate_checkout_session_payment_details_for_eea(cfg, &mut s).await?;
+            Ok(CheckoutSessionLookup::AwaitingAsyncPayment(s))
+        }
+        other => Ok(other),
+    }
+}
+
 pub async fn fetch_checkout_session_status(
     cfg: &StripeConfig,
     session_id: &str,
 ) -> Result<CheckoutSessionLookup, String> {
     let sid = session_id.trim();
+    if is_valid_stripe_payment_element_session_id(cfg, sid) {
+        return fetch_payment_element_session_status(cfg, sid).await;
+    }
     if !is_valid_stripe_checkout_session_id(cfg, sid) {
         return Ok(CheckoutSessionLookup::NotFound);
     }
@@ -4742,6 +7101,42 @@ pub fn extract_async_checkout_payment_state_with_cfg(
         return Ok(None);
     };
     let s = &event["data"]["object"];
+    if matches!(
+        event_type,
+        "payment_intent.processing" | "payment_intent.payment_failed" | "payment_intent.canceled"
+    ) {
+        if s["metadata"][PAYMENT_ELEMENT_CLAIM_CAP_META_KEY]
+            .as_str()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let wrapped = wrap_payment_element_intent_as_session(
+            s,
+            None,
+            event.get("livemode").and_then(serde_json::Value::as_bool),
+            cfg,
+        )?;
+        let order_type = match classify_s3nomi_session_ownership(&wrapped, cfg) {
+            SessionOwnership::S3nomi(ot) => ot,
+            SessionOwnership::Foreign => return Ok(None),
+            SessionOwnership::Invalid(reason) => return Err(reason),
+        };
+        let Some(session_id) = str_or_obj_id(&wrapped)
+            .filter(|id| is_valid_checkout_session_id(id))
+            .map(ToOwned::to_owned)
+        else {
+            return Err("async payment_intent missing valid session_id");
+        };
+        let async_state = if event_type == "payment_intent.processing" {
+            "awaiting_payment"
+        } else {
+            "failed"
+        };
+        return Ok(Some((session_id, order_type.to_owned(), async_state)));
+    }
     let async_state = match event_type {
         "checkout.session.completed"
             if s.get("payment_status").and_then(serde_json::Value::as_str) == Some("unpaid") =>
@@ -4796,32 +7191,36 @@ fn event_needs_charge_hydration(
         .get("charge")
         .and_then(serde_json::Value::as_str)
         .is_some_and(is_valid_stripe_charge_id);
+    let pi_is_unexpanded_id = d
+        .get("payment_intent")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(is_valid_stripe_payment_intent_id)
+        || d["charge"]
+            .get("payment_intent")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(is_valid_stripe_payment_intent_id);
     let pi_id = str_or_obj_id(&d["payment_intent"])
         .or_else(|| str_or_obj_id(&d["charge"]["payment_intent"]));
+    let meta_sources = [
+        &d["metadata"],
+        &d["charge"]["metadata"],
+        &d["payment_intent"]["metadata"],
+        &d["charge"]["payment_intent"]["metadata"],
+        &d["charge"]["invoice"]["subscription_details"]["metadata"],
+        &d["charge"]["invoice"]["parent"]["subscription_details"]["metadata"],
+        &d["charge"]["invoice"]["metadata"],
+    ];
+    let has_order_type = non_empty_field(&meta_sources, "order_type").is_some();
+    let has_tenant_id = non_empty_field(&meta_sources, "s3nomi_tenant_id").is_some();
+    if pi_is_unexpanded_id && (!has_order_type || !has_tenant_id) {
+        return true;
+    }
     let has_inline_tenant = str_or_obj_id(&d["customer"]).is_some()
         || str_or_obj_id(&d["charge"]["customer"]).is_some()
         || str_or_obj_id(&d["payment_intent"]["customer"]).is_some()
         || str_or_obj_id(&d["charge"]["invoice"]["customer"]).is_some()
-        || non_empty_field(
-            &[
-                &d["metadata"],
-                &d["charge"]["metadata"],
-                &d["payment_intent"]["metadata"],
-                &d["charge"]["payment_intent"]["metadata"],
-            ],
-            "access_key_id",
-        )
-        .is_some()
-        || non_empty_field(
-            &[
-                &d["metadata"],
-                &d["charge"]["metadata"],
-                &d["payment_intent"]["metadata"],
-                &d["charge"]["payment_intent"]["metadata"],
-            ],
-            "session_id",
-        )
-        .is_some();
+        || non_empty_field(&meta_sources, "access_key_id").is_some()
+        || non_empty_field(&meta_sources, "session_id").is_some();
     if has_inline_tenant {
         return false;
     }
@@ -4895,6 +7294,15 @@ pub fn refund_event_needs_charge_hydration(
         &ch["invoice"]["parent"]["subscription_details"]["metadata"],
         &ch["invoice"]["metadata"],
     ];
+    let pi_is_unexpanded_id = ch
+        .get("payment_intent")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(is_valid_stripe_payment_intent_id);
+    let has_order_type = non_empty_field(&meta_sources, "order_type").is_some();
+    let has_tenant_id = non_empty_field(&meta_sources, "s3nomi_tenant_id").is_some();
+    if pi_is_unexpanded_id && (!has_order_type || !has_tenant_id) {
+        return true;
+    }
     let has_tenant = str_or_obj_id(&ch["customer"]).is_some()
         || str_or_obj_id(&ch["payment_intent"]["customer"]).is_some()
         || str_or_obj_id(&ch["invoice"]["customer"]).is_some()
@@ -6669,6 +9077,34 @@ pub fn extract_webhook_order_record_with_cfg(
             let record = normalize_checkout_session_order_record_with_cfg(event_id, s, None, cfg)?;
             Ok(Some((event_id.to_owned(), record)))
         }
+        "payment_intent.succeeded" => {
+            let pi = &event["data"]["object"];
+            if pi["metadata"][PAYMENT_ELEMENT_CLAIM_CAP_META_KEY]
+                .as_str()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .is_none()
+            {
+                return Ok(None);
+            }
+            if pi.get("status").and_then(serde_json::Value::as_str) != Some("succeeded") {
+                return Ok(None);
+            }
+            let wrapped = wrap_payment_element_intent_as_session(
+                pi,
+                None,
+                event.get("livemode").and_then(serde_json::Value::as_bool),
+                cfg,
+            )?;
+            match classify_s3nomi_session_ownership(&wrapped, cfg) {
+                SessionOwnership::S3nomi(_) => {}
+                SessionOwnership::Foreign => return Ok(None),
+                SessionOwnership::Invalid(reason) => return Err(reason),
+            }
+            let record =
+                normalize_checkout_session_order_record_with_cfg(event_id, &wrapped, None, cfg)?;
+            Ok(Some((event_id.to_owned(), record)))
+        }
         "invoice.paid" | "invoice.payment_succeeded" => {
             let inv = &event["data"]["object"];
             if inv.get("paid") == Some(&serde_json::Value::Bool(false)) {
@@ -6835,10 +9271,13 @@ pub fn extract_webhook_order_record_with_cfg(
                     str_or_obj_id(&ch_inv["parent"]["subscription_details"]["subscription"])
                 });
             let target_invoice_id = str_or_obj_id(&d["invoice"]).or_else(|| str_or_obj_id(ch_inv));
-            let target_session_id = non_empty_field(&meta_sources, "session_id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|id| is_valid_checkout_session_id(id));
+            let target_session_id_owned = reconstruct_payment_element_session_id_from_meta(
+                &meta_sources,
+                payment_intent_id,
+                event.get("livemode").and_then(serde_json::Value::as_bool),
+                cfg,
+            );
+            let target_session_id = target_session_id_owned.as_deref();
 
             if is_topup {
                 if access_key_id.is_none() && customer.is_none() {
@@ -6961,10 +9400,13 @@ pub fn extract_webhook_order_record_with_cfg(
                 .or_else(|| {
                     str_or_obj_id(&ch_inv["parent"]["subscription_details"]["subscription"])
                 });
-            let target_session_id = non_empty_field(&meta_sources, "session_id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|id| is_valid_checkout_session_id(id));
+            let target_session_id_owned = reconstruct_payment_element_session_id_from_meta(
+                &meta_sources,
+                payment_intent_id,
+                event.get("livemode").and_then(serde_json::Value::as_bool),
+                cfg,
+            );
+            let target_session_id = target_session_id_owned.as_deref();
 
             if is_topup {
                 if access_key_id.is_none() && customer.is_none() {
@@ -7127,10 +9569,13 @@ pub fn extract_webhook_order_record_with_cfg(
                     str_or_obj_id(&ch_inv["parent"]["subscription_details"]["subscription"])
                 });
             let payment_intent_id = str_or_obj_id(&ch["payment_intent"]);
-            let target_session_id = non_empty_field(&meta_sources, "session_id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|id| is_valid_checkout_session_id(id));
+            let target_session_id_owned = reconstruct_payment_element_session_id_from_meta(
+                &meta_sources,
+                payment_intent_id,
+                event.get("livemode").and_then(serde_json::Value::as_bool),
+                cfg,
+            );
+            let target_session_id = target_session_id_owned.as_deref();
 
             if is_topup {
                 if access_key_id.is_none() && customer.is_none() {
@@ -7657,6 +10102,9 @@ mod tests {
             portal_config_id: None,
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: "data/orders.jsonl".into(),
         }
     }
@@ -8940,6 +11388,9 @@ mod tests {
             portal_config_id: Some("bpc_live_portal_cfg_123".into()),
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: "data/orders.jsonl".into(),
         };
         let c2 = c1.clone();
@@ -13207,5 +15658,1397 @@ mod tests {
         assert_eq!(rec["order_type"], "deactivate");
         assert_eq!(rec["deactivation_reason"], "LapsedNaturalExpiry");
         assert_eq!(rec["revocation_id"], "invoice_failed:in_retry_1:attempt_4");
+    }
+
+    #[test]
+    fn devnet_sandbox_selects_test_keys_and_strips_live_price_ids() {
+        let cfg = StripeConfig::from_env_with(|k| {
+            let v = match k {
+                "S3NOMI_DEVNET" => "true",
+                "STRIPE_SECRET_KEY" => "sk_live_unit_test_should_not_win_1234",
+                "STRIPE_PUBLISHABLE_KEY" => "pk_live_LivePublishableKeyShouldNotWin1234",
+                "STRIPE_WEBHOOK_SECRET" => "whsec_live_should_not_win_123456",
+                "STRIPE_PRICE_ID" => "price_live_annual_1",
+                "STRIPE_PASS_PRICE_ID" => "price_live_pass_1",
+                "STRIPE_STARTER_PASS_PRICE_ID" => "price_live_starter_1",
+                "STRIPE_TOPUP_PRICE_ID" => "price_live_topup_1",
+                "STRIPE_PORTAL_CONFIG_ID" => "bpc_live_portal_1",
+                "STRIPE_TEST_SECRET_KEY" => "sk_test_unit_test_devnet_sandbox_1234",
+                "STRIPE_TEST_PUBLISHABLE_KEY" => "pk_test_DevnetSandboxPubKey123456",
+                "STRIPE_TEST_WEBHOOK_SECRET" => "whsec_test_sandbox_secret_123456",
+                _ => return Ok(None),
+            };
+            Ok(Some(Zeroizing::new(v.to_string())))
+        });
+        assert!(cfg.devnet_sandbox);
+        assert!(cfg.is_test_key());
+        assert!(!cfg.is_live_key());
+        assert_eq!(
+            cfg.sanitized_publishable_key().as_deref(),
+            Some("pk_test_DevnetSandboxPubKey123456")
+        );
+        assert_eq!(
+            cfg.webhook_secret_str(),
+            Some("whsec_test_sandbox_secret_123456")
+        );
+        assert!(cfg.price_id.is_none());
+        assert!(cfg.pass_price_id.is_none());
+        assert!(cfg.starter_pass_price_id.is_none());
+        assert!(cfg.topup_price_id.is_none());
+        assert!(cfg.portal_config_id.is_none());
+        assert!(!cfg.has_explicit_secret_error());
+        assert!(cfg.validate().is_empty());
+    }
+
+    #[test]
+    fn devnet_sandbox_fails_closed_when_live_secret_or_publishable_key_remains() {
+        let cfg_live_sk = StripeConfig::from_env_with(|k| {
+            let v = match k {
+                "S3NOMI_DEVNET" => "true",
+                "STRIPE_SECRET_KEY" => "sk_live_unit_test_active_123456",
+                _ => return Ok(None),
+            };
+            Ok(Some(Zeroizing::new(v.to_string())))
+        });
+        assert!(cfg_live_sk.devnet_sandbox);
+        assert!(cfg_live_sk.has_explicit_secret_error());
+        assert!(!cfg_live_sk.validate().is_empty());
+
+        let cfg_live_pk = StripeConfig::from_env_with(|k| {
+            let v = match k {
+                "S3NOMI_DEVNET" => "true",
+                "STRIPE_TEST_SECRET_KEY" => "sk_test_unit_test_sandbox_1234",
+                "STRIPE_PUBLISHABLE_KEY" => "pk_live_LivePublishableKeyActive123456",
+                _ => return Ok(None),
+            };
+            Ok(Some(Zeroizing::new(v.to_string())))
+        });
+        assert!(cfg_live_pk.devnet_sandbox);
+        assert!(cfg_live_pk.has_explicit_secret_error());
+        assert!(!cfg_live_pk.validate().is_empty());
+    }
+
+    #[test]
+    fn validate_production_rejects_test_publishable_key() {
+        let mut c = cfg();
+        c.secret_key = Some(shared_secret("sk_live_ProdSecretKey1234567890"));
+        c.webhook_secret = Some(shared_secret("whsec_ProdWebhookSecret1234567890"));
+        c.price_id = Some("price_prod_annual_1".into());
+        c.topup_price_id = Some("price_prod_topup_1".into());
+        c.site_url = "https://s3nomi.net".into();
+        c.publishable_key = Some("pk_test_ShouldBeRejectedInProd12345".into());
+        let errs = c.validate_production();
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("pk_test_") || e.contains("publishable")),
+            "expected pk_test_ rejection in validate_production(), got: {errs:?}"
+        );
+    }
+
+    #[test]
+    fn payment_element_session_id_parses_capability_and_rejects_bare_pi() {
+        let cap = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_";
+        let pei_test = format!("pei_test_{cap}_pi_3Test12345");
+        let parsed = parse_payment_element_session_id(&pei_test).unwrap();
+        assert_eq!(parsed, (false, cap, "pi_3Test12345"));
+
+        let pei_live = format!("pei_live_{cap}_pi_3Live12345");
+        let parsed_live = parse_payment_element_session_id(&pei_live).unwrap();
+        assert_eq!(parsed_live, (true, cap, "pi_3Live12345"));
+
+        assert!(parse_payment_element_session_id("pi_3Test12345").is_none());
+        assert!(parse_payment_element_session_id("in_1Test12345").is_none());
+        assert!(parse_payment_element_session_id("evt_1Test12345").is_none());
+        assert!(parse_payment_element_session_id("pei_test_short_pi_3Test12345").is_none());
+    }
+
+    #[test]
+    fn payment_element_claim_cap_mismatch_is_rejected() {
+        let cap_expected = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_";
+        let cap_actual = "0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef";
+        let pi = serde_json::json!({
+            "id": "pi_3CapCheck12345",
+            "object": "payment_intent",
+            "livemode": false,
+            "status": "succeeded",
+            "amount": 10000,
+            "customer": "cus_cap_check_1",
+            "metadata": {
+                "order_type": "subscription",
+                "s3nomi_claim_cap": cap_actual
+            }
+        });
+        let wrong_sid = format!("pei_test_{cap_expected}_pi_3CapCheck12345");
+        let err = wrap_payment_element_intent_as_session(&pi, Some(&wrong_sid), Some(false), None)
+            .unwrap_err();
+        assert!(err.contains("capability mismatch"), "got: {err}");
+    }
+
+    #[test]
+    fn wrap_payment_element_intent_scrubs_receipt_and_billing_emails() {
+        let cap = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_";
+        let sid = format!("pei_test_{cap}_pi_3ScrubEmail123");
+        let pi = serde_json::json!({
+            "id": "pi_3ScrubEmail123",
+            "object": "payment_intent",
+            "livemode": false,
+            "status": "succeeded",
+            "amount": 10000,
+            "customer": "cus_scrub_1",
+            "receipt_email": "customer@example.com",
+            "metadata": {
+                "order_type": "subscription",
+                "s3nomi_claim_cap": cap
+            },
+            "latest_charge": {
+                "id": "ch_scrub_1",
+                "receipt_email": "customer@example.com",
+                "billing_details": {
+                    "email": "customer@example.com",
+                    "address": { "country": "US" }
+                }
+            },
+            "payment_method": {
+                "id": "pm_scrub_1",
+                "billing_details": {
+                    "email": "customer@example.com",
+                    "address": { "country": "US" }
+                }
+            }
+        });
+        let wrapped =
+            wrap_payment_element_intent_as_session(&pi, Some(&sid), Some(false), None).unwrap();
+        let serialized = wrapped.to_string();
+        assert!(
+            !serialized.contains("customer@example.com"),
+            "wrapped session must scrub all email values: {serialized}"
+        );
+        assert_eq!(wrapped["billing_details"]["address"]["country"], "US");
+        assert_eq!(wrapped["payment_status"], "paid");
+        assert_eq!(wrapped["status"], "complete");
+    }
+
+    #[tokio::test]
+    async fn payment_element_subscription_forces_3ds_while_one_time_flows_omit_it() {
+        let captured = std::sync::Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let captured_clone = captured.clone();
+        let mock =
+            axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+                let captured = captured_clone.clone();
+                async move {
+                    let path = req.uri().path().to_string();
+                    let body = axum::body::to_bytes(req.into_body(), 1024 * 64)
+                        .await
+                        .unwrap();
+                    let body_str = String::from_utf8_lossy(&body).to_string();
+                    let is_empty_body = body_str.is_empty();
+                    captured.lock().unwrap().push((path.clone(), body_str));
+                    if path == "/v1/customers" {
+                        return axum::Json(serde_json::json!({ "id": "cus_pe_3ds_test" }));
+                    }
+                    if path == "/v1/products" {
+                        if is_empty_body {
+                            return axum::Json(serde_json::json!({
+                                "data": [{ "id": "prod_pe_3ds_test", "active": true }]
+                            }));
+                        }
+                        return axum::Json(serde_json::json!({ "id": "prod_pe_3ds_test" }));
+                    }
+                    if path == "/v1/subscriptions" {
+                        return axum::Json(serde_json::json!({
+                            "id": "sub_pe_3ds_test",
+                            "latest_invoice": {
+                                "id": "in_pe_3ds_test",
+                                "amount_due": 10000,
+                                "currency": "usd",
+                                "payment_intent": {
+                                    "id": "pi_pe_sub_3ds",
+                                    "client_secret": "pi_pe_sub_3ds_secret_AbCdEfGhIjKl1234",
+                                    "amount": 10000,
+                                    "currency": "usd"
+                                }
+                            }
+                        }));
+                    }
+                    axum::Json(serde_json::json!({
+                        "id": "pi_pe_onetime_3ds",
+                        "client_secret": "pi_pe_onetime_3ds_secret_AbCdEfGhIjKl1234",
+                        "amount": 4000,
+                        "currency": "usd"
+                    }))
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, mock).await.unwrap();
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.secret_key = Some(shared_secret("sk_test_pe_3ds_123456"));
+        test_cfg.publishable_key = Some("pk_test_pe_3ds_1234567890".into());
+        test_cfg.api_base = format!("http://{addr}");
+
+        create_subscription_payment_element_tracked(&test_cfg, None, None)
+            .await
+            .unwrap();
+        create_pass_payment_element_tracked(&test_cfg, CheckoutPassPlan::Starter6Mo, None, None)
+            .await
+            .unwrap();
+        create_renew_payment_element_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            CheckoutPassPlan::Starter6Mo,
+            Some("cus_pe_3ds_test"),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        create_topup_payment_element_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            1,
+            Some("cus_pe_3ds_test"),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let reqs = captured.lock().unwrap().clone();
+        let sub_body = &reqs
+            .iter()
+            .find(|(p, _)| p == "/v1/subscriptions")
+            .unwrap()
+            .1;
+        assert!(
+            sub_body.contains("request_three_d_secure%5D=any"),
+            "subscription must force request_three_d_secure=any: {sub_body}"
+        );
+        let pi_bodies: Vec<&str> = reqs
+            .iter()
+            .filter(|(p, _)| p == "/v1/payment_intents")
+            .map(|(_, b)| b.as_str())
+            .collect();
+        assert_eq!(pi_bodies.len(), 3);
+        for b in pi_bodies {
+            assert!(
+                !b.contains("request_three_d_secure"),
+                "one-time pass/renew/topup PaymentIntent must omit forced 3DS: {b}"
+            );
+            assert!(
+                b.contains("allowed_payment_method_types%5B0%5D=card"),
+                "one-time PaymentIntent must restrict allowed_payment_method_types to card: {b}"
+            );
+            assert!(
+                !b.contains("&payment_method_types%5B0%5D=card")
+                    && !b.starts_with("payment_method_types%5B0%5D=card"),
+                "one-time PaymentIntent must use allowed_payment_method_types by default: {b}"
+            );
+            assert!(
+                !b.contains("automatic_payment_methods"),
+                "one-time PaymentIntent must omit automatic_payment_methods: {b}"
+            );
+        }
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn hosted_checkout_subscription_forces_3ds_while_one_time_flows_omit_it() {
+        let captured = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured_clone = captured.clone();
+        let mock =
+            axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+                let captured = captured_clone.clone();
+                async move {
+                    let body = axum::body::to_bytes(req.into_body(), 1024 * 64)
+                        .await
+                        .unwrap();
+                    captured
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&body).to_string());
+                    axum::Json(serde_json::json!({
+                        "id": "cs_test_3ds_check_1234567890",
+                        "url": "https://checkout.stripe.com/c/pay/cs_test_3ds_check_1234567890"
+                    }))
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, mock).await.unwrap();
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.secret_key = Some(shared_secret("sk_test_hc_3ds_123456"));
+        test_cfg.api_base = format!("http://{addr}");
+
+        create_checkout_session_with_locale_tracked(&test_cfg, crate::i18n::SiteLocale::En, None)
+            .await
+            .unwrap();
+        create_pass_checkout_session_with_locale_tracked(
+            &test_cfg,
+            CheckoutPassPlan::Starter6Mo,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+        create_renew_checkout_session_with_auth_plan_and_locale_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            CheckoutPassPlan::Annual1Yr,
+            Some("cus_hc_3ds_1"),
+            true,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+        create_topup_checkout_session_with_auth_quantity_and_locale_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            1,
+            Some("cus_hc_3ds_1"),
+            false,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let bodies = captured.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 4);
+        for (idx, body) in bodies.iter().enumerate() {
+            assert!(
+                !body.contains("allow_promotion_codes"),
+                "hosted checkout flow #{idx} must omit allow_promotion_codes: {body}"
+            );
+        }
+        assert!(
+            bodies[0].contains("request_three_d_secure%5D=any"),
+            "hosted subscription must force request_three_d_secure=any: {}",
+            bodies[0]
+        );
+        for (idx, body) in bodies[1..].iter().enumerate() {
+            assert!(
+                !body.contains("request_three_d_secure"),
+                "hosted one-time flow #{idx} must omit forced 3DS: {body}"
+            );
+        }
+        srv.abort();
+    }
+
+    #[test]
+    fn payment_element_bootstrap_debug_redacts_session_and_client_secret() {
+        let pe = PaymentElementBootstrap {
+            session_id: "pei_test_SECRET_SESSION_TOKEN".into(),
+            client_secret: "pi_123_secret_SUPER_SECRET_VALUE".into(),
+            publishable_key: "pk_test_PublicKey12345".into(),
+            amount_cents: 10000,
+            currency: "usd".into(),
+        };
+        let dbg = format!("{pe:?}");
+        assert!(!dbg.contains("SECRET_SESSION_TOKEN"));
+        assert!(!dbg.contains("SUPER_SECRET_VALUE"));
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(dbg.contains("pk_test_PublicKey12345"));
+    }
+
+    #[test]
+    fn devnet_sandbox_does_not_inherit_live_webhook_secret_when_overriding_live_secret_key() {
+        let cfg = StripeConfig::from_env_with(|k| {
+            let v = match k {
+                "S3NOMI_DEVNET" => "true",
+                "STRIPE_SECRET_KEY" => "sk_live_unit_test_should_not_win_1234",
+                "STRIPE_WEBHOOK_SECRET" => "whsec_live_must_not_leak_123456",
+                "STRIPE_TEST_SECRET_KEY" => "sk_test_unit_test_devnet_sandbox_1234",
+                _ => return Ok(None),
+            };
+            Ok(Some(Zeroizing::new(v.to_string())))
+        });
+        assert!(cfg.devnet_sandbox);
+        assert!(cfg.is_test_key());
+        assert!(cfg.webhook_secret_str().is_none());
+    }
+
+    #[test]
+    fn wrap_payment_element_intent_fails_closed_without_livemode_or_key_mode() {
+        let cap = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_";
+        let pi = serde_json::json!({
+            "id": "pi_3NoMode12345",
+            "object": "payment_intent",
+            "status": "succeeded",
+            "amount": 10000,
+            "metadata": {
+                "order_type": "subscription",
+                "s3nomi_claim_cap": cap
+            }
+        });
+        assert!(wrap_payment_element_intent_as_session(&pi, None, None, None).is_err());
+        assert!(
+            reconstruct_payment_element_session_id_from_meta(
+                &[&pi["metadata"]],
+                Some("pi_3NoMode12345"),
+                None,
+                None
+            )
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_active_promotion_code_rejects_expired_exhausted_restricted_and_min_amount() {
+        let payload = std::sync::Arc::new(Mutex::new(serde_json::json!({ "data": [] })));
+        let payload_clone = payload.clone();
+        let mock = axum::Router::new().fallback(move || {
+            let payload = payload_clone.clone();
+            async move { axum::Json(payload.lock().unwrap().clone()) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, mock).await.unwrap();
+        });
+        let mut test_cfg = cfg();
+        test_cfg.api_base = format!("http://{addr}");
+        let past = crate::orders::current_unix_secs().saturating_sub(60);
+
+        let cases = [
+            serde_json::json!({ "data": [{ "id": "promo_1", "active": true, "expires_at": past, "coupon": { "valid": true, "percent_off": 10 } }] }),
+            serde_json::json!({ "data": [{ "id": "promo_2", "active": true, "max_redemptions": 1, "times_redeemed": 1, "coupon": { "valid": true, "percent_off": 10 } }] }),
+            serde_json::json!({ "data": [{ "id": "promo_3", "active": true, "customer": "cus_only_one", "coupon": { "valid": true, "percent_off": 10 } }] }),
+            serde_json::json!({ "data": [{ "id": "promo_4", "active": true, "restrictions": { "first_time_transaction": true }, "coupon": { "valid": true, "percent_off": 10 } }] }),
+            serde_json::json!({ "data": [{ "id": "promo_5", "active": true, "restrictions": { "minimum_amount": 15000, "minimum_amount_currency": "usd" }, "coupon": { "valid": true, "percent_off": 10 } }] }),
+            serde_json::json!({ "data": [{ "id": "promo_6", "active": true, "coupon": { "valid": true, "percent_off": 10, "redeem_by": past } }] }),
+            serde_json::json!({ "data": [{ "id": "promo_7", "active": true, "coupon": { "valid": true, "percent_off": 10, "max_redemptions": 2, "times_redeemed": 2 } }] }),
+            serde_json::json!({ "data": [{ "id": "promo_8", "active": true, "coupon": { "valid": true, "percent_off": 10, "applies_to": { "products": ["prod_other"] } } }] }),
+        ];
+        for (idx, body) in cases.into_iter().enumerate() {
+            *payload.lock().unwrap() = body;
+            let res = resolve_active_promotion_code(
+                &test_cfg,
+                "sk_test_promo_123456",
+                "TESTCODE",
+                10000,
+                Some("prod_mine"),
+            )
+            .await;
+            assert!(
+                matches!(res, Err(PaymentElementCreateError::InvalidPromoCode)),
+                "case #{idx} should fail with InvalidPromoCode, got {res:?}"
+            );
+        }
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn subscription_payment_element_resolves_price_product_for_scoped_promo_code() {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = seen.clone();
+        let mock =
+            axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+                let seen = seen_clone.clone();
+                async move {
+                    let method_path = format!("{} {}", req.method(), req.uri().path());
+                    seen.lock().unwrap().push(method_path.clone());
+                    match method_path.as_str() {
+                        "GET /v1/prices/price_prod_annual_1" => axum::Json(serde_json::json!({
+                            "id": "price_prod_annual_1",
+                            "product": "prod_annual_scoped"
+                        })),
+                        "GET /v1/promotion_codes" => axum::Json(serde_json::json!({
+                            "data": [{
+                                "id": "promo_scoped_1",
+                                "active": true,
+                                "coupon": {
+                                    "valid": true,
+                                    "percent_off": 20,
+                                    "applies_to": { "products": ["prod_annual_scoped"] }
+                                }
+                            }]
+                        })),
+                        "POST /v1/customers" => {
+                            axum::Json(serde_json::json!({ "id": "cus_scoped_promo_1" }))
+                        }
+                        "POST /v1/subscriptions" => axum::Json(serde_json::json!({
+                            "id": "sub_scoped_promo_1",
+                            "latest_invoice": {
+                                "id": "in_scoped_promo_1",
+                                "amount_due": 8000,
+                                "currency": "usd",
+                                "payment_intent": {
+                                    "id": "pi_scoped_promo_1",
+                                    "client_secret": "pi_scoped_promo_1_secret_AbCdEfGhIjKl1234",
+                                    "amount": 8000,
+                                    "currency": "usd"
+                                }
+                            }
+                        })),
+                        _ => axum::Json(serde_json::json!({
+                            "id": "pi_scoped_promo_1",
+                            "client_secret": "pi_scoped_promo_1_secret_AbCdEfGhIjKl1234",
+                            "amount": 8000,
+                            "currency": "usd"
+                        })),
+                    }
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, mock).await.unwrap();
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.secret_key = Some(shared_secret("sk_test_scoped_promo_123456"));
+        test_cfg.publishable_key = Some("pk_test_scoped_promo_1234567890".into());
+        test_cfg.price_id = Some("price_prod_annual_1".into());
+        test_cfg.api_base = format!("http://{addr}");
+
+        let pe = create_subscription_payment_element_tracked(&test_cfg, Some("SAVE20"), None)
+            .await
+            .unwrap();
+        assert_eq!(pe.amount_cents, 8000);
+        let calls = seen.lock().unwrap().clone();
+        assert!(calls.contains(&"GET /v1/prices/price_prod_annual_1".to_string()));
+        assert!(calls.contains(&"GET /v1/promotion_codes".to_string()));
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn pass_payment_element_voids_finalized_invoice_on_payment_intent_update_failure() {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = seen.clone();
+        let mock =
+            axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+                let seen = seen_clone.clone();
+                async move {
+                    let method_path = format!("{} {}", req.method(), req.uri().path());
+                    seen.lock().unwrap().push(method_path.clone());
+                    match method_path.as_str() {
+                        "GET /v1/promotion_codes" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "data": [{
+                                    "id": "promo_void_test_1",
+                                    "active": true,
+                                    "coupon": { "valid": true, "percent_off": 10 }
+                                }]
+                            })),
+                        ),
+                        "POST /v1/customers" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({ "id": "cus_void_test_1" })),
+                        ),
+                        "POST /v1/invoiceitems" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({ "id": "ii_void_test_1" })),
+                        ),
+                        "POST /v1/invoices" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({ "id": "in_void_test_1" })),
+                        ),
+                        "POST /v1/invoices/in_void_test_1/finalize" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "in_void_test_1",
+                                "amount_due": 3600,
+                                "currency": "usd",
+                                "confirmation_secret": {
+                                    "client_secret": "pi_void_test_1_secret_AbCdEfGhIjKl1234"
+                                }
+                            })),
+                        ),
+                        "POST /v1/payment_intents/pi_void_test_1" => (
+                            axum::http::StatusCode::BAD_GATEWAY,
+                            axum::Json(serde_json::json!({
+                                "error": { "type": "api_error", "code": "temporary_failure" }
+                            })),
+                        ),
+                        _ => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({ "ok": true })),
+                        ),
+                    }
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, mock).await.unwrap();
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.secret_key = Some(shared_secret("sk_test_void_test_123456"));
+        test_cfg.publishable_key = Some("pk_test_void_test_1234567890".into());
+        test_cfg.api_base = format!("http://{addr}");
+
+        let err = create_pass_payment_element_tracked(
+            &test_cfg,
+            CheckoutPassPlan::Starter6Mo,
+            Some("SAVE10"),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, PaymentElementCreateError::Other(_)));
+        let calls = seen.lock().unwrap().clone();
+        assert!(calls.contains(&"POST /v1/invoices/in_void_test_1/void".to_string()));
+        assert!(calls.contains(&"DELETE /v1/customers/cus_void_test_1".to_string()));
+        srv.abort();
+    }
+
+    #[test]
+    fn devnet_mode_enables_invite_gate_automatically_and_fails_closed_without_codes() {
+        let gate_no_codes = BetaCheckoutGate::from_env_and_file_with(
+            |k| match k {
+                "S3NOMI_DEVNET" => Ok(Some(Zeroizing::new("true".to_string()))),
+                _ => Ok(None),
+            },
+            |_| Err("unexpected file read".into()),
+        );
+        assert!(gate_no_codes.is_devnet_mode());
+        assert!(gate_no_codes.is_invite_required());
+        assert!(!gate_no_codes.has_configured_verifier());
+        assert!(gate_no_codes.validate().is_ok());
+        assert!(!gate_no_codes.verify_invite_code("ANY-CODE"));
+        assert!(!gate_no_codes.verify_invite_code(""));
+    }
+
+    #[test]
+    fn beta_checkout_gate_enforces_once_prefix_single_use_codes_while_preserving_shared_codes() {
+        let gate = BetaCheckoutGate::with_devnet_codes_csv(
+            false,
+            true,
+            "once:ALPHA-ALICE-01, once:ALPHA-BOB-02, SHARED-ALPHA-2026",
+        )
+        .unwrap();
+        assert!(gate.is_devnet_mode());
+        assert!(gate.is_invite_required());
+        assert!(gate.has_configured_verifier());
+        assert_eq!(
+            gate.classify_invite_code("ALPHA-ALICE-01"),
+            InviteMatch::SingleUse
+        );
+        assert_eq!(
+            gate.classify_invite_code("ALPHA-BOB-02"),
+            InviteMatch::SingleUse
+        );
+        assert_eq!(
+            gate.classify_invite_code("SHARED-ALPHA-2026"),
+            InviteMatch::MultiUse
+        );
+        assert_eq!(
+            gate.classify_invite_code("once:ALPHA-ALICE-01"),
+            InviteMatch::Invalid
+        );
+        assert_eq!(gate.classify_invite_code("WRONG"), InviteMatch::Invalid);
+        assert!(BetaCheckoutGate::with_devnet_codes_csv(false, true, "once:   ").is_err());
+        assert!(
+            BetaCheckoutGate::with_devnet_codes_csv(false, true, "DUP, once:DUP").is_err(),
+            "ambiguous duplicate shared/single-use invite code must be rejected"
+        );
+        assert!(
+            BetaCheckoutGate::with_devnet_codes_csv(false, true, "once:DUP, once:DUP").is_err(),
+            "duplicate single-use invite code must be rejected"
+        );
+    }
+
+    #[test]
+    fn devnet_skip_session_id_validates_entropy_and_never_triggers_stripe_api_lookup() {
+        let sid = mint_devnet_skip_session_id().unwrap();
+        assert!(sid.starts_with(DEVNET_SKIP_SESSION_PREFIX));
+        assert_eq!(sid.len(), DEVNET_SKIP_SESSION_PREFIX.len() + 43);
+        assert!(is_valid_devnet_skip_session_id(&sid));
+        assert!(is_valid_checkout_session_id(&sid));
+        assert!(!is_valid_devnet_skip_session_id("cs_test_skip_short"));
+
+        let mut test_cfg = cfg();
+        test_cfg.secret_key = Some(shared_secret("sk_test_skip_check_123456"));
+        assert!(!is_valid_stripe_checkout_session_id(&test_cfg, &sid));
+        assert!(!is_valid_stripe_claim_session_id(&test_cfg, &sid));
+        assert!(!is_bindable_stripe_customer_id("cus_devskip_abc123456"));
+        assert!(is_bindable_stripe_customer_id("cus_realStripe123456"));
+    }
+
+    #[test]
+    fn stripe_test_secret_file_loaders_and_public_devnet_alpha_validation() {
+        let file_cfg = StripeConfig::from_env_and_file_with(
+            |k| match k {
+                "S3NOMI_DEVNET" => Ok(Some(Zeroizing::new("true".into()))),
+                "SITE_URL" => Ok(Some(Zeroizing::new("https://alpha.s3nomi.net".into()))),
+                "STRIPE_TEST_SECRET_KEY_FILE" => {
+                    Ok(Some(Zeroizing::new("/run/test_sk.key".into())))
+                }
+                "STRIPE_TEST_WEBHOOK_SECRET_FILE" => {
+                    Ok(Some(Zeroizing::new("/run/test_wh.key".into())))
+                }
+                "STRIPE_TEST_PUBLISHABLE_KEY" => {
+                    Ok(Some(Zeroizing::new("pk_test_alpha_123456".into())))
+                }
+                "STRIPE_AUTOMATIC_TAX" => Ok(Some(Zeroizing::new("false".into()))),
+                _ => Ok(None),
+            },
+            |path, _var| match path {
+                "/run/test_sk.key" => Ok(Zeroizing::new(b"sk_test_file_alpha_123456\n".to_vec())),
+                "/run/test_wh.key" => Ok(Zeroizing::new(b"whsec_file_alpha_123456\n".to_vec())),
+                _ => Err("unexpected path".into()),
+            },
+        );
+        assert!(file_cfg.devnet_sandbox);
+        assert_eq!(file_cfg.secret_key_str(), Some("sk_test_file_alpha_123456"));
+        assert_eq!(
+            file_cfg.webhook_secret_str(),
+            Some("whsec_file_alpha_123456")
+        );
+        assert!(
+            file_cfg.validate_production_devnet_alpha().is_empty(),
+            "{:?}",
+            file_cfg.validate_production_devnet_alpha()
+        );
+
+        let mut tax_on = file_cfg.clone();
+        tax_on.automatic_tax = true;
+        assert!(tax_on.validate_production_devnet_alpha().is_empty());
+
+        let mut empty_cfg = file_cfg.clone();
+        empty_cfg.secret_key = None;
+        empty_cfg.webhook_secret = None;
+        empty_cfg.publishable_key = None;
+        assert!(
+            empty_cfg.validate_production_devnet_alpha().is_empty(),
+            "{:?}",
+            empty_cfg.validate_production_devnet_alpha()
+        );
+
+        let mut missing_wh = file_cfg.clone();
+        missing_wh.webhook_secret = None;
+        assert!(
+            missing_wh
+                .validate_production_devnet_alpha()
+                .iter()
+                .any(|e| e.contains("STRIPE_WEBHOOK_SECRET"))
+        );
+
+        let mut demo_wh = file_cfg.clone();
+        demo_wh.webhook_secret = Some(shared_secret(INSECURE_STAGING_WEBHOOK_SECRET));
+        assert!(
+            demo_wh
+                .validate_production_devnet_alpha()
+                .iter()
+                .any(|e| e.contains("staging secret"))
+        );
+
+        let mut live_sk = file_cfg.clone();
+        live_sk.secret_key = Some(shared_secret("sk_live_forbidden_alpha_12345"));
+        assert!(
+            live_sk
+                .validate_production_devnet_alpha()
+                .iter()
+                .any(|e| e.contains("refusing live Stripe key"))
+        );
+
+        let mut conflict_cfg = StripeConfig::from_env_and_file_with(
+            |k| match k {
+                "S3NOMI_DEVNET" => Ok(Some(Zeroizing::new("true".into()))),
+                "STRIPE_TEST_SECRET_KEY" => Ok(Some(Zeroizing::new("sk_test_env_12345".into()))),
+                "STRIPE_TEST_SECRET_KEY_FILE" => {
+                    Ok(Some(Zeroizing::new("/run/test_sk.key".into())))
+                }
+                "STRIPE_TEST_WEBHOOK_SECRET" => Ok(Some(Zeroizing::new("whsec_env_12345".into()))),
+                "STRIPE_TEST_WEBHOOK_SECRET_FILE" => {
+                    Ok(Some(Zeroizing::new("/run/test_wh.key".into())))
+                }
+                _ => Ok(None),
+            },
+            |_path, _var| Ok(Zeroizing::new(b"sk_test_file_12345".to_vec())),
+        );
+        conflict_cfg.site_url = "https://alpha.s3nomi.net".into();
+        let conflict_errs = conflict_cfg.validate_production_devnet_alpha().join(" | ");
+        assert!(conflict_errs.contains("STRIPE_TEST_SECRET_KEY_FILE"));
+        assert!(conflict_errs.contains("STRIPE_TEST_WEBHOOK_SECRET_FILE"));
+    }
+
+    #[test]
+    fn refund_and_dispute_hydration_triggers_when_order_type_missing_despite_customer() {
+        let live_cfg = StripeConfig {
+            secret_key: Some(shared_secret("sk_live_hydrate_test_12345")),
+            ..cfg()
+        };
+        let refund_evt = serde_json::json!({
+            "id": "evt_ref_cust_no_ot",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_cust_1",
+                    "refunded": true,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
+                    "customer": "cus_existing_123",
+                    "payment_intent": "pi_unexpanded_123",
+                    "metadata": {}
+                }
+            }
+        });
+        assert!(refund_event_needs_charge_hydration(
+            &refund_evt,
+            Some(&live_cfg)
+        ));
+
+        let dispute_evt = serde_json::json!({
+            "id": "evt_dp_cust_no_ot",
+            "type": "charge.dispute.created",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "dp_cust_1",
+                    "customer": "cus_existing_123",
+                    "payment_intent": "pi_unexpanded_456",
+                    "charge": {
+                        "id": "ch_cust_2",
+                        "customer": "cus_existing_123",
+                        "payment_intent": "pi_unexpanded_456",
+                        "metadata": {}
+                    },
+                    "metadata": {}
+                }
+            }
+        });
+        assert!(dispute_event_needs_charge_hydration(
+            &dispute_evt,
+            Some(&live_cfg)
+        ));
+
+        let already_complete = serde_json::json!({
+            "id": "evt_ref_complete",
+            "type": "charge.refunded",
+            "livemode": true,
+            "data": {
+                "object": {
+                    "id": "ch_cust_3",
+                    "refunded": true,
+                    "amount": 10000,
+                    "amount_refunded": 10000,
+                    "customer": "cus_existing_123",
+                    "payment_intent": "pi_unexpanded_789",
+                    "metadata": {
+                        "order_type": "topup",
+                        "s3nomi_tenant_id": "cus_existing_123"
+                    }
+                }
+            }
+        });
+        assert!(!refund_event_needs_charge_hydration(
+            &already_complete,
+            Some(&live_cfg)
+        ));
+
+        for pm in [
+            "bancontact",
+            "eps",
+            "p24",
+            "blik",
+            "multibanco",
+            "ideal",
+            "twint",
+            "mobilepay",
+            "alma",
+            "revolut_pay",
+        ] {
+            assert!(
+                is_eea_only_payment_method_type(pm),
+                "{pm} must be recognized as EEA-only"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn checkout_and_payment_element_requests_stamp_tos_dispute_evidence_metadata() {
+        let captured = std::sync::Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let captured_clone = captured.clone();
+        let mock =
+            axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+                let captured = captured_clone.clone();
+                async move {
+                    let path = req.uri().path().to_owned();
+                    let body = axum::body::to_bytes(req.into_body(), 1024 * 64)
+                        .await
+                        .unwrap();
+                    captured
+                        .lock()
+                        .unwrap()
+                        .push((path.clone(), String::from_utf8_lossy(&body).into_owned()));
+                    match path.as_str() {
+                        "/v1/customers" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({ "id": "cus_tos_ev_1" })),
+                        ),
+                        "/v1/checkout/sessions" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "cs_test_tos_ev_12345678",
+                                "url": "https://checkout.stripe.com/c/pay/cs_test_tos_ev_12345678"
+                            })),
+                        ),
+                        "/v1/payment_intents" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "pi_tos_ev_12345678",
+                                "client_secret": "pi_tos_ev_12345678_secret_abcdefghijklmnop",
+                                "amount": 10000,
+                                "currency": "usd"
+                            })),
+                        ),
+                        "/v1/products" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "prod_tos_ev_1",
+                                "data": []
+                            })),
+                        ),
+                        "/v1/subscriptions" => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "sub_tos_ev_1",
+                                "latest_invoice": {
+                                    "id": "in_tos_ev_1",
+                                    "amount_due": 10000,
+                                    "payment_intent": {
+                                        "id": "pi_tos_sub_1",
+                                        "client_secret": "pi_tos_sub_1_secret_abcdefghijklmnop"
+                                    }
+                                }
+                            })),
+                        ),
+                        p if p.starts_with("/v1/payment_intents/") => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({
+                                "id": "pi_tos_sub_1",
+                                "client_secret": "pi_tos_sub_1_secret_abcdefghijklmnop",
+                                "amount": 10000,
+                                "currency": "usd"
+                            })),
+                        ),
+                        _ => (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({})),
+                        ),
+                    }
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock).await;
+        });
+
+        let test_cfg = StripeConfig {
+            secret_key: Some(shared_secret("sk_test_tos_evidence_12345")),
+            webhook_secret: Some(shared_secret("whsec_tos_evidence_12345")),
+            publishable_key: Some("pk_test_tos_evidence_12345".into()),
+            api_base: format!("http://{addr}"),
+            site_url: "https://s3nomi.net".into(),
+            price_id: Some("price_annual_tos_ev_12345".into()),
+            ..cfg()
+        };
+
+        create_checkout_session_with_locale_tracked(&test_cfg, crate::i18n::SiteLocale::En, None)
+            .await
+            .unwrap();
+        create_pass_checkout_session_with_locale_tracked(
+            &test_cfg,
+            CheckoutPassPlan::Annual1Yr,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+        create_renew_checkout_session_with_auth_plan_and_locale_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            CheckoutPassPlan::Starter6Mo,
+            None,
+            true,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+        create_topup_checkout_session_with_auth_quantity_and_locale_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            1,
+            None,
+            false,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+        create_subscription_payment_element_tracked(&test_cfg, None, None)
+            .await
+            .unwrap();
+        create_pass_payment_element_tracked(&test_cfg, CheckoutPassPlan::Annual1Yr, None, None)
+            .await
+            .unwrap();
+        create_renew_payment_element_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            CheckoutPassPlan::Starter6Mo,
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        create_topup_payment_element_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            1,
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let requests = captured.lock().unwrap().clone();
+        let sessions: Vec<&str> = requests
+            .iter()
+            .filter(|(p, _)| p == "/v1/checkout/sessions")
+            .map(|(_, b)| b.as_str())
+            .collect();
+        assert_eq!(sessions.len(), 4);
+        for (idx, body) in sessions.iter().enumerate() {
+            assert!(
+                body.contains("metadata%5Bs3nomi_tos_accepted%5D=true")
+                    && body.contains(&format!(
+                        "metadata%5Bs3nomi_tos_version%5D={}",
+                        crate::legal::UPDATED_ISO
+                    ))
+                    && body.contains(
+                        "metadata%5Bs3nomi_refund_waiver%5D=final_non_refundable_scrollwrap"
+                    ),
+                "session #{idx} missing top-level ToS dispute-evidence metadata: {body}"
+            );
+            assert!(
+                body.contains("final+and+non-refundable+upon+checkout")
+                    || body.contains("final%20and%20non-refundable%20upon%20checkout"),
+                "session #{idx} submit message must reflect final non-refundable sale: {body}"
+            );
+            let nested_pfx = if idx == 0 {
+                "subscription_data"
+            } else {
+                "payment_intent_data"
+            };
+            assert!(
+                body.contains(&format!(
+                    "{nested_pfx}%5Bmetadata%5D%5Bs3nomi_tos_accepted%5D=true"
+                )) && body.contains(&format!(
+                    "{nested_pfx}%5Bmetadata%5D%5Bs3nomi_tos_version%5D={}",
+                    crate::legal::UPDATED_ISO
+                )) && body.contains(&format!(
+                    "{nested_pfx}%5Bmetadata%5D%5Bs3nomi_refund_waiver%5D=final_non_refundable_scrollwrap"
+                )),
+                "session #{idx} missing nested {nested_pfx}[metadata] ToS evidence: {body}"
+            );
+        }
+
+        let pe_targets: Vec<&str> = requests
+            .iter()
+            .filter(|(p, _)| {
+                p == "/v1/subscriptions"
+                    || p == "/v1/payment_intents"
+                    || p.starts_with("/v1/payment_intents/")
+            })
+            .map(|(_, b)| b.as_str())
+            .collect();
+        assert_eq!(pe_targets.len(), 5);
+        for body in pe_targets {
+            assert!(
+                body.contains("metadata%5Bs3nomi_tos_accepted%5D=true")
+                    && body.contains(&format!(
+                        "metadata%5Bs3nomi_tos_version%5D={}",
+                        crate::legal::UPDATED_ISO
+                    ))
+                    && body.contains(
+                        "metadata%5Bs3nomi_refund_waiver%5D=final_non_refundable_scrollwrap"
+                    ),
+                "Payment Element target missing ToS dispute-evidence metadata: {body}"
+            );
+        }
+
+        // Annual Hosted Checkout cancel_url routes straight to prepaid pass fallback.
+        assert!(
+            sessions[0]
+                .contains("cancel_url=https%3A%2F%2Fs3nomi.net%2Fpricing%3Fannual_fallback%3D1"),
+            "annual auto-renew cancel_url must include annual_fallback=1: {}",
+            sessions[0]
+        );
+        // One-time pass, renew, and top-up checkouts all stamp auto_renew=false.
+        for (idx, body) in sessions.iter().enumerate().skip(1) {
+            assert!(
+                body.contains("metadata%5Bauto_renew%5D=false")
+                    && body.contains("payment_intent_data%5Bmetadata%5D%5Bauto_renew%5D=false"),
+                "one-time session #{idx} missing auto_renew=false: {body}"
+            );
+        }
+        let topup_pi = requests
+            .iter()
+            .filter(|(p, b)| {
+                p == "/v1/payment_intents" && b.contains("metadata%5Border_type%5D=topup")
+            })
+            .map(|(_, b)| b.as_str())
+            .next()
+            .expect("topup PaymentIntent captured");
+        assert!(
+            topup_pi.contains("metadata%5Bauto_renew%5D=false"),
+            "topup PaymentIntent missing auto_renew=false: {topup_pi}"
+        );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn payment_intent_create_falls_back_to_legacy_payment_method_types_and_drops_missing_customer()
+     {
+        let captured = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured_clone = captured.clone();
+        let mock = axum::Router::new().fallback(
+            move |req: axum::http::Request<axum::body::Body>| {
+                let captured = captured_clone.clone();
+                async move {
+                    let path = req.uri().path().to_owned();
+                    let body = axum::body::to_bytes(req.into_body(), 1024 * 64)
+                        .await
+                        .unwrap();
+                    let body_str = String::from_utf8_lossy(&body).into_owned();
+                    if path == "/v1/customers" {
+                        return (
+                            axum::http::StatusCode::OK,
+                            axum::Json(serde_json::json!({ "id": "cus_legacy_pass_1" })),
+                        );
+                    }
+                    captured.lock().unwrap().push(body_str.clone());
+                    if body_str.contains("customer=cus_stale_legacy_1") {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            axum::Json(serde_json::json!({
+                                "error": {
+                                    "code": "resource_missing",
+                                    "param": "customer",
+                                    "message": "No such customer: 'cus_stale_legacy_1'"
+                                }
+                            })),
+                        );
+                    }
+                    if body_str.contains("allowed_payment_method_types%5B0%5D=card") {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            axum::Json(serde_json::json!({
+                                "error": {
+                                    "code": "parameter_unknown",
+                                    "param": "allowed_payment_method_types",
+                                    "message": "Received unknown parameter: allowed_payment_method_types"
+                                }
+                            })),
+                        );
+                    }
+                    assert!(body_str.contains("payment_method_types%5B0%5D=card"));
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(serde_json::json!({
+                            "id": "pi_legacy_ok_12345",
+                            "client_secret": "pi_legacy_ok_12345_secret_abcdefghijklmnop",
+                            "amount": 10000,
+                            "currency": "usd"
+                        })),
+                    )
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock).await;
+        });
+
+        let test_cfg = StripeConfig {
+            secret_key: Some(shared_secret("sk_test_legacy_pm_12345")),
+            publishable_key: Some("pk_test_legacy_pm_12345".into()),
+            api_base: format!("http://{addr}"),
+            site_url: "https://s3nomi.net".into(),
+            ..cfg()
+        };
+
+        create_pass_payment_element_tracked(&test_cfg, CheckoutPassPlan::Annual1Yr, None, None)
+            .await
+            .unwrap();
+        create_renew_payment_element_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            CheckoutPassPlan::Starter6Mo,
+            Some("cus_stale_legacy_1"),
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let reqs = captured.lock().unwrap().clone();
+        assert_eq!(
+            reqs.len(),
+            5,
+            "expected 2 pass + 3 renew attempts: {reqs:?}"
+        );
+        assert!(reqs[0].contains("allowed_payment_method_types%5B0%5D=card"));
+        assert!(reqs[1].contains("payment_method_types%5B0%5D=card"));
+        assert!(reqs[2].contains("customer=cus_stale_legacy_1"));
+        assert!(reqs[3].contains("allowed_payment_method_types%5B0%5D=card"));
+        assert!(reqs[4].contains("payment_method_types%5B0%5D=card"));
+
+        srv.abort();
+    }
+
+    #[test]
+    fn prepaid_pass_webhooks_accept_failed_unavailable_and_null_postal_code_checks() {
+        let test_cfg = StripeConfig {
+            secret_key: Some(shared_secret("sk_test_prepaid_zip_12345")),
+            ..cfg()
+        };
+        let plans = [
+            ("annual", 10000u64, "100", "8.4", "365"),
+            ("starter", 4000u64, "40", "6.7", "180"),
+        ];
+        let zip_checks = [
+            serde_json::json!("fail"),
+            serde_json::json!("unavailable"),
+            serde_json::Value::Null,
+        ];
+        let claim_cap = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+
+        for (plan_label, amount_cents, quota_gb, monthly_gb, duration_days) in plans {
+            for (idx, zip_check) in zip_checks.iter().enumerate() {
+                let pi_id = format!("pi_prepaid_{plan_label}_{idx}");
+                let ch_id = format!("ch_prepaid_{plan_label}_{idx}");
+                let pi_obj = serde_json::json!({
+                    "id": pi_id,
+                    "object": "payment_intent",
+                    "status": "succeeded",
+                    "livemode": false,
+                    "amount": amount_cents,
+                    "currency": "usd",
+                    "customer": format!("cus_prepaid_{plan_label}_{idx}"),
+                    "payment_method_types": ["card"],
+                    "metadata": {
+                        "order_type": "subscription",
+                        "auto_renew": "false",
+                        "quota_gb": quota_gb,
+                        "monthly_quota_gb": monthly_gb,
+                        "duration_days": duration_days,
+                        PAYMENT_ELEMENT_CLAIM_CAP_META_KEY: claim_cap,
+                    },
+                    "latest_charge": {
+                        "id": ch_id,
+                        "paid": true,
+                        "refunded": false,
+                        "amount": amount_cents,
+                        "amount_refunded": 0,
+                        "billing_details": { "address": { "country": "US", "postal_code": null } },
+                        "payment_method_details": {
+                            "type": "card",
+                            "card": {
+                                "funding": "prepaid",
+                                "country": "US",
+                                "checks": {
+                                    "address_line1_check": null,
+                                    "address_postal_code_check": zip_check,
+                                    "cvc_check": "pass"
+                                }
+                            }
+                        }
+                    }
+                });
+
+                let wrapped = wrap_payment_element_intent_as_session(
+                    &pi_obj,
+                    None,
+                    Some(false),
+                    Some(&test_cfg),
+                )
+                .unwrap();
+                let eea = inspect_checkout_session_eea_details(&wrapped);
+                assert!(
+                    !eea.eea_excluded,
+                    "{plan_label} prepaid zip_check={zip_check} must not be EEA-excluded"
+                );
+                assert!(
+                    !is_checkout_session_already_refunded(&wrapped),
+                    "{plan_label} prepaid zip_check={zip_check} must not look refunded"
+                );
+                let pi_evt = serde_json::json!({
+                    "id": format!("evt_pi_prepaid_{plan_label}_{idx}"),
+                    "type": "payment_intent.succeeded",
+                    "livemode": false,
+                    "data": { "object": pi_obj }
+                });
+                let (_, pi_rec) = extract_webhook_order_record_with_cfg(&pi_evt, Some(&test_cfg))
+                    .unwrap()
+                    .expect("payment_intent.succeeded prepaid pass must queue");
+                assert_eq!(pi_rec["order_type"], "subscription");
+                assert_eq!(pi_rec["auto_renew"], false);
+
+                let cs_evt = serde_json::json!({
+                    "id": format!("evt_cs_prepaid_{plan_label}_{idx}"),
+                    "type": "checkout.session.completed",
+                    "livemode": false,
+                    "data": {
+                        "object": {
+                            "id": format!("cs_test_prepaid_{plan_label}_{idx}_1234"),
+                            "mode": "payment",
+                            "payment_status": "paid",
+                            "amount_total": amount_cents,
+                            "currency": "usd",
+                            "customer": format!("cus_cs_prepaid_{plan_label}_{idx}"),
+                            "payment_method_types": ["card"],
+                            "customer_details": { "address": { "country": "US", "postal_code": null } },
+                            "payment_intent": {
+                                "id": format!("pi_cs_prepaid_{plan_label}_{idx}"),
+                                "latest_charge": {
+                                    "id": format!("ch_cs_prepaid_{plan_label}_{idx}"),
+                                    "billing_details": { "address": { "country": "US" } },
+                                    "payment_method_details": {
+                                        "type": "card",
+                                        "card": {
+                                            "funding": "prepaid",
+                                            "country": "US",
+                                            "checks": {
+                                                "address_postal_code_check": zip_check
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            "metadata": {
+                                "order_type": "subscription",
+                                "auto_renew": "false",
+                                "quota_gb": quota_gb,
+                                "monthly_quota_gb": monthly_gb,
+                                "duration_days": duration_days
+                            }
+                        }
+                    }
+                });
+                let (_, cs_rec) = extract_webhook_order_record_with_cfg(&cs_evt, Some(&test_cfg))
+                    .unwrap()
+                    .expect("checkout.session.completed prepaid pass must queue");
+                assert_eq!(cs_rec["order_type"], "subscription");
+                assert_eq!(cs_rec["auto_renew"], false);
+            }
+        }
     }
 }

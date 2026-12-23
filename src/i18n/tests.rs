@@ -274,6 +274,9 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("plan_summary_sr_h2", h.plan_summary_sr_h2),
             ("price_per_year", h.price_per_year),
             ("plan_fine_print", h.plan_fine_print),
+            ("plan_other_plans_before", h.plan_other_plans_before),
+            ("plan_other_plans_link_label", h.plan_other_plans_link_label),
+            ("plan_other_plans_after", h.plan_other_plans_after),
             ("features_h2", h.features_h2),
             ("how_h2", h.how_h2),
             ("how_s3_h3", h.how_s3_h3),
@@ -1898,6 +1901,25 @@ async fn ssr_six_locale_abridged_default_and_advanced_toggle_parity() {
                 !html_a.contains("data-s3nomi-view-switch=\"1\""),
                 "Advanced {adv_uri} must not render InlineAdvancedSwitch prompts"
             );
+            if base == "/" {
+                let hs = home_mission_simple::home_simple_copy(loc);
+                let h = home::home_copy(loc);
+                let pricing_simple_href = format!("href=\"{}\"", loc.localize_path("/pricing"));
+                let pricing_adv_href =
+                    format!("href=\"{}?view=advanced\"", loc.localize_path("/pricing"));
+                assert!(
+                    html_s.contains("class=\"fine other-plans-note\"")
+                        && html_s.contains(&pricing_simple_href)
+                        && html_s.contains(&hs.plan_other_plans_link_label.replace('&', "&amp;")),
+                    "Simple {simple_uri} must mention other plans with localized /pricing link"
+                );
+                assert!(
+                    html_a.contains("class=\"fine other-plans-note\"")
+                        && html_a.contains(&pricing_adv_href)
+                        && html_a.contains(&h.plan_other_plans_link_label.replace('&', "&amp;")),
+                    "Advanced {adv_uri} must mention other plans with localized /pricing?view=advanced link"
+                );
+            }
         }
 
         // 2. Legal pages (`/terms`, `/privacy`, `/law-enforcement`) prepend `<LegalPlainSummaryCard />`

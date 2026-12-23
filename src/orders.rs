@@ -1573,6 +1573,7 @@ fn sweep_results_and_awaiting_orphan_tmps_locked(orders_path: &str, force: bool)
         format!("{base_name}.results.jsonl.tmp."),
         format!("{base_name}.results.jsonl.1.tmp."),
         format!("{base_name}.awaiting.jsonl.tmp."),
+        format!("{base_name}.invites.used.tmp."),
         format!("{base_name}.processed.tmp."),
         format!("{base_name}.processed.1.tmp."),
         format!("{base_name}.failed.tmp."),
@@ -7029,6 +7030,189 @@ fn record_secretless_order_marker_at(
     })
 }
 
+/// Computes a persistent keyed-BLAKE3 digest for a `once:` single-use invitation code
+/// bound to `S3NOMI_BLIND_INDEX_KEY` under domain `"s3nomi-once-invite-v1:"`.
+pub fn blind_single_use_invite_digest(orders_path: &str, candidate: &str) -> [u8; 32] {
+    let blind_key = blind_index_key_for_path(orders_path);
+    let msg = Zeroizing::new(format!("s3nomi-once-invite-v1:{}", candidate.trim()));
+    let mut hash = blake3::keyed_hash(&blind_key, msg.as_bytes());
+    let out = *hash.as_bytes();
+    hash.zeroize();
+    out
+}
+
+fn hex_line_matches_digest_ct(line: &[u8], target_lower_hex: &[u8]) -> bool {
+    if line.len() != target_lower_hex.len() {
+        return false;
+    }
+    let mut lower = Zeroizing::new(line.to_vec());
+    lower.make_ascii_lowercase();
+    bool::from(subtle::ConstantTimeEq::ct_eq(
+        lower.as_slice(),
+        target_lower_hex,
+    ))
+}
+
+/// Parses a 64-character ASCII hex digest stored in Stripe `metadata[s3nomi_once_invite_digest]`.
+pub fn parse_once_invite_digest_hex(raw: &str) -> Option<[u8; 32]> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    hex::decode_to_slice(trimmed, &mut out).ok()?;
+    Some(out)
+}
+
+/// Extracts the blinded single-use invite digest (`s3nomi_once_invite_digest`) from a Stripe
+/// Checkout Session, PaymentIntent, or Invoice JSON object without ever touching raw invite codes.
+pub fn extract_once_invite_digest_from_json(val: &serde_json::Value) -> Option<[u8; 32]> {
+    for candidate in [
+        val["metadata"][crate::stripe::ONCE_INVITE_DIGEST_META_KEY].as_str(),
+        val["payment_intent"]["metadata"][crate::stripe::ONCE_INVITE_DIGEST_META_KEY].as_str(),
+        val["subscription_details"]["metadata"][crate::stripe::ONCE_INVITE_DIGEST_META_KEY]
+            .as_str(),
+        val["subscription_data"]["metadata"][crate::stripe::ONCE_INVITE_DIGEST_META_KEY].as_str(),
+        val["payment_intent_data"]["metadata"][crate::stripe::ONCE_INVITE_DIGEST_META_KEY].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(d) = parse_once_invite_digest_hex(candidate) {
+            return Some(d);
+        }
+    }
+    None
+}
+
+/// Read-only check verifying whether a single-use invitation digest has already been permanently
+/// burned to mode-`0600` `<orders_path>.invites.used` (`O_NOFOLLOW`, constant-time comparison).
+pub fn is_single_use_invite_consumed_on_disk(
+    orders_path: &str,
+    digest: &[u8; 32],
+) -> std::io::Result<bool> {
+    let sidecar_path = format!("{orders_path}.invites.used");
+    let target_hex = hex::encode(digest);
+    with_results_shared_lock(orders_path, |_| {
+        match std::fs::symlink_metadata(&sidecar_path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to read symlink at {sidecar_path}"),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        let raw = read_non_symlink_bytes_zeroizing(&sidecar_path)?;
+        let mut found = false;
+        for line in raw.split(|&b| b == b'\n').map(trim_nul_and_ascii_ws_bytes) {
+            found |= hex_line_matches_digest_ct(line, target_hex.as_bytes());
+        }
+        Ok(found)
+    })
+}
+
+/// Atomically records a single-use invitation digest in mode-`0600` `<orders_path>.invites.used`
+/// (`O_NOFOLLOW`, `flock(LOCK_EX)`, `sync_all`, parent-dir `fsync`). Returns `Ok(true)` if newly
+/// consumed, or `Ok(false)` if already redeemed.
+pub fn try_consume_single_use_invite_on_disk(
+    orders_path: &str,
+    digest: &[u8; 32],
+) -> std::io::Result<bool> {
+    use std::io::Write;
+    let sidecar_path = format!("{orders_path}.invites.used");
+    let target_hex = hex::encode(digest);
+    with_results_file_lock(orders_path, |_| {
+        let existed_before = match std::fs::symlink_metadata(&sidecar_path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to write symlink at {sidecar_path}"),
+                ));
+            }
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        if existed_before {
+            let raw = read_non_symlink_bytes_zeroizing(&sidecar_path)?;
+            let mut found = false;
+            for line in raw.split(|&b| b == b'\n').map(trim_nul_and_ascii_ws_bytes) {
+                found |= hex_line_matches_digest_ct(line, target_hex.as_bytes());
+            }
+            if found {
+                return Ok(false);
+            }
+        } else {
+            ensure_parent_dirs_synced(&sidecar_path)?;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).write(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut f = opts.open(&sidecar_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        let prev_len = f.metadata()?.len();
+        let line = format!("{target_hex}\n");
+        if let Err(write_err) = f.write_all(line.as_bytes()) {
+            let _ = f.set_len(prev_len);
+            let _ = f.sync_all();
+            return Err(write_err);
+        }
+        if !existed_before {
+            f.sync_all()?;
+            drop(f);
+            sync_parent_dir(&sidecar_path)?;
+        } else {
+            f.sync_data()?;
+        }
+        Ok(true)
+    })
+}
+
+/// Best-effort rollback removing a single-use invitation digest from `<orders_path>.invites.used`
+/// when downstream provisioning/Stripe creation fails transiently.
+pub fn try_unconsume_single_use_invite_on_disk(
+    orders_path: &str,
+    digest: &[u8; 32],
+) -> std::io::Result<()> {
+    let sidecar_path = format!("{orders_path}.invites.used");
+    let target_hex = hex::encode(digest);
+    with_results_file_lock(orders_path, |_| {
+        match std::fs::symlink_metadata(&sidecar_path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to write symlink at {sidecar_path}"),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        let raw = read_non_symlink_bytes_zeroizing(&sidecar_path)?;
+        let mut out = Zeroizing::new(Vec::with_capacity(raw.len()));
+        for line in raw.split(|&b| b == b'\n') {
+            let clean = trim_nul_and_ascii_ws_bytes(line);
+            if clean.is_empty() || hex_line_matches_digest_ct(clean, target_hex.as_bytes()) {
+                continue;
+            }
+            out.extend_from_slice(clean);
+            out.push(b'\n');
+        }
+        write_mode_0600_atomic(&sidecar_path, &out)
+    })
+}
+
 /// Returns `true` when `session_id` is marked as a secretless top-up or renewal (`secret_authenticated == false`)
 /// via a `pr1:`-blinded `"secretless_topup"` / `"secretless_renewal"` marker in `<orders_path>.awaiting.jsonl` or via
 /// `"secret_authenticated": false` in `orders.jsonl` (including `.1`, `.done`, `.archive.jsonl`, `.archive.1.jsonl`).
@@ -7981,6 +8165,60 @@ pub async fn enforce_prepaid_cap_exceeded_checkout_session(
 /// per-queue `Semaphore`, propagating local storage/lock/symlink errors as `TemporaryError` (`503`)
 /// instead of trapping customers in infinite `"pending"`, and falling back to Stripe's Checkout Session
 /// API only when `lookup_guard` permits the request.
+/// Performs a local-only probe against `.results.jsonl`, `.failed`, and `.processed` without
+/// touching Stripe APIs or consuming `StripeLookupGuard` rate-limit tokens. Returns `Some(...)`
+/// once an order has left the `Pending` state (provisioned, failed, or compacted).
+pub async fn peek_local_order_terminal_or_ready(
+    stripe_cfg: &StripeConfig,
+    allow_admin_recovery: bool,
+    session_id: &str,
+) -> Option<OrderStatusResolution> {
+    let sid = session_id.trim();
+    if sid.is_empty() || !is_valid_checkout_session_id(sid) {
+        return None;
+    }
+    let orders_path = stripe_cfg.orders_path.clone();
+    let orders_path_for_probe = orders_path.clone();
+    let sid_owned = sid.to_owned();
+    let now_secs = current_unix_secs();
+    run_queue_blocking_io(&orders_path, move || {
+        if let Some(mut meta) = try_peek_provisioned_result_with_ttl(
+            &orders_path_for_probe,
+            &sid_owned,
+            resolve_secret_key_ttl_secs(),
+            now_secs,
+            allow_admin_recovery,
+        )? {
+            if meta.revoked {
+                return Ok(Some(OrderStatusResolution::Failed));
+            }
+            if is_secretless_redactable_order_type(&meta.order_type)
+                && (!meta.secret_authenticated
+                    || try_is_secretless_topup_session(&orders_path_for_probe, &sid_owned)?)
+            {
+                meta.redact_secretless_topup_metadata();
+            }
+            return Ok(Some(OrderStatusResolution::Provisioned(Box::new(meta))));
+        }
+        if try_find_failed_order(&orders_path_for_probe, &sid_owned)?.is_some() {
+            return Ok(Some(OrderStatusResolution::Failed));
+        }
+        if try_is_session_marked_processed(&orders_path_for_probe, &sid_owned)? {
+            return Ok(Some(OrderStatusResolution::AlreadyClaimedAndCompacted));
+        }
+        if matches!(
+            probe_pending_order_in_queue_files(&orders_path_for_probe, &sid_owned)?,
+            PendingQueueLookup::CompletedInProcessed
+        ) {
+            return Ok(Some(OrderStatusResolution::AlreadyClaimedAndCompacted));
+        }
+        Ok(None)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub async fn resolve_order_status(
     stripe_cfg: &StripeConfig,
     queue: &OrderQueue,
@@ -8131,8 +8369,7 @@ pub async fn resolve_order_status(
     let pending_refund = pending_refund_kind.is_some();
     let had_stale_awaiting = stale_awaiting_order_type.is_some();
 
-    if stripe_cfg.secret_key.is_none()
-        || !stripe::is_valid_stripe_checkout_session_id(stripe_cfg, sid)
+    if stripe_cfg.secret_key.is_none() || !stripe::is_valid_stripe_claim_session_id(stripe_cfg, sid)
     {
         return if pending_refund {
             OrderStatusResolution::TemporaryError
@@ -8242,8 +8479,24 @@ pub async fn resolve_order_status(
                     return OrderStatusResolution::TemporaryError;
                 }
             }
+            let once_invite_digest = extract_once_invite_digest_from_json(&s);
             match queue.append(evt_id, &record).await {
                 Ok(()) => {
+                    if let Some(digest) = once_invite_digest {
+                        let orders_path = stripe_cfg.orders_path.clone();
+                        let orders_path_inner = orders_path.clone();
+                        if let Err(e) = run_queue_blocking_io(&orders_path, move || {
+                            try_consume_single_use_invite_on_disk(&orders_path_inner, &digest)
+                                .map(|_| ())
+                        })
+                        .await
+                        {
+                            tracing::error!(
+                                "failed persisting single-use invite burn on settlement: {e}"
+                            );
+                        }
+                        lookup_guard.release_once_invite(&digest);
+                    }
                     lookup_guard.clear_session(sid);
                     OrderStatusResolution::Pending
                 }
@@ -8881,6 +9134,9 @@ mod tests {
             portal_config_id: None,
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -9588,6 +9844,9 @@ mod tests {
             portal_config_id: None,
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -10275,6 +10534,9 @@ mod tests {
             portal_config_id: None,
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -10628,6 +10890,9 @@ mod tests {
             portal_config_id: None,
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -11445,6 +11710,9 @@ mod tests {
             portal_config_id: None,
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -12200,6 +12468,9 @@ mod tests {
             portal_config_id: None,
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -12858,6 +13129,9 @@ mod tests {
             portal_config_id: None,
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();
@@ -13123,6 +13397,9 @@ mod tests {
             portal_config_id: None,
             automatic_tax: false,
             automatic_tax_error: None,
+            publishable_key: None,
+            devnet_sandbox: false,
+            devnet_sandbox_error: None,
             orders_path: orders_path.clone(),
         };
         let guard = StripeLookupGuard::new();

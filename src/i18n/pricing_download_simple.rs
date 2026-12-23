@@ -12,8 +12,6 @@ use super::SiteLocale;
 #[derive(Clone, Copy, Debug)]
 pub struct PricingSimpleCopy {
     pub meta_description: &'static str,
-    pub hero_lead: &'static str,
-    pub eea_note_body: &'static str,
     pub shared_features_h3: &'static str,
     pub shared_ticks: [&'static str; 6],
     pub binary_gib_note: &'static str,
@@ -37,12 +35,15 @@ pub struct PricingSimpleCopy {
     pub adv_prompt_manage: &'static str,
     pub adv_prompt_rotate: &'static str,
     pub adv_prompt_zero_email: &'static str,
+    pub stripe_privacy_heading: &'static str,
+    pub stripe_privacy_lead: &'static str,
+    pub stripe_privacy_vpns: [&'static str; 4],
+    pub stripe_privacy_cross_border: &'static str,
+    pub adv_prompt_payment_privacy: &'static str,
 }
 
 static PRICING_SIMPLE_EN: PricingSimpleCopy = PricingSimpleCopy {
     meta_description: "Simple S3nomi storage pricing: $100/year for 8.4 GiB/month (100 GiB/year), plus optional $10 per 10 GiB top-ups with zero surprise overages.",
-    hero_lead: "One simple price—$100/year for 8.4 GiB/month (100 GiB/year). Add $10 per 10 GiB top-ups (10–100 GiB at a time) only when you need extra room.",
-    eea_note_body: "Cards from the US, UK, Switzerland, Ukraine, Canada, and other countries outside the European Economic Area (EEA) are accepted. Orders with an EEA billing address or card are excluded at launch and automatically refunded.",
     shared_features_h3: "Included with every plan",
     shared_ticks: [
         "8.4 GiB per month (100 GiB per year) of private encrypted storage for $100/year",
@@ -77,12 +78,20 @@ static PRICING_SIMPLE_EN: PricingSimpleCopy = PricingSimpleCopy {
     adv_prompt_manage: "Need technical billing, account status, or offline rescue details? Switch to Advanced view →",
     adv_prompt_rotate: "Need key-rotation timing, environment files, or external tool specs? Switch to Advanced view →",
     adv_prompt_zero_email: "Want to see how zero-email accounts and verification work under the hood? Switch to Advanced view →",
+    stripe_privacy_heading: "Stripe is NOT zero-IP — read this before paying",
+    stripe_privacy_lead: "Browsing S3nomi sends zero traffic to Stripe, and S3nomi keeps zero emails and zero permanent IP logs. The moment you open payment, however, Stripe logs and retains your IP address, browser/device anti-fraud fingerprint (Stripe Radar), card details, and payment time under Stripe's own policy—and can be forced to hand them to US authorities. Do NOT drop down to your raw home Wi-Fi or cellular connection if hiding your real IP from Stripe matters. Public Tor exits often get blocked on prepaid gift cards, so connect through a reputable no-log VPN before clicking checkout:",
+    stripe_privacy_vpns: [
+        "Obscura VPN — two-hop zero-knowledge blind routing (Obscura entry + Mullvad WireGuard exit), so neither operator can link your real IP to your Stripe session.",
+        "Mullvad VPN — zero-email 16-digit accounts (payable by cash, Monero, or vouchers) with RAM-only audited no-log servers.",
+        "IVPN — zero-email i-... accounts (cash or Monero accepted), audited no-logs, and Multi-Hop WireGuard exits.",
+        "Proton VPN — independently audited Swiss no-logs, Secure Core two-hop routing, and a large pool of clean high-reputation exit IPs.",
+    ],
+    stripe_privacy_cross_border: "US-merchant prepaid gift-card rule: s3nomi LLC is a US merchant (Bremerton, WA, USA). US retail gift cards ('Valid Only in the US') almost always block non-US IPs—pick a clean United States VPN exit (and check 'Skip ZIP / postal code' on Prepaid Passes if unregistered). Domestic-only gift cards bought outside the US (Canada, UK, Australia, etc.) often decline as cross-border US charges—use a card enabled for international US online purchases with a clean non-EEA VPN exit matching your card's country, and never pick an EEA exit.",
+    adv_prompt_payment_privacy: "See technical Stripe Radar telemetry, legal process & cross-border BIN details in Advanced view →",
 };
 
 static PRICING_SIMPLE_ES: PricingSimpleCopy = PricingSimpleCopy {
     meta_description: "Precios simples de S3nomi: $100/año por 8.4 GiB/mes (100 GiB/año), más recargas opcionales de $10 por 10 GiB sin cargos sorpresa.",
-    hero_lead: "Un precio simple: $100/año por 8.4 GiB/mes (100 GiB/año). Agrega recargas de $10 por 10 GiB (de 10 a 100 GiB) solo cuando necesites más espacio.",
-    eea_note_body: "Se aceptan tarjetas de EE. UU., Reino Unido, Suiza, Ucrania, Canadá, América Latina y otros países fuera del Espacio Económico Europeo (EEE). Las compras con dirección o tarjeta del EEE se excluyen en el lanzamiento y se reembolsan automáticamente.",
     shared_features_h3: "Incluido en todos los planes",
     shared_ticks: [
         "8.4 GiB/mes (100 GiB/año) de almacenamiento privado cifrado por $100/año",
@@ -117,12 +126,20 @@ static PRICING_SIMPLE_ES: PricingSimpleCopy = PricingSimpleCopy {
     adv_prompt_manage: "¿Necesitas detalles técnicos de facturación, estado o rescate sin conexión? Cambia a la vista Avanzada →",
     adv_prompt_rotate: "¿Necesitas tiempos de espera de rotación, archivos de entorno o detalles para herramientas externas? Cambia a la vista Avanzada →",
     adv_prompt_zero_email: "¿Quieres ver cómo funcionan las cuentas sin correo y la verificación por dentro? Cambia a la vista Avanzada →",
+    stripe_privacy_heading: "Stripe NO es de IP cero — lee esto antes de pagar",
+    stripe_privacy_lead: "Navegar por S3nomi no envía tráfico a Stripe, y S3nomi no guarda correos ni registros permanentes de IP. Sin embargo, al abrir el pago, Stripe registra y retiene tu IP, la huella antifraude del navegador/dispositivo (Stripe Radar), datos de la tarjeta y hora del pago, y puede entregarlos ante requerimientos legales de EE. UU. NO uses tu Wi-Fi doméstico o red celular real si ocultar tu IP ante Stripe te importa. Tor suele bloquearse en tarjetas de regalo prepagadas; usa antes una VPN sin registros de confianza:",
+    stripe_privacy_vpns: [
+        "Obscura VPN — enrutamiento ciego de dos saltos de conocimiento cero (entrada Obscura + salida Mullvad WireGuard).",
+        "Mullvad VPN — cuentas de 16 dígitos sin correo (efectivo, Monero o vales) con servidores RAM sin registros auditados.",
+        "IVPN — cuentas i-... sin correo (efectivo o Monero), auditoría sin registros y Multi-Hop WireGuard.",
+        "Proton VPN — auditoría suiza sin registros, Secure Core de dos saltos y amplia red de IP limpias.",
+    ],
+    stripe_privacy_cross_border: "Regla para tarjetas de regalo (comercio de EE. UU.): s3nomi LLC está en EE. UU. (Bremerton, WA, USA). Las tarjetas de regalo de EE. UU. requieren una salida VPN de Estados Unidos (marca omitir código postal si no está registrada). Las tarjetas solo nacionales fuera de EE. UU. suelen rechazarse por cobro internacional a EE. UU.: usa una tarjeta habilitada para compras internacionales en EE. UU. con una salida VPN fuera del EEE del país emisor.",
+    adv_prompt_payment_privacy: "Ver detalles técnicos de telemetría Stripe Radar, procesos legales y BIN transfronterizos en la vista Avanzada →",
 };
 
 static PRICING_SIMPLE_AR: PricingSimpleCopy = PricingSimpleCopy {
     meta_description: "أسعار تخزين S3nomi البسيطة: 100 دولار سنوياً مقابل 8.4 GiB شهرياً (100 GiB سنوياً)، بالإضافة إلى شحنات اختيارية بقيمة 10 دولارات لكل 10 GiB دون رسوم مفاجئة.",
-    hero_lead: "سعر بسيط واحد: 100 دولار سنوياً مقابل 8.4 GiB شهرياً (100 GiB سنوياً). أضف شحنات إضافية بقيمة 10 دولارات لكل 10 GiB (من 10 إلى 100 GiB) فقط عندما تحتاج إلى مساحة أكبر.",
-    eea_note_body: "نقبل البطاقات من الولايات المتحدة والمملكة المتحدة وسويسرا وأوكرانيا وكندا وباقي الدول خارج المنطقة الاقتصادية الأوروبية (EEA). تُستثنى الطلبات الصادرة من داخل المنطقة الاقتصادية الأوروبية عند الإطلاق وتُسترد أموالها تلقائياً.",
     shared_features_h3: "مشمول في جميع الباقات",
     shared_ticks: [
         "مساحة تخزين خاصة ومشفرة بسعة 8.4 GiB شهرياً (100 GiB سنوياً) مقابل 100 دولار سنوياً",
@@ -157,12 +174,20 @@ static PRICING_SIMPLE_AR: PricingSimpleCopy = PricingSimpleCopy {
     adv_prompt_manage: "هل تحتاج إلى تفاصيل تقنية للفوترة أو حالة الحساب أو الإنقاذ دون اتصال؟ انتقل إلى الوضع المتقدم ←",
     adv_prompt_rotate: "هل تحتاج إلى مدد الانتظار أو ملفات البيئة أو مواصفات الأدوات الخارجية؟ انتقل إلى الوضع المتقدم ←",
     adv_prompt_zero_email: "هل تريد معرفة كيف تعمل الحسابات دون بريد إلكتروني والتحقق داخلياً؟ انتقل إلى الوضع المتقدم ←",
+    stripe_privacy_heading: "Stripe ليست خالية من IP — اقرأ هذا قبل الدفع",
+    stripe_privacy_lead: "تصفح S3nomi لا يرسل أي حركة مرور إلى Stripe، كما لا تحتفظ S3nomi بأي بريد إلكتروني أو سجلات IP دائمة. لكن بمجرد فتح الدفع، تسجّل Stripe عنوان IP وبصمة المتصفح/الجهاز لمكافحة الاحتيال (Stripe Radar) وبيانات البطاقة ووقت الدفع، ويمكن إلزامها بتسليمها للسلطات الأمريكية. لا تنتقل إلى شبكة Wi-Fi المنزلية أو بيانات الهاتف الحقيقية إذا كان إخفاء IP عن Stripe مهماً لك. كثيراً ما تحظر Stripe عقد Tor مع بطاقات الهدايا؛ اتصل أولاً بـ VPN موثوقة بدون سجلات:",
+    stripe_privacy_vpns: [
+        "Obscura VPN — توجيه أعمى من قفزتين بمعرفة صفرية (دخول Obscura + خروج Mullvad WireGuard).",
+        "Mullvad VPN — حسابات من 16 رقماً بدون بريد (نقداً أو Monero أو قسائم) وخوادم RAM بدون سجلات مدققة.",
+        "IVPN — حسابات i-... بدون بريد (نقداً أو Monero)، تدقيق بدون سجلات، ومخارج Multi-Hop.",
+        "Proton VPN — تدقيق سويسري بدون سجلات، وتوجيه Secure Core، ومجموعة واسعة من عناوين IP النظيفة.",
+    ],
+    stripe_privacy_cross_border: "قاعدة بطاقات الهدايا (تاجر أمريكي): s3nomi LLC تاجر في الولايات المتحدة (Bremerton, WA, USA). تتطلب بطاقات الهدايا الأمريكية مخرج VPN أمريكياً (فعّل تخطّي الرمز البريدي إن لم تكن مسجلة). البطاقات المحلية فقط خارج أمريكا غالباً ما تُرفض كمعاملة دولية؛ استخدم بطاقة تدعم الشراء الدولي الأمريكي مع مخرج VPN خارج EEA يطابق بلد البطاقة.",
+    adv_prompt_payment_privacy: "اطّلع على التفاصيل التقنية لـ Stripe Radar والإجراءات القانونية وقواعد BIN عبر الحدود في الوضع المتقدم ←",
 };
 
 static PRICING_SIMPLE_ZH: PricingSimpleCopy = PricingSimpleCopy {
     meta_description: "S3nomi 简洁透明定价：$100/年享每月 8.4 GiB（每年 100 GiB），按需以每 10 GiB $10 扩容，绝无意外超额费用。",
-    hero_lead: "一个简单价格：$100/年享每月 8.4 GiB（每年 100 GiB）。需要更多空间时，再按每 10 GiB $10 随时扩容（每次 10–100 GiB）。",
-    eea_note_body: "支持美国、英国、瑞士、乌克兰、加拿大及其他非欧洲经济区（EEA）地区的银行卡。来自 EEA 账单地址或银行卡的订单在上线初期不支持，并将自动退款。",
     shared_features_h3: "所有方案均包含",
     shared_ticks: [
         "$100/年即享每月 8.4 GiB（每年 100 GiB）的私人加密存储空间",
@@ -197,12 +222,20 @@ static PRICING_SIMPLE_ZH: PricingSimpleCopy = PricingSimpleCopy {
     adv_prompt_manage: "需要技术账单、账户状态或离线救援详情？切换到高级视图 →",
     adv_prompt_rotate: "需要密钥轮换冷却时间、环境文件或外部工具说明？切换到高级视图 →",
     adv_prompt_zero_email: "想了解无邮箱账户与验证机制的底层原理？切换到高级视图 →",
+    stripe_privacy_heading: "Stripe 并非零 IP —— 付款前请务必阅读",
+    stripe_privacy_lead: "浏览 S3nomi 不会向 Stripe 发送任何流量，且 S3nomi 不保存邮箱和永久 IP 日志。但只要打开付款界面，Stripe 就会按其政策记录您的连接 IP、浏览器/设备反欺诈指纹（Stripe Radar）、银行卡信息及付款时间，并可能受美国法律程序约束而交出日志。若不愿向 Stripe 暴露真实 IP，请勿使用家庭 Wi-Fi 或真实蜂窝网络。公共 Tor 出口常在礼品卡结账时被拦截，请在付款前先连接信誉良好的无日志 VPN：",
+    stripe_privacy_vpns: [
+        "Obscura VPN —— 双跳盲路由零知识 VPN（Obscura 入口 + Mullvad WireGuard 出口），双方均无法关联您的真实 IP。",
+        "Mullvad VPN —— 免邮箱 16 位账号（支持现金/门罗币/兑换券），经审计的无日志纯内存服务器。",
+        "IVPN —— 免邮箱 i-... 账号（支持现金/门罗币），经审计无日志，支持 Multi-Hop 多跳。",
+        "Proton VPN —— 瑞士独立审计无日志，Secure Core 双跳路由，提供大量高信誉度纯净出口 IP。",
+    ],
+    stripe_privacy_cross_border: "美国商户礼品卡须知：s3nomi LLC 为美国商户（Bremerton, WA, USA）。美国零售礼品卡须搭配美国 VPN 出口（未注册卡请勾选跳过邮编）。非美国本土礼品卡常因跨境美国商户扣款被拒，请使用支持国际美国线上交易的卡片并搭配发卡国对应的非 EEA 出口（切勿使用 EEA 出口）。",
+    adv_prompt_payment_privacy: "在高级视图中查看 Stripe Radar 遥测、美国法律程序与跨境 BIN 详情 →",
 };
 
 static PRICING_SIMPLE_RU: PricingSimpleCopy = PricingSimpleCopy {
     meta_description: "Простые тарифы S3nomi: $100/год за 8.4 GiB/месяц (100 GiB/год) и необязательные пополнения по $10 за 10 GiB без неожиданных доплат.",
-    hero_lead: "Одна простая цена: $100/год за 8.4 GiB/месяц (100 GiB/год). Докупайте место по $10 за 10 GiB (от 10 до 100 GiB), только когда оно действительно нужно.",
-    eea_note_body: "Принимаются карты США, Великобритании, Швейцарии, Украины, Канады и других стран за пределами Европейской экономической зоны (ЕЭЗ). Заказы с адресом или картой из ЕЭЗ на старте недоступны и автоматически возвращаются.",
     shared_features_h3: "Включено в каждый тариф",
     shared_ticks: [
         "8.4 GiB/месяц (100 GiB/год) личного зашифрованного хранилища за $100/год",
@@ -237,12 +270,20 @@ static PRICING_SIMPLE_RU: PricingSimpleCopy = PricingSimpleCopy {
     adv_prompt_manage: "Нужны технические детали оплаты, статуса или офлайн-спасения? Переключитесь в Расширенный режим →",
     adv_prompt_rotate: "Нужны сведения об интервалах ротации, файлах окружения или внешних инструментах? Переключитесь в Расширенный режим →",
     adv_prompt_zero_email: "Хотите узнать, как устроены аккаунты без почты и проверка ключей? Переключитесь в Расширенный режим →",
+    stripe_privacy_heading: "Stripe НЕ является сервисом без IP — прочтите перед оплатой",
+    stripe_privacy_lead: "Просмотр S3nomi не отправляет трафик в Stripe, а S3nomi не хранит email и постоянные IP-логи. Но при открытии оплаты Stripe записывает ваш IP-адрес, антифрод-отпечаток браузера/устройства (Stripe Radar), данные карты и время платежа и может передать их по запросам властей США. НЕ используйте домашний Wi-Fi или мобильную сеть, если важно скрыть реальный IP от Stripe. Выходные узлы Tor часто блокируются на подарочных картах — подключите заранее проверенный VPN без логов:",
+    stripe_privacy_vpns: [
+        "Obscura VPN — двухэтапная слепая маршрутизация с нулевым разглашением (вход Obscura + выход Mullvad WireGuard).",
+        "Mullvad VPN — 16-значные аккаунты без email (наличные, Monero, ваучеры), аудит no-logs и RAM-серверы.",
+        "IVPN — аккаунты i-... без email (наличные, Monero), аудит no-logs и выходы Multi-Hop WireGuard.",
+        "Proton VPN — швейцарский аудит no-logs, Secure Core и большой пул чистых IP-адресов.",
+    ],
+    stripe_privacy_cross_border: "Правило подарочных карт (мерчант в США): s3nomi LLC находится в США (Bremerton, WA, USA). Подарочным картам США нужен выход VPN в США (отметьте пропуск индекса для незарегистрированных карт). Локальные подарочные карты вне США часто отклоняются как трансграничные платежи в США — используйте карту с международными онлайн-покупками и выход VPN вне ЕЭЗ из страны карты.",
+    adv_prompt_payment_privacy: "Технические детали телеметрии Stripe Radar, законов США и трансграничных BIN — в Расширенном режиме →",
 };
 
 static PRICING_SIMPLE_HI: PricingSimpleCopy = PricingSimpleCopy {
     meta_description: "S3nomi का सरल स्टोरेज मूल्य: 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष, और ज़रूरत होने पर $10 प्रति 10 GiB के वैकल्पिक टॉप-अप, बिना किसी अचानक शुल्क के।",
-    hero_lead: "एक सीधी कीमत — 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष। ज़्यादा जगह चाहिए तो केवल $10 प्रति 10 GiB (एक बार में 10–100 GiB) का टॉप-अप जोड़ें।",
-    eea_note_body: "अमेरिका, ब्रिटेन, स्विट्ज़रलैंड, यूक्रेन, कनाडा और यूरोपीय आर्थिक क्षेत्र (EEA) के बाहर के अन्य देशों के कार्ड स्वीकार किए जाते हैं। लॉन्च के समय EEA पते या कार्ड से की गई खरीदारी अपने-आप रिफंड कर दी जाती है।",
     shared_features_h3: "हर प्लान में शामिल",
     shared_ticks: [
         "$100/वर्ष में 8.4 GiB/माह (100 GiB/वर्ष) निजी एन्क्रिप्टेड स्टोरेज",
@@ -277,6 +318,16 @@ static PRICING_SIMPLE_HI: PricingSimpleCopy = PricingSimpleCopy {
     adv_prompt_manage: "तकनीकी बिलिंग, खाता स्थिति या ऑफ़लाइन रिकवरी विवरण चाहिए? एडवांस्ड व्यू पर जाएँ →",
     adv_prompt_rotate: "कुंजी रोटेशन समय, एनवायरनमेंट फ़ाइल या बाहरी टूल विवरण चाहिए? एडवांस्ड व्यू पर जाएँ →",
     adv_prompt_zero_email: "बिना-ईमेल खाते और सत्यापन अंदर से कैसे काम करते हैं, यह जानने के लिए एडवांस्ड व्यू पर जाएँ →",
+    stripe_privacy_heading: "Stripe ज़ीरो-IP नहीं है — भुगतान से पहले यह पढ़ें",
+    stripe_privacy_lead: "S3nomi ब्राउज़ करने से Stripe को कोई ट्रैफ़िक नहीं जाता, और S3nomi कोई ईमेल या स्थायी IP लॉग नहीं रखता। लेकिन भुगतान खोलते ही Stripe अपनी नीति के तहत आपका IP पता, ब्राउज़र/डिवाइस एंटी-फ्रॉड फ़िंगरप्रिंट (Stripe Radar), कार्ड विवरण और भुगतान का समय लॉग करता है, और अमेरिकी कानूनी आदेश पर इन्हें सौंपने को बाध्य हो सकता है। यदि Stripe से अपना असली IP छिपाना ज़रूरी है, तो घरेलू Wi-Fi या मोबाइल डेटा पर वापस न जाएँ। गिफ़्ट कार्ड पर Tor एग्जिट अक्सर ब्लॉक हो जाते हैं, इसलिए चेकआउट से पहले भरोसेमंद नो-लॉग VPN से जुड़ें:",
+    stripe_privacy_vpns: [
+        "Obscura VPN — टू-हॉप ज़ीरो-नॉलेज ब्लाइंड रूटिंग (Obscura एंट्री + Mullvad WireGuard एग्जिट)।",
+        "Mullvad VPN — बिना ईमेल 16-अंकीय खाता (नकद/Monero/वाउचर), ऑडिटेड नो-लॉग RAM सर्वर।",
+        "IVPN — बिना ईमेल i-... खाता (नकद/Monero), ऑडिटेड नो-लॉग और Multi-Hop WireGuard।",
+        "Proton VPN — स्विस ऑडिटेड नो-लॉग, Secure Core टू-हॉप और साफ़ IP पूल।",
+    ],
+    stripe_privacy_cross_border: "अमेरिकी मर्चेंट गिफ़्ट-कार्ड नियम: s3nomi LLC एक अमेरिकी मर्चेंट (Bremerton, WA, USA) है। अमेरिकी रिटेल गिफ़्ट कार्ड के लिए यूएस VPN एग्जिट चुनें (अपंजीकृत कार्ड पर ज़िप कोड छोड़ें विकल्प चुनें)। अमेरिका के बाहर के केवल-घरेलू गिफ़्ट कार्ड अक्सर क्रॉस-बॉर्डर अमेरिकी शुल्क पर अस्वीकार होते हैं—अंतरराष्ट्रीय अमेरिकी भुगतान समर्थित कार्ड और कार्ड के देश का गैर-EEA VPN एग्जिट चुनें (EEA एग्जिट कभी न चुनें)।",
+    adv_prompt_payment_privacy: "Stripe Radar टेलीमेट्री, कानूनी प्रक्रिया और क्रॉस-बॉर्डर BIN विवरण एडवांस्ड व्यू में देखें →",
 };
 
 pub const fn pricing_simple_copy(locale: SiteLocale) -> &'static PricingSimpleCopy {

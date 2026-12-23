@@ -14,6 +14,9 @@ pub struct HomeCopy {
     pub price_per_year: &'static str,
     pub plan_ticks: [&'static str; 8],
     pub plan_fine_print: &'static str,
+    pub plan_other_plans_before: &'static str,
+    pub plan_other_plans_link_label: &'static str,
+    pub plan_other_plans_after: &'static str,
     pub features_h2: &'static str,
     pub feature_cards: [(&'static str, &'static str); 6],
     pub how_h2: &'static str,
@@ -55,6 +58,9 @@ const EN: HomeCopy = HomeCopy {
         "Funds our 7-layer Lean 4 & seL4 MCS verification stack",
     ],
     plan_fine_print: "~$8.33/month, billed annually — zero automatic overage fees.",
+    plan_other_plans_before: "Looking for one-time non-renewing passes or top-ups? ",
+    plan_other_plans_link_label: "View all plans & pricing",
+    plan_other_plans_after: ".",
     features_h2: "Private by design, not by promise",
     feature_cards: [
         (
@@ -84,7 +90,7 @@ const EN: HomeCopy = HomeCopy {
     ],
     how_h2: "Two ways in",
     how_s3_h3: "1. Standard S3 endpoint",
-    how_s3_body: "After checkout you receive an S3 endpoint (`https://s3.s3nomi.net`, region `us-east-1`, hosted path-style `https://s3.s3nomi.net/{bucket}/{key}`; configure `addressing_style = path` / `force_path_style = true` in external S3 CLIs and SDKs), an opaque CSPRNG bucket (`sn-<16-char-base32>`), an access key, and a one-time secret.",
+    how_s3_body: "After checkout you receive an S3 endpoint (`https://s3.s3nomi.net`, region `eu-north-1`, hosted path-style `https://s3.s3nomi.net/{bucket}/{key}`; configure `addressing_style = path` / `force_path_style = true` in external S3 CLIs and SDKs), an opaque CSPRNG bucket (`sn-<16-char-base32>`), an access key, and a one-time secret.",
     how_s3_pre_aria: "Example AWS CLI commands",
     how_s3_fine_before_link: "Using an external S3 CLI/SDK against `https://s3.s3nomi.net`? Configure explicit path-style addressing (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`, `boto3` `addressing_style = \"path\"`). Pair external S3 tools with `rclone crypt` (`filename_encryption = standard` EME) and opt-in `--require-opaque-keys` to hide filenames, and read about ",
     how_s3_docs_link_label: "out-of-band reads and the manifest API",
@@ -121,6 +127,9 @@ const ES: HomeCopy = HomeCopy {
         "Financia nuestra pila de verificación de 7 capas en Lean 4 y seL4 MCS",
     ],
     plan_fine_print: "~$8.33/mes, facturación anual — cero cargos automáticos por exceso.",
+    plan_other_plans_before: "¿Buscas pases únicos sin renovación automática o recargas? ",
+    plan_other_plans_link_label: "Ver todos los planes y precios",
+    plan_other_plans_after: ".",
     features_h2: "Privado por diseño, no por promesa",
     feature_cards: [
         (
@@ -150,7 +159,7 @@ const ES: HomeCopy = HomeCopy {
     ],
     how_h2: "Dos formas de acceder",
     how_s3_h3: "1. Punto de enlace S3 estándar",
-    how_s3_body: "Tras el pago recibes un punto de enlace S3 (`https://s3.s3nomi.net`, región `us-east-1`, estilo de ruta alojado `https://s3.s3nomi.net/{bucket}/{key}`; configura `addressing_style = path` / `force_path_style = true` en CLIs y SDKs de S3 externos), un bucket CSPRNG opaco (`sn-<16-char-base32>`), una clave de acceso y un secreto de un solo uso.",
+    how_s3_body: "Tras el pago recibes un punto de enlace S3 (`https://s3.s3nomi.net`, región `eu-north-1`, estilo de ruta alojado `https://s3.s3nomi.net/{bucket}/{key}`; configura `addressing_style = path` / `force_path_style = true` en CLIs y SDKs de S3 externos), un bucket CSPRNG opaco (`sn-<16-char-base32>`), una clave de acceso y un secreto de un solo uso.",
     how_s3_pre_aria: "Comandos de ejemplo de AWS CLI",
     how_s3_fine_before_link: "¿Usas una CLI o SDK S3 externo contra `https://s3.s3nomi.net`? Configura direccionamiento path-style explícito (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`, `boto3` `addressing_style = \"path\"`). Combina herramientas S3 externas con `rclone crypt` (`filename_encryption = standard` EME) y la opción `--require-opaque-keys` para ocultar nombres de archivo, y consulta sobre ",
     how_s3_docs_link_label: "lecturas fuera de banda y la API de manifiestos",
@@ -187,6 +196,9 @@ const AR: HomeCopy = HomeCopy {
         "يموّل حزمة التحقق ذات 7 طبقات بـ Lean 4 وseL4 MCS",
     ],
     plan_fine_print: "نحو 8.33 دولار/شهر، تُفوتر سنويًا — دون أي رسوم تجاوز تلقائية.",
+    plan_other_plans_before: "هل تبحث عن باقات لمرة واحدة دون تجديد تلقائي أو إضافات سعة؟ ",
+    plan_other_plans_link_label: "عرض جميع الخطط والأسعار",
+    plan_other_plans_after: ".",
     features_h2: "خاص بالتصميم، لا بالوعود",
     feature_cards: [
         (
@@ -216,7 +228,7 @@ const AR: HomeCopy = HomeCopy {
     ],
     how_h2: "طريقتان للبدء",
     how_s3_h3: "1. نقطة نهاية S3 القياسية",
-    how_s3_body: "بعد إتمام الدفع تحصل على نقطة نهاية S3 (`https://s3.s3nomi.net`، المنطقة `us-east-1`، بنمط المسار المستضاف `https://s3.s3nomi.net/{bucket}/{key}`؛ اضبط `addressing_style = path` / `force_path_style = true` في أدوات CLI وحزم SDK الخارجية لـ S3)، وحاوية CSPRNG مبهمة (`sn-<16-char-base32>`)، ومفتاح وصول، وسرًّا يُعرض مرة واحدة.",
+    how_s3_body: "بعد إتمام الدفع تحصل على نقطة نهاية S3 (`https://s3.s3nomi.net`، المنطقة `eu-north-1`، بنمط المسار المستضاف `https://s3.s3nomi.net/{bucket}/{key}`؛ اضبط `addressing_style = path` / `force_path_style = true` في أدوات CLI وحزم SDK الخارجية لـ S3)، وحاوية CSPRNG مبهمة (`sn-<16-char-base32>`)، ومفتاح وصول، وسرًّا يُعرض مرة واحدة.",
     how_s3_pre_aria: "أمثلة أوامر AWS CLI",
     how_s3_fine_before_link: "هل تستخدم أداة CLI أو S3 SDK خارجية أمام `https://s3.s3nomi.net`؟ اضبط العنونة بنمط المسار صراحةً (`aws configure set default.s3.addressing_style path`، و`rclone` `force_path_style = true`، و`restic` `-o s3.bucket-lookup=path`، و`boto3` `addressing_style = \"path\"`). اجمع أدوات S3 الخارجية مع `rclone crypt` (`filename_encryption = standard` EME) وخيار `--require-opaque-keys` لإخفاء أسماء الملفات، واقرأ عن ",
     how_s3_docs_link_label: "القراءات خارج النطاق وواجهة البيان البرمجية",
@@ -253,6 +265,9 @@ const ZH: HomeCopy = HomeCopy {
         "资助我们的 7 层 Lean 4 与 seL4 MCS 形式化验证技术栈",
     ],
     plan_fine_print: "约 $8.33/月，按年计费 — 零自动超额费用。",
+    plan_other_plans_before: "正在寻找一次性不续费方案或扩容包？",
+    plan_other_plans_link_label: "查看所有方案与价格",
+    plan_other_plans_after: "。",
     features_h2: "以设计保障隐私，而非口头承诺",
     feature_cards: [
         (
@@ -282,7 +297,7 @@ const ZH: HomeCopy = HomeCopy {
     ],
     how_h2: "两种接入方式",
     how_s3_h3: "1. 标准 S3 端点",
-    how_s3_body: "结账后您将获得一个 S3 端点（`https://s3.s3nomi.net`，区域 `us-east-1`，托管路径风格 `https://s3.s3nomi.net/{bucket}/{key}`；请在外部 S3 CLI/SDK 中配置 `addressing_style = path` / `force_path_style = true`）、一个不透明的 CSPRNG 存储桶（`sn-<16-char-base32>`）、一个访问密钥以及一个一次性密钥。",
+    how_s3_body: "结账后您将获得一个 S3 端点（`https://s3.s3nomi.net`，区域 `eu-north-1`，托管路径风格 `https://s3.s3nomi.net/{bucket}/{key}`；请在外部 S3 CLI/SDK 中配置 `addressing_style = path` / `force_path_style = true`）、一个不透明的 CSPRNG 存储桶（`sn-<16-char-base32>`）、一个访问密钥以及一个一次性密钥。",
     how_s3_pre_aria: "AWS CLI 示例命令",
     how_s3_fine_before_link: "对 `https://s3.s3nomi.net` 使用外部 S3 CLI 或 SDK？请显式配置路径风格寻址（`aws configure set default.s3.addressing_style path`、`rclone` `force_path_style = true`、`restic` `-o s3.bucket-lookup=path`、`boto3` `addressing_style = \"path\"`）。将外部 S3 工具与 `rclone crypt`（`filename_encryption = standard` EME）及可选参数 `--require-opaque-keys` 搭配即可隐藏文件名；更多细节请阅读",
     how_s3_docs_link_label: "带外读取与清单 API 说明",
@@ -319,6 +334,9 @@ const RU: HomeCopy = HomeCopy {
         "Финансирует 7-уровневый стек формальной верификации на Lean 4 и seL4 MCS",
     ],
     plan_fine_print: "~$8.33/мес при годовой оплате — без автоматических списаний за превышение.",
+    plan_other_plans_before: "Ищете разовые пропуска без автопродления или пакеты расширения? ",
+    plan_other_plans_link_label: "Посмотреть все тарифы и цены",
+    plan_other_plans_after: ".",
     features_h2: "Приватность в архитектуре, а не на словах",
     feature_cards: [
         (
@@ -348,7 +366,7 @@ const RU: HomeCopy = HomeCopy {
     ],
     how_h2: "Два способа работы",
     how_s3_h3: "1. Стандартная точка S3",
-    how_s3_body: "После оплаты вы получаете S3-эндпоинт (`https://s3.s3nomi.net`, регион `us-east-1`, хостинговый path-style `https://s3.s3nomi.net/{bucket}/{key}`; укажите `addressing_style = path` / `force_path_style = true` во внешних S3 CLI и SDK), непрозрачный CSPRNG-бакет (`sn-<16-char-base32>`), ключ доступа и одноразовый секрет.",
+    how_s3_body: "После оплаты вы получаете S3-эндпоинт (`https://s3.s3nomi.net`, регион `eu-north-1`, хостинговый path-style `https://s3.s3nomi.net/{bucket}/{key}`; укажите `addressing_style = path` / `force_path_style = true` во внешних S3 CLI и SDK), непрозрачный CSPRNG-бакет (`sn-<16-char-base32>`), ключ доступа и одноразовый секрет.",
     how_s3_pre_aria: "Примеры команд AWS CLI",
     how_s3_fine_before_link: "Используете внешний S3 CLI или SDK с `https://s3.s3nomi.net`? Явно настройте адресацию path-style (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`, `boto3` `addressing_style = \"path\"`). Сочетайте внешние S3-утилиты с `rclone crypt` (`filename_encryption = standard` EME) и флагом `--require-opaque-keys`, чтобы скрывать имена файлов, и изучите материал о ",
     how_s3_docs_link_label: "внеполосном чтении и API манифестов",
@@ -385,6 +403,9 @@ const HI: HomeCopy = HomeCopy {
         "हमारे 7-स्तरीय Lean 4 व seL4 MCS सत्यापन स्टैक को वित्तपोषित करता है",
     ],
     plan_fine_print: "~$8.33/माह, वार्षिक बिलिंग — कोई स्वचालित अतिरिक्त शुल्क नहीं।",
+    plan_other_plans_before: "बिना स्वतः नवीनीकरण वाले एक-बारगी पास या टॉप-अप खोज रहे हैं? ",
+    plan_other_plans_link_label: "सभी योजनाएँ और मूल्य देखें",
+    plan_other_plans_after: "।",
     features_h2: "वादे से नहीं, डिज़ाइन से निजी",
     feature_cards: [
         (
@@ -414,7 +435,7 @@ const HI: HomeCopy = HomeCopy {
     ],
     how_h2: "उपयोग के दो तरीके",
     how_s3_h3: "1. मानक S3 एंडपॉइंट",
-    how_s3_body: "चेकआउट के बाद आपको एक S3 एंडपॉइंट (`https://s3.s3nomi.net`, क्षेत्र `us-east-1`, होस्टेड पाथ-स्टाइल `https://s3.s3nomi.net/{bucket}/{key}`; बाहरी S3 CLI और SDK में `addressing_style = path` / `force_path_style = true` सेट करें), एक अपारदर्शी CSPRNG बकेट (`sn-<16-char-base32>`), एक एक्सेस कुंजी और एक एक-बार दिखने वाला सीक्रेट मिलता है।",
+    how_s3_body: "चेकआउट के बाद आपको एक S3 एंडपॉइंट (`https://s3.s3nomi.net`, क्षेत्र `eu-north-1`, होस्टेड पाथ-स्टाइल `https://s3.s3nomi.net/{bucket}/{key}`; बाहरी S3 CLI और SDK में `addressing_style = path` / `force_path_style = true` सेट करें), एक अपारदर्शी CSPRNG बकेट (`sn-<16-char-base32>`), एक एक्सेस कुंजी और एक एक-बार दिखने वाला सीक्रेट मिलता है।",
     how_s3_pre_aria: "AWS CLI उदाहरण कमांड",
     how_s3_fine_before_link: "`https://s3.s3nomi.net` के साथ बाहरी S3 CLI या SDK का उपयोग कर रहे हैं? स्पष्ट पाथ-स्टाइल एड्रेसिंग कॉन्फ़िगर करें (`aws configure set default.s3.addressing_style path`, `rclone` `force_path_style = true`, `restic` `-o s3.bucket-lookup=path`, `boto3` `addressing_style = \"path\"`)। फ़ाइल नाम छिपाने के लिए बाहरी S3 टूल को `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` के साथ जोड़ें, और ",
     how_s3_docs_link_label: "आउट-ऑफ़-बैंड रीड तथा मैनिफ़ेस्ट API",

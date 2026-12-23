@@ -7,15 +7,18 @@ use crate::i18n::docs_faq_simple::faq_simple_copy;
 use crate::i18n::faq::{faq_copy, format_faq_web_vault_paragraph};
 use crate::i18n::home::{format_price_sr_annual, home_copy};
 use crate::i18n::home_mission_simple::{home_simple_copy, mission_simple_copy};
+use crate::i18n::legal::terms_copy;
+use crate::i18n::legal_simple::terms_plain_summary;
 use crate::i18n::mission::{format_mission_web_vault_clause, mission_copy};
 use crate::i18n::pricing::{
-    account_status_state_label, format_annual_price_sr, format_annual_submit_label,
-    format_checkout_error_unavailable, format_checkout_fine_before_terms,
-    format_meter_fallback_localized, format_meter_readout_localized, format_notices_heading,
-    format_pass_checkout_fine_before_terms, format_rotate_rate_limited_secs, format_rotated_alert,
+    account_status_state_label, alpha_invite_modal_copy, format_annual_price_sr,
+    format_annual_submit_label, format_checkout_error_unavailable,
+    format_checkout_fine_before_terms, format_meter_fallback_localized,
+    format_meter_readout_localized, format_notices_heading, format_pass_checkout_fine_before_terms,
+    format_payment_element_pay_btn, format_rotate_rate_limited_secs, format_rotated_alert,
     format_status_rate_limited_secs, format_topup_fine, format_topup_h2, format_topup_invalid_qty,
     format_topup_pack_option, format_topup_per_pack, format_topup_price_sr, format_topup_qty_label,
-    format_topup_secret_mismatch, format_topup_submit_label, pricing_copy,
+    format_topup_secret_mismatch, format_topup_submit_label, payment_element_copy, pricing_copy,
 };
 use crate::i18n::pricing_download_simple::pricing_simple_copy;
 use crate::i18n::welcome::{
@@ -101,7 +104,7 @@ pub fn parse_prefill_topup_quantity(raw: Option<&str>) -> u32 {
 const HOME_CLI_SNIPPET: &str = r#"export AWS_ACCESS_KEY_ID='AKIA...'
 export AWS_SECRET_ACCESS_KEY='YOUR_ONE_TIME_SECRET_KEY'
 export AWS_ENDPOINT_URL='https://s3.s3nomi.net'
-export AWS_DEFAULT_REGION='us-east-1'
+export AWS_DEFAULT_REGION='eu-north-1'
 export S3NOMI_BUCKET='sn-a7k9m2p4q8r3t5v2'
 
 # configure explicit path-style S3 addressing against https://s3.s3nomi.net:
@@ -198,8 +201,8 @@ fn NoIndexPageMeta(
     }
 }
 
-/// Emits legal, locale, view-mode, public-origin, and non-secret closed-beta gate SSR-to-WASM
-/// hydration `<meta>` tags (`9` children `< 16`).
+/// Emits legal, locale, view-mode, public-origin, Stripe publishable-key, and non-secret
+/// closed-beta gate SSR-to-WASM hydration `<meta>` tags (`11` children `< 16`).
 #[component]
 fn HydrationLegalMetas() -> impl IntoView {
     let legal = crate::legal::active_legal_config();
@@ -207,6 +210,7 @@ fn HydrationLegalMetas() -> impl IntoView {
     let locale_code = shell_locale().code();
     let view_mode_code = shell_detail_mode().code();
     let gate = crate::legal::active_checkout_gate_config();
+    let stripe_pub = crate::legal::active_stripe_public_config();
     view! {
         <meta name=crate::legal::META_LEGAL_COMPANY content=legal.company_name />
         <meta name=crate::legal::META_LEGAL_ADDRESS content=legal.company_address />
@@ -222,6 +226,14 @@ fn HydrationLegalMetas() -> impl IntoView {
         <meta
             name=crate::legal::META_BETA_INVITE_REQUIRED
             content=if gate.beta_invite_required { "1" } else { "0" }
+        />
+        <meta
+            name=crate::legal::META_DEVNET_ALPHA_MODE
+            content=if gate.devnet_alpha_mode { "true" } else { "false" }
+        />
+        <meta
+            name=crate::legal::META_STRIPE_PUBLISHABLE_KEY
+            content=stripe_pub.publishable_key.unwrap_or_default()
         />
     }
 }
@@ -889,6 +901,24 @@ fn DetailLevelToggle(toggle_id: &'static str) -> impl IntoView {
 }
 
 #[component]
+fn DevnetAlphaBanner() -> impl IntoView {
+    move || {
+        if !crate::legal::active_checkout_gate_config().devnet_alpha_mode {
+            return None;
+        }
+        let ch = chrome_copy(active_locale());
+        Some(view! {
+            <div class="alpha-test-banner" role="region" aria-label=ch.alpha_banner_region_aria>
+                <div class="wrap alpha-test-banner-inner">
+                    <span class="alpha-test-badge">{ch.alpha_banner_badge}</span>
+                    <span>{ch.alpha_banner_text}</span>
+                </div>
+            </div>
+        })
+    }
+}
+
+#[component]
 fn SiteHeader() -> impl IntoView {
     move || {
         let loc = active_locale();
@@ -896,6 +926,7 @@ fn SiteHeader() -> impl IntoView {
         let ch = chrome_copy(loc);
         view! {
             <header class="site-header">
+                <DevnetAlphaBanner />
                 <div class="wrap header-row">
                     <A
                         href=preserve_view_mode_href(&loc.localize_path("/"), mode)
@@ -1060,21 +1091,93 @@ struct HydratedCheckoutTicket {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+struct HydratedPaymentElementSession {
+    session_id: String,
+    claim_url: String,
+    client_secret: Zeroizing<String>,
+    publishable_key: String,
+    amount_cents: u64,
+    currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 enum WireCheckoutOutcome {
     Ready {
         session_id: String,
         claim_url: String,
         checkout_url: String,
     },
+    PaymentElement(HydratedPaymentElementSession),
     Error(String),
+}
+
+fn is_valid_ui_payment_element_session_id(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.len() > 128 {
+        return false;
+    }
+    let Some(rest) = trimmed
+        .strip_prefix("pei_live_")
+        .or_else(|| trimmed.strip_prefix("pei_test_"))
+    else {
+        return false;
+    };
+    if rest.len() < 48 || rest.as_bytes().get(43) != Some(&b'_') {
+        return false;
+    }
+    let cap = &rest[..43];
+    let pi_id = &rest[44..];
+    cap.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && pi_id.strip_prefix("pi_").is_some_and(|tail| {
+            !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
 }
 
 fn is_valid_ui_checkout_session_id(s: &str) -> bool {
     let t = s.trim();
-    t.starts_with("cs_")
+    (t.starts_with("cs_")
         && (8..=128).contains(&t.len())
         && t.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+        || is_valid_ui_payment_element_session_id(t)
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn is_valid_optional_receipt_email(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.len() > 254
+        || trimmed.bytes().any(|b| {
+            b <= 0x20 || b >= 0x7f || matches!(b, b'<' | b'>' | b'"' | b'\'' | b',' | b';')
+        })
+    {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    if domain.contains('@')
+        || local.is_empty()
+        || local.len() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+    {
+        return false;
+    }
+    let Some((host, tld)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    !host.is_empty()
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..")
+        && tld.len() >= 2
+        && tld.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
@@ -1133,8 +1236,10 @@ fn parse_wire_checkout_response_for_locale(loc: SiteLocale, raw: &str) -> WireCh
     }
 
     let p = pricing_copy(loc);
+    let pe = payment_element_copy(loc);
     let msg = match (http_status, json_status) {
         (400, "waiver_required") => p.checkout_error_waiver.to_string(),
+        (400, "invalid_promo_code") | (_, "invalid_promo_code") => pe.err_invalid_promo.to_string(),
         (403, "invalid_invite_code") | (_, "invalid_invite_code") => {
             p.checkout_error_invalid_invite.to_string()
         }
@@ -1147,8 +1252,589 @@ fn parse_wire_checkout_response_for_locale(loc: SiteLocale, raw: &str) -> WireCh
     WireCheckoutOutcome::Error(msg)
 }
 
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn parse_wire_payment_element_response_for_locale(
+    loc: SiteLocale,
+    raw: &str,
+) -> WireCheckoutOutcome {
+    let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
+    let http_status: u16 = parts
+        .first()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let json_status = parts.get(1).copied().unwrap_or("").trim();
+    let mode = parts.get(2).copied().unwrap_or("").trim();
+    let sid = parts.get(3).copied().unwrap_or("").trim();
+    let claim_url = parts.get(4).copied().unwrap_or("").trim();
+    let client_secret = parts.get(5).copied().unwrap_or("").trim();
+    let publishable_key = parts.get(6).copied().unwrap_or("").trim();
+    let amount_cents: u64 = parts
+        .get(7)
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let currency = parts.get(8).copied().unwrap_or("usd").trim();
+    let checkout_url = parts.get(9).copied().unwrap_or("").trim();
+    let err_ref = parts.get(10).copied().unwrap_or("").trim();
+
+    if http_status == 200
+        && json_status == "ok"
+        && mode == "payment_element"
+        && is_valid_ui_payment_element_session_id(sid)
+        && parse_saved_claim_session(&format!("{sid}{WIRE_CLAIM_SEP}{claim_url}")).is_some()
+        && sid
+            .strip_prefix("pei_live_")
+            .or_else(|| sid.strip_prefix("pei_test_"))
+            .and_then(|rest| rest.get(44..))
+            .is_some_and(|pi_id| client_secret.starts_with(&format!("{pi_id}_secret_")))
+        && crate::legal::sanitize_stripe_publishable_key(publishable_key).is_some()
+        && amount_cents > 0
+    {
+        return WireCheckoutOutcome::PaymentElement(HydratedPaymentElementSession {
+            session_id: sid.to_string(),
+            claim_url: claim_url.to_string(),
+            client_secret: Zeroizing::new(client_secret.to_string()),
+            publishable_key: publishable_key.to_string(),
+            amount_cents,
+            currency: if currency.is_empty() {
+                "usd".to_string()
+            } else {
+                currency.to_ascii_lowercase()
+            },
+        });
+    }
+
+    if http_status == 200
+        && json_status == "ok"
+        && is_valid_ui_checkout_session_id(sid)
+        && parse_saved_claim_session(&format!("{sid}{WIRE_CLAIM_SEP}{claim_url}")).is_some()
+        && is_safe_checkout_redirect_url(checkout_url)
+    {
+        return WireCheckoutOutcome::Ready {
+            session_id: sid.to_string(),
+            claim_url: claim_url.to_string(),
+            checkout_url: checkout_url.to_string(),
+        };
+    }
+
+    let p = pricing_copy(loc);
+    let pe = payment_element_copy(loc);
+    let msg = match (http_status, json_status) {
+        (400, "waiver_required") => p.checkout_error_waiver.to_string(),
+        (400, "invalid_promo_code") | (_, "invalid_promo_code") => pe.err_invalid_promo.to_string(),
+        (403, "invalid_invite_code") | (_, "invalid_invite_code") => {
+            p.checkout_error_invalid_invite.to_string()
+        }
+        (503, "checkout_paused") | (_, "checkout_paused") => p.checkout_error_paused.to_string(),
+        (429, _) | (_, "rate_limited") => p.checkout_error_rate_limited.to_string(),
+        (403, _) | (_, "csrf_rejected") => p.checkout_error_csrf.to_string(),
+        (0, _) | (_, "network_error") => p.checkout_error_network.to_string(),
+        _ => format_checkout_error_unavailable(loc, err_ref),
+    };
+    WireCheckoutOutcome::Error(msg)
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn format_topup_wire_error(loc: SiteLocale, code: &str, err_ref: &str) -> String {
+    let p = pricing_copy(loc);
+    match code {
+        "waiver_required" => p.topup_err_waiver_required.to_string(),
+        "invalid_key" => p.topup_err_invalid_key.to_string(),
+        "secret_mismatch" => format_topup_secret_mismatch(loc, None),
+        "expired_subscription" => format!(
+            "{}{}{}",
+            p.topup_err_expired_before_link,
+            p.topup_err_expired_link,
+            p.topup_err_expired_after_link
+        ),
+        "deactivated_key" => p.topup_err_deactivated.to_string(),
+        "inactive_account" => format!(
+            "{}{}{}",
+            p.topup_err_inactive_before_link,
+            p.topup_err_inactive_link,
+            p.topup_err_inactive_after_link
+        ),
+        "invalid_quantity" => format_topup_invalid_qty(
+            loc,
+            MAX_TOPUP_QUANTITY,
+            MAX_TOPUP_QUANTITY * TOPUP_QUOTA_GB,
+            TOPUP_QUOTA_GB,
+        ),
+        "rate_limited" => p.checkout_error_rate_limited.to_string(),
+        "csrf_rejected" => p.checkout_error_csrf.to_string(),
+        "network_error" => p.checkout_error_network.to_string(),
+        _ => {
+            if err_ref.is_empty() {
+                p.topup_err_unavailable.to_string()
+            } else {
+                format!(
+                    "{}{}{}",
+                    p.topup_err_unavailable, p.quote_ref_prefix, err_ref
+                )
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn format_renew_wire_error(loc: SiteLocale, code: &str, err_ref: &str) -> String {
+    let p = pricing_copy(loc);
+    match code {
+        "waiver_required" => p.renew_err_waiver_required.to_string(),
+        "invalid_credentials" => p.renew_err_invalid_credentials.to_string(),
+        "rate_limited" => p.renew_err_rate_limited.to_string(),
+        "csrf_rejected" => p.checkout_error_csrf.to_string(),
+        "network_error" => p.checkout_error_network.to_string(),
+        _ => {
+            if err_ref.is_empty() {
+                p.renew_err_unavailable.to_string()
+            } else {
+                format!(
+                    "{}{}{}",
+                    p.renew_err_unavailable, p.quote_ref_prefix, err_ref
+                )
+            }
+        }
+    }
+}
+
 #[component]
-fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
+fn PrepaidFallbackCallout(
+    #[prop(default = true)] on_pricing_page: bool,
+    #[prop(optional)] on_switch_plan: Option<Callback<&'static str>>,
+) -> impl IntoView {
+    let switch_to = |anchor: &'static str| {
+        move |_| {
+            if let Some(cb) = on_switch_plan {
+                cb.run(anchor);
+            }
+            #[cfg(feature = "hydrate")]
+            s3nomi_sync_hash_target(anchor, true);
+            #[cfg(not(feature = "hydrate"))]
+            let _ = anchor;
+        }
+    };
+    view! {
+        <section
+            class="prepaid-fallback-callout"
+            role="region"
+            aria-label=move || payment_element_copy(active_locale()).fallback_aria
+        >
+            <h4>{move || payment_element_copy(active_locale()).fallback_heading}</h4>
+            <p>{move || payment_element_copy(active_locale()).fallback_body}</p>
+            <div class="prepaid-fallback-actions">
+                {if on_pricing_page && on_switch_plan.is_some() {
+                    view! {
+                        <button
+                            type="button"
+                            class="btn btn-primary"
+                            on:click=switch_to("#prepaid-pass")
+                        >
+                            {move || payment_element_copy(active_locale()).fallback_pass_1yr_btn}
+                        </button>
+                        <button
+                            type="button"
+                            class="btn btn-ghost"
+                            on:click=switch_to("#starter-pass")
+                        >
+                            {move || payment_element_copy(active_locale()).fallback_starter_6mo_btn}
+                        </button>
+                    }
+                    .into_any()
+                } else if on_pricing_page {
+                    view! {
+                        <a class="btn btn-primary" href="#prepaid-pass">
+                            {move || payment_element_copy(active_locale()).fallback_pass_1yr_btn}
+                        </a>
+                        <a class="btn btn-ghost" href="#starter-pass">
+                            {move || payment_element_copy(active_locale()).fallback_starter_6mo_btn}
+                        </a>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <a
+                            class="btn btn-primary"
+                            href=move || crate::i18n::preserve_view_mode_href(
+                                &active_locale().localize_path("/pricing#prepaid-pass"),
+                                active_detail_mode(),
+                            )
+                        >
+                            {move || payment_element_copy(active_locale()).fallback_pass_1yr_btn}
+                        </a>
+                        <a
+                            class="btn btn-ghost"
+                            href=move || crate::i18n::preserve_view_mode_href(
+                                &active_locale().localize_path("/pricing#starter-pass"),
+                                active_detail_mode(),
+                            )
+                        >
+                            {move || payment_element_copy(active_locale()).fallback_starter_6mo_btn}
+                        </a>
+                    }
+                    .into_any()
+                }}
+            </div>
+        </section>
+    }
+}
+
+#[component]
+fn EmbeddedPaymentElementPanel(
+    session: HydratedPaymentElementSession,
+    mount_id: String,
+    on_cancel: Callback<()>,
+    #[prop(default = false)] prepaid_zip_optional: bool,
+    #[prop(default = false)] is_annual_auto_renew: bool,
+    #[prop(default = false)] on_pricing_page: bool,
+) -> impl IntoView {
+    let loading = RwSignal::new(true);
+    let ready = RwSignal::new(false);
+    let confirming = RwSignal::new(false);
+    let panel_error = RwSignal::new(Option::<String>::None);
+    let skip_postal_code = RwSignal::new(false);
+    let email_input = RwSignal::new(String::new());
+    let email_invalid = RwSignal::new(false);
+    let skip_zip_id = format!("{mount_id}-skip-zip");
+    let skip_zip_hint_id = format!("{mount_id}-skip-zip-hint");
+    let email_input_id = format!("{mount_id}-receipt-email");
+    let email_hint_id = format!("{mount_id}-receipt-email-hint");
+    let err_alert_id = format!("{mount_id}-error-alert");
+
+    let claim_url_for_ticket = session.claim_url.clone();
+    let sid_for_ticket = session.session_id.clone();
+    let amount_cents = session.amount_cents;
+
+    #[cfg(feature = "hydrate")]
+    let state_cb_slot: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
+    #[cfg(feature = "hydrate")]
+    let confirm_cb_slot: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
+
+    #[cfg(feature = "hydrate")]
+    {
+        let mount_id_eff = mount_id.clone();
+        let mount_id_clean = mount_id.clone();
+        let pk = session.publishable_key.clone();
+        let secret = session.client_secret.clone();
+        let loc_init = active_locale();
+        let err_alert_id_eff = err_alert_id.clone();
+        s3nomi_set_quick_burn_guard("payment_element", "pending_claim");
+        Effect::new(move |_| {
+            let skip_zip = prepaid_zip_optional && skip_postal_code.get();
+            loading.set(true);
+            ready.set(false);
+            let err_focus = err_alert_id_eff.clone();
+            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |state: String| {
+                loading.set(false);
+                if state == "ready" {
+                    ready.set(true);
+                    panel_error.set(None);
+                } else {
+                    ready.set(false);
+                    panel_error.set(Some(
+                        payment_element_copy(loc_init).load_failed_msg.to_string(),
+                    ));
+                    s3nomi_focus_element_by_id(&err_focus);
+                }
+            }) as Box<dyn FnMut(String)>);
+            s3nomi_mount_payment_element(
+                &mount_id_eff,
+                &pk,
+                secret.as_str(),
+                loc_init.stripe_locale(),
+                skip_zip,
+                &cb,
+            );
+            let _ = state_cb_slot.try_update_value(|slot| *slot = Some(cb));
+        });
+        on_cleanup(move || {
+            s3nomi_set_quick_burn_guard("payment_element", "");
+            s3nomi_unmount_payment_element(&mount_id_clean);
+            let _ = state_cb_slot.try_update_value(|slot| slot.take());
+            let _ = confirm_cb_slot.try_update_value(|slot| slot.take());
+        });
+    }
+
+    let claim_url_confirm = session.claim_url.clone();
+    let mount_id_confirm = mount_id.clone();
+    let mount_id_cancel = mount_id.clone();
+    let mount_id_retry_zip = mount_id.clone();
+    let email_id_confirm = email_input_id.clone();
+    let err_id_confirm = err_alert_id.clone();
+
+    let on_pay_click = move |_| {
+        #[cfg(feature = "hydrate")]
+        {
+            if confirming.get_untracked() || !ready.get_untracked() {
+                return;
+            }
+            let loc_now = active_locale();
+            let pe_copy = payment_element_copy(loc_now);
+            let trimmed_email = email_input.get_untracked().trim().to_string();
+            if !is_valid_optional_receipt_email(&trimmed_email) {
+                email_invalid.set(true);
+                panel_error.set(Some(pe_copy.err_invalid_email.to_string()));
+                s3nomi_focus_element_by_id(&email_id_confirm);
+                return;
+            }
+            email_invalid.set(false);
+            panel_error.set(None);
+            confirming.set(true);
+            let err_focus = err_id_confirm.clone();
+            let fallback_msg = pe_copy.err_payment_failed_fallback.to_string();
+            let skip_zip = prepaid_zip_optional && skip_postal_code.get_untracked();
+            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |res: String| {
+                if res == "ok" {
+                    return;
+                }
+                s3nomi_clear_allow_programmatic_navigation();
+                confirming.set(false);
+                let msg = res
+                    .split_once(WIRE_CLAIM_SEP)
+                    .map(|(_, m)| m.trim())
+                    .filter(|m| !m.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| fallback_msg.clone());
+                panel_error.set(Some(msg));
+                s3nomi_focus_element_by_id(&err_focus);
+            }) as Box<dyn FnMut(String)>);
+            s3nomi_allow_programmatic_navigation();
+            s3nomi_confirm_payment_element(
+                &mount_id_confirm,
+                &claim_url_confirm,
+                &trimmed_email,
+                skip_zip,
+                &cb,
+            );
+            let _ = confirm_cb_slot.try_update_value(|slot| *slot = Some(cb));
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (
+                &claim_url_confirm,
+                &mount_id_confirm,
+                &email_id_confirm,
+                &err_id_confirm,
+                &email_input,
+                &email_invalid,
+                &confirming,
+                &ready,
+                &skip_postal_code,
+            );
+        }
+    };
+
+    let on_cancel_click = move |_| {
+        #[cfg(feature = "hydrate")]
+        {
+            s3nomi_clear_allow_programmatic_navigation();
+            s3nomi_set_quick_burn_guard("payment_element", "");
+            s3nomi_unmount_payment_element(&mount_id_cancel);
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = &mount_id_cancel;
+        }
+        on_cancel.run(());
+    };
+
+    let on_retry_without_zip = Callback::new(move |()| {
+        panel_error.set(None);
+        skip_postal_code.set(true);
+        #[cfg(feature = "hydrate")]
+        s3nomi_focus_element_by_id(&mount_id_retry_zip);
+        #[cfg(not(feature = "hydrate"))]
+        let _ = &mount_id_retry_zip;
+    });
+
+    let err_alert_id_view = err_alert_id.clone();
+    let email_hint_id_view = email_hint_id.clone();
+    let email_hint_desc = email_hint_id.clone();
+    let err_alert_desc = err_alert_id.clone();
+    let switch_cb = on_pricing_page.then_some(Callback::new(move |_anchor: &'static str| {
+        on_cancel.run(());
+    }));
+
+    view! {
+        <section
+            class="card pe-panel"
+            role="region"
+            aria-label=move || payment_element_copy(active_locale()).panel_aria
+        >
+            <h3>{move || payment_element_copy(active_locale()).heading}</h3>
+            <p class="fine">{move || payment_element_copy(active_locale()).lead}</p>
+            <p class="ticket-url">
+                <code dir="ltr">{claim_url_for_ticket}</code>
+            </p>
+            <form
+                method="post"
+                action=move || active_locale().localize_path("/checkout/claim-ticket")
+                class="inline-action-form"
+            >
+                <input type="hidden" name="session_id" value=sid_for_ticket />
+                <input type="hidden" name="lang" value=move || active_locale().code() />
+                <button class="btn btn-ghost" type="submit">
+                    {move || pricing_copy(active_locale()).ticket_download_txt_btn}
+                </button>
+            </form>
+            <Show when=move || loading.get()>
+                <p class="fine pe-loading" role="status" aria-live="polite">
+                    {move || payment_element_copy(active_locale()).loading_msg}
+                </p>
+            </Show>
+            {move || {
+                crate::legal::active_checkout_gate_config()
+                    .devnet_alpha_mode
+                    .then(|| {
+                        view! {
+                            <p class="alpha-sandbox-hint" role="note">
+                                <strong>{move || alpha_invite_modal_copy(active_locale()).sandbox_card_hint_strong}</strong>
+                                {move || alpha_invite_modal_copy(active_locale()).sandbox_card_hint_body}
+                            </p>
+                        }
+                    })
+            }}
+            {prepaid_zip_optional.then(|| {
+                let skip_zip_hint_desc = skip_zip_hint_id.clone();
+                view! {
+                    <div class="pe-zip-box">
+                        <label class="checkbox-row" for=skip_zip_id.clone()>
+                            <input
+                                id=skip_zip_id.clone()
+                                type="checkbox"
+                                prop:checked=move || skip_postal_code.get()
+                                aria-describedby=skip_zip_hint_desc
+                                disabled=move || confirming.get()
+                                on:change=move |ev| {
+                                    skip_postal_code.set(event_target_checked(&ev));
+                                    panel_error.set(None);
+                                }
+                            />
+                            <span>{move || payment_element_copy(active_locale()).skip_zip_label}</span>
+                        </label>
+                        <p id=skip_zip_hint_id class="fine">
+                            {move || payment_element_copy(active_locale()).skip_zip_hint}
+                        </p>
+                    </div>
+                }
+            })}
+            <p class="fine stripe-ip-reminder" role="note">
+                {move || payment_element_copy(active_locale()).stripe_ip_reminder}
+            </p>
+            <div id=mount_id class="pe-mount" dir="ltr" tabindex="-1"></div>
+            <div class="field-group pe-email-box">
+                <label class="field-label" for=email_input_id.clone()>
+                    {move || payment_element_copy(active_locale()).email_label}
+                </label>
+                <input
+                    id=email_input_id
+                    class="text-input"
+                    type="email"
+                    dir="ltr"
+                    autocomplete="email"
+                    spellcheck="false"
+                    placeholder=move || payment_element_copy(active_locale()).email_placeholder
+                    aria-invalid=move || email_invalid.get().then_some("true")
+                    aria-describedby=move || {
+                        if email_invalid.get() {
+                            format!("{err_alert_desc} {email_hint_desc}")
+                        } else {
+                            email_hint_desc.clone()
+                        }
+                    }
+                    prop:value=move || email_input.get()
+                    on:input=move |ev| {
+                        email_input.set(event_target_value(&ev));
+                        email_invalid.set(false);
+                    }
+                />
+                <p id=email_hint_id_view class="fine">
+                    {move || payment_element_copy(active_locale()).email_hint}
+                </p>
+            </div>
+            {move || {
+                panel_error.get().map(|err_msg| {
+                    let show_retry_zip = prepaid_zip_optional && !skip_postal_code.get();
+                    let show_annual_fallback = is_annual_auto_renew && !email_invalid.get();
+                    view! {
+                        <div>
+                            <p id=err_alert_id_view.clone() class="alert" role="alert" tabindex="-1">
+                                {err_msg}
+                            </p>
+                            {show_retry_zip.then(|| {
+                                view! {
+                                    <p class="pe-retry-zip-row">
+                                        <button
+                                            type="button"
+                                            class="btn btn-ghost"
+                                            on:click=move |_| on_retry_without_zip.run(())
+                                        >
+                                            {move || payment_element_copy(active_locale()).retry_without_zip_btn}
+                                        </button>
+                                    </p>
+                                }
+                            })}
+                            {show_annual_fallback.then(|| {
+                                if let Some(cb) = switch_cb {
+                                    view! {
+                                        <PrepaidFallbackCallout
+                                            on_pricing_page=on_pricing_page
+                                            on_switch_plan=cb
+                                        />
+                                    }
+                                    .into_any()
+                                } else {
+                                    view! {
+                                        <PrepaidFallbackCallout on_pricing_page=on_pricing_page />
+                                    }
+                                    .into_any()
+                                }
+                            })}
+                        </div>
+                    }
+                })
+            }}
+            <div class="cta-row pe-actions">
+                <button
+                    type="button"
+                    class="btn btn-primary btn-lg"
+                    disabled=move || !ready.get() || confirming.get()
+                    aria-busy=move || if confirming.get() { "true" } else { "false" }
+                    on:click=on_pay_click
+                >
+                    {move || {
+                        let loc = active_locale();
+                        if confirming.get() {
+                            payment_element_copy(loc).confirming_btn.to_string()
+                        } else {
+                            format_payment_element_pay_btn(loc, amount_cents)
+                        }
+                    }}
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-ghost"
+                    disabled=move || confirming.get()
+                    on:click=on_cancel_click
+                >
+                    {move || payment_element_copy(active_locale()).cancel_btn}
+                </button>
+            </div>
+        </section>
+    }
+}
+
+#[component]
+fn CheckoutTicketPanel(
+    ticket: HydratedCheckoutTicket,
+    #[prop(default = "")] id_prefix: &'static str,
+) -> impl IntoView {
+    #[cfg(feature = "hydrate")]
+    {
+        s3nomi_set_quick_burn_guard("claim_ticket", "pending_claim");
+        on_cleanup(move || {
+            s3nomi_set_quick_burn_guard("claim_ticket", "");
+        });
+    }
     move || {
         let loc = active_locale();
         let p = pricing_copy(loc);
@@ -1156,8 +1842,9 @@ fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
         let claim_url = ticket.claim_url.clone();
         let sid = ticket.session_id.clone();
         let checkout_url = ticket.checkout_url.clone();
+        let panel_id = format!("{id_prefix}checkout-ticket-panel");
         view! {
-            <section class="card ticket-card" role="region" aria-label=p.ticket_region_aria>
+            <section id=panel_id class="card ticket-card" role="region" tabindex="-1" aria-label=p.ticket_region_aria>
                 <h3>{p.ticket_h2}</h3>
                 <p class="fine">{notice}</p>
                 <p class="ticket-url">
@@ -1169,7 +1856,7 @@ fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
                         <input type="hidden" name="lang" value=loc.code() />
                         <button class="btn btn-ghost" type="submit">{p.ticket_download_txt_btn}</button>
                     </form>
-                    <a class="btn btn-primary" href=checkout_url rel="noreferrer noopener">
+                    <a class="btn btn-primary" href=checkout_url rel="noreferrer noopener" data-s3nomi-allow-leave="1">
                         {p.ticket_continue_stripe_btn}
                     </a>
                 </div>
@@ -1178,10 +1865,184 @@ fn CheckoutTicketPanel(ticket: HydratedCheckoutTicket) -> impl IntoView {
     }
 }
 
-/// Exact mandatory pre-checkout waiver copy confirming non-EEA purchase, immediate digital
-/// storage provisioning, waiver of 14-day statutory withdrawal rights upon credential claim or
-/// upload, and zero-knowledge key handling (`6.13.2`).
-pub const IMMEDIATE_PROVISIONING_WAIVER_COPY: &str = "I confirm I am purchasing outside the European Economic Area (EEA), request immediate storage provisioning, and acknowledge that claiming credentials or uploading data waives any 14-day statutory cancellation right and that S3nomi holds zero copy of my encryption keys.";
+#[cfg(any(feature = "hydrate", test))]
+fn is_terminal_non_claimable_welcome_status(status: &str, secret_claimable: bool) -> bool {
+    match status {
+        "provisioned" => !secret_claimable,
+        "claimed"
+        | "failed"
+        | "not_found"
+        | "expired"
+        | "refunded_eea_excluded"
+        | "refunded_prepaid_cap_exceeded"
+        | "refunded"
+        | "revoked"
+        | "topup_applied"
+        | "renewed" => true,
+        _ => false,
+    }
+}
+
+/// Exact mandatory pre-checkout clickwrap copy confirming Terms/Privacy acceptance, non-EEA
+/// purchase, immediate digital storage provisioning, unconditional final-sale refund waiver upon
+/// checkout, and zero-knowledge key handling.
+pub const IMMEDIATE_PROVISIONING_WAIVER_COPY: &str = "I confirm I have read and agree to the Terms of Service and Privacy Policy, am purchasing outside the European Economic Area (EEA), request immediate digital storage provisioning, agree that all sales are final and non-refundable—waiving any statutory cooling-off, withdrawal, or refund right upon checkout—and understand that S3nomi holds zero copy of my encryption keys.";
+
+#[derive(Clone, Copy)]
+struct TosScrollwrapState {
+    unlocked: RwSignal<bool>,
+}
+
+fn use_tos_scrollwrap_unlocked() -> RwSignal<bool> {
+    use_context::<TosScrollwrapState>()
+        .map(|s| s.unlocked)
+        .unwrap_or_else(|| RwSignal::new(false))
+}
+
+#[component]
+fn TermsScrollwrapBox(id: String, unlocked: RwSignal<bool>) -> impl IntoView {
+    let hint_id = format!("{id}-hint");
+    let id_for_check = id.clone();
+    let check_unlock = move || {
+        #[cfg(feature = "hydrate")]
+        {
+            if s3nomi_is_scrolled_to_bottom(&id_for_check) {
+                unlocked.set(true);
+            }
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&id_for_check, &unlocked);
+        }
+    };
+    #[cfg(feature = "hydrate")]
+    {
+        let id_for_eff = id.clone();
+        Effect::new(move |_| {
+            if s3nomi_is_scrolled_to_bottom(&id_for_eff) {
+                unlocked.set(true);
+            }
+        });
+    }
+    let id_for_div = id;
+    view! {
+        <div class="tos-scrollwrap">
+            <div class="tos-scrollwrap-header">
+                <span class="tos-scrollwrap-title">
+                    {move || pricing_copy(active_locale()).tos_scrollwrap_title}
+                </span>
+                <span class="tos-scrollwrap-links">
+                    <a
+                        href=move || crate::i18n::preserve_view_mode_href(
+                            &active_locale().localize_path("/terms"),
+                            active_detail_mode(),
+                        )
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        {move || pricing_copy(active_locale()).tos_scrollwrap_terms_link}
+                    </a>
+                    <a
+                        href=move || crate::i18n::preserve_view_mode_href(
+                            &active_locale().localize_path("/privacy"),
+                            active_detail_mode(),
+                        )
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        {move || pricing_copy(active_locale()).tos_scrollwrap_privacy_link}
+                    </a>
+                </span>
+            </div>
+            <div
+                id=id_for_div
+                class="tos-scrollwrap-box"
+                role="region"
+                tabindex="0"
+                aria-label=move || pricing_copy(active_locale()).tos_scrollwrap_aria
+                aria-describedby=hint_id.clone()
+                on:scroll={
+                    let check_unlock = check_unlock.clone();
+                    move |_| check_unlock()
+                }
+                on:focus={
+                    let check_unlock = check_unlock.clone();
+                    move |_| check_unlock()
+                }
+                on:keyup=move |ev: leptos::ev::KeyboardEvent| {
+                    if matches!(ev.key().as_str(), "PageDown" | "End" | "ArrowDown" | " ") {
+                        check_unlock();
+                    }
+                }
+            >
+                {move || {
+                    let loc = active_locale();
+                    let summary = terms_plain_summary(loc);
+                    let priv_summary = crate::i18n::legal_simple::privacy_plain_summary(loc);
+                    let limits_summary = crate::i18n::legal_simple::limits_plain_summary(loc);
+                    let t = terms_copy(loc);
+                    view! {
+                        <p><strong>{summary.heading}</strong></p>
+                        <ul class="tos-scrollwrap-list">
+                            {summary
+                                .bullets
+                                .iter()
+                                .copied()
+                                .map(|b| view! { <li>{b}</li> })
+                                .collect_view()}
+                        </ul>
+                        <p>
+                            <strong>{t.c2_4_strong}</strong>
+                            {t.c2_4_body}
+                        </p>
+                        <p>
+                            <strong>{t.c2_5_strong}</strong>
+                            {t.c2_5_body}
+                        </p>
+                        <p>{t.c3_1}</p>
+                        <p>{t.c4_3}</p>
+                        <p>{t.c4_5}</p>
+                        <p>{t.s8_suspension}</p>
+                        <p>
+                            <strong>{t.c9_4_strong}</strong>
+                            {t.c9_4_body}
+                        </p>
+                        <p>{t.c11_2}</p>
+                        <p><strong>{priv_summary.heading}</strong></p>
+                        <ul class="tos-scrollwrap-list">
+                            {priv_summary
+                                .bullets
+                                .iter()
+                                .copied()
+                                .map(|b| view! { <li>{b}</li> })
+                                .collect_view()}
+                        </ul>
+                        <p><strong>{limits_summary.heading}</strong></p>
+                        <ul class="tos-scrollwrap-list">
+                            {limits_summary
+                                .bullets
+                                .iter()
+                                .copied()
+                                .map(|b| view! { <li>{b}</li> })
+                                .collect_view()}
+                        </ul>
+                    }
+                    .into_any()
+                }}
+            </div>
+            <p id=hint_id class="fine tos-scrollwrap-hint" aria-live="polite">
+                {move || {
+                    let p = pricing_copy(active_locale());
+                    if unlocked.get() {
+                        p.tos_scrollwrap_unlocked_hint
+                    } else {
+                        p.tos_scrollwrap_locked_hint
+                    }
+                }}
+            </p>
+        </div>
+    }
+}
 
 #[component]
 fn SecretKeyToggleButton(
@@ -1230,19 +2091,370 @@ enum CheckoutRailKind {
 }
 
 #[component]
+fn TermsScrollwrapOverlayModal(
+    id_prefix: &'static str,
+    open: RwSignal<bool>,
+    unlocked: RwSignal<bool>,
+    on_accept: Callback<()>,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    let dialog_id = format!("{id_prefix}tos-overlay-dialog");
+    let title_id = format!("{id_prefix}tos-overlay-title");
+    let checkbox_id = format!("{id_prefix}tos-overlay-checkbox");
+    let agreed = RwSignal::new(false);
+
+    let dialog_id_eff = dialog_id.clone();
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        if open.get() {
+            agreed.set(false);
+            unlocked.set(false);
+            s3nomi_scroll_to_top_and_focus(&dialog_id_eff);
+            if s3nomi_is_scrolled_to_bottom(&dialog_id_eff) {
+                unlocked.set(true);
+            }
+        }
+    });
+    #[cfg(not(feature = "hydrate"))]
+    let _ = &dialog_id_eff;
+
+    let dialog_id_check = dialog_id.clone();
+    let check_unlock = move || {
+        #[cfg(feature = "hydrate")]
+        {
+            if s3nomi_is_scrolled_to_bottom(&dialog_id_check) {
+                unlocked.set(true);
+            }
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (&dialog_id_check, &unlocked);
+        }
+    };
+
+    let dialog_id_sv = StoredValue::new(dialog_id);
+    let title_id_sv = StoredValue::new(title_id);
+    let checkbox_id_sv = StoredValue::new(checkbox_id);
+
+    let on_keydown = move |ev: leptos::ev::KeyboardEvent| {
+        if ev.key() == "Escape" {
+            ev.prevent_default();
+            on_close.run(());
+        } else if ev.key() == "Tab" {
+            #[cfg(feature = "hydrate")]
+            {
+                if s3nomi_trap_modal_tab_key(&dialog_id_sv.get_value(), ev.shift_key()) {
+                    ev.prevent_default();
+                }
+            }
+            #[cfg(not(feature = "hydrate"))]
+            let _ = dialog_id_sv;
+        }
+    };
+    let on_keyup = {
+        let check_unlock = check_unlock.clone();
+        move |ev: leptos::ev::KeyboardEvent| {
+            if matches!(ev.key().as_str(), "PageDown" | "End" | "ArrowDown" | " ") {
+                check_unlock();
+            }
+        }
+    };
+    let on_scroll = {
+        let check_unlock = check_unlock.clone();
+        move |_| check_unlock()
+    };
+    let stop_prop = move |ev: leptos::ev::MouseEvent| {
+        ev.stop_propagation();
+    };
+
+    view! {
+        <Show when=move || open.get()>
+            <div
+                class="tos-overlay-backdrop"
+                on:click=move |_| on_close.run(())
+                on:keydown=on_keydown
+            >
+                <div
+                    id=move || dialog_id_sv.get_value()
+                    class="tos-overlay-dialog"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby=move || title_id_sv.get_value()
+                    tabindex="-1"
+                    on:click=stop_prop
+                    on:scroll=on_scroll.clone()
+                    on:keyup=on_keyup.clone()
+                >
+                    <header class="tos-overlay-header">
+                        <div class="tos-overlay-header-meta">
+                            <h2 id=move || title_id_sv.get_value()>
+                                {move || pricing_copy(active_locale()).tos_scrollwrap_title}
+                            </h2>
+                            <span class="tos-scrollwrap-links">
+                                <a
+                                    href=move || crate::i18n::preserve_view_mode_href(
+                                        &active_locale().localize_path("/terms"),
+                                        active_detail_mode(),
+                                    )
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    {move || pricing_copy(active_locale()).tos_scrollwrap_terms_link}
+                                </a>
+                                <a
+                                    href=move || crate::i18n::preserve_view_mode_href(
+                                        &active_locale().localize_path("/privacy"),
+                                        active_detail_mode(),
+                                    )
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    {move || pricing_copy(active_locale()).tos_scrollwrap_privacy_link}
+                                </a>
+                            </span>
+                            <Show when=move || !unlocked.get()>
+                                <p class="fine">
+                                    {move || pricing_copy(active_locale()).tos_scrollwrap_locked_hint}
+                                </p>
+                            </Show>
+                        </div>
+                        <button
+                            type="button"
+                            class="btn btn-ghost"
+                            on:click=move |_| on_close.run(())
+                        >
+                            {move || payment_element_copy(active_locale()).cancel_btn}
+                        </button>
+                    </header>
+
+                    {view! { <crate::legal::TermsOverlayContent /> }.into_any()}
+
+                    <footer class="tos-overlay-footer">
+                        <label
+                            class="checkbox-row waiver-checkbox-row"
+                            for=move || checkbox_id_sv.get_value()
+                        >
+                            <input
+                                id=move || checkbox_id_sv.get_value()
+                                type="checkbox"
+                                disabled=move || !unlocked.get()
+                                aria-disabled=move || if unlocked.get() { "false" } else { "true" }
+                                prop:checked=move || agreed.get()
+                                on:change=move |ev| agreed.set(event_target_checked(&ev))
+                            />
+                            <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
+                        </label>
+                        <div class="tos-overlay-actions">
+                            <button
+                                type="button"
+                                class="btn btn-primary btn-lg"
+                                disabled=move || !unlocked.get() || !agreed.get()
+                                aria-disabled=move || {
+                                    if !unlocked.get() || !agreed.get() {
+                                        "true"
+                                    } else {
+                                        "false"
+                                    }
+                                }
+                                on:click=move |_| {
+                                    if unlocked.get_untracked() && agreed.get_untracked() {
+                                        on_accept.run(());
+                                    }
+                                }
+                            >
+                                {move || pricing_copy(active_locale()).tos_scrollwrap_agree_continue_btn}
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-ghost"
+                                on:click=move |_| on_close.run(())
+                            >
+                                {move || payment_element_copy(active_locale()).cancel_btn}
+                            </button>
+                        </div>
+                    </footer>
+                </div>
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn AlphaInviteModal(
+    id_prefix: &'static str,
+    open: RwSignal<bool>,
+    invite_code: RwSignal<Zeroizing<String>>,
+    stripe_busy: RwSignal<bool>,
+    invite_invalid: RwSignal<bool>,
+    modal_error: RwSignal<Option<String>>,
+    on_continue_stripe: Callback<()>,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    let title_id = format!("{id_prefix}alpha-modal-title");
+    let dialog_id = format!("{id_prefix}alpha-modal-dialog");
+    let input_id = format!("{id_prefix}alpha-modal-invite-input");
+    let hint_id = format!("{id_prefix}alpha-modal-invite-hint");
+    let err_id = format!("{id_prefix}alpha-modal-error-alert");
+    let is_busy = move || stripe_busy.get();
+
+    #[cfg(feature = "hydrate")]
+    {
+        let input_id_eff = input_id.clone();
+        Effect::new(move |_| {
+            if open.get() {
+                s3nomi_focus_element_by_id(&input_id_eff);
+            }
+        });
+    }
+
+    let err_id_sv = StoredValue::new(err_id);
+    let hint_id_sv = StoredValue::new(hint_id);
+    let title_id_sv = StoredValue::new(title_id);
+    let dialog_id_sv = StoredValue::new(dialog_id);
+    let input_id_sv = StoredValue::new(input_id);
+    let on_keydown = move |ev: leptos::ev::KeyboardEvent| {
+        if ev.key() == "Escape" && !is_busy() {
+            ev.prevent_default();
+            on_close.run(());
+        } else if ev.key() == "Tab" {
+            #[cfg(feature = "hydrate")]
+            {
+                if s3nomi_trap_modal_tab_key(&dialog_id_sv.get_value(), ev.shift_key()) {
+                    ev.prevent_default();
+                }
+            }
+            #[cfg(not(feature = "hydrate"))]
+            let _ = dialog_id_sv;
+        }
+    };
+    let on_backdrop_click = move |_| {
+        if !is_busy() {
+            on_close.run(());
+        }
+    };
+    let stop_prop = move |ev: leptos::ev::MouseEvent| {
+        ev.stop_propagation();
+    };
+
+    view! {
+        <Show when=move || open.get()>
+            <div class="alpha-modal-backdrop" on:click=on_backdrop_click on:keydown=on_keydown>
+                <div
+                    id=move || dialog_id_sv.get_value()
+                    class="alpha-modal-dialog"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby=move || title_id_sv.get_value()
+                    on:click=stop_prop
+                >
+                    <h3 id=move || title_id_sv.get_value()>{move || alpha_invite_modal_copy(active_locale()).dialog_title}</h3>
+                    <p class="fine">{move || alpha_invite_modal_copy(active_locale()).dialog_lead}</p>
+                    <div class="alpha-disclaimer-box" role="note">
+                        <ul>
+                            <li>
+                                <strong>{move || alpha_invite_modal_copy(active_locale()).disclaimer_temp_storage_strong}</strong>
+                                {move || alpha_invite_modal_copy(active_locale()).disclaimer_temp_storage_body}
+                            </li>
+                            <li>
+                                <strong>{move || alpha_invite_modal_copy(active_locale()).disclaimer_no_charge_strong}</strong>
+                                {move || alpha_invite_modal_copy(active_locale()).disclaimer_no_charge_body}
+                            </li>
+                            <li>
+                                <strong>{move || alpha_invite_modal_copy(active_locale()).disclaimer_full_claim_strong}</strong>
+                                {move || alpha_invite_modal_copy(active_locale()).disclaimer_full_claim_body}
+                            </li>
+                        </ul>
+                    </div>
+                    <div class="field-group">
+                        <label class="field-label" for=move || input_id_sv.get_value()>
+                            {move || alpha_invite_modal_copy(active_locale()).invite_label}
+                        </label>
+                        <input
+                            id=move || input_id_sv.get_value()
+                            class="text-input"
+                            type="text"
+                            dir="ltr"
+                            autocomplete="off"
+                            spellcheck="false"
+                            disabled=is_busy
+                            placeholder=move || alpha_invite_modal_copy(active_locale()).invite_placeholder
+                            aria-invalid=move || invite_invalid.get().then_some("true")
+                            aria-describedby=move || {
+                                if invite_invalid.get() {
+                                    format!("{} {}", err_id_sv.get_value(), hint_id_sv.get_value())
+                                } else {
+                                    hint_id_sv.get_value()
+                                }
+                            }
+                            prop:value=move || invite_code.with(|z| z.as_str().to_owned())
+                            on:input=move |ev| {
+                                invite_invalid.set(false);
+                                modal_error.set(None);
+                                invite_code.set(Zeroizing::new(event_target_value(&ev)));
+                            }
+                        />
+                        <p id=move || hint_id_sv.get_value() class="fine">
+                            {move || alpha_invite_modal_copy(active_locale()).invite_hint}
+                        </p>
+                    </div>
+                    {move || {
+                        modal_error.get().map(|msg| {
+                            view! {
+                                <p id=err_id_sv.get_value() class="alert" role="alert" tabindex="-1">
+                                    {msg}
+                                </p>
+                            }
+                        })
+                    }}
+                    <div class="alpha-modal-actions">
+                        <button
+                            type="button"
+                            class="btn btn-primary"
+                            disabled=is_busy
+                            aria-busy=move || if stripe_busy.get() { "true" } else { "false" }
+                            on:click=move |_| on_continue_stripe.run(())
+                        >
+                            {move || {
+                                let c = alpha_invite_modal_copy(active_locale());
+                                if stripe_busy.get() { c.continue_stripe_busy_btn } else { c.continue_stripe_btn }
+                            }}
+                        </button>
+                        <button
+                            type="button"
+                            class="btn btn-ghost"
+                            disabled=is_busy
+                            on:click=move |_| on_close.run(())
+                        >
+                            {move || alpha_invite_modal_copy(active_locale()).cancel_btn}
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </Show>
+    }
+}
+
+#[component]
 fn CheckoutForm(
     #[prop(optional)] has_page_error_alert: bool,
     #[prop(default = "/checkout")] action_path: &'static str,
     #[prop(optional)] plan: Option<&'static str>,
     #[prop(default = "")] id_prefix: &'static str,
     #[prop(default = CheckoutRailKind::AnnualAutoRenew)] rail_kind: CheckoutRailKind,
+    #[prop(default = false)] is_on_pricing_page: bool,
 ) -> impl IntoView {
     let invite_input_id = format!("{id_prefix}checkout-invite-code");
     let invite_hint_id = format!("{id_prefix}checkout-invite-hint");
+    let pe_mount_id = format!("{id_prefix}checkout-pe-mount");
     let waiver_input_id = format!("{id_prefix}checkout-waiver");
     let waiver_hint_id = format!("{id_prefix}checkout-waiver-hint");
+    let tos_scrollbox_id = format!("{id_prefix}checkout-tos-scrollbox");
+    let tos_unlocked = use_tos_scrollwrap_unlocked();
     let inline_err_id = format!("{id_prefix}checkout-inline-error-alert");
     let gate = crate::legal::active_checkout_gate_config();
+    let has_stripe_pk = crate::legal::active_stripe_public_config()
+        .publishable_key
+        .is_some();
     let query = use_query_map();
     let query_waiver_err =
         move || query.read().get("checkout_error").as_deref() == Some("waiver_required");
@@ -1256,10 +2468,18 @@ fn CheckoutForm(
     };
     let is_invite_invalid =
         move || (has_page_error_alert && query_invite_err()) || inline_invite_err.get();
+    let hydrated = RwSignal::new(false);
+    let modal_open = RwSignal::new(false);
+    let modal_stripe_busy = RwSignal::new(false);
+    let modal_invite_invalid = RwSignal::new(false);
+    let modal_error = RwSignal::new(Option::<String>::None);
+    let tos_overlay_open = RwSignal::new(false);
+    let submit_btn_id = format!("{id_prefix}checkout-submit-btn");
     let submitting = RwSignal::new(false);
     let waiver_checked = RwSignal::new(false);
     let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
     let checkout_ticket = RwSignal::new(Option::<HydratedCheckoutTicket>::None);
+    let pe_session = RwSignal::new(Option::<HydratedPaymentElementSession>::None);
     let checkout_error = RwSignal::new(Option::<String>::None);
     let inline_waiver_err = RwSignal::new(false);
     let is_waiver_invalid = move || {
@@ -1278,6 +2498,7 @@ fn CheckoutForm(
         let invite_input_id_eff = invite_input_id.clone();
         let waiver_input_id_eff = waiver_input_id.clone();
         Effect::new(move |_| {
+            hydrated.set(true);
             if let Some(el) = waiver_input_ref.get() {
                 waiver_checked.set(el.checked());
             }
@@ -1296,6 +2517,7 @@ fn CheckoutForm(
         });
         let ps_cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
             submitting.set(false);
+            modal_stripe_busy.set(false);
             if let Some(el) = waiver_input_ref.get_untracked() {
                 waiver_checked.set(el.checked());
             }
@@ -1316,23 +2538,20 @@ fn CheckoutForm(
         });
     }
 
-    let on_submit = {
+    let start_checkout_after_waiver = {
         let invite_input_id = invite_input_id.clone();
-        let waiver_input_id = waiver_input_id.clone();
         let inline_err_id = inline_err_id.clone();
-        move |ev: leptos::ev::SubmitEvent| {
+        Callback::new(move |()| {
             #[cfg(feature = "hydrate")]
             {
-                ev.prevent_default();
-                if submitting.get_untracked() {
-                    return;
-                }
                 let req_loc = active_locale();
-                if gate.checkout_paused {
-                    checkout_error.set(Some(
-                        pricing_copy(req_loc).checkout_error_paused.to_string(),
-                    ));
-                    s3nomi_focus_element_by_id(&inline_err_id);
+                waiver_checked.set(true);
+                inline_waiver_err.set(false);
+                tos_overlay_open.set(false);
+                if gate.devnet_alpha_mode {
+                    modal_error.set(None);
+                    modal_invite_invalid.set(false);
+                    modal_open.set(true);
                     return;
                 }
                 let raw_invite = if gate.beta_invite_required {
@@ -1356,29 +2575,22 @@ fn CheckoutForm(
                     Zeroizing::new(String::new())
                 };
                 inline_invite_err.set(false);
-                // Always read live DOM `.checked()` directly so pre-hydration clicks and BFcache restores are honored.
-                let is_waiver_ok = waiver_input_ref
-                    .get_untracked()
-                    .map(|el| el.checked())
-                    .unwrap_or_else(|| waiver_checked.get_untracked());
-                waiver_checked.set(is_waiver_ok);
-                if !is_waiver_ok {
-                    inline_waiver_err.set(true);
-                    checkout_error.set(Some(
-                        pricing_copy(req_loc).checkout_error_waiver.to_string(),
-                    ));
-                    s3nomi_focus_element_by_id(&waiver_input_id);
-                    return;
-                }
-                inline_waiver_err.set(false);
                 submitting.set(true);
                 checkout_error.set(None);
+                checkout_ticket.set(None);
+                pe_session.set(None);
                 let invite_focus = invite_input_id.clone();
                 let err_focus = inline_err_id.clone();
+                let use_pe = has_stripe_pk;
                 let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
                     submitting.set(false);
                     let is_inv_err = raw.contains("invalid_invite_code");
-                    match parse_wire_checkout_response_for_locale(req_loc, &raw) {
+                    let parsed = if use_pe {
+                        parse_wire_payment_element_response_for_locale(req_loc, &raw)
+                    } else {
+                        parse_wire_checkout_response_for_locale(req_loc, &raw)
+                    };
+                    match parsed {
                         WireCheckoutOutcome::Ready {
                             session_id,
                             claim_url,
@@ -1390,6 +2602,13 @@ fn CheckoutForm(
                                 claim_url,
                                 checkout_url,
                             }));
+                        }
+                        WireCheckoutOutcome::PaymentElement(pe_sess) => {
+                            s3nomi_save_pending_claim_session(
+                                &pe_sess.session_id,
+                                &pe_sess.claim_url,
+                            );
+                            pe_session.set(Some(pe_sess));
                         }
                         WireCheckoutOutcome::Error(msg) => {
                             if is_inv_err && gate.beta_invite_required {
@@ -1404,15 +2623,92 @@ fn CheckoutForm(
                     }
                 })
                     as Box<dyn FnMut(String)>);
-                s3nomi_start_checkout_target_json(
-                    action_path,
-                    plan.unwrap_or(""),
-                    is_waiver_ok,
-                    raw_invite.as_str(),
-                    req_loc.code(),
-                    &cb,
-                );
+                if use_pe {
+                    s3nomi_start_checkout_pe_json(
+                        action_path,
+                        plan.unwrap_or(""),
+                        true,
+                        raw_invite.as_str(),
+                        "",
+                        req_loc.code(),
+                        &cb,
+                    );
+                } else {
+                    s3nomi_start_checkout_target_json(
+                        action_path,
+                        plan.unwrap_or(""),
+                        true,
+                        raw_invite.as_str(),
+                        req_loc.code(),
+                        &cb,
+                    );
+                }
                 let _ = checkout_cb_slot.try_update_value(|slot| *slot = Some(cb));
+            }
+            #[cfg(not(feature = "hydrate"))]
+            {
+                let _ = (
+                    &invite_input_id,
+                    &inline_err_id,
+                    &waiver_checked,
+                    &inline_waiver_err,
+                    &tos_overlay_open,
+                    &modal_error,
+                    &modal_invite_invalid,
+                    &modal_open,
+                    &invite_input_ref,
+                    &invite_code,
+                    &inline_invite_err,
+                    &checkout_error,
+                    &submitting,
+                    &checkout_ticket,
+                    &pe_session,
+                    &action_path,
+                    &plan,
+                    &has_stripe_pk,
+                );
+            }
+        })
+    };
+
+    let on_submit = {
+        let invite_input_id = invite_input_id.clone();
+        let inline_err_id = inline_err_id.clone();
+        move |ev: leptos::ev::SubmitEvent| {
+            #[cfg(feature = "hydrate")]
+            {
+                ev.prevent_default();
+                if submitting.get_untracked() {
+                    return;
+                }
+                let req_loc = active_locale();
+                if gate.checkout_paused {
+                    checkout_error.set(Some(
+                        pricing_copy(req_loc).checkout_error_paused.to_string(),
+                    ));
+                    s3nomi_focus_element_by_id(&inline_err_id);
+                    return;
+                }
+                if gate.beta_invite_required && !gate.devnet_alpha_mode {
+                    let v = invite_input_ref
+                        .get_untracked()
+                        .map(|el| Zeroizing::new(el.value()))
+                        .unwrap_or_else(|| invite_code.with_untracked(|z| z.clone()));
+                    invite_code.set(v.clone());
+                    if v.trim().is_empty() {
+                        inline_invite_err.set(true);
+                        checkout_error.set(Some(
+                            pricing_copy(req_loc)
+                                .checkout_error_invalid_invite
+                                .to_string(),
+                        ));
+                        s3nomi_focus_element_by_id(&invite_input_id);
+                        return;
+                    }
+                    inline_invite_err.set(false);
+                }
+                checkout_error.set(None);
+                tos_overlay_open.set(true);
             }
             #[cfg(not(feature = "hydrate"))]
             {
@@ -1426,17 +2722,139 @@ fn CheckoutForm(
                     &waiver_checked,
                     &waiver_input_ref,
                     &checkout_ticket,
+                    &pe_session,
                     &checkout_error,
                     &inline_waiver_err,
                     &invite_input_id,
-                    &waiver_input_id,
+                    &tos_unlocked,
                     &inline_err_id,
                     &action_path,
                     &plan,
+                    &has_stripe_pk,
+                    &hydrated,
+                    &modal_open,
+                    &modal_stripe_busy,
+                    &modal_invite_invalid,
+                    &modal_error,
+                    &tos_overlay_open,
+                    &start_checkout_after_waiver,
                 );
             }
         }
     };
+
+    let on_modal_close = {
+        let submit_btn_id = submit_btn_id.clone();
+        Callback::new(move |()| {
+            modal_open.set(false);
+            modal_stripe_busy.set(false);
+            modal_error.set(None);
+            modal_invite_invalid.set(false);
+            #[cfg(feature = "hydrate")]
+            s3nomi_focus_element_by_id(&submit_btn_id);
+            #[cfg(not(feature = "hydrate"))]
+            let _ = &submit_btn_id;
+        })
+    };
+
+    let on_modal_continue_stripe = Callback::new(move |()| {
+        #[cfg(feature = "hydrate")]
+        {
+            if modal_stripe_busy.get_untracked() {
+                return;
+            }
+            let req_loc = active_locale();
+            let raw_invite = invite_code.with_untracked(|z| z.clone());
+            if raw_invite.trim().is_empty() {
+                modal_invite_invalid.set(true);
+                modal_error.set(Some(
+                    alpha_invite_modal_copy(req_loc)
+                        .err_invite_empty
+                        .to_string(),
+                ));
+                s3nomi_focus_element_by_id(&format!("{id_prefix}alpha-modal-invite-input"));
+                return;
+            }
+            let is_waiver_ok = waiver_checked.get_untracked();
+            if !is_waiver_ok {
+                modal_open.set(false);
+                tos_overlay_open.set(true);
+                return;
+            }
+            inline_waiver_err.set(false);
+            modal_invite_invalid.set(false);
+            modal_error.set(None);
+            modal_stripe_busy.set(true);
+            checkout_error.set(None);
+            checkout_ticket.set(None);
+            pe_session.set(None);
+            let use_pe = has_stripe_pk;
+            let err_focus = format!("{id_prefix}alpha-modal-error-alert");
+            let inv_focus = format!("{id_prefix}alpha-modal-invite-input");
+            let pe_focus = format!("{id_prefix}checkout-pe-mount");
+            let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
+                modal_stripe_busy.set(false);
+                let is_inv_err = raw.contains("invalid_invite_code");
+                let parsed = if use_pe {
+                    parse_wire_payment_element_response_for_locale(req_loc, &raw)
+                } else {
+                    parse_wire_checkout_response_for_locale(req_loc, &raw)
+                };
+                match parsed {
+                    WireCheckoutOutcome::Ready {
+                        session_id,
+                        claim_url,
+                        checkout_url,
+                    } => {
+                        modal_open.set(false);
+                        s3nomi_save_pending_claim_session(&session_id, &claim_url);
+                        checkout_ticket.set(Some(HydratedCheckoutTicket {
+                            session_id,
+                            claim_url,
+                            checkout_url,
+                        }));
+                        s3nomi_focus_element_by_id(&format!("{id_prefix}checkout-ticket-panel"));
+                    }
+                    WireCheckoutOutcome::PaymentElement(pe_sess) => {
+                        modal_open.set(false);
+                        s3nomi_save_pending_claim_session(&pe_sess.session_id, &pe_sess.claim_url);
+                        pe_session.set(Some(pe_sess));
+                        s3nomi_focus_element_by_id(&pe_focus);
+                    }
+                    WireCheckoutOutcome::Error(msg) => {
+                        modal_error.set(Some(msg));
+                        if is_inv_err {
+                            modal_invite_invalid.set(true);
+                            s3nomi_focus_element_by_id(&inv_focus);
+                        } else {
+                            s3nomi_focus_element_by_id(&err_focus);
+                        }
+                    }
+                }
+            }) as Box<dyn FnMut(String)>);
+            if use_pe {
+                s3nomi_start_checkout_pe_json(
+                    action_path,
+                    plan.unwrap_or(""),
+                    is_waiver_ok,
+                    raw_invite.trim(),
+                    "",
+                    req_loc.code(),
+                    &cb,
+                );
+            } else {
+                s3nomi_start_checkout_target_json(
+                    action_path,
+                    plan.unwrap_or(""),
+                    is_waiver_ok,
+                    raw_invite.trim(),
+                    req_loc.code(),
+                    &cb,
+                );
+            }
+            let _ = checkout_cb_slot.try_update_value(|slot| *slot = Some(cb));
+        }
+    });
 
     let invite_hint_id_attr = invite_hint_id.clone();
     let invite_hint_desc = invite_hint_id.clone();
@@ -1445,19 +2863,39 @@ fn CheckoutForm(
     let waiver_hint_desc = waiver_hint_id.clone();
     let inline_err_desc_waiv = inline_err_id.clone();
 
+    let waiver_hint_id_sv = StoredValue::new(waiver_hint_id_attr);
+    let waiver_hint_desc_sv = StoredValue::new(waiver_hint_desc);
+    let inline_err_desc_waiv_sv = StoredValue::new(inline_err_desc_waiv);
+    let waiver_input_id_sv = StoredValue::new(waiver_input_id.clone());
+    let tos_scrollbox_id_sv = StoredValue::new(tos_scrollbox_id.clone());
+
     view! {
-        <div class="checkout-block">
+        <div class="checkout-block" class:pe-active=move || pe_session.get().is_some()>
             <form class="checkout" method="post" action=action_path on:submit=on_submit>
                 <input type="hidden" name="lang" value=move || active_locale().code() />
                 {plan.map(|p| view! { <input type="hidden" name="plan" value=p /> })}
-                {gate.beta_invite_required.then(|| {
+                {(gate.devnet_alpha_mode && !gate.checkout_paused).then(|| {
                     view! {
+                        <Show when=move || !hydrated.get()>
+                            <p class="alpha-noscript-box" role="note">
+                                {move || alpha_invite_modal_copy(active_locale()).noscript_disclaimer}
+                            </p>
+                        </Show>
+                    }
+                })}
+                {gate.beta_invite_required.then(|| {
+                    let inv_input_sv = StoredValue::new(invite_input_id.clone());
+                    let inv_hint_sv = StoredValue::new(invite_hint_id_attr.clone());
+                    let inv_err_sv = StoredValue::new(inline_err_desc_inv.clone());
+                    let inv_desc_sv = StoredValue::new(invite_hint_desc.clone());
+                    view! {
+                        <Show when=move || !gate.devnet_alpha_mode || !hydrated.get()>
                         <div class="field-group checkout-invite-box">
-                            <label class="field-label" for=invite_input_id.clone()>
+                            <label class="field-label" for=move || inv_input_sv.get_value()>
                                 {move || pricing_copy(active_locale()).beta_invite_label}
                             </label>
                             <input
-                                id=invite_input_id.clone()
+                                id=move || inv_input_sv.get_value()
                                 node_ref=invite_input_ref
                                 class="text-input"
                                 type="text"
@@ -1470,18 +2908,18 @@ fn CheckoutForm(
                                 placeholder=move || pricing_copy(active_locale()).beta_invite_placeholder
                                 aria-invalid=move || is_invite_invalid().then_some("true")
                                 aria-describedby=move || {
+                                    let err_d = inv_err_sv.get_value();
+                                    let hint_d = inv_desc_sv.get_value();
                                     match (
                                         has_page_error_alert && query_invite_err(),
                                         inline_invite_err.get(),
                                     ) {
                                         (true, true) => {
-                                            format!("checkout-error-alert {inline_err_desc_inv} {invite_hint_desc}")
+                                            format!("checkout-error-alert {err_d} {hint_d}")
                                         }
-                                        (true, false) => format!("checkout-error-alert {invite_hint_desc}"),
-                                        (false, true) => {
-                                            format!("{inline_err_desc_inv} {invite_hint_desc}")
-                                        }
-                                        (false, false) => invite_hint_desc.clone(),
+                                        (true, false) => format!("checkout-error-alert {hint_d}"),
+                                        (false, true) => format!("{err_d} {hint_d}"),
+                                        (false, false) => hint_d,
                                     }
                                 }
                                 on:input=move |ev| {
@@ -1490,16 +2928,19 @@ fn CheckoutForm(
                                     invite_code.set(Zeroizing::new(event_target_value(&ev)));
                                 }
                             />
-                            <p id=invite_hint_id_attr.clone() class="fine">
+                            <p id=move || inv_hint_sv.get_value() class="fine">
                                 {move || pricing_copy(active_locale()).beta_invite_hint}
                             </p>
                         </div>
+                        </Show>
                     }
                 })}
+                <Show when=move || !hydrated.get()>
                 <div class="checkout-waiver-box">
-                    <label class="checkbox-row waiver-checkbox-row" for=waiver_input_id.clone()>
+                    <TermsScrollwrapBox id=tos_scrollbox_id_sv.get_value() unlocked=tos_unlocked />
+                    <label class="checkbox-row waiver-checkbox-row" for=move || waiver_input_id_sv.get_value()>
                         <input
-                            id=waiver_input_id.clone()
+                            id=move || waiver_input_id_sv.get_value()
                             node_ref=waiver_input_ref
                             type="checkbox"
                             name="confirm_immediate_provisioning"
@@ -1507,18 +2948,20 @@ fn CheckoutForm(
                             required=true
                             aria-invalid=move || is_waiver_invalid().then_some("true")
                             aria-describedby=move || {
+                                let waiv_err = inline_err_desc_waiv_sv.get_value();
+                                let waiv_hint = waiver_hint_desc_sv.get_value();
                                 match (
                                     has_page_error_alert && query_waiver_err() && !waiver_checked.get(),
                                     inline_waiver_err.get() && !waiver_checked.get(),
                                 ) {
                                     (true, true) => {
-                                        format!("checkout-error-alert {inline_err_desc_waiv} {waiver_hint_desc}")
+                                        format!("checkout-error-alert {waiv_err} {waiv_hint}")
                                     }
-                                    (true, false) => format!("checkout-error-alert {waiver_hint_desc}"),
+                                    (true, false) => format!("checkout-error-alert {waiv_hint}"),
                                     (false, true) => {
-                                        format!("{inline_err_desc_waiv} {waiver_hint_desc}")
+                                        format!("{waiv_err} {waiv_hint}")
                                     }
-                                    (false, false) => waiver_hint_desc.clone(),
+                                    (false, false) => waiv_hint,
                                 }
                             }
                             on:change=move |ev| {
@@ -1531,14 +2974,16 @@ fn CheckoutForm(
                         />
                         <span>{move || pricing_copy(active_locale()).waiver_checkbox_label}</span>
                     </label>
-                    <p id=waiver_hint_id_attr.clone() class="fine">
+                    <p id=move || waiver_hint_id_sv.get_value() class="fine">
                         {move || pricing_copy(active_locale()).waiver_required_hint}
                     </p>
                 </div>
                 <p class="fine checkout-clickwrap-summary">
                     {move || pricing_copy(active_locale()).clickwrap_summary}
                 </p>
+                </Show>
                 <button
+                    id=submit_btn_id.clone()
                     class="btn btn-primary btn-lg"
                     type="submit"
                     disabled=move || gate.checkout_paused || submitting.get()
@@ -1622,8 +3067,58 @@ fn CheckoutForm(
             {move || {
                 checkout_ticket
                     .get()
-                    .map(|ticket| view! { <CheckoutTicketPanel ticket=ticket /> })
+                    .map(|ticket| view! { <CheckoutTicketPanel ticket=ticket id_prefix=id_prefix /> })
             }}
+            {move || {
+                let mid = pe_mount_id.clone();
+                let is_prepaid_zip = matches!(
+                    rail_kind,
+                    CheckoutRailKind::PrepaidPass1Yr | CheckoutRailKind::StarterPass6Mo
+                );
+                let is_annual = matches!(rail_kind, CheckoutRailKind::AnnualAutoRenew);
+                pe_session.get().map(|sess| {
+                    view! {
+                        <EmbeddedPaymentElementPanel
+                            session=sess
+                            mount_id=mid
+                            prepaid_zip_optional=is_prepaid_zip
+                            is_annual_auto_renew=is_annual
+                            on_pricing_page=is_on_pricing_page
+                            on_cancel=Callback::new(move |_| pe_session.set(None))
+                        />
+                    }
+                })
+            }}
+            <TermsScrollwrapOverlayModal
+                id_prefix=id_prefix
+                open=tos_overlay_open
+                unlocked=tos_unlocked
+                on_accept=start_checkout_after_waiver
+                on_close={
+                    let submit_btn_id = submit_btn_id.clone();
+                    Callback::new(move |()| {
+                        tos_overlay_open.set(false);
+                        #[cfg(feature = "hydrate")]
+                        s3nomi_focus_element_by_id(&submit_btn_id);
+                        #[cfg(not(feature = "hydrate"))]
+                        let _ = &submit_btn_id;
+                    })
+                }
+            />
+            {gate.devnet_alpha_mode.then(|| {
+                view! {
+                    <AlphaInviteModal
+                        id_prefix=id_prefix
+                        open=modal_open
+                        invite_code=invite_code
+                        stripe_busy=modal_stripe_busy
+                        invite_invalid=modal_invite_invalid
+                        modal_error=modal_error
+                        on_continue_stripe=on_modal_continue_stripe
+                        on_close=on_modal_close
+                    />
+                }
+            })}
         </div>
     }
 }
@@ -1659,9 +3154,20 @@ fn TopupCheckoutForm(
             && (topup_err_code().as_deref() == Some("waiver_required") || inline_waiver_err.get())
     };
     let hydrated = RwSignal::new(false);
+    let has_stripe_pk = crate::legal::active_stripe_public_config()
+        .publishable_key
+        .is_some();
+    let pe_session = RwSignal::new(Option::<HydratedPaymentElementSession>::None);
+    let pe_error = RwSignal::new(Option::<String>::None);
+    let pe_submitting = RwSignal::new(false);
+    let tos_overlay_open = RwSignal::new(false);
 
+    let ak_input_ref = NodeRef::<leptos::html::Input>::new();
+    let sk_input_ref = NodeRef::<leptos::html::Input>::new();
     let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
     let (submitting, dom_disabled, lock_on_submit) = use_redirect_submit_lock();
+    #[cfg(feature = "hydrate")]
+    let topup_cb_slot: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
     #[cfg(feature = "hydrate")]
     let did_focus_query_err = StoredValue::new(false);
     #[cfg(feature = "hydrate")]
@@ -1688,37 +3194,144 @@ fn TopupCheckoutForm(
                 s3nomi_focus_element_by_id(target_id);
             }
         });
+        on_cleanup(move || {
+            let _ = topup_cb_slot.try_update_value(|slot| slot.take());
+        });
     }
-    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+    let clamped_qty = initial_qty.clamp(1, MAX_TOPUP_QUANTITY);
+    let topup_ak = RwSignal::new(sanitize_prefill_access_key(&initial_ak));
+    let topup_qty = RwSignal::new(clamped_qty);
+    let tos_unlocked = use_tos_scrollwrap_unlocked();
+
+    let start_topup_after_waiver = Callback::new(move |()| {
         #[cfg(feature = "hydrate")]
         {
-            if let Some(el) = waiver_input_ref.get_untracked()
-                && !el.checked()
-            {
-                ev.prevent_default();
-                inline_waiver_err.set(true);
-                s3nomi_focus_element_by_id("topup-waiver");
-                return;
-            }
+            topup_waiver_checked.set(true);
             inline_waiver_err.set(false);
+            tos_overlay_open.set(false);
+            if has_stripe_pk {
+                if pe_submitting.get_untracked() {
+                    return;
+                }
+                let req_loc = active_locale();
+                let ak_val = ak_input_ref
+                    .get_untracked()
+                    .map(|el| el.value())
+                    .unwrap_or_else(|| topup_ak.get_untracked());
+                let sk_val = Zeroizing::new(
+                    sk_input_ref
+                        .get_untracked()
+                        .map(|el| el.value())
+                        .unwrap_or_default(),
+                );
+                let qty_val = topup_qty.get_untracked();
+                pe_submitting.set(true);
+                pe_error.set(None);
+                pe_session.set(None);
+                let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
+                    pe_submitting.set(false);
+                    let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
+                    let status_code = parts.get(1).copied().unwrap_or("").trim();
+                    let err_ref = parts.get(10).copied().unwrap_or("").trim();
+                    match parse_wire_payment_element_response_for_locale(req_loc, &raw) {
+                        WireCheckoutOutcome::PaymentElement(sess) => {
+                            s3nomi_clear_input_by_id("topup-secret-access-key");
+                            s3nomi_save_pending_claim_session(&sess.session_id, &sess.claim_url);
+                            pe_session.set(Some(sess));
+                        }
+                        WireCheckoutOutcome::Ready { checkout_url, .. } => {
+                            s3nomi_clear_input_by_id("topup-secret-access-key");
+                            s3nomi_navigate_url(&checkout_url);
+                        }
+                        WireCheckoutOutcome::Error(_) => {
+                            pe_error.set(Some(format_topup_wire_error(
+                                req_loc,
+                                status_code,
+                                err_ref,
+                            )));
+                            s3nomi_focus_element_by_id("topup-inline-error-alert");
+                        }
+                    }
+                })
+                    as Box<dyn FnMut(String)>);
+                s3nomi_start_topup_pe_json(
+                    ak_val.trim(),
+                    sk_val.as_str(),
+                    qty_val,
+                    true,
+                    req_loc.code(),
+                    &cb,
+                );
+                let _ = topup_cb_slot.try_update_value(|slot| *slot = Some(cb));
+            } else {
+                s3nomi_submit_form_by_id("topup-checkout-form");
+            }
         }
         #[cfg(not(feature = "hydrate"))]
         {
             let _ = (
+                &topup_waiver_checked,
+                &inline_waiver_err,
+                &tos_overlay_open,
+                &has_stripe_pk,
+                &pe_submitting,
+                &ak_input_ref,
+                &sk_input_ref,
+                &topup_ak,
+                &topup_qty,
+                &pe_error,
+                &pe_session,
+            );
+        }
+    });
+
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            ev.prevent_default();
+            if pe_submitting.get_untracked() || submitting.get_untracked() {
+                return;
+            }
+            let ak_val = ak_input_ref
+                .get_untracked()
+                .map(|el| el.value())
+                .unwrap_or_else(|| topup_ak.get_untracked());
+            let ak_trim = ak_val.trim();
+            if ak_trim.len() < 16
+                || ak_trim.len() > 36
+                || !ak_trim.to_ascii_uppercase().starts_with("AKIA")
+            {
+                s3nomi_focus_element_by_id("topup-access-key-id");
+                return;
+            }
+            inline_waiver_err.set(false);
+            pe_error.set(None);
+            tos_overlay_open.set(true);
+            let _ = &lock_on_submit;
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (
+                &ak_input_ref,
+                &sk_input_ref,
                 &waiver_input_ref,
                 &inline_waiver_err,
                 &topup_waiver_checked,
                 &hydrated,
+                &has_stripe_pk,
+                &pe_session,
+                &pe_error,
+                &pe_submitting,
+                &tos_overlay_open,
+                &start_topup_after_waiver,
             );
+            lock_on_submit(ev);
         }
-        lock_on_submit(ev);
     };
-    let clamped_qty = initial_qty.clamp(1, MAX_TOPUP_QUANTITY);
-    let topup_ak = RwSignal::new(sanitize_prefill_access_key(&initial_ak));
-    let topup_qty = RwSignal::new(clamped_qty);
 
     view! {
-        <form class="checkout topup-form" method="post" action="/checkout/topup" on:submit=on_submit>
+        <div class="checkout-block" class:pe-active=move || pe_session.get().is_some()>
+        <form id="topup-checkout-form" class="checkout topup-form" method="post" action="/checkout/topup" on:submit=on_submit>
             <input type="hidden" name="lang" value=move || active_locale().code() />
             <div class="field-group">
                 <label class="field-label" for="topup-access-key-id">
@@ -1726,6 +3339,7 @@ fn TopupCheckoutForm(
                 </label>
                 <input
                     id="topup-access-key-id"
+                    node_ref=ak_input_ref
                     class="text-input"
                     type="text"
                     name="access_key_id"
@@ -1753,6 +3367,7 @@ fn TopupCheckoutForm(
                 <div class="secret-input-row">
                     <input
                         id="topup-secret-access-key"
+                        node_ref=sk_input_ref
                         class="text-input"
                         type=move || if sk_revealed.get() { "text" } else { "password" }
                         name="secret_access_key"
@@ -1798,7 +3413,12 @@ fn TopupCheckoutForm(
                         .collect_view()}
                 </select>
             </div>
+            <Show when=move || hydrated.get() && topup_waiver_checked.get()>
+                <input type="hidden" name="confirm_immediate_provisioning" value="1" />
+            </Show>
+            <Show when=move || !hydrated.get()>
             <div class="checkout-waiver-box">
+                <TermsScrollwrapBox id="topup-tos-scrollbox".to_string() unlocked=tos_unlocked />
                 <label class="checkbox-row waiver-checkbox-row" for="topup-waiver">
                     <input
                         id="topup-waiver"
@@ -1835,27 +3455,38 @@ fn TopupCheckoutForm(
                     {move || pricing_copy(active_locale()).waiver_required_hint}
                 </p>
             </div>
-            <Show when=move || inline_waiver_err.get()>
+            </Show>
+            <Show when=move || inline_waiver_err.get() || pe_error.get().is_some()>
                 <p
                     id="topup-inline-error-alert"
                     class="alert"
                     role="alert"
                     tabindex="-1"
                 >
-                    {move || pricing_copy(active_locale()).topup_err_waiver_required}
+                    {move || {
+                        if let Some(err) = pe_error.get() {
+                            err
+                        } else {
+                            pricing_copy(active_locale()).topup_err_waiver_required.to_string()
+                        }
+                    }}
                 </p>
             </Show>
             <button
                 class="btn btn-ghost btn-lg"
                 type="submit"
-                disabled=move || dom_disabled.get()
-                aria-disabled=move || if submitting.get() { "true" } else { "false" }
-                aria-busy=move || if submitting.get() { "true" } else { "false" }
+                disabled=move || dom_disabled.get() || pe_submitting.get()
+                aria-disabled=move || if submitting.get() || pe_submitting.get() { "true" } else { "false" }
+                aria-busy=move || if submitting.get() || pe_submitting.get() { "true" } else { "false" }
             >
                 {move || {
                     let loc = active_locale();
-                    if submitting.get() {
-                        pricing_copy(loc).topup_submitting_label.to_string()
+                    if submitting.get() || pe_submitting.get() {
+                        if has_stripe_pk {
+                            pricing_copy(loc).submitting_label.to_string()
+                        } else {
+                            pricing_copy(loc).topup_submitting_label.to_string()
+                        }
                     } else {
                         let q = topup_qty.get();
                         let gb = q * TOPUP_QUOTA_GB;
@@ -1880,11 +3511,35 @@ fn TopupCheckoutForm(
                 }}
             </p>
         </form>
+        {move || {
+            pe_session.get().map(|sess| {
+                view! {
+                    <EmbeddedPaymentElementPanel
+                        session=sess
+                        mount_id="topup-pe-mount".to_string()
+                        prepaid_zip_optional=true
+                        on_pricing_page=true
+                        on_cancel=Callback::new(move |_| pe_session.set(None))
+                    />
+                }
+            })
+        }}
+        <TermsScrollwrapOverlayModal
+            id_prefix="topup-"
+            open=tos_overlay_open
+            unlocked=tos_unlocked
+            on_accept=start_topup_after_waiver
+            on_close=Callback::new(move |()| tos_overlay_open.set(false))
+        />
+        </div>
     }
 }
 
 #[component]
 fn Home() -> impl IntoView {
+    provide_context(TosScrollwrapState {
+        unlocked: RwSignal::new(false),
+    });
     view! {
         <PageMeta
             title=move || {
@@ -1955,6 +3610,13 @@ fn Home() -> impl IntoView {
                                 </p>
                                 <ul class="ticks">{ticks_list}</ul>
                                 <p class="fine">{hs.plan_fine_print}</p>
+                                <p class="fine other-plans-note">
+                                    {hs.plan_other_plans_before}
+                                    <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode)>
+                                        {hs.plan_other_plans_link_label}
+                                    </A>
+                                    {hs.plan_other_plans_after}
+                                </p>
                             </aside>
                         </div>
                     </section>
@@ -2054,6 +3716,13 @@ fn Home() -> impl IntoView {
                             </p>
                             <ul class="ticks">{ticks_list}</ul>
                             <p class="fine">{h.plan_fine_print}</p>
+                            <p class="fine other-plans-note">
+                                {h.plan_other_plans_before}
+                                <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode)>
+                                    {h.plan_other_plans_link_label}
+                                </A>
+                                {h.plan_other_plans_after}
+                            </p>
                         </aside>
                     </div>
                 </section>
@@ -2130,8 +3799,20 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
             && (renew_err_code().as_deref() == Some("waiver_required") || inline_waiver_err.get())
     };
     let hydrated = RwSignal::new(false);
+    let has_stripe_pk = crate::legal::active_stripe_public_config()
+        .publishable_key
+        .is_some();
+    let pe_session = RwSignal::new(Option::<HydratedPaymentElementSession>::None);
+    let pe_error = RwSignal::new(Option::<String>::None);
+    let pe_submitting = RwSignal::new(false);
+    let tos_overlay_open = RwSignal::new(false);
+    let ak_input_ref = NodeRef::<leptos::html::Input>::new();
+    let sk_input_ref = NodeRef::<leptos::html::Input>::new();
+    let plan_select_ref = NodeRef::<leptos::html::Select>::new();
     let waiver_input_ref = NodeRef::<leptos::html::Input>::new();
     let (submitting, dom_disabled, lock_on_submit) = use_redirect_submit_lock();
+    #[cfg(feature = "hydrate")]
+    let renew_cb_slot: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
     #[cfg(feature = "hydrate")]
     let did_focus_query_err = StoredValue::new(false);
     #[cfg(feature = "hydrate")]
@@ -2153,35 +3834,146 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
                 s3nomi_focus_element_by_id(target_id);
             }
         });
+        on_cleanup(move || {
+            let _ = renew_cb_slot.try_update_value(|slot| slot.take());
+        });
     }
-    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+    let renew_ak = RwSignal::new(sanitize_prefill_access_key(&initial_ak));
+    let tos_unlocked = use_tos_scrollwrap_unlocked();
+
+    let start_renew_after_waiver = Callback::new(move |()| {
         #[cfg(feature = "hydrate")]
         {
-            if let Some(el) = waiver_input_ref.get_untracked()
-                && !el.checked()
-            {
-                ev.prevent_default();
-                inline_waiver_err.set(true);
-                s3nomi_focus_element_by_id("renew-waiver");
-                return;
-            }
+            renew_waiver_checked.set(true);
             inline_waiver_err.set(false);
+            tos_overlay_open.set(false);
+            if has_stripe_pk {
+                if pe_submitting.get_untracked() {
+                    return;
+                }
+                let req_loc = active_locale();
+                let ak_val = ak_input_ref
+                    .get_untracked()
+                    .map(|el| el.value())
+                    .unwrap_or_else(|| renew_ak.get_untracked());
+                let sk_val = Zeroizing::new(
+                    sk_input_ref
+                        .get_untracked()
+                        .map(|el| el.value())
+                        .unwrap_or_default(),
+                );
+                let plan_val = plan_select_ref
+                    .get_untracked()
+                    .map(|el| el.value())
+                    .unwrap_or_else(|| "annual".to_string());
+                pe_submitting.set(true);
+                pe_error.set(None);
+                pe_session.set(None);
+                let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move |raw: String| {
+                    pe_submitting.set(false);
+                    let parts: Vec<&str> = raw.split(WIRE_CLAIM_SEP).collect();
+                    let status_code = parts.get(1).copied().unwrap_or("").trim();
+                    let err_ref = parts.get(10).copied().unwrap_or("").trim();
+                    match parse_wire_payment_element_response_for_locale(req_loc, &raw) {
+                        WireCheckoutOutcome::PaymentElement(sess) => {
+                            s3nomi_clear_input_by_id("renew-secret-access-key");
+                            s3nomi_save_pending_claim_session(&sess.session_id, &sess.claim_url);
+                            pe_session.set(Some(sess));
+                        }
+                        WireCheckoutOutcome::Ready { checkout_url, .. } => {
+                            s3nomi_clear_input_by_id("renew-secret-access-key");
+                            s3nomi_navigate_url(&checkout_url);
+                        }
+                        WireCheckoutOutcome::Error(_) => {
+                            pe_error.set(Some(format_renew_wire_error(
+                                req_loc,
+                                status_code,
+                                err_ref,
+                            )));
+                            s3nomi_focus_element_by_id("renew-inline-error-alert");
+                        }
+                    }
+                })
+                    as Box<dyn FnMut(String)>);
+                s3nomi_start_renew_pe_json(
+                    ak_val.trim(),
+                    sk_val.as_str(),
+                    plan_val.trim(),
+                    true,
+                    req_loc.code(),
+                    &cb,
+                );
+                let _ = renew_cb_slot.try_update_value(|slot| *slot = Some(cb));
+            } else {
+                s3nomi_submit_form_by_id("renew-checkout-form");
+            }
         }
         #[cfg(not(feature = "hydrate"))]
         {
             let _ = (
+                &renew_waiver_checked,
+                &inline_waiver_err,
+                &tos_overlay_open,
+                &has_stripe_pk,
+                &pe_submitting,
+                &ak_input_ref,
+                &sk_input_ref,
+                &plan_select_ref,
+                &renew_ak,
+                &pe_error,
+                &pe_session,
+            );
+        }
+    });
+
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            ev.prevent_default();
+            if pe_submitting.get_untracked() || submitting.get_untracked() {
+                return;
+            }
+            let ak_val = ak_input_ref
+                .get_untracked()
+                .map(|el| el.value())
+                .unwrap_or_else(|| renew_ak.get_untracked());
+            let ak_trim = ak_val.trim();
+            if ak_trim.len() < 16
+                || ak_trim.len() > 36
+                || !ak_trim.to_ascii_uppercase().starts_with("AKIA")
+            {
+                s3nomi_focus_element_by_id("renew-access-key-id");
+                return;
+            }
+            inline_waiver_err.set(false);
+            pe_error.set(None);
+            tos_overlay_open.set(true);
+            let _ = &lock_on_submit;
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            let _ = (
+                &ak_input_ref,
+                &sk_input_ref,
+                &plan_select_ref,
                 &waiver_input_ref,
                 &inline_waiver_err,
                 &renew_waiver_checked,
                 &hydrated,
+                &has_stripe_pk,
+                &pe_session,
+                &pe_error,
+                &pe_submitting,
+                &tos_overlay_open,
+                &start_renew_after_waiver,
             );
+            lock_on_submit(ev);
         }
-        lock_on_submit(ev);
     };
-    let renew_ak = RwSignal::new(sanitize_prefill_access_key(&initial_ak));
 
     view! {
-        <form class="checkout topup-form" method="post" action="/checkout/renew" on:submit=on_submit>
+        <div class="checkout-block" class:pe-active=move || pe_session.get().is_some()>
+        <form id="renew-checkout-form" class="checkout topup-form" method="post" action="/checkout/renew" on:submit=on_submit>
             <input type="hidden" name="lang" value=move || active_locale().code() />
             <div class="field-group">
                 <label class="field-label" for="renew-access-key-id">
@@ -2189,6 +3981,7 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
                 </label>
                 <input
                     id="renew-access-key-id"
+                    node_ref=ak_input_ref
                     class="text-input"
                     type="text"
                     dir="ltr"
@@ -2216,6 +4009,7 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
                 <div class="secret-input-row">
                     <input
                         id="renew-secret-access-key"
+                        node_ref=sk_input_ref
                         class="text-input"
                         type=move || if sk_revealed.get() { "text" } else { "password" }
                         dir="ltr"
@@ -2237,12 +4031,17 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
                 <label class="field-label" for="renew-plan-select">
                     {move || pricing_copy(active_locale()).renew_plan_label}
                 </label>
-                <select id="renew-plan-select" class="text-input" name="plan">
+                <select id="renew-plan-select" node_ref=plan_select_ref class="text-input" name="plan">
                     <option value="annual">{move || pricing_copy(active_locale()).renew_plan_annual_opt}</option>
                     <option value="starter">{move || pricing_copy(active_locale()).renew_plan_starter_opt}</option>
                 </select>
             </div>
+            <Show when=move || hydrated.get() && renew_waiver_checked.get()>
+                <input type="hidden" name="confirm_immediate_provisioning" value="1" />
+            </Show>
+            <Show when=move || !hydrated.get()>
             <div class="checkout-waiver-box">
+                <TermsScrollwrapBox id="renew-tos-scrollbox".to_string() unlocked=tos_unlocked />
                 <label class="checkbox-row waiver-checkbox-row" for="renew-waiver">
                     <input
                         id="renew-waiver"
@@ -2279,43 +4078,86 @@ fn RenewPassForm(#[prop(optional)] initial_ak: String) -> impl IntoView {
                     {move || pricing_copy(active_locale()).waiver_required_hint}
                 </p>
             </div>
-            <Show when=move || inline_waiver_err.get()>
+            </Show>
+            <Show when=move || inline_waiver_err.get() || pe_error.get().is_some()>
                 <p
                     id="renew-inline-error-alert"
                     class="alert"
                     role="alert"
                     tabindex="-1"
                 >
-                    {move || pricing_copy(active_locale()).renew_err_waiver_required}
+                    {move || {
+                        if let Some(err) = pe_error.get() {
+                            err
+                        } else {
+                            pricing_copy(active_locale()).renew_err_waiver_required.to_string()
+                        }
+                    }}
                 </p>
             </Show>
+            <Show when=move || !hydrated.get()>
             <p class="fine checkout-clickwrap-summary">
                 {move || pricing_copy(active_locale()).clickwrap_summary}
             </p>
+            </Show>
             <button
                 class="btn btn-primary btn-lg"
                 type="submit"
-                disabled=move || dom_disabled.get()
-                aria-disabled=move || if submitting.get() { "true" } else { "false" }
-                aria-busy=move || if submitting.get() { "true" } else { "false" }
+                disabled=move || dom_disabled.get() || pe_submitting.get()
+                aria-disabled=move || if submitting.get() || pe_submitting.get() { "true" } else { "false" }
+                aria-busy=move || if submitting.get() || pe_submitting.get() { "true" } else { "false" }
             >
                 {move || {
                     let loc = active_locale();
-                    if submitting.get() {
-                        pricing_copy(loc).topup_submitting_label
+                    if submitting.get() || pe_submitting.get() {
+                        if has_stripe_pk {
+                            pricing_copy(loc).submitting_label
+                        } else {
+                            pricing_copy(loc).topup_submitting_label
+                        }
                     } else {
                         pricing_copy(loc).renew_submit_label
                     }
                 }}
             </button>
         </form>
+        {move || {
+            pe_session.get().map(|sess| {
+                view! {
+                    <EmbeddedPaymentElementPanel
+                        session=sess
+                        mount_id="renew-pe-mount".to_string()
+                        prepaid_zip_optional=true
+                        on_pricing_page=true
+                        on_cancel=Callback::new(move |_| pe_session.set(None))
+                    />
+                }
+            })
+        }}
+        <TermsScrollwrapOverlayModal
+            id_prefix="renew-"
+            open=tos_overlay_open
+            unlocked=tos_unlocked
+            on_accept=start_renew_after_waiver
+            on_close=Callback::new(move |()| tos_overlay_open.set(false))
+        />
+        </div>
     }
 }
 
 #[component]
 fn Pricing() -> impl IntoView {
+    provide_context(TosScrollwrapState {
+        unlocked: RwSignal::new(false),
+    });
     let query = use_query_map();
     let failed = move || query.read().get("error").is_some();
+    let annual_fallback = move || {
+        query
+            .read()
+            .get("annual_fallback")
+            .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+    };
     let checkout_error = move || {
         query
             .read()
@@ -2362,21 +4204,12 @@ fn Pricing() -> impl IntoView {
             }
             canonical_path="/pricing"
         />
-        <section class="wrap section">
+        <section class="wrap section pricing-page">
             <h1>{move || pricing_copy(active_locale()).h1}</h1>
-            {move || {
-                let loc = active_locale();
-                (!active_detail_mode().is_advanced()).then(|| {
-                    let ps = pricing_simple_copy(loc);
-                    view! {
-                        <p class="lead">{ps.hero_lead}</p>
-                        <p class="eligibility-note" role="note">{ps.eea_note_body}</p>
-                    }
-                })
-            }}
             <nav aria-label=move || pricing_copy(active_locale()).toc_nav_aria class="toc">
                 <ul>
                     <li><a href="#plans">{move || pricing_copy(active_locale()).toc_plans}</a></li>
+                    <li><a href="#payment-privacy">{move || pricing_copy(active_locale()).toc_payment_privacy}</a></li>
                     <li><a href="#topup">{move || pricing_copy(active_locale()).toc_topup}</a></li>
                     <li><a href="#renew-pass">{move || pricing_copy(active_locale()).toc_renew}</a></li>
                     <li><a href="#manage-account">{move || pricing_copy(active_locale()).toc_manage}</a></li>
@@ -2403,6 +4236,9 @@ fn Pricing() -> impl IntoView {
                         }
                     }}
                 </p>
+            </Show>
+            <Show when=annual_fallback>
+                <PrepaidFallbackCallout on_pricing_page=true />
             </Show>
             <div id="plans" class="pricing-grid">
             <div class="price-card standalone">
@@ -2446,7 +4282,7 @@ fn Pricing() -> impl IntoView {
                         })
                     })
                 }}
-                <CheckoutForm has_page_error_alert=true />
+                <CheckoutForm has_page_error_alert=true is_on_pricing_page=true />
             </div>
 
             <div class="price-card standalone" id="prepaid-pass">
@@ -2464,6 +4300,7 @@ fn Pricing() -> impl IntoView {
                     plan="annual"
                     id_prefix="pass-"
                     rail_kind=CheckoutRailKind::PrepaidPass1Yr
+                    is_on_pricing_page=true
                 />
             </div>
 
@@ -2482,9 +4319,51 @@ fn Pricing() -> impl IntoView {
                     plan="starter"
                     id_prefix="starter-"
                     rail_kind=CheckoutRailKind::StarterPass6Mo
+                    is_on_pricing_page=true
                 />
             </div>
             </div>
+
+            <aside id="payment-privacy" class="panel stripe-privacy-callout" role="note">
+                {move || {
+                    let loc = active_locale();
+                    let mode = active_detail_mode();
+                    if !mode.is_advanced() {
+                        let ps = pricing_simple_copy(loc);
+                        let vpn_items = ps
+                            .stripe_privacy_vpns
+                            .into_iter()
+                            .map(|item| view! { <li>{item}</li> })
+                            .collect_view();
+                        return view! {
+                            <h3>{ps.stripe_privacy_heading}</h3>
+                            <p>{ps.stripe_privacy_lead}</p>
+                            <ul>{vpn_items}</ul>
+                            <p class="fine">{ps.stripe_privacy_cross_border}</p>
+                            <p class="adv-prompt-row">
+                                <InlineAdvancedSwitch
+                                    label=ps.adv_prompt_payment_privacy
+                                    anchor="payment-privacy"
+                                />
+                            </p>
+                        }
+                        .into_any();
+                    }
+                    let p = pricing_copy(loc);
+                    let vpn_items = p
+                        .stripe_privacy_vpns
+                        .into_iter()
+                        .map(|item| view! { <li>{render_prose_with_ltr_code(item)}</li> })
+                        .collect_view();
+                    view! {
+                        <h3>{p.stripe_privacy_heading}</h3>
+                        <p>{render_prose_with_ltr_code(p.stripe_privacy_lead)}</p>
+                        <ul>{vpn_items}</ul>
+                        <p class="fine">{render_prose_with_ltr_code(p.stripe_privacy_cross_border)}</p>
+                    }
+                    .into_any()
+                }}
+            </aside>
 
             <div class="panel pricing-shared-features">
                 <h3>
@@ -3520,7 +5399,7 @@ pub fn build_credentials_env_file_zeroizing(
          export AWS_ACCESS_KEY_ID={}\n\
          export AWS_SECRET_ACCESS_KEY={}\n\
          export AWS_ENDPOINT_URL={}\n\
-         export AWS_DEFAULT_REGION='us-east-1'\n\
+         export AWS_DEFAULT_REGION='eu-north-1'\n\
          export S3NOMI_BUCKET={}\n\
          export S3NOMI_TENANT_ID={}\n",
         q_ak.as_str(),
@@ -3548,7 +5427,7 @@ pub fn build_aws_cli_quickstart_zeroizing(
         "export AWS_ACCESS_KEY_ID={}\n\
          export AWS_SECRET_ACCESS_KEY={}\n\
          export AWS_ENDPOINT_URL={}\n\
-         export AWS_DEFAULT_REGION='us-east-1'\n\
+         export AWS_DEFAULT_REGION='eu-north-1'\n\
          export S3NOMI_BUCKET={}\n\n\
          # Provisioned buckets use opaque CSPRNG sn-<16-char-base32> identifiers (hosted path-style https://s3.s3nomi.net/{{bucket}}/{{key}}).\n\
          # Configure explicit path-style addressing against https://s3.s3nomi.net so external CLIs/SDKs\n\
@@ -3695,19 +5574,134 @@ pub fn inject_noscript_refresh_into_head_html(html: &str, refresh_content: &str)
 
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
-let s3nomiGuardActive = false;
+const s3nomiGuardSources = new Map();
 let s3nomiGuardInstalled = false;
 let s3nomiOneTimeSecretLive = false;
+let s3nomiAllowProgrammaticNav = false;
+let s3nomiGuardedHref = '';
+
+function s3nomiActiveGuardMode() {
+  let hasPending = false;
+  for (const mode of s3nomiGuardSources.values()) {
+    if (mode === 'secret') return 'secret';
+    if (mode === 'pending_claim') hasPending = true;
+  }
+  return hasPending ? 'pending_claim' : '';
+}
+
+function s3nomiGuardPromptMessage(mode) {
+  const lang = ((typeof document !== 'undefined' && document.documentElement && document.documentElement.lang) || 'en').toLowerCase();
+  if (mode === 'pending_claim') {
+    const pendingMsgs = {
+      es: 'S3nomi no almacena correos electrónicos de clientes y tu compra o credenciales de un solo uso aún no se han generado ni guardado. Si sales sin guardar tu URL del Ticket de Reclamo o reclamar tu Kit de Recuperación, podrías perder acceso a tu cuenta. ¿Seguro que quieres salir?',
+      ar: 'لا تخزّن S3nomi أي عناوين بريد إلكتروني للعملاء، ولم يتم بعد إنشاء وحفظ بيانات اعتماد حسابك ذات الاستخدام الواحد. إذا غادرت هذه الصفحة دون حفظ رابط تذكرة المطالبة أو المطالبة بطقم الاسترداد، فقد تفقد الوصول إلى حسابك. هل أنت متأكد من المغادرة؟',
+      zh: 'S3nomi 不保存客户电子邮箱，您的结账或一次性账户凭据尚未生成并保存。如果在未保存认领票据 URL 或未认领恢复套件的情况下离开此页面，您可能会失去账户访问权限。确定要离开吗？',
+      ru: 'S3nomi не хранит адреса электронной почты клиентов, а ваши данные оплаты или одноразовые учётные данные ещё не созданы и не сохранены. Если вы покинете эту страницу без сохранения ссылки на тикет получения или Набора восстановления, вы можете потерять доступ к аккаунту. Вы уверены, что хотите уйти?',
+      hi: 'S3nomi ग्राहकों के ईमेल पते नहीं रखती, और आपके चेकआउट या एक-बारगी खाता क्रेडेंशियल अभी बनाए व सहेजे नहीं गए हैं। क्लेम टिकट URL सहेजे बिना या रिकवरी किट लिए बिना यह पृष्ठ छोड़ने पर आप अपने खाते की पहुँच खो सकते हैं। क्या आप वाकई छोड़ना चाहते हैं?'
+    };
+    return pendingMsgs[lang] || 'S3nomi stores zero customer email addresses, and your checkout or one-time account credentials have not been generated and saved yet. Leaving this page without saving your Claim Ticket URL or claiming your Recovery Kit may cause you to lose access to your account. Leave anyway?';
+  }
+  const secretMsgs = {
+    es: 'Tus credenciales rápidas de un solo uso (AWS_SECRET_ACCESS_KEY, Kit de Recuperación o código de emparejamiento) pueden haberse borrado del servidor. ¿Ya las guardaste antes de salir de esta página?',
+    ar: 'قد تكون بيانات الاعتماد السريعة ذات الاستخدام الواحد (AWS_SECRET_ACCESS_KEY أو طقم الاسترداد أو رمز الاقتران) قد مُسحت من الخادم. هل حفظتها قبل مغادرة هذه الصفحة؟',
+    zh: '您的一次性快速销毁凭据（AWS_SECRET_ACCESS_KEY、恢复套件或配对码）可能已从服务器擦除。离开此页面前，您是否已将其保存？',
+    ru: 'Ваши одноразовые учётные данные быстрого уничтожения (AWS_SECRET_ACCESS_KEY, Набор восстановления или код сопряжения) могли быть удалены с сервера. Вы сохранили их перед уходом с этой страницы?',
+    hi: 'आपके एक-बारगी त्वरित-नष्ट क्रेडेंशियल (AWS_SECRET_ACCESS_KEY, रिकवरी किट या पेयरिंग कोड) सर्वर से मिटाए जा चुके हो सकते हैं। क्या इस पृष्ठ को छोड़ने से पहले आपने उन्हें सहेज लिया है?'
+  };
+  return secretMsgs[lang] || 'Your one-time quick-burn credentials (AWS_SECRET_ACCESS_KEY, Recovery Kit, or pairing code) may have been permanently wiped from our server. Have you saved them before leaving this page?';
+}
+
+function s3nomiSyncGuardListener() {
+  if (typeof window === 'undefined') return;
+  const active = s3nomiActiveGuardMode() !== '';
+  if (active) {
+    if (!s3nomiGuardedHref && window.location) s3nomiGuardedHref = window.location.href;
+    if (!s3nomiGuardInstalled) {
+      window.addEventListener('beforeunload', s3nomiOnBeforeUnload);
+      s3nomiGuardInstalled = true;
+    }
+  } else {
+    s3nomiGuardedHref = '';
+    if (s3nomiGuardInstalled) {
+      window.removeEventListener('beforeunload', s3nomiOnBeforeUnload);
+      s3nomiGuardInstalled = false;
+    }
+  }
+}
+
+function s3nomiClearAllGuards() {
+  s3nomiGuardSources.clear();
+  s3nomiSyncGuardListener();
+}
+
+function s3nomiSameDocPathAndQuery(hrefA, hrefB) {
+  try {
+    const a = new URL(String(hrefA || ''), window.location.href);
+    const b = new URL(String(hrefB || ''), window.location.href);
+    return a.origin === b.origin && a.pathname === b.pathname && a.search === b.search;
+  } catch (_) {
+    return false;
+  }
+}
 
 function s3nomiOnBeforeUnload(ev) {
-  if (!s3nomiGuardActive) return;
+  if (s3nomiAllowProgrammaticNav || !s3nomiActiveGuardMode()) return;
   ev.preventDefault();
   ev.returnValue = '';
   return '';
 }
 
+function s3nomiOnPopstateCapture(ev) {
+  if (s3nomiAllowProgrammaticNav) return;
+  const mode = s3nomiActiveGuardMode();
+  if (!mode || typeof window === 'undefined' || !window.location) return;
+  if (s3nomiGuardedHref && s3nomiSameDocPathAndQuery(window.location.href, s3nomiGuardedHref)) {
+    s3nomiGuardedHref = window.location.href;
+    return;
+  }
+  const ok = window.confirm(s3nomiGuardPromptMessage(mode));
+  if (!ok) {
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    if (s3nomiGuardedHref && window.history && typeof window.history.pushState === 'function') {
+      try { window.history.pushState(window.history.state, '', s3nomiGuardedHref); } catch (_) {}
+    }
+    return;
+  }
+  s3nomiClearAllGuards();
+}
+
+function s3nomiOnDocSubmitBubble(ev) {
+  if (ev.defaultPrevented || s3nomiAllowProgrammaticNav) return;
+  const mode = s3nomiActiveGuardMode();
+  if (!mode) return;
+  const form = ev.target;
+  if (!form || !form.tagName || form.tagName.toUpperCase() !== 'FORM') return;
+  if (form.getAttribute('data-s3nomi-allow-leave') === '1') return;
+  const target = (form.getAttribute('target') || '').toLowerCase();
+  if (target === '_blank') return;
+  try {
+    const actionUrl = new URL(form.getAttribute('action') || window.location.href, window.location.href);
+    if (new RegExp('^/(?:(?:en|es|ar|zh|ru|hi)/)?checkout/claim-ticket/?$').test(actionUrl.pathname)) {
+      return;
+    }
+  } catch (_) {}
+  const ok = window.confirm(s3nomiGuardPromptMessage(mode));
+  if (!ok) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    return;
+  }
+  s3nomiClearAllGuards();
+}
+
+function s3nomiIsWelcomePath(pathname) {
+  const p = String(pathname || '');
+  return new RegExp('^/(?:(?:en|es|ar|zh|ru|hi)/)?welcome/?$').test(p);
+}
+
 function s3nomiOnDocClickCapture(ev) {
-  if (!s3nomiGuardActive || ev.defaultPrevented) return;
+  if (ev.defaultPrevented) return;
   if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
   let el = ev.target;
   while (el && (!el.tagName || el.tagName.toUpperCase() !== 'A')) {
@@ -3716,32 +5710,67 @@ function s3nomiOnDocClickCapture(ev) {
   if (!el) return;
   if (el.getAttribute('data-s3nomi-lang-switch') === '1' && s3nomiOneTimeSecretLive) return;
   if (el.getAttribute('data-s3nomi-view-switch') === '1') return;
+  if (el.getAttribute('data-s3nomi-allow-leave') === '1') return;
   if (el.hasAttribute('download')) return;
   const target = (el.getAttribute('target') || '').toLowerCase();
   if (target === '_blank') return;
   const href = el.getAttribute('href') || '';
   if (!href || href.startsWith('#') || href.toLowerCase().startsWith('mailto:')) return;
-  const lang = ((typeof document !== 'undefined' && document.documentElement && document.documentElement.lang) || 'en').toLowerCase();
-  const confirmMsgs = {
-    es: 'Tu AWS_SECRET_ACCESS_KEY de un solo uso ha sido eliminada permanentemente de nuestro servidor. ¿Ya guardaste tu AWS_SECRET_ACCESS_KEY y tu Tenant ID antes de salir de esta página?',
-    ar: 'لقد تم مسح مفتاح AWS_SECRET_ACCESS_KEY ذي الاستخدام الواحد نهائيًا من خادمنا. هل حفظت مفتاح AWS_SECRET_ACCESS_KEY ومعرّف المستأجر (Tenant ID) قبل مغادرة هذه الصفحة؟',
-    zh: '您的一次性 AWS_SECRET_ACCESS_KEY 已从我们的服务器永久擦除。离开此页面前，您是否已保存好 AWS_SECRET_ACCESS_KEY 和租户 ID（Tenant ID）？',
-    ru: 'Ваш одноразовый ключ AWS_SECRET_ACCESS_KEY был безвозвратно удалён с нашего сервера. Вы сохранили AWS_SECRET_ACCESS_KEY и ID тенанта (Tenant ID) перед уходом с этой страницы?',
-    hi: 'आपकी एक-बारगी AWS_SECRET_ACCESS_KEY हमारे सर्वर से स्थायी रूप से मिटा दी गई है। क्या इस पृष्ठ को छोड़ने से पहले आपने अपनी AWS_SECRET_ACCESS_KEY और टेनेंट आईडी (Tenant ID) सहेज ली है?'
-  };
-  const ok = window.confirm(
-    confirmMsgs[lang] || 'Your one-time AWS_SECRET_ACCESS_KEY has been permanently wiped from our server. Have you saved your AWS_SECRET_ACCESS_KEY and Tenant ID before leaving this page?'
-  );
-  if (!ok) {
-    ev.preventDefault();
-    ev.stopPropagation();
-  } else {
-    s3nomiGuardActive = false;
+  const mode = s3nomiActiveGuardMode();
+  if (mode && typeof window !== 'undefined' && window.location && !s3nomiSameDocPathAndQuery(el.href, window.location.href)) {
+    const ok = window.confirm(s3nomiGuardPromptMessage(mode));
+    if (!ok) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
+    s3nomiClearAllGuards();
   }
+  // Perform a full HTTP document navigation when leaving /welcome so the browser wipes
+  // /welcome WASM linear memory and replaces its strict `frame-src 'none'` CSP with the
+  // destination route's fresh CSP (preventing silent Stripe iframe blocks after SPA nav).
+  try {
+    if (typeof window !== 'undefined' && window.location && s3nomiIsWelcomePath(window.location.pathname)) {
+      const dest = new URL(el.href, window.location.href);
+      if (dest.origin === window.location.origin && dest.pathname !== window.location.pathname) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.location.assign(dest.href);
+      }
+    }
+  } catch (_) {}
+}
+
+if (typeof document !== 'undefined' && typeof window !== 'undefined' && !window.__s3nomiWelcomeExitInstalled) {
+  document.addEventListener('click', s3nomiOnDocClickCapture, true);
+  window.addEventListener('popstate', s3nomiOnPopstateCapture, true);
+  document.addEventListener('submit', s3nomiOnDocSubmitBubble, false);
+  window.__s3nomiWelcomeExitInstalled = true;
 }
 
 export function s3nomi_set_one_time_secret_live(live) {
   s3nomiOneTimeSecretLive = !!live;
+}
+
+export function s3nomi_allow_programmatic_navigation() {
+  s3nomiAllowProgrammaticNav = true;
+}
+
+export function s3nomi_clear_allow_programmatic_navigation() {
+  s3nomiAllowProgrammaticNav = false;
+}
+
+export function s3nomi_set_quick_burn_guard(sourceId, mode) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const key = String(sourceId || 'default');
+  const val = String(mode || '');
+  if (val === 'secret' || val === 'pending_claim') {
+    s3nomiGuardSources.set(key, val);
+    if (window.location) s3nomiGuardedHref = window.location.href;
+  } else {
+    s3nomiGuardSources.delete(key);
+  }
+  s3nomiSyncGuardListener();
 }
 
 export function s3nomi_replace_url_and_html_lang_dir(newHref, lang, dir) {
@@ -3752,6 +5781,7 @@ export function s3nomi_replace_url_and_html_lang_dir(newHref, lang, dir) {
     }
     if (typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function' && newHref) {
       window.history.replaceState(window.history.state, '', newHref);
+      if (s3nomiActiveGuardMode() !== '' && window.location) s3nomiGuardedHref = window.location.href;
     }
   } catch (_) {}
 }
@@ -3814,6 +5844,7 @@ export function s3nomi_set_view_mode_url_and_announce(isAdv, anchor, announcemen
         url.hash = '#' + cleanAnchor;
       }
       window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+      if (s3nomiActiveGuardMode() !== '' && window.location) s3nomiGuardedHref = window.location.href;
     }
     if (typeof document !== 'undefined') {
       const live = document.getElementById('s3nomi-route-announcer');
@@ -3848,17 +5879,7 @@ export function s3nomi_set_view_mode_url_and_announce(isAdv, anchor, announcemen
 }
 
 export function s3nomi_set_unsaved_secret_guard(active) {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  s3nomiGuardActive = !!active;
-  if (s3nomiGuardActive && !s3nomiGuardInstalled) {
-    window.addEventListener('beforeunload', s3nomiOnBeforeUnload);
-    document.addEventListener('click', s3nomiOnDocClickCapture, true);
-    s3nomiGuardInstalled = true;
-  } else if (!s3nomiGuardActive && s3nomiGuardInstalled) {
-    window.removeEventListener('beforeunload', s3nomiOnBeforeUnload);
-    document.removeEventListener('click', s3nomiOnDocClickCapture, true);
-    s3nomiGuardInstalled = false;
-  }
+  s3nomi_set_quick_burn_guard('legacy', active ? 'secret' : '');
 }
 
 export function s3nomi_set_timeout(cb, delayMs) {
@@ -4124,6 +6145,64 @@ export function s3nomi_off_pageshow(id) {
   }
 }
 
+export function s3nomi_trap_modal_tab_key(dialogId, shiftKey) {
+  try {
+    if (typeof document === 'undefined' || !dialogId) return false;
+    const dialog = document.getElementById(dialogId);
+    if (!dialog) return false;
+    const selector = 'input:not([disabled]), button:not([disabled]), [href], select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex=\"-1\"])';
+    const nodes = Array.from(dialog.querySelectorAll(selector)).filter((el) => {
+      if (!el || typeof el.focus !== 'function') return false;
+      const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      return !st || (st.display !== 'none' && st.visibility !== 'hidden');
+    });
+    if (nodes.length === 0) return false;
+    const first = nodes[0];
+    const last = nodes[nodes.length - 1];
+    const active = document.activeElement;
+    if (shiftKey && (active === first || !dialog.contains(active))) {
+      last.focus();
+      return true;
+    }
+    if (!shiftKey && (active === last || !dialog.contains(active))) {
+      first.focus();
+      return true;
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function s3nomi_is_scrolled_to_bottom(id) {
+  if (typeof document === 'undefined' || !id) return false;
+  const el = document.getElementById(id);
+  if (!el) return false;
+  return (el.scrollHeight <= el.clientHeight + 4) || (el.scrollTop + el.clientHeight >= el.scrollHeight - 20);
+}
+
+export function s3nomi_scroll_to_top_and_focus(id) {
+  if (typeof document === 'undefined' || !id) return;
+  const run = () => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    try { el.scrollTop = 0; } catch (_) {}
+    try { el.focus({ preventScroll: true }); } catch (_) { try { el.focus(); } catch (__) {} }
+  };
+  run();
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(run);
+  }
+}
+
+export function s3nomi_submit_form_by_id(id) {
+  if (typeof document === 'undefined' || !id) return;
+  const el = document.getElementById(id);
+  if (el && typeof el.submit === 'function') {
+    el.submit();
+  }
+}
+
 export function s3nomi_focus_element_by_id(id) {
   if (typeof document === 'undefined' || !id) return;
   const focusNow = (el) => {
@@ -4331,6 +6410,331 @@ export function s3nomi_start_checkout_json(confirmImmediateProvisioning, inviteC
   return s3nomi_start_checkout_target_json('/checkout', '', confirmImmediateProvisioning, inviteCode, lang, onDone);
 }
 
+let s3nomiStripeJsPromise = null;
+const s3nomiPeMounts = new Map();
+const s3nomiPeMountSeq = new Map();
+
+function s3nomiLoadStripeJs() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.reject(new Error('no_window'));
+  }
+  if (typeof window.Stripe === 'function') {
+    return Promise.resolve(window.Stripe);
+  }
+  if (s3nomiStripeJsPromise) return s3nomiStripeJsPromise;
+  s3nomiStripeJsPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-s3nomi-stripe-js=\"1\"]');
+    if (existing) {
+      existing.addEventListener('load', () => {
+        if (typeof window.Stripe === 'function') resolve(window.Stripe);
+        else { s3nomiStripeJsPromise = null; reject(new Error('stripe_missing')); }
+      });
+      existing.addEventListener('error', () => {
+        s3nomiStripeJsPromise = null;
+        reject(new Error('stripe_load_error'));
+      });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://js.stripe.com/v3/';
+    script.async = true;
+    script.defer = true;
+    script.setAttribute('data-s3nomi-stripe-js', '1');
+    const nonceEl = document.querySelector('script[nonce]');
+    if (nonceEl) {
+      const nonceVal = nonceEl.nonce || nonceEl.getAttribute('nonce') || '';
+      if (nonceVal) script.nonce = nonceVal;
+    }
+    script.onload = () => {
+      if (typeof window.Stripe === 'function') resolve(window.Stripe);
+      else { s3nomiStripeJsPromise = null; reject(new Error('stripe_missing')); }
+    };
+    script.onerror = () => {
+      s3nomiStripeJsPromise = null;
+      try { script.remove(); } catch (_) {}
+      reject(new Error('stripe_load_error'));
+    };
+    (document.head || document.documentElement).appendChild(script);
+  });
+  return s3nomiStripeJsPromise;
+}
+
+export function s3nomi_unmount_payment_element(containerId) {
+  const key = String(containerId || '');
+  s3nomiPeMountSeq.set(key, (s3nomiPeMountSeq.get(key) || 0) + 1);
+  const entry = s3nomiPeMounts.get(key);
+  if (entry) {
+    s3nomiPeMounts.delete(key);
+    try {
+      if (typeof entry.cleanup === 'function') entry.cleanup();
+    } catch (_) {}
+    try {
+      if (entry.element && typeof entry.element.destroy === 'function') {
+        entry.element.destroy();
+      } else if (entry.element && typeof entry.element.unmount === 'function') {
+        entry.element.unmount();
+      }
+    } catch (_) {}
+  }
+}
+
+export function s3nomi_mount_payment_element(containerId, publishableKey, clientSecret, locale, skipPostalCode, onState) {
+  const key = String(containerId || '');
+  s3nomi_unmount_payment_element(key);
+  const seq = s3nomiPeMountSeq.get(key) || 0;
+  s3nomiLoadStripeJs().then((StripeFn) => {
+    if ((s3nomiPeMountSeq.get(key) || 0) !== seq) return;
+    const mountInto = (target) => {
+      let settled = false;
+      let watchdog = 0;
+      const onCspViolation = (ev) => {
+        const blocked = String((ev && ev.blockedURI) || '').toLowerCase();
+        const dir = String((ev && ev.effectiveDirective) || '').toLowerCase();
+        const isScriptOrFrame =
+          dir.startsWith('script-src') || dir.startsWith('frame-src') || dir.startsWith('child-src');
+        if (isScriptOrFrame && (blocked.includes('js.stripe.com') || blocked.includes('hooks.stripe.com'))) {
+          finish('load_error');
+        }
+      };
+      const cleanup = () => {
+        if (watchdog && typeof window !== 'undefined') {
+          window.clearTimeout(watchdog);
+          watchdog = 0;
+        }
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('securitypolicyviolation', onCspViolation);
+        }
+      };
+      const finish = (state) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if ((s3nomiPeMountSeq.get(key) || 0) === seq) onState(state);
+      };
+      if (typeof document !== 'undefined') {
+        document.addEventListener('securitypolicyviolation', onCspViolation);
+      }
+      if (typeof window !== 'undefined') {
+        watchdog = window.setTimeout(() => finish('load_error'), 15000);
+      }
+      try {
+        const isDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        const stripe = StripeFn(String(publishableKey || ''));
+        const elements = stripe.elements({
+          clientSecret: String(clientSecret || ''),
+          locale: locale || 'auto',
+          appearance: { theme: isDark ? 'night' : 'stripe' }
+        });
+        const fieldsCfg = skipPostalCode
+          ? { billingDetails: { email: 'auto', address: { country: 'auto', postalCode: 'never' } } }
+          : { billingDetails: { email: 'auto', address: 'auto' } };
+        const element = elements.create('payment', {
+          layout: 'tabs',
+          fields: fieldsCfg,
+          wallets: { link: 'never' }
+        });
+        element.on('ready', () => finish('ready'));
+        element.on('loaderror', () => finish('load_error'));
+        s3nomiPeMounts.set(key, { stripe, elements, element, cleanup });
+        element.mount(target);
+      } catch (_) {
+        finish('load_error');
+      }
+    };
+    let tries = 0;
+    const tryMount = () => {
+      if ((s3nomiPeMountSeq.get(key) || 0) !== seq) return;
+      const target = document.getElementById(key);
+      if (target && target.isConnected) {
+        mountInto(target);
+      } else if (tries < 10 && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        tries += 1;
+        window.requestAnimationFrame(tryMount);
+      } else {
+        onState('mount_missing');
+      }
+    };
+    tryMount();
+  }).catch(() => {
+    if ((s3nomiPeMountSeq.get(key) || 0) === seq) onState('load_error');
+  });
+}
+
+export function s3nomi_confirm_payment_element(containerId, claimUrl, receiptEmail, skipPostalCode, onDone) {
+  const SEP = '\\x1f';
+  const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
+  const entry = s3nomiPeMounts.get(String(containerId || ''));
+  if (!entry) {
+    onDone('err' + SEP + '');
+    return;
+  }
+  const trimmedEmail = String(receiptEmail || '').trim();
+  const confirmParams = { return_url: String(claimUrl || '') };
+  if (trimmedEmail) confirmParams.receipt_email = trimmedEmail;
+  if (skipPostalCode) {
+    confirmParams.payment_method_data = {
+      billing_details: {
+        address: {
+          postal_code: ''
+        }
+      }
+    };
+  }
+  entry.stripe.confirmPayment({
+    elements: entry.elements,
+    confirmParams: confirmParams,
+    redirect: 'if_required'
+  }).then((res) => {
+    if (res && res.error) {
+      s3nomiAllowProgrammaticNav = false;
+      onDone('err' + SEP + clean(res.error.message || ''));
+      return;
+    }
+    s3nomiAllowProgrammaticNav = true;
+    onDone('ok');
+    if (typeof window !== 'undefined' && window.location && claimUrl) {
+      window.location.assign(String(claimUrl));
+    }
+  }).catch(() => {
+    s3nomiAllowProgrammaticNav = false;
+    onDone('err' + SEP + '');
+  });
+}
+
+function s3nomi_post_pe_json(endpoint, payload, onDone) {
+  const SEP = '\\x1f';
+  const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
+  fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-S3nomi-Claim': '1'
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    body: JSON.stringify(payload)
+  }).then(async (resp) => {
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    const out = [
+      String(resp.status),
+      clean(data && data.status),
+      clean(data && data.mode),
+      clean(data && data.session_id),
+      clean(data && data.claim_url),
+      clean(data && data.client_secret),
+      clean(data && data.publishable_key),
+      clean(data && data.amount_cents != null ? String(data.amount_cents) : '0'),
+      clean(data && data.currency),
+      clean(data && data.checkout_url),
+      clean(data && data.error_ref)
+    ].join(SEP);
+    if (data && typeof data === 'object') {
+      data.client_secret = '';
+    }
+    onDone(out);
+  }).catch(() => {
+    onDone('0\\x1fnetwork_error\\x1f\\x1f\\x1f\\x1f\\x1f\\x1f0\\x1f\\x1f\\x1f');
+  });
+}
+
+export function s3nomi_start_checkout_pe_json(actionPath, plan, confirmImmediateProvisioning, inviteCode, promoCode, lang, onDone) {
+  const payload = {
+    confirm_immediate_provisioning: !!confirmImmediateProvisioning,
+    payment_element: true,
+    lang: lang || 'en'
+  };
+  if (plan && String(plan).trim() !== '') {
+    payload.plan = String(plan).trim();
+  }
+  if (inviteCode && String(inviteCode).trim() !== '') {
+    payload.invite_code = String(inviteCode).trim();
+  }
+  if (promoCode && String(promoCode).trim() !== '') {
+    payload.promo_code = String(promoCode).trim();
+  }
+  return s3nomi_post_pe_json(actionPath || '/checkout', payload, onDone);
+}
+
+export function s3nomi_start_topup_pe_json(accessKeyId, secretAccessKey, quantity, confirmImmediateProvisioning, lang, onDone) {
+  const payload = {
+    access_key_id: String(accessKeyId || '').trim(),
+    secret_access_key: String(secretAccessKey || ''),
+    quantity: Number(quantity) || 1,
+    confirm_immediate_provisioning: !!confirmImmediateProvisioning,
+    payment_element: true,
+    lang: lang || 'en'
+  };
+  return s3nomi_post_pe_json('/checkout/topup', payload, onDone);
+}
+
+export function s3nomi_navigate_url(url) {
+  try {
+    if (typeof window !== 'undefined' && window.location && url) {
+      s3nomiAllowProgrammaticNav = true;
+      window.location.assign(String(url));
+    }
+  } catch (_) {}
+}
+
+export function s3nomi_start_renew_pe_json(accessKeyId, secretAccessKey, plan, confirmImmediateProvisioning, lang, onDone) {
+  const payload = {
+    access_key_id: String(accessKeyId || '').trim(),
+    secret_access_key: String(secretAccessKey || ''),
+    plan: String(plan || 'annual').trim(),
+    confirm_immediate_provisioning: !!confirmImmediateProvisioning,
+    payment_element: true,
+    lang: lang || 'en'
+  };
+  return s3nomi_post_pe_json('/checkout/renew', payload, onDone);
+}
+
+export function s3nomi_start_devnet_skip_checkout_json(actionPath, plan, inviteCode, lang, onDone) {
+  const SEP = '\\x1f';
+  const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
+  const payload = {
+    confirm_immediate_provisioning: true,
+    skip_stripe: true,
+    invite_code: String(inviteCode || '').trim(),
+    lang: lang || 'en'
+  };
+  if (plan && String(plan).trim() !== '') {
+    payload.plan = String(plan).trim();
+  }
+  fetch(actionPath || '/checkout', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-S3nomi-Claim': '1'
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    body: JSON.stringify(payload)
+  }).then(async (resp) => {
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    const out = [
+      String(resp.status),
+      clean(data && data.status),
+      clean(data && data.mode),
+      clean(data && data.session_id),
+      clean(data && data.url),
+      clean(data && data.error_ref)
+    ].join(SEP);
+    onDone(out);
+  }).catch(() => {
+    onDone('0\\x1fnetwork_error\\x1f\\x1f\\x1f\\x1f');
+  });
+}
+
 export function s3nomi_pair_lookup_json(slot4, onDone) {
   const SEP = '\\x1f';
   const clean = (v) => String(v == null ? '' : v).split(SEP).join('');
@@ -4398,7 +6802,9 @@ export function s3nomi_pair_seal_json(bodyJson, onDone) {
 }
 ")]
 extern "C" {
-    fn s3nomi_set_unsaved_secret_guard(active: bool);
+    fn s3nomi_set_quick_burn_guard(source_id: &str, mode: &str);
+    fn s3nomi_allow_programmatic_navigation();
+    fn s3nomi_clear_allow_programmatic_navigation();
     fn s3nomi_set_one_time_secret_live(live: bool);
     fn s3nomi_replace_url_and_html_lang_dir(new_href: &str, lang: &str, dir: &str);
     fn s3nomi_close_lang_menu(menu_id: &str, focus_summary: bool);
@@ -4415,6 +6821,10 @@ extern "C" {
     fn s3nomi_clear_timeout(id: i32);
     fn s3nomi_on_pageshow(cb: &wasm_bindgen::closure::Closure<dyn FnMut()>) -> i32;
     fn s3nomi_off_pageshow(id: i32);
+    fn s3nomi_trap_modal_tab_key(dialog_id: &str, shift_key: bool) -> bool;
+    fn s3nomi_is_scrolled_to_bottom(id: &str) -> bool;
+    fn s3nomi_scroll_to_top_and_focus(id: &str);
+    fn s3nomi_submit_form_by_id(id: &str);
     fn s3nomi_focus_element_by_id(id: &str);
     fn s3nomi_sync_hash_target(raw_hash: &str, focus_target: bool);
     fn s3nomi_clear_route_announcer();
@@ -4432,6 +6842,55 @@ extern "C" {
     );
     fn s3nomi_start_checkout_json(
         confirm_immediate_provisioning: bool,
+        invite_code: &str,
+        lang: &str,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_mount_payment_element(
+        container_id: &str,
+        publishable_key: &str,
+        client_secret: &str,
+        locale: &str,
+        skip_postal_code: bool,
+        on_state: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_confirm_payment_element(
+        container_id: &str,
+        claim_url: &str,
+        receipt_email: &str,
+        skip_postal_code: bool,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_unmount_payment_element(container_id: &str);
+    fn s3nomi_start_checkout_pe_json(
+        action_path: &str,
+        plan: &str,
+        confirm_immediate_provisioning: bool,
+        invite_code: &str,
+        promo_code: &str,
+        lang: &str,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_start_topup_pe_json(
+        access_key_id: &str,
+        secret_access_key: &str,
+        quantity: u32,
+        confirm_immediate_provisioning: bool,
+        lang: &str,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_navigate_url(url: &str);
+    fn s3nomi_start_renew_pe_json(
+        access_key_id: &str,
+        secret_access_key: &str,
+        plan: &str,
+        confirm_immediate_provisioning: bool,
+        lang: &str,
+        on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    );
+    fn s3nomi_start_devnet_skip_checkout_json(
+        action_path: &str,
+        plan: &str,
         invite_code: &str,
         lang: &str,
         on_done: &wasm_bindgen::closure::Closure<dyn FnMut(String)>,
@@ -4935,10 +7394,23 @@ fn DevicePairingPanelInner(
     let seal_cb: StoredValue<JsStringCallback, LocalStorage> = StoredValue::new_local(None);
 
     #[cfg(feature = "hydrate")]
-    on_cleanup(move || {
-        let _ = lookup_cb.try_update_value(|slot| slot.take());
-        let _ = seal_cb.try_update_value(|slot| slot.take());
-    });
+    {
+        Effect::new(move |_| {
+            let phase = status_phase.get();
+            let active = submitting.get()
+                || matches!(
+                    phase,
+                    PairUiStatusPhase::Lookup | PairUiStatusPhase::Sealing
+                )
+                || !code_input.with(|z| z.trim().is_empty());
+            s3nomi_set_quick_burn_guard("pairing", if active { "secret" } else { "" });
+        });
+        on_cleanup(move || {
+            s3nomi_set_quick_burn_guard("pairing", "");
+            let _ = lookup_cb.try_update_value(|slot| slot.take());
+            let _ = seal_cb.try_update_value(|slot| slot.take());
+        });
+    }
 
     let panel_id = format!("{id_prefix}-pair-panel");
     let input_id = format!("{id_prefix}-pair-code-input");
@@ -5295,6 +7767,7 @@ pub(crate) fn RotationVaultKitPanel(
             }
             *slot = None;
         });
+        let _ = kit_json_for_dl.try_update_value(|z| z.zeroize());
     });
     let pair_payload_cb = Callback::new(move |()| kit_bytes_for_pair.with_value(Clone::clone));
 
@@ -6588,7 +9061,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
     #[cfg(feature = "hydrate")]
     {
         on_cleanup(move || {
-            s3nomi_set_unsaved_secret_guard(false);
+            s3nomi_set_quick_burn_guard("rotate", "");
             let _ = rotate_cb_slot.try_update_value(|slot| slot.take());
             rotate_sk.update(|z| z.zeroize());
             rotate_sk_revealed.set(false);
@@ -6624,9 +9097,17 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
         });
 
         Effect::new(move |_| {
-            let has_unconfirmed_rotated =
-                rotated_creds.with(|opt| opt.is_some()) && !saved_rotated_confirmed.get();
-            s3nomi_set_unsaved_secret_guard(has_unconfirmed_rotated);
+            let has_unconfirmed_rotated = (rotated_creds.with(|opt| opt.is_some())
+                && !saved_rotated_confirmed.get())
+                || rotate_in_flight.get();
+            s3nomi_set_quick_burn_guard(
+                "rotate",
+                if has_unconfirmed_rotated {
+                    "secret"
+                } else {
+                    ""
+                },
+            );
         });
     }
 
@@ -7385,7 +9866,7 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
             })
     });
 
-    let view = match crate::orders::resolve_order_status(
+    let mut resolution = crate::orders::resolve_order_status(
         &cfg,
         &queue,
         &lookup_guard,
@@ -7393,8 +9874,30 @@ pub async fn get_welcome_order_view(session_id: String) -> Result<Vec<String>, S
         &session_id,
         client_rate_key.as_ref(),
     )
-    .await
+    .await;
+    if is_ssr_welcome_get
+        && poll_attempt == 0
+        && matches!(resolution, crate::orders::OrderStatusResolution::Pending)
     {
+        static WELCOME_SSR_PENDING_WAIT_SEM: std::sync::LazyLock<tokio::sync::Semaphore> =
+            std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(16));
+        if let Ok(_wait_permit) = WELCOME_SSR_PENDING_WAIT_SEM.try_acquire() {
+            for _ in 0..6 {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                if let Some(ready) = crate::orders::peek_local_order_terminal_or_ready(
+                    &cfg,
+                    allow_admin_recovery,
+                    &session_id,
+                )
+                .await
+                {
+                    resolution = ready;
+                    break;
+                }
+            }
+        }
+    }
+    let view = match resolution {
         crate::orders::OrderStatusResolution::MissingSessionId => WelcomeOrderView {
             status: "missing".into(),
             ..Default::default()
@@ -7535,6 +10038,7 @@ pub(crate) fn WelcomeVaultKitPanel(
     secret_key: Zeroizing<String>,
     local_vk: StoredValue<Option<Zeroizing<[u8; 32]>>>,
     hydrated: RwSignal<bool>,
+    #[prop(optional)] saved_confirmed: Option<RwSignal<bool>>,
     #[prop(optional)] initial_qr_expanded: bool,
     #[prop(optional)] initial_bip39_expanded: bool,
     #[prop(optional)] initial_use_keyless: Option<bool>,
@@ -7879,8 +10383,113 @@ pub(crate) fn WelcomeVaultKitPanel(
                     build_kit(keyless, pm).and_then(|kit| kit.to_canonical_json_bytes().ok())
                 })
             />
+            {saved_confirmed.map(|confirmed| {
+                view! {
+                    <div class="creds-confirm-box">
+                        <label class="checkbox-row" for="confirm-secret-saved">
+                            <input
+                                id="confirm-secret-saved"
+                                type="checkbox"
+                                prop:checked=move || confirmed.get()
+                                on:change=move |ev| confirmed.set(event_target_checked(&ev))
+                            />
+                            <span>{move || render_prose_with_ltr_code(welcome_copy(active_locale()).confirm_saved_checkbox)}</span>
+                        </label>
+                        <p id="confirm-secret-hint" class="fine">
+                            {move || {
+                                let w = welcome_copy(active_locale());
+                                if confirmed.get() {
+                                    w.confirm_saved_recorded
+                                } else {
+                                    w.confirm_saved_guard_active
+                                }
+                            }}
+                        </p>
+                    </div>
+                }
+            })}
+            <div class="cta-row">
+                {move || {
+                    let loc = active_locale();
+                    let mode = active_detail_mode();
+                    let locked = saved_confirmed.is_some_and(|sig| !sig.get());
+                    let web_url = crate::download::active_app_release_config().web_app_url;
+                    let (dl_label, web_label) = if mode.is_advanced() {
+                        let dl = crate::i18n::download::download_copy(loc);
+                        (dl.download_app_new_tab, dl.launch_web_new_tab)
+                    } else {
+                        let ws = crate::i18n::pricing_download_simple::welcome_simple_copy(loc);
+                        (ws.download_app_btn, ws.launch_web_btn)
+                    };
+                    if locked {
+                        view! {
+                            <button
+                                type="button"
+                                class="btn btn-primary"
+                                disabled=true
+                                aria-disabled="true"
+                                aria-describedby="confirm-secret-hint"
+                            >
+                                {dl_label}
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-ghost"
+                                disabled=true
+                                aria-disabled="true"
+                                aria-describedby="confirm-secret-hint"
+                            >
+                                {web_label}
+                            </button>
+                        }
+                        .into_any()
+                    } else {
+                        view! {
+                            <a
+                                class="btn btn-primary"
+                                href=preserve_view_mode_href(&loc.localize_path("/download"), mode)
+                                target="_blank"
+                                rel="noopener noreferrer"
+                            >
+                                {dl_label}
+                            </a>
+                            <a
+                                class="btn btn-ghost"
+                                href=web_url
+                                target="_blank"
+                                rel="noopener noreferrer"
+                            >
+                                {web_label}
+                            </a>
+                        }
+                        .into_any()
+                    }
+                }}
+            </div>
         </div>
     }
+}
+
+#[cfg(any(feature = "hydrate", test))]
+fn build_auto_download_kit(
+    creds: &HydratedClaimedCredentials,
+    minted_vk: Option<&Zeroizing<[u8; 32]>>,
+) -> Option<(ParsedRecoveryKitV1, &'static str)> {
+    let (mode, vault_key, filename) = match minted_vk {
+        Some(vk) => (KitMode::Claim, Some(**vk), "s3nomi-recovery-kit.s3nomi-kit"),
+        None => (KitMode::Conn, None, "s3nomi-connection-kit.s3nomi-kit"),
+    };
+    let kit = ParsedRecoveryKitV1 {
+        mode,
+        endpoint: creds.endpoint_url.clone(),
+        tenant: creds.tenant_id.clone(),
+        bucket: creds.bucket.clone(),
+        access_key: creds.access_key.clone(),
+        secret_key: creds.secret_key.as_str().to_owned(),
+        vault_key,
+        path_mode: ProfilePathMode::Siv,
+    };
+    kit.validate().ok().map(|()| (kit, filename))
 }
 
 #[component]
@@ -7888,23 +10497,33 @@ fn WelcomeRevealedCredentials(
     creds: HydratedClaimedCredentials,
     saved_confirmed: RwSignal<bool>,
     hydrated: RwSignal<bool>,
+    #[prop(optional)] pre_minted_vk: Option<Zeroizing<[u8; 32]>>,
 ) -> impl IntoView {
     let one_time_live = use_context::<OneTimeSecretLiveFlag>();
+    let initial_unconfirmed = !saved_confirmed.get_untracked();
     if let Some(flag) = one_time_live {
-        flag.0.set(true);
+        flag.0.set(initial_unconfirmed);
     }
-    #[cfg(feature = "hydrate")]
-    s3nomi_set_one_time_secret_live(true);
+    Effect::new(move |_| {
+        let unconfirmed = !saved_confirmed.get();
+        if let Some(flag) = one_time_live {
+            flag.0.set(unconfirmed);
+        }
+        #[cfg(feature = "hydrate")]
+        s3nomi_set_one_time_secret_live(unconfirmed);
+    });
 
-    // Mint the 256-bit Keyless Vault Key strictly in client-side hydrated WASM RAM (never on SSR).
+    // Use the pre-minted 256-bit Keyless Vault Key when passed from the claim handler so the
+    // auto-downloaded `.s3nomi-kit`, manual kit buttons, setup token, BIP-39 phrase, and pairing
+    // code share the exact same key; otherwise mint strictly in client-side hydrated WASM RAM.
     let local_vk: StoredValue<Option<Zeroizing<[u8; 32]>>> = StoredValue::new({
         #[cfg(feature = "hydrate")]
         {
-            crate::vault_kit::generate_nonzero_vault_key().ok()
+            pre_minted_vk.or_else(|| crate::vault_kit::generate_nonzero_vault_key().ok())
         }
         #[cfg(not(feature = "hydrate"))]
         {
-            None
+            pre_minted_vk
         }
     });
 
@@ -7963,6 +10582,20 @@ fn WelcomeRevealedCredentials(
     let app_sk = creds.secret_key.clone();
 
     view! {
+        <h1>{move || welcome_copy(active_locale()).revealed_h1}</h1>
+        <p class="alert" role="alert">
+            {move || render_prose_with_ltr_code(welcome_copy(active_locale()).revealed_alert)}
+        </p>
+        <WelcomeVaultKitPanel
+            endpoint_url=kit_ep
+            tenant_id=kit_tid
+            bucket=kit_bkt
+            access_key=kit_ak
+            secret_key=kit_sk
+            local_vk=local_vk
+            hydrated=hydrated
+            saved_confirmed=saved_confirmed
+        />
         {move || {
             let loc = active_locale();
             let w = welcome_copy(loc);
@@ -7981,10 +10614,6 @@ fn WelcomeRevealedCredentials(
             let tid_copy = Zeroizing::new(creds.tenant_id.clone());
 
             view! {
-                <h1>{w.revealed_h1}</h1>
-                <p class="alert" role="alert">
-                    {render_prose_with_ltr_code(w.revealed_alert)}
-                </p>
                 <div class="creds-card">
                     <h2>{w.revealed_card_h2}</h2>
                     <dl class="creds-grid">
@@ -8033,7 +10662,7 @@ fn WelcomeRevealedCredentials(
                             </span>
                         </dd>
                         <dt>{w.field_region}</dt>
-                        <dd><code dir="ltr">"us-east-1"</code></dd>
+                        <dd><code dir="ltr">"eu-north-1"</code></dd>
                         <dt>{w.field_tid}</dt>
                         <dd>
                             <span class="cred-dd-row">
@@ -8092,15 +10721,6 @@ fn WelcomeRevealedCredentials(
             }
             .into_any()
         }}
-        <WelcomeVaultKitPanel
-            endpoint_url=kit_ep
-            tenant_id=kit_tid
-            bucket=kit_bkt
-            access_key=kit_ak
-            secret_key=kit_sk
-            local_vk=local_vk
-            hydrated=hydrated
-        />
         <WelcomeAppQuickstart
             endpoint_url=app_ep
             tenant_id=app_tid
@@ -8109,53 +10729,8 @@ fn WelcomeRevealedCredentials(
             secret_claimable=false
             revealed_secret=app_sk
             hydrated=hydrated
+            saved_confirmed=saved_confirmed
         />
-        <div class="creds-confirm-box">
-            <label class="checkbox-row" for="confirm-secret-saved">
-                <input
-                    id="confirm-secret-saved"
-                    type="checkbox"
-                    prop:checked=move || saved_confirmed.get()
-                    on:change=move |ev| saved_confirmed.set(event_target_checked(&ev))
-                />
-                <span>{move || render_prose_with_ltr_code(welcome_copy(active_locale()).confirm_saved_checkbox)}</span>
-            </label>
-            <p id="confirm-secret-hint" class="fine">
-                {move || {
-                    let w = welcome_copy(active_locale());
-                    if saved_confirmed.get() {
-                        w.confirm_saved_recorded
-                    } else {
-                        w.confirm_saved_guard_active
-                    }
-                }}
-            </p>
-        </div>
-        {move || {
-            let loc = active_locale();
-            let w = welcome_copy(loc);
-            let ch = chrome_copy(loc);
-            if saved_confirmed.get() {
-                view! {
-                    <p><A href=preserve_view_mode_href(&loc.localize_path("/"), active_detail_mode()) exact=true {..} class="btn btn-ghost">{ch.back_to_home}</A></p>
-                }
-                .into_any()
-            } else {
-                view! {
-                    <p>
-                        <button
-                            type="button"
-                            class="btn btn-ghost"
-                            disabled=true
-                            aria-describedby="confirm-secret-hint"
-                        >
-                            {w.back_home_confirm_above_btn}
-                        </button>
-                    </p>
-                }
-                .into_any()
-            }
-        }}
     }
 }
 
@@ -8255,6 +10830,7 @@ fn Welcome() -> impl IntoView {
     let want_auto_download_env = RwSignal::new(AutoDownloadMode::None);
     let claim_error = RwSignal::new(Option::<String>::None);
     let claimed_creds = RwSignal::new(Option::<HydratedClaimedCredentials>::None);
+    let pre_minted_vk: StoredValue<Option<Zeroizing<[u8; 32]>>> = StoredValue::new(None);
     let saved_confirmed = RwSignal::new(false);
     let saved_pending_claim = RwSignal::new(Option::<(String, String)>::None);
 
@@ -8266,9 +10842,16 @@ fn Welcome() -> impl IntoView {
     let last_tracked_sid = StoredValue::new(String::new());
 
     #[cfg(feature = "hydrate")]
+    let welcome_one_time_live = use_context::<OneTimeSecretLiveFlag>();
+
+    #[cfg(feature = "hydrate")]
     {
         on_cleanup(move || {
-            s3nomi_set_unsaved_secret_guard(false);
+            s3nomi_set_quick_burn_guard("welcome", "");
+            s3nomi_set_one_time_secret_live(false);
+            if let Some(flag) = welcome_one_time_live {
+                flag.0.set(false);
+            }
             if let Some((tid, _)) = poll_timer.try_update_value(|slot| slot.take()).flatten() {
                 s3nomi_clear_timeout(tid);
             }
@@ -8276,6 +10859,11 @@ fn Welcome() -> impl IntoView {
             claimed_creds.update(|opt| {
                 if let Some(mut c) = opt.take() {
                     c.secret_key.zeroize();
+                }
+            });
+            let _ = pre_minted_vk.try_update_value(|slot| {
+                if let Some(mut z) = slot.take() {
+                    z.zeroize();
                 }
             });
         });
@@ -8334,18 +10922,49 @@ fn Welcome() -> impl IntoView {
                             c.secret_key.zeroize();
                         }
                     });
+                    let _ = pre_minted_vk.try_update_value(|slot| {
+                        if let Some(mut z) = slot.take() {
+                            z.zeroize();
+                        }
+                    });
                 }
             }
         });
 
-        // Arm `beforeunload` + capture-phase link confirmation whenever a one-time secret key is
-        // displayed in memory and the user has not yet checked the confirmation gate.
+        // Arm multi-vector leave confirmation (`beforeunload`, `click`, `popstate`, navigating
+        // `submit`) across both post-claim one-time secrets and pre-claim pending/ready sessions.
         Effect::new(move |_| {
             let sid = session_id();
             let has_active_secret =
                 claimed_creds.with(|opt| opt.as_ref().is_some_and(|c| c.session_id == sid));
             let confirmed = saved_confirmed.get();
-            s3nomi_set_unsaved_secret_guard(has_active_secret && !confirmed);
+            let guard_mode = if has_active_secret && !confirmed {
+                "secret"
+            } else if !sid.is_empty() && !has_active_secret {
+                let pending = if claim_in_flight.get() {
+                    true
+                } else {
+                    match order_res.get() {
+                        None | Some(Err(_)) => true,
+                        Some(Ok(v)) => {
+                            let ord = WelcomeOrderView::from_vec(&v);
+                            !is_terminal_non_claimable_welcome_status(
+                                &ord.status,
+                                ord.secret_claimable,
+                            )
+                        }
+                    }
+                };
+                if pending { "pending_claim" } else { "" }
+            } else {
+                ""
+            };
+            s3nomi_set_quick_burn_guard("welcome", guard_mode);
+            let keep_in_memory = !guard_mode.is_empty();
+            s3nomi_set_one_time_secret_live(keep_in_memory);
+            if let Some(flag) = welcome_one_time_live {
+                flag.0.set(keep_in_memory);
+            }
         });
 
         // Bounded exponential-backoff client polling (`order_res.refetch()`) up to `60s`.
@@ -8465,14 +11084,26 @@ fn Welcome() -> impl IntoView {
                 {move || {
                     let sid = session_id();
                     if let Some(creds) = claimed_creds.get().filter(|c| c.session_id == sid) {
-                        return view! {
-                            <WelcomeRevealedCredentials
-                                creds=creds
-                                saved_confirmed=saved_confirmed
-                                hydrated=hydrated
-                            />
-                        }
-                        .into_any();
+                        let vk_opt = pre_minted_vk.with_value(Clone::clone);
+                        return match vk_opt {
+                            Some(vk) => view! {
+                                <WelcomeRevealedCredentials
+                                    creds=creds
+                                    saved_confirmed=saved_confirmed
+                                    hydrated=hydrated
+                                    pre_minted_vk=vk
+                                />
+                            }
+                            .into_any(),
+                            None => view! {
+                                <WelcomeRevealedCredentials
+                                    creds=creds
+                                    saved_confirmed=saved_confirmed
+                                    hydrated=hydrated
+                                />
+                            }
+                            .into_any(),
+                        };
                     }
                     let loc = active_locale();
                     let w = welcome_copy(loc);
@@ -8758,6 +11389,15 @@ fn Welcome() -> impl IntoView {
                                             ) {
                                                 WireClaimOutcome::Claimed(creds_box) => {
                                                     let creds = *creds_box;
+                                                    let minted_vk: Option<Zeroizing<[u8; 32]>> =
+                                                        crate::vault_kit::generate_nonzero_vault_key()
+                                                            .ok();
+                                                    let _ = pre_minted_vk.try_update_value(|slot| {
+                                                        if let Some(mut old) = slot.take() {
+                                                            old.zeroize();
+                                                        }
+                                                        *slot = minted_vk.clone();
+                                                    });
                                                     match auto_dl {
                                                         AutoDownloadMode::Env => {
                                                             let env_buf =
@@ -8774,24 +11414,16 @@ fn Welcome() -> impl IntoView {
                                                             );
                                                         }
                                                         AutoDownloadMode::Kit => {
-                                                            let kit = ParsedRecoveryKitV1 {
-                                                                mode: KitMode::Conn,
-                                                                endpoint: creds.endpoint_url.clone(),
-                                                                tenant: creds.tenant_id.clone(),
-                                                                bucket: creds.bucket.clone(),
-                                                                access_key: creds.access_key.clone(),
-                                                                secret_key: creds
-                                                                    .secret_key
-                                                                    .as_str()
-                                                                    .to_owned(),
-                                                                vault_key: None,
-                                                                path_mode: ProfilePathMode::Siv,
-                                                            };
-                                                            if let Ok(kit_json) =
-                                                                kit.to_canonical_json_string()
+                                                            if let Some((kit, filename)) =
+                                                                build_auto_download_kit(
+                                                                    &creds,
+                                                                    minted_vk.as_ref(),
+                                                                )
+                                                                && let Ok(kit_json) =
+                                                                    kit.to_canonical_json_string()
                                                             {
                                                                 let _ = s3nomi_download_json_blob(
-                                                                    "s3nomi-connection-kit.s3nomi-kit",
+                                                                    filename,
                                                                     kit_json.as_str(),
                                                                 );
                                                             }
@@ -8871,7 +11503,7 @@ fn Welcome() -> impl IntoView {
                                             </span>
                                         </dd>
                                         <dt>{w.field_region}</dt>
-                                        <dd><code dir="ltr">"us-east-1"</code></dd>
+                                        <dd><code dir="ltr">"eu-north-1"</code></dd>
                                         <dt>{w.field_tid}</dt>
                                         <dd>
                                             <span class="cred-dd-row">
@@ -9049,7 +11681,7 @@ fn Welcome() -> impl IntoView {
                                                     </dd>
                                                 })}
                                                 <dt>{w.field_region}</dt>
-                                                <dd><code dir="ltr">"us-east-1"</code></dd>
+                                                <dd><code dir="ltr">"eu-north-1"</code></dd>
                                                 {(!order.tenant_id.is_empty()).then(|| view! {
                                                     <dt>{w.field_tid}</dt>
                                                     <dd>
@@ -9255,32 +11887,45 @@ fn Welcome() -> impl IntoView {
                                     }
                                 }}
                                 <div class="cta-row">
-                                    <form
-                                        class="inline-action-form"
-                                        method="get"
-                                        action=loc.localize_path("/welcome")
-                                        on:submit=move |ev| {
-                                            ev.prevent_default();
-                                            trigger_manual_refresh();
+                                    <Show
+                                        when=move || !hydrated.get()
+                                        fallback=move || {
+                                            timed_out().then(|| {
+                                                view! {
+                                                    <button
+                                                        class="btn btn-primary"
+                                                        type="button"
+                                                        disabled=is_refreshing
+                                                        aria-busy=move || if is_refreshing() { "true" } else { "false" }
+                                                        on:click=move |_| trigger_manual_refresh()
+                                                    >
+                                                        {move || {
+                                                            let w = welcome_copy(active_locale());
+                                                            if is_refreshing() {
+                                                                w.refreshing_status_btn
+                                                            } else {
+                                                                w.refresh_status_btn
+                                                            }
+                                                        }}
+                                                    </button>
+                                                }
+                                            })
                                         }
                                     >
-                                        <input type="hidden" name="session_id" value=sid_form />
-                                        <button
-                                            class="btn btn-primary"
-                                            type="submit"
-                                            disabled=is_refreshing
-                                            aria-busy=move || if is_refreshing() { "true" } else { "false" }
+                                        <form
+                                            class="inline-action-form"
+                                            method="get"
+                                            action=loc.localize_path("/welcome")
                                         >
-                                            {move || {
-                                                let w = welcome_copy(active_locale());
-                                                if is_refreshing() {
-                                                    w.refreshing_status_btn
-                                                } else {
-                                                    w.refresh_status_btn
-                                                }
-                                            }}
-                                        </button>
-                                    </form>
+                                            <input type="hidden" name="session_id" value=sid_form.clone() />
+                                            <button
+                                                class="btn btn-primary"
+                                                type="submit"
+                                            >
+                                                {move || welcome_copy(active_locale()).refresh_status_btn}
+                                            </button>
+                                        </form>
+                                    </Show>
                                 </div>
                             }.into_any()
                         }
@@ -9794,8 +12439,8 @@ mod tests {
                 || home_html.contains("export AWS_ENDPOINT_URL='https://s3.s3nomi.net'")
         );
         assert!(
-            home_html.contains("export AWS_DEFAULT_REGION=&#39;us-east-1&#39;")
-                || home_html.contains("export AWS_DEFAULT_REGION='us-east-1'")
+            home_html.contains("export AWS_DEFAULT_REGION=&#39;eu-north-1&#39;")
+                || home_html.contains("export AWS_DEFAULT_REGION='eu-north-1'")
         );
         assert!(home_html.contains("export S3NOMI_BUCKET="));
         assert_eq!(
@@ -11294,11 +13939,95 @@ mod tests {
         assert!(css.contains(".waiver-checkbox-row {\n  min-height: 3rem; min-width: 3rem;"));
         assert!(css.contains("text-align: start;"));
         assert!(css.contains("padding-inline:"));
+        assert!(css.contains(".tos-scrollwrap-box {"));
+        assert!(css.contains("max-height: 12rem; overflow-y: auto; overscroll-behavior: contain;"));
         assert!(
             css.contains(
-                ".checkout-waiver-box, .eligibility-note { border: 1px solid CanvasText; }"
+                ".card, .panel, .price-card, .creds-card, .toc, details, .checkout-waiver-box, .tos-scrollwrap-box, .eligibility-note { border: 1px solid CanvasText; }"
             )
         );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn checkout_forms_render_accessible_terms_scrollwrap_unlocked_for_no_js_ssr() {
+        let legal = crate::legal::LegalConfig::default();
+        let (_, home_html) = render_ssr_for_test("/", legal.clone(), "https://s3nomi.net").await;
+        let (_, pricing_html) = render_ssr_for_test("/pricing", legal, "https://s3nomi.net").await;
+
+        assert_eq!(home_html.matches("class=\"tos-scrollwrap-box\"").count(), 1);
+        assert_eq!(
+            pricing_html.matches("class=\"tos-scrollwrap-box\"").count(),
+            5,
+            "Annual, 1-Yr Pass, 6-Mo Starter Pass, Renew, and Top-Up forms must each render a ToS scrollwrap"
+        );
+        for html in [&home_html, &pricing_html] {
+            assert!(html.contains("role=\"region\""));
+            assert!(html.contains("tabindex=\"0\""));
+            assert!(html.contains("aria-live=\"polite\""));
+            assert!(html.contains("target=\"_blank\""));
+            assert!(html.contains("rel=\"noopener noreferrer\""));
+            assert!(html.contains("href=\"/terms\""));
+            assert!(html.contains("href=\"/privacy\""));
+            assert!(html.contains("final and non-refundable"));
+            let idx = html
+                .find("name=\"confirm_immediate_provisioning\"")
+                .unwrap();
+            let start = html[..idx].rfind('<').unwrap();
+            let end = idx + html[idx..].find('>').unwrap() + 1;
+            let cb_tag = &html[start..end];
+            assert!(
+                !cb_tag.contains("disabled=\"\"") && !cb_tag.contains("disabled "),
+                "raw No-JS SSR checkbox must remain enabled for progressive enhancement: {cb_tag}"
+            );
+        }
+        assert!(pricing_html.contains("id=\"topup-tos-scrollbox\""));
+        assert!(pricing_html.contains("id=\"renew-tos-scrollbox\""));
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pricing_annual_fallback_renders_prepaid_pass_callout_and_skip_zip_js_bridge() {
+        let legal = crate::legal::LegalConfig::default();
+        let (_, en_html) = render_ssr_for_test(
+            "/pricing?annual_fallback=1",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(en_html.contains("class=\"prepaid-fallback-callout\""));
+        assert!(en_html.contains("href=\"#prepaid-pass\""));
+        assert!(en_html.contains("href=\"#starter-pass\""));
+        assert!(en_html.contains("Switch to 1-Year Prepaid Pass"));
+        assert!(en_html.contains("Switch to 6-Month Starter Pass"));
+
+        let (_, es_html) = render_ssr_for_test(
+            "/es/pricing?annual_fallback=1",
+            legal.clone(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(es_html.contains("class=\"prepaid-fallback-callout\""));
+        assert!(es_html.contains("Cambiar al pase prepagado de 1 año"));
+
+        let (_, ar_html) =
+            render_ssr_for_test("/ar/pricing?annual_fallback=1", legal, "https://s3nomi.net").await;
+        assert!(ar_html.contains("class=\"prepaid-fallback-callout\""));
+        assert!(ar_html.contains("التبديل إلى بطاقة سنة واحدة"));
+
+        let (_, clean_html) = render_ssr_for_test(
+            "/pricing",
+            crate::legal::LegalConfig::default(),
+            "https://s3nomi.net",
+        )
+        .await;
+        assert!(!clean_html.contains("class=\"prepaid-fallback-callout\""));
+
+        // Verify inline JS bridge configures postalCode:'never' and passes empty postal_code when enabled.
+        let src = include_str!("app.rs");
+        assert!(src.contains("postalCode: 'never'"));
+        assert!(src.contains("postal_code: ''"));
+        assert!(src.contains("payment_method_data"));
     }
 
     #[cfg(feature = "ssr")]
@@ -13053,6 +15782,88 @@ mod tests {
             assert!(revealed_html.contains("id=\"welcome-vault-kit\""));
             assert!(!revealed_html.contains("id=\"rotate-vault-kit\""));
             assert!(!revealed_html.contains("s3nomi-rotation-kit.s3nomi-kit"));
+            // Card order: 1-Click Vault Kit panel MUST appear before S3 Account & Access Keys card.
+            let kit_pos = revealed_html
+                .find("id=\"welcome-vault-kit\"")
+                .expect("missing welcome-vault-kit");
+            let s3_card_h2_html = welcome_copy(SiteLocale::En)
+                .revealed_card_h2
+                .replace('&', "&amp;");
+            let s3_card_pos = revealed_html
+                .find(&s3_card_h2_html)
+                .expect("missing S3 Account & Access Keys card");
+            let quickstart_pos = revealed_html
+                .find("id=\"app-quickstart\"")
+                .expect("missing app-quickstart");
+            assert!(
+                kit_pos < s3_card_pos && s3_card_pos < quickstart_pos,
+                "expected welcome-vault-kit < S3 Account & Access Keys < app-quickstart"
+            );
+            // Redundant Back to Home button MUST be removed on revealed credentials view.
+            assert!(!revealed_html.contains(chrome_copy(SiteLocale::En).back_to_home));
+            assert!(
+                !revealed_html.contains(welcome_copy(SiteLocale::En).back_home_confirm_above_btn)
+            );
+            // Before confirmation, Download App & Open Web Vault buttons are click-wrapped (disabled).
+            assert!(revealed_html.contains("aria-disabled=\"true\""));
+            assert!(revealed_html.contains("id=\"confirm-secret-saved\""));
+            assert!(revealed_html.contains("id=\"confirm-secret-saved-quickstart\""));
+            // Once confirmed, both button rows unlock as target="_blank" links.
+            let revealed_confirmed_html = view! {
+                <WelcomeRevealedCredentials
+                    creds=HydratedClaimedCredentials {
+                        session_id: "cs_live_67_welcome_only_0001".to_string(),
+                        order_type: "new".to_string(),
+                        tenant_id: "cus_67_welcome".to_string(),
+                        bucket: "sn-67-welcome".to_string(),
+                        access_key: "AKIA67WELCOME0000001".to_string(),
+                        secret_key: Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string()),
+                        endpoint_url: "https://s3.s3nomi.net".to_string(),
+                        quota_gb: 100,
+                        monthly_quota_bytes: 9_019_431_321,
+                        yearly_quota_bytes: 107_374_182_400,
+                    }
+                    saved_confirmed=RwSignal::new(true)
+                    hydrated=hydrated
+                />
+            }
+            .to_html();
+            assert!(!revealed_confirmed_html.contains("aria-disabled=\"true\""));
+            assert!(
+                revealed_confirmed_html.contains("href=\"/download\" target=\"_blank\""),
+                "expected unlocked /download target=_blank link"
+            );
+            assert!(
+                revealed_confirmed_html.contains("href=\"/download#platforms\" target=\"_blank\""),
+                "expected unlocked /download#platforms target=_blank link"
+            );
+            // Auto-downloaded .s3nomi-kit carries KitMode::Claim with matching vault_key when minted.
+            let sample_vk = Zeroizing::new([0x42u8; 32]);
+            let sample_creds = HydratedClaimedCredentials {
+                session_id: "cs_live_67_welcome_only_0001".to_string(),
+                order_type: "new".to_string(),
+                tenant_id: "cus_67_welcome".to_string(),
+                bucket: "sn-67-welcome".to_string(),
+                access_key: "AKIA67WELCOME0000001".to_string(),
+                secret_key: Zeroizing::new("SECRET_67_WELCOME_0123456789ABCDEFGHIJ".to_string()),
+                endpoint_url: "https://s3.s3nomi.net".to_string(),
+                quota_gb: 100,
+                monthly_quota_bytes: 9_019_431_321,
+                yearly_quota_bytes: 107_374_182_400,
+            };
+            let (claim_kit, claim_fname) =
+                build_auto_download_kit(&sample_creds, Some(&sample_vk))
+                    .expect("expected valid claim kit");
+            assert_eq!(claim_kit.mode, KitMode::Claim);
+            assert_eq!(claim_kit.vault_key, Some(*sample_vk));
+            assert_eq!(claim_fname, "s3nomi-recovery-kit.s3nomi-kit");
+            let claim_json = claim_kit.to_canonical_json_string().unwrap();
+            assert!(claim_json.contains("\"m\":\"claim\""));
+            let (conn_kit, conn_fname) =
+                build_auto_download_kit(&sample_creds, None).expect("expected valid conn kit");
+            assert_eq!(conn_kit.mode, KitMode::Conn);
+            assert_eq!(conn_kit.vault_key, None);
+            assert_eq!(conn_fname, "s3nomi-connection-kit.s3nomi-kit");
 
             let rotated_reveal_html = view! {
                 <RotatedCredentialsReveal
@@ -13520,6 +16331,7 @@ mod tests {
         let invite_gate = crate::legal::CheckoutGatePublicConfig {
             checkout_paused: false,
             beta_invite_required: true,
+            devnet_alpha_mode: false,
         };
         for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
             let (_, html) = render_ssr_for_test_with_release_and_gate(
@@ -13546,6 +16358,7 @@ mod tests {
         let paused_gate = crate::legal::CheckoutGatePublicConfig {
             checkout_paused: true,
             beta_invite_required: false,
+            devnet_alpha_mode: false,
         };
         for prefix in ["", "/es", "/ar", "/zh", "/ru", "/hi"] {
             let (_, html) = render_ssr_for_test_with_release_and_gate(
@@ -13640,6 +16453,429 @@ mod tests {
             assert!(
                 !prod_part.contains("<leptos_meta::Html"),
                 "{name} must not render `<leptos_meta::Html` under a target-specific cfg gate (causes `()` `<!>` vs `HtmlView` `<body>` hydration cursor mismatch)"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_checkout_session_id_accepts_pei_and_cs_while_rejecting_bare_pi() {
+        let cap43 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_";
+        assert_eq!(cap43.len(), 43);
+        let pei_test = format!("pei_test_{cap43}_pi_3Test12345");
+        let pei_live = format!("pei_live_{cap43}_pi_3Live12345");
+        assert!(is_valid_ui_checkout_session_id("cs_test_a1B2c3D4e5"));
+        assert!(is_valid_ui_checkout_session_id(&pei_test));
+        assert!(is_valid_ui_checkout_session_id(&pei_live));
+        assert!(!is_valid_ui_checkout_session_id("pi_3Test12345"));
+        assert!(!is_valid_ui_checkout_session_id("in_1Test12345"));
+        assert!(!is_valid_ui_checkout_session_id("evt_1Test12345"));
+        assert!(!is_valid_ui_checkout_session_id(
+            "pei_test_short_pi_3Test12345"
+        ));
+    }
+
+    #[test]
+    fn optional_receipt_email_validation_allows_blank_and_rejects_malformed() {
+        assert!(is_valid_optional_receipt_email(""));
+        assert!(is_valid_optional_receipt_email("   "));
+        assert!(is_valid_optional_receipt_email("alice@example.com"));
+        assert!(is_valid_optional_receipt_email("a+b.c@sub.domain.co"));
+        assert!(!is_valid_optional_receipt_email("not-an-email"));
+        assert!(!is_valid_optional_receipt_email("alice@localhost"));
+        assert!(!is_valid_optional_receipt_email("alice @example.com"));
+        assert!(!is_valid_optional_receipt_email("alice@example.c"));
+        assert!(!is_valid_optional_receipt_email("a@@example.com"));
+    }
+
+    #[test]
+    fn parse_wire_payment_element_response_requires_matching_pi_client_secret_prefix() {
+        let cap43 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_";
+        let sid = format!("pei_test_{cap43}_pi_3Expected123");
+        let claim_url = format!("https://s3nomi.net/welcome?session_id={sid}");
+        let sep = WIRE_CLAIM_SEP.to_string();
+        let valid_raw = [
+            "200",
+            "ok",
+            "payment_element",
+            &sid,
+            &claim_url,
+            "pi_3Expected123_secret_AbCdEfGhIjKl1234",
+            "pk_test_ValidPublishableKey1234",
+            "10000",
+            "usd",
+            "",
+            "",
+        ]
+        .join(&sep);
+        assert!(matches!(
+            parse_wire_payment_element_response_for_locale(SiteLocale::En, &valid_raw),
+            WireCheckoutOutcome::PaymentElement(_)
+        ));
+        let mismatch_raw = [
+            "200",
+            "ok",
+            "payment_element",
+            &sid,
+            &claim_url,
+            "pi_3Different999_secret_AbCdEfGhIjKl1234",
+            "pk_test_ValidPublishableKey1234",
+            "10000",
+            "usd",
+            "",
+            "",
+        ]
+        .join(&sep);
+        assert!(matches!(
+            parse_wire_payment_element_response_for_locale(SiteLocale::En, &mismatch_raw),
+            WireCheckoutOutcome::Error(_)
+        ));
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn devnet_alpha_mode_renders_banner_across_routes_and_hydrates_meta_tag() {
+        let legal = crate::legal::LegalConfig::default();
+        let rel = crate::download::AppReleaseConfig::default();
+        let alpha_gate = crate::legal::CheckoutGatePublicConfig {
+            checkout_paused: false,
+            beta_invite_required: true,
+            devnet_alpha_mode: true,
+        };
+        for path in [
+            "/",
+            "/pricing",
+            "/es/docs",
+            "/ar/download",
+            "/zh/mission",
+            "/ru/faq",
+            "/hi/privacy",
+        ] {
+            let (_, html) = render_ssr_for_test_with_release_and_gate(
+                path,
+                legal.clone(),
+                rel.clone(),
+                alpha_gate,
+                "https://s3nomi.net",
+            )
+            .await;
+            assert!(
+                !html.contains("pe-promo-box"),
+                "{path} must omit promo code input UI"
+            );
+            assert!(
+                html.contains("name=\"s3nomi-devnet-alpha\" content=\"true\""),
+                "{path} must emit s3nomi-devnet-alpha=true meta tag"
+            );
+            assert!(
+                html.contains("class=\"alpha-test-banner\""),
+                "{path} must render global alpha-test-banner"
+            );
+            if path == "/pricing" {
+                assert!(
+                    !html.contains("name=\"skip_stripe\""),
+                    "/pricing must not expose skip_stripe button in UI"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn stripe_ip_disclosure_vpn_guidance_and_cross_border_rule_render_in_plain_and_advanced_views()
+     {
+        let legal = crate::legal::LegalConfig::default();
+        let rel = crate::download::AppReleaseConfig::default();
+        let gate = crate::legal::CheckoutGatePublicConfig::default();
+        let required_vpns = ["Obscura VPN", "Mullvad VPN", "IVPN", "Proton VPN"];
+        let forbidden_old_advice = [
+            "regular wi-fi or cellular",
+            "standard wi-fi or cellular",
+            "wi-fi o celular normal",
+            "wi-fi أو خلوي عادي",
+            "普通 wi-fi",
+            "обычную сеть wi-fi",
+            "обычный wi-fi",
+            "सामान्य wi-fi",
+        ];
+        let english_only_leaks = [
+            "Stripe is NOT zero-IP",
+            "read this before paying",
+            "Agree &amp; Continue",
+            "Agree & Continue",
+            "Switch to 1-Year Prepaid Pass",
+            "Unregistered prepaid debit / gift card",
+        ];
+        for loc in crate::i18n::ALL_LOCALES {
+            let pfx = loc.path_prefix();
+            for suffix in [
+                "/pricing",
+                "/pricing?view=advanced",
+                "/faq",
+                "/faq?view=advanced",
+                "/privacy",
+                "/privacy?view=advanced",
+            ] {
+                let path = format!("{pfx}{suffix}");
+                let (status, html) = render_ssr_for_test_with_release_and_gate(
+                    &path,
+                    legal.clone(),
+                    rel.clone(),
+                    gate,
+                    "https://s3nomi.net",
+                )
+                .await;
+                assert_eq!(status, 200, "{path} must return 200 OK");
+                let lower = html.to_lowercase();
+                for old in forbidden_old_advice {
+                    assert!(
+                        !lower.contains(old),
+                        "{path} must not contain old Wi-Fi fallback advice: {old}"
+                    );
+                }
+                assert!(
+                    html.contains("Stripe Radar"),
+                    "{path} must disclose Stripe Radar telemetry"
+                );
+                assert!(
+                    html.contains("s3nomi LLC"),
+                    "{path} must name US merchant s3nomi LLC"
+                );
+                for vpn in required_vpns {
+                    assert!(html.contains(vpn), "{path} must recommend {vpn}");
+                }
+                if loc == SiteLocale::En {
+                    assert!(
+                        html.contains("NOT zero-IP") || html.contains("not zero-IP"),
+                        "{path} must disclose that Stripe is NOT zero-IP"
+                    );
+                    assert!(
+                        lower.contains("cross-border"),
+                        "{path} must disclose the US-merchant cross-border prepaid card rule"
+                    );
+                } else {
+                    for leak in english_only_leaks {
+                        assert!(
+                            !html.contains(leak),
+                            "{path} ({loc:?}) must not leak English-only string: {leak}"
+                        );
+                    }
+                    assert!(
+                        html.contains(pricing_copy(loc).stripe_privacy_heading)
+                            || html.contains(pricing_simple_copy(loc).stripe_privacy_heading)
+                            || html.contains(
+                                crate::i18n::legal_simple::privacy_plain_summary(loc).heading
+                            )
+                            || html.contains(faq_copy(loc).q13_giftcard_tor_q)
+                            || html.contains("Obscura VPN"),
+                        "{path} must render localized content"
+                    );
+                }
+                if suffix.starts_with("/pricing") {
+                    assert!(
+                        html.contains("id=\"payment-privacy\""),
+                        "{path} must render dedicated #payment-privacy callout"
+                    );
+                    let expected_heading = if suffix.contains("view=advanced") {
+                        pricing_copy(loc).stripe_privacy_heading
+                    } else {
+                        pricing_simple_copy(loc).stripe_privacy_heading
+                    };
+                    let expected_escaped = expected_heading.replace('&', "&amp;");
+                    assert!(
+                        html.contains(expected_heading) || html.contains(&expected_escaped),
+                        "{path} must render localized heading: {expected_heading}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn terms_overlay_stacks_privacy_key_points_in_plain_and_full_privacy_in_advanced_without_duplicate_ids()
+     {
+        use leptos::prelude::RenderHtml;
+        for loc in crate::i18n::ALL_LOCALES {
+            for is_adv in [false, true] {
+                let mode = if is_adv {
+                    crate::i18n::DetailMode::Advanced
+                } else {
+                    crate::i18n::DetailMode::Simple
+                };
+                let owner = leptos::reactive::owner::Owner::new();
+                let html = owner.with(|| {
+                    provide_context(leptos_router::location::RequestUrl::new("/"));
+                    provide_context(crate::i18n::InMemoryLocaleOverride(RwSignal::new(Some(
+                        loc,
+                    ))));
+                    provide_context(crate::i18n::InMemoryDetailModeOverride(RwSignal::new(
+                        Some(mode),
+                    )));
+                    view! {
+                        <Router>
+                            <crate::legal::TermsOverlayContent />
+                        </Router>
+                    }
+                    .to_html()
+                });
+                assert!(
+                    !html.contains("adv-prompt-row"),
+                    "overlay ({loc:?}, adv={is_adv}) must omit inline advanced-switch prompt rows"
+                );
+                let terms_c = crate::i18n::legal::terms_copy(loc);
+                let priv_c = crate::i18n::legal::privacy_copy(loc);
+                let terms_sum = crate::i18n::legal_simple::terms_plain_summary(loc);
+                let priv_sum = crate::i18n::legal_simple::privacy_plain_summary(loc);
+                let limits_sum = crate::i18n::legal_simple::limits_plain_summary(loc);
+                let terms_h2_esc = terms_c.h2_1.replace('&', "&amp;");
+                assert!(
+                    html.contains(terms_c.h2_1) || html.contains(&terms_h2_esc),
+                    "overlay ({loc:?}, adv={is_adv}) must include full Terms"
+                );
+                let priv_h1_esc = priv_c.h1.replace('&', "&amp;");
+                assert!(
+                    html.contains(priv_c.h1) || html.contains(&priv_h1_esc),
+                    "overlay ({loc:?}, adv={is_adv}) must include Privacy heading"
+                );
+                if is_adv {
+                    assert!(
+                        !html.contains("legal-summary-panel"),
+                        "advanced overlay ({loc:?}) must omit plain key-point summary cards"
+                    );
+                    let priv_h2_esc = priv_c.h2_2.replace('&', "&amp;");
+                    assert!(
+                        html.contains(priv_c.h2_2) || html.contains(&priv_h2_esc),
+                        "advanced overlay ({loc:?}) must include full Privacy Policy body"
+                    );
+                    let limits_h3_esc = priv_c.s4_limits_h3.replace('&', "&amp;");
+                    assert!(
+                        html.contains(priv_c.s4_limits_h3) || html.contains(&limits_h3_esc),
+                        "advanced overlay ({loc:?}) must include technical limits section"
+                    );
+                } else {
+                    assert_eq!(
+                        html.matches("legal-summary-panel").count(),
+                        3,
+                        "plain overlay ({loc:?}) must render Terms + Privacy + Limits key-point cards"
+                    );
+                    assert!(
+                        html.contains(&terms_sum.heading.replace('&', "&amp;")),
+                        "plain overlay ({loc:?}) must include Terms key points heading"
+                    );
+                    assert!(
+                        html.contains(&priv_sum.heading.replace('&', "&amp;")),
+                        "plain overlay ({loc:?}) must include Privacy key points heading"
+                    );
+                    assert!(
+                        html.contains(&limits_sum.heading.replace('&', "&amp;")),
+                        "plain overlay ({loc:?}) must include Limits key points heading"
+                    );
+                }
+                let mut seen_ids = std::collections::HashSet::new();
+                let mut rest = html.as_str();
+                while let Some(pos) = rest.find(" id=\"") {
+                    rest = &rest[pos + 5..];
+                    if let Some(end) = rest.find('"') {
+                        let id = &rest[..end];
+                        assert!(
+                            seen_ids.insert(id.to_owned()),
+                            "overlay ({loc:?}, adv={is_adv}) emitted duplicate HTML id=\"{id}\""
+                        );
+                        rest = &rest[end + 1..];
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quick_burn_guard_covers_all_exit_vectors_six_locales_and_terminal_welcome_statuses() {
+        let src = include_str!("app.rs");
+        for needle in [
+            "const s3nomiGuardSources = new Map();",
+            "export function s3nomi_set_quick_burn_guard(sourceId, mode)",
+            "export function s3nomi_allow_programmatic_navigation()",
+            "export function s3nomi_clear_allow_programmatic_navigation()",
+            "function s3nomiOnBeforeUnload(ev)",
+            "function s3nomiOnPopstateCapture(ev)",
+            "function s3nomiOnDocClickCapture(ev)",
+            "function s3nomiOnDocSubmitBubble(ev)",
+            "window.addEventListener('popstate', s3nomiOnPopstateCapture, true);",
+            "document.addEventListener('submit', s3nomiOnDocSubmitBubble, false);",
+            "data-s3nomi-allow-leave=\"1\"",
+            "s3nomi_set_quick_burn_guard(\"payment_element\", \"pending_claim\")",
+            "s3nomi_set_quick_burn_guard(\"claim_ticket\", \"pending_claim\")",
+            "s3nomi_set_quick_burn_guard(\"pairing\", if active { \"secret\" } else { \"\" })",
+            "s3nomi_set_quick_burn_guard(\"welcome\", guard_mode)",
+        ] {
+            assert!(
+                src.contains(needle),
+                "quick-burn leave guard missing required piece: {needle}"
+            );
+        }
+        for locale_key in ["es:", "ar:", "zh:", "ru:", "hi:"] {
+            assert!(
+                src.matches(&format!("  {locale_key} '")).count() >= 2,
+                "expected both pending_claim and secret localized guard prompts for {locale_key}"
+            );
+        }
+        assert!(is_terminal_non_claimable_welcome_status(
+            "provisioned",
+            false
+        ));
+        assert!(!is_terminal_non_claimable_welcome_status(
+            "provisioned",
+            true
+        ));
+        for terminal in [
+            "claimed",
+            "failed",
+            "not_found",
+            "expired",
+            "refunded_eea_excluded",
+            "refunded_prepaid_cap_exceeded",
+            "refunded",
+            "revoked",
+            "topup_applied",
+            "renewed",
+        ] {
+            assert!(
+                is_terminal_non_claimable_welcome_status(terminal, false),
+                "{terminal} must be terminal"
+            );
+        }
+        for pending in [
+            "pending",
+            "provisioning",
+            "ready",
+            "awaiting_async_payment",
+            "rate_limited",
+            "temporarily_unavailable",
+        ] {
+            assert!(
+                !is_terminal_non_claimable_welcome_status(pending, false),
+                "{pending} must stay guarded"
+            );
+        }
+    }
+
+    #[test]
+    fn privacy_and_law_enforcement_avoid_jargon_ingests_stores_wording_across_all_six_locales() {
+        for loc in crate::i18n::ALL_LOCALES {
+            let p = crate::i18n::legal::privacy_copy(loc);
+            let le = crate::i18n::legal::law_enforcement_copy(loc);
+            let lower_intro = p.intro_after_company.to_lowercase();
+            assert!(
+                !lower_intro.contains("ingests, stores") && !lower_intro.contains("zero-ip ram"),
+                "privacy intro_after_company ({loc:?}) must use clear human wording"
+            );
+            assert!(
+                !p.h2_2.to_lowercase().contains("zero-ip ram"),
+                "privacy h2_2 ({loc:?}) must avoid jargon Zero-IP RAM"
+            );
+            assert!(
+                !le.s2_p.to_lowercase().contains("ingests, stores"),
+                "law enforcement s2_p ({loc:?}) must avoid jargon ingests, stores"
             );
         }
     }

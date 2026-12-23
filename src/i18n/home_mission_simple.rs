@@ -23,6 +23,9 @@ pub struct HomeSimpleCopy {
     pub price_per_year: &'static str,
     pub plan_ticks: [&'static str; 6],
     pub plan_fine_print: &'static str,
+    pub plan_other_plans_before: &'static str,
+    pub plan_other_plans_link_label: &'static str,
+    pub plan_other_plans_after: &'static str,
     pub features_h2: &'static str,
     pub feature_cards: [(&'static str, &'static str); 6],
     pub adv_prompt_features: &'static str,
@@ -63,6 +66,9 @@ const HOME_SIMPLE_EN: HomeSimpleCopy = HomeSimpleCopy {
         "Helps fund ongoing work on a mathematically verified storage node",
     ],
     plan_fine_print: "About $8.33/month, billed once a year — no surprise overage fees.",
+    plan_other_plans_before: "Need a one-time pass or another option? ",
+    plan_other_plans_link_label: "View all plans & pricing",
+    plan_other_plans_after: ".",
     features_h2: "Private by design, simple to use",
     feature_cards: [
         (
@@ -128,6 +134,9 @@ const HOME_SIMPLE_ES: HomeSimpleCopy = HomeSimpleCopy {
         "Ayuda a financiar el trabajo continuo en un nodo de almacenamiento verificado matemáticamente",
     ],
     plan_fine_print: "Aprox. $8.33/mes, facturado una vez al año — sin cargos sorpresa por exceso.",
+    plan_other_plans_before: "¿Necesitas un pase de un solo pago u otra opción? ",
+    plan_other_plans_link_label: "Ver todos los planes y precios",
+    plan_other_plans_after: ".",
     features_h2: "Privado por diseño, fácil de usar",
     feature_cards: [
         (
@@ -193,6 +202,9 @@ const HOME_SIMPLE_AR: HomeSimpleCopy = HomeSimpleCopy {
         "يساعد في تمويل العمل المستمر على عقدة تخزين متحقق منها رياضيًا",
     ],
     plan_fine_print: "نحو 8.33 دولار شهريًا، تُفوتر مرة واحدة سنويًا — دون رسوم تجاوز مفاجئة.",
+    plan_other_plans_before: "هل تحتاج إلى باقة لمرة واحدة أو خيار آخر؟ ",
+    plan_other_plans_link_label: "عرض جميع الخطط والأسعار",
+    plan_other_plans_after: ".",
     features_h2: "خاص بالتصميم، وسهل الاستخدام",
     feature_cards: [
         (
@@ -258,6 +270,9 @@ const HOME_SIMPLE_ZH: HomeSimpleCopy = HomeSimpleCopy {
         "助力资助经过数学验证的新一代存储节点研发",
     ],
     plan_fine_print: "约 $8.33/月，按年计费 — 没有意外的超额费用。",
+    plan_other_plans_before: "需要一次性方案或其他选择吗？",
+    plan_other_plans_link_label: "查看所有方案与价格",
+    plan_other_plans_after: "。",
     features_h2: "天生私密，简单好用",
     feature_cards: [
         (
@@ -323,6 +338,9 @@ const HOME_SIMPLE_RU: HomeSimpleCopy = HomeSimpleCopy {
         "Помогает финансировать работу над математически проверяемым узлом хранения",
     ],
     plan_fine_print: "Около $8.33/мес при оплате раз в год — без неожиданных доплат за превышение.",
+    plan_other_plans_before: "Нужен разовый пропуск или другой вариант? ",
+    plan_other_plans_link_label: "Посмотреть все тарифы и цены",
+    plan_other_plans_after: ".",
     features_h2: "Приватность в основе, простота в работе",
     feature_cards: [
         (
@@ -388,6 +406,9 @@ const HOME_SIMPLE_HI: HomeSimpleCopy = HomeSimpleCopy {
         "गणितीय रूप से जाँचे गए स्टोरेज नोड के निर्माण में योगदान देता है",
     ],
     plan_fine_print: "लगभग $8.33/माह, साल में एक बार बिल — कोई अचानक अतिरिक्त शुल्क नहीं।",
+    plan_other_plans_before: "एक-बारगी पास या कोई अन्य विकल्प चाहिए? ",
+    plan_other_plans_link_label: "सभी योजनाएँ और मूल्य देखें",
+    plan_other_plans_after: "।",
     features_h2: "डिज़ाइन से निजी, उपयोग में आसान",
     feature_cards: [
         (

@@ -1170,3 +1170,247 @@ async fn production_startup_accepts_file_only_secrets_and_rejects_bad_or_conflic
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn public_https_devnet_alpha_and_release_loopback_devnet_enforce_fail_closed_startup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    async fn assert_starts_and_responds_healthz(vars: &[(&str, &str)]) {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let site_addr = format!("127.0.0.1:{port}");
+        let mut cmd = Command::new(bin_path());
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1")
+            .env("LEPTOS_OUTPUT_NAME", "s3nomi_site")
+            .env("LEPTOS_SITE_ADDR", &site_addr)
+            .env("LEPTOS_SITE_ROOT", "target/site")
+            .env("LEPTOS_SITE_PKG_DIR", "pkg")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in vars {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().expect("spawn s3nomi_site");
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(s3nomi_site::stripe::build_pq_rustls_client_config().unwrap())
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let mut ok = false;
+        for _ in 0..40 {
+            if let Ok(Some(status)) = child.try_wait() {
+                let out = child.wait_with_output().unwrap();
+                panic!(
+                    "expected server to stay running, exited with {status}\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            if let Ok(resp) = client
+                .get(format!("http://{site_addr}/healthz"))
+                .send()
+                .await
+                && resp.status() == reqwest::StatusCode::OK
+            {
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(ok, "server did not answer /healthz for vars={vars:?}");
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "s3nomi-devnet-alpha-startup-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let orders_path = tmp_dir.join("orders.jsonl");
+    let orders_str = orders_path.to_string_lossy().into_owned();
+    let test_sk_path = tmp_dir.join("stripe_test_sk.key");
+    let test_wh_path = tmp_dir.join("stripe_test_wh.key");
+    let invite_path = tmp_dir.join("beta_invite.key");
+    let blind_path = tmp_dir.join("blind_index.key");
+    let admin_path = tmp_dir.join("admin_token.key");
+    for (p, content) in [
+        (&test_sk_path, "sk_test_public_alpha_secret_12345\n"),
+        (&test_wh_path, "whsec_public_alpha_webhook_12345\n"),
+        (&invite_path, "ALPHA-INVITE-ONE\n"),
+        (
+            &blind_path,
+            "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff\n",
+        ),
+        (&admin_path, "alpha_admin_token_value_12345\n"),
+    ] {
+        std::fs::write(p, content).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o400)).unwrap();
+    }
+
+    let test_sk_str = test_sk_path.to_string_lossy().into_owned();
+    let test_wh_str = test_wh_path.to_string_lossy().into_owned();
+    let invite_str = invite_path.to_string_lossy().into_owned();
+    let blind_str = blind_path.to_string_lossy().into_owned();
+    let admin_str = admin_path.to_string_lossy().into_owned();
+
+    // 1. Public HTTPS devnet alpha boots cleanly with file-backed STRIPE_TEST_* secrets, invite verifier,
+    //    and omitted S3NOMI_SHA256_* digests (logging warnings instead of exiting).
+    assert_starts_and_responds_healthz(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("S3NOMI_DEVNET", "true"),
+        ("SITE_URL", "https://alpha.s3nomi.net"),
+        ("STRIPE_TEST_SECRET_KEY_FILE", &test_sk_str),
+        ("STRIPE_TEST_WEBHOOK_SECRET_FILE", &test_wh_str),
+        ("STRIPE_TEST_PUBLISHABLE_KEY", "pk_test_alpha_pub_12345"),
+        ("STRIPE_AUTOMATIC_TAX", "false"),
+        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
+        ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("LEGAL_COMPANY_NAME", "s3nomi LLC"),
+        ("LEGAL_COMPANY_ADDRESS", "Bremerton, WA"),
+        ("LEGAL_GOVERNING_STATE", "Washington"),
+        ("LEGAL_CONTACT_EMAIL", "legal@s3nomi.net"),
+        ("ORDERS_FILE", &orders_str),
+    ])
+    .await;
+
+    // 2. Public HTTPS devnet alpha boots cleanly with empty Stripe keys for skip_stripe-only testing.
+    assert_starts_and_responds_healthz(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("S3NOMI_DEVNET", "true"),
+        ("SITE_URL", "https://alpha.s3nomi.net"),
+        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
+        ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("LEGAL_COMPANY_NAME", "s3nomi LLC"),
+        ("LEGAL_COMPANY_ADDRESS", "Bremerton, WA"),
+        ("LEGAL_GOVERNING_STATE", "Washington"),
+        ("LEGAL_CONTACT_EMAIL", "legal@s3nomi.net"),
+        ("ORDERS_FILE", &orders_str),
+    ])
+    .await;
+
+    // 3. Public HTTPS devnet alpha fails closed when no invite verifier is configured.
+    let (code_no_invite, out_no_invite) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("S3NOMI_DEVNET", "true"),
+        ("SITE_URL", "https://alpha.s3nomi.net"),
+        ("STRIPE_TEST_SECRET_KEY_FILE", &test_sk_str),
+        ("STRIPE_TEST_WEBHOOK_SECRET_FILE", &test_wh_str),
+        ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
+        ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("LEGAL_COMPANY_NAME", "s3nomi LLC"),
+        ("LEGAL_COMPANY_ADDRESS", "Bremerton, WA"),
+        ("LEGAL_GOVERNING_STATE", "Washington"),
+        ("LEGAL_CONTACT_EMAIL", "legal@s3nomi.net"),
+        ("ORDERS_FILE", &orders_str),
+    ])
+    .await;
+    assert_eq!(code_no_invite, Some(1), "output:\n{out_no_invite}");
+    assert!(
+        out_no_invite.contains("S3NOMI_BETA_INVITE_CODE"),
+        "{out_no_invite}"
+    );
+
+    // 4. Public HTTPS devnet alpha fails closed on live sk_live_ / pk_live_ keys.
+    let (code_live_sk, out_live_sk) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("S3NOMI_DEVNET", "true"),
+        ("SITE_URL", "https://alpha.s3nomi.net"),
+        ("STRIPE_SECRET_KEY", "sk_live_forbidden_in_devnet_12345"),
+        ("STRIPE_WEBHOOK_SECRET", "whsec_public_alpha_webhook_12345"),
+        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
+        ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("LEGAL_COMPANY_NAME", "s3nomi LLC"),
+        ("LEGAL_COMPANY_ADDRESS", "Bremerton, WA"),
+        ("LEGAL_GOVERNING_STATE", "Washington"),
+        ("LEGAL_CONTACT_EMAIL", "legal@s3nomi.net"),
+        ("ORDERS_FILE", &orders_str),
+    ])
+    .await;
+    assert_eq!(code_live_sk, Some(1), "output:\n{out_live_sk}");
+    assert!(out_live_sk.contains("S3NOMI_DEVNET=true"), "{out_live_sk}");
+
+    let (code_live_pk, out_live_pk) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("S3NOMI_DEVNET", "true"),
+        ("SITE_URL", "https://alpha.s3nomi.net"),
+        ("STRIPE_TEST_SECRET_KEY_FILE", &test_sk_str),
+        ("STRIPE_TEST_WEBHOOK_SECRET_FILE", &test_wh_str),
+        (
+            "STRIPE_PUBLISHABLE_KEY",
+            "pk_live_forbidden_in_devnet_12345",
+        ),
+        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
+        ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("LEGAL_COMPANY_NAME", "s3nomi LLC"),
+        ("LEGAL_COMPANY_ADDRESS", "Bremerton, WA"),
+        ("LEGAL_GOVERNING_STATE", "Washington"),
+        ("LEGAL_CONTACT_EMAIL", "legal@s3nomi.net"),
+        ("ORDERS_FILE", &orders_str),
+    ])
+    .await;
+    assert_eq!(code_live_pk, Some(1), "output:\n{out_live_pk}");
+    assert!(out_live_pk.contains("pk_live_"), "{out_live_pk}");
+
+    // 5. Public HTTPS devnet alpha still rejects http:// SITE_URL.
+    let (code_http, out_http) = run_expecting_startup_exit(&[
+        ("LEPTOS_ENV", "PROD"),
+        ("S3NOMI_DEVNET", "true"),
+        ("SITE_URL", "http://alpha.s3nomi.net"),
+        ("STRIPE_TEST_SECRET_KEY_FILE", &test_sk_str),
+        ("STRIPE_TEST_WEBHOOK_SECRET_FILE", &test_wh_str),
+        ("S3NOMI_BETA_INVITE_CODE_FILE", &invite_str),
+        ("S3NOMI_BLIND_INDEX_KEY_FILE", &blind_str),
+        ("S3NOMI_ADMIN_TOKEN_FILE", &admin_str),
+        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+        ("LEGAL_COMPANY_NAME", "s3nomi LLC"),
+        ("LEGAL_COMPANY_ADDRESS", "Bremerton, WA"),
+        ("LEGAL_GOVERNING_STATE", "Washington"),
+        ("LEGAL_CONTACT_EMAIL", "legal@s3nomi.net"),
+        ("ORDERS_FILE", &orders_str),
+    ])
+    .await;
+    assert_eq!(code_http, Some(1), "output:\n{out_http}");
+    assert!(out_http.contains("https://"), "{out_http}");
+
+    // 6. Release build with LEPTOS_ENV=DEV and stripped S3NOMI_ALLOW_DEV allows loopback devnet
+    //    when S3NOMI_DEVNET=true and rejects non-loopback SITE_URL.
+    assert_starts_and_responds_healthz(&[
+        ("LEPTOS_ENV", "DEV"),
+        ("S3NOMI_DEVNET", "true"),
+        ("SITE_URL", "http://127.0.0.1:3000"),
+        ("ORDERS_FILE", &orders_str),
+    ])
+    .await;
+
+    if cfg!(not(debug_assertions)) {
+        let (code_non_lb, out_non_lb) = run_expecting_startup_exit(&[
+            ("LEPTOS_ENV", "DEV"),
+            ("S3NOMI_DEVNET", "true"),
+            ("SITE_URL", "https://alpha.s3nomi.net"),
+            ("ORDERS_FILE", &orders_str),
+        ])
+        .await;
+        assert_eq!(code_non_lb, Some(1), "output:\n{out_non_lb}");
+        assert!(out_non_lb.contains("S3NOMI_ALLOW_DEV=1"), "{out_non_lb}");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
