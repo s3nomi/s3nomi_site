@@ -1159,7 +1159,7 @@ Severity levels:
 
 ---
 
-- [ ] **8.1 [P0 CRITICAL] Permanently Eliminate `100+ GiB` Dev/Test Unpacked Split-Debuginfo & Incremental CGU Disk Exhaustion in `Cargo.toml` (`Cargo.toml`, `tests/startup_validation.rs`)**
+- [x] **8.1 [P0 CRITICAL] Permanently Eliminate `100+ GiB` Dev/Test Unpacked Split-Debuginfo & Incremental CGU Disk Exhaustion in `Cargo.toml` (`Cargo.toml`, `tests/startup_validation.rs`)**
   - **Editable File Cone**: `Cargo.toml`, `tests/startup_validation.rs` *(touches `Cargo.toml` — requires `--allow-manifest-edits` under write-locked automation)*
   - **Verified Citations**: `Cargo.toml:7-8` (`[lib]` `crate-type = ["cdylib", "rlib"]`), `Cargo.toml:83-95` (`[profile.dev]`, `[profile.dev.package."*"]`, `[profile.test]`, `[profile.test.package."*"]`), `Cargo.toml:97-102` (`[profile.wasm-release]`), `.github/workflows/ci.yml:19-30` (`CARGO_INCREMENTAL` / `CARGO_PROFILE_*` env workarounds), `tests/startup_validation.rs:1-40`
   - **Root-Cause Mechanism**:
@@ -1171,6 +1171,7 @@ Severity levels:
     3. Add a behavior-named positive and negative regression test in `tests/startup_validation.rs` (forbidding TODO/ticket numbers or `pass1`/`pass2` tags in test names per `HUMAN.md`) that parses the repository's `Cargo.toml` profile tables (plus a synthetic negative fixture verifier) and fails closed if `[profile.dev]`, `[profile.test]`, `[profile.dev.package."*"]`, or `[profile.test.package."*"]` ever re-enable non-`false` `debug`, non-`"off"` `split-debuginfo`, `incremental = true`, or drop `strip = "debuginfo"`.
   - **Verification**:
     - Run `cargo clippy --all-targets --features ssr -- -D warnings`, `cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings`, `cargo test --test startup_validation --features ssr`, and `cargo test --release --test startup_validation --features ssr` with `0` warnings and `0` `.dwo` files emitted under `target/`.
+  - **Audit Note**: Set `debug = false`, `split-debuginfo = "off"`, `strip = "debuginfo"`, and `incremental = false` on `[profile.dev]` and `[profile.test]` (preserving `debug = false` on `[profile.dev.package."*"]` and `[profile.test.package."*"]`, and leaving `[profile.wasm-release]`, `[package.metadata.leptos]`, and `[patch.crates-io]` untouched), and added fail-closed TOML profile verification + negative subtable/dotted-key/duplicate-key regression tests in `tests/startup_validation.rs`.
 
 - [ ] **8.2 [P0 CRITICAL] Allow Staggered Per-OS `S3NOMI_SHA256_*` Releases Without Production Runit Crash-Loops, Point `release-manifest.v1.json` & `v1.0.2` Defaults at `releases.s3nomi.net`, and Surface macOS/Windows `s3nomi-cli` Artifacts (`src/download.rs`, `src/app.rs`, `src/main.rs`, `tests/startup_validation.rs`, `README.md`)**
   - **Editable File Cone**: `src/download.rs`, `src/app.rs`, `src/main.rs`, `tests/startup_validation.rs`, `README.md`
@@ -1219,7 +1220,7 @@ Severity levels:
   - **Verification**:
     - Pass `cargo clippy --all-targets --features ssr -- -D warnings`, `cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings`, and `cargo test --features ssr` with `0` warnings.
 
-- [ ] **8.5 [P2 MEDIUM] Enforce `STRIPE_AUTOMATIC_TAX=true` Parity Across Hydrated and No-JS Checkouts by Disabling Tax-Blind Embedded `Payment Element` When Automatic Tax Is Active (`src/stripe.rs`)**
+- [x] **8.5 [P2 MEDIUM] Enforce `STRIPE_AUTOMATIC_TAX=true` Parity Across Hydrated and No-JS Checkouts by Disabling Tax-Blind Embedded `Payment Element` When Automatic Tax Is Active (`src/stripe.rs`)**
   - **Editable File Cone**: `src/stripe.rs`
   - **Verified Citations**: `src/stripe.rs:207-235, 583-648` (`StripeConfig` `automatic_tax` & `publishable_key`), `src/stripe.rs:688-708` (`sanitized_publishable_key`, `has_valid_publishable_key`), `src/stripe.rs:851-895` (`StripeConfig::validate` publishable-key & automatic-tax checks), `src/stripe.rs:3822-3938, 4067-4144, 4150-4239, 4400-4537` (Hosted Checkout Session creators + `append_automatic_tax_params`), `src/stripe.rs:5223-5564, 5634-6013, 6017-6126, 6129-6237` (embedded `Payment Element` subscription, pass, renewal, and top-up creators)
   - **Root-Cause Mechanism**:
@@ -1233,3 +1234,4 @@ Severity levels:
     4. **Behavior-Named Positive & Negative Unit Tests**: Add behavior-named unit tests in `src/stripe.rs` (zero TODO item numbers or `pass1`/`pass2` tags in test names) verifying: (a) with a valid `pk_test_...` / `pk_live_...` key and `automatic_tax == true`, `sanitized_publishable_key()` is `None`, `has_valid_publishable_key()` is `false`, all four `create_*_payment_element_*` creators fail closed with `0` outbound Stripe HTTP requests, and Hosted Checkout creators still send `automatic_tax[enabled]=true`; (b) `validate_production()` / `validate()` still reject malformed or `pk_test_`/`sk_live_` mismatched `publishable_key` values when `automatic_tax == true`; and (c) with the identical valid config and `automatic_tax == false`, `sanitized_publishable_key()` returns `Some(pk)` and embedded `Payment Element` creation succeeds normally.
   - **Verification**:
     - Pass `cargo clippy --all-targets --features ssr -- -D warnings`, `cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings`, and `cargo test --features ssr stripe` with `0` warnings.
+  - **Audit Note**: Updated `StripeConfig::sanitized_publishable_key` to return `None` whenever `self.automatic_tax` is `true` (suppressing `<meta name="s3nomi-stripe-pk">`, `js.stripe.com` CSP allowances, and `Payment Element` routing while preserving raw `publishable_key` syntax/mode startup validation), added defense-in-depth fail-closed guards at entry of all four `create_*_payment_element_*` creators, and added positive/negative unit tests in `src/stripe.rs`.

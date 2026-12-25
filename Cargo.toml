@@ -81,15 +81,19 @@ ssr = [
 ]
 
 [profile.dev]
-debug = "line-tables-only"
-split-debuginfo = "unpacked"
+debug = false
+split-debuginfo = "off"
+strip = "debuginfo"
+incremental = false
 
 [profile.dev.package."*"]
 debug = false
 
 [profile.test]
-debug = "line-tables-only"
-split-debuginfo = "unpacked"
+debug = false
+split-debuginfo = "off"
+strip = "debuginfo"
+incremental = false
 
 [profile.test.package."*"]
 debug = false

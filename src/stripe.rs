@@ -683,9 +683,14 @@ impl StripeConfig {
     }
 
     /// Returns the validated non-secret Stripe publishable key (`pk_live_...` / `pk_test_...`)
-    /// only when it is syntactically well-formed, aligned with `secret_key` live/test mode,
-    /// and never `pk_live_` while `devnet_sandbox` is active.
+    /// only when automatic tax is disabled, the key is syntactically well-formed, it is aligned
+    /// with `secret_key` live/test mode, and it is never `pk_live_` while `devnet_sandbox` is
+    /// active. When `automatic_tax` is enabled, embedded Payment Element checkouts are disabled
+    /// so every buyer routes through Hosted Checkout Sessions with `automatic_tax[enabled]=true`.
     pub fn sanitized_publishable_key(&self) -> Option<String> {
+        if self.automatic_tax {
+            return None;
+        }
         let pk = self
             .publishable_key
             .as_deref()
@@ -5226,6 +5231,12 @@ pub async fn create_subscription_payment_element_with_invite_tracked(
     once_invite_digest_hex: Option<&str>,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<PaymentElementBootstrap, PaymentElementCreateError> {
+    if cfg.automatic_tax {
+        return Err(PaymentElementCreateError::Other(
+            "embedded Payment Element checkout is disabled when STRIPE_AUTOMATIC_TAX is enabled; use Hosted Checkout"
+                .into(),
+        ));
+    }
     let key = cfg
         .secret_key_str()
         .ok_or_else(|| PaymentElementCreateError::Other("STRIPE_SECRET_KEY not set".into()))?;
@@ -5638,6 +5649,12 @@ pub async fn create_pass_payment_element_with_invite_tracked(
     once_invite_digest_hex: Option<&str>,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<PaymentElementBootstrap, PaymentElementCreateError> {
+    if cfg.automatic_tax {
+        return Err(PaymentElementCreateError::Other(
+            "embedded Payment Element checkout is disabled when STRIPE_AUTOMATIC_TAX is enabled; use Hosted Checkout"
+                .into(),
+        ));
+    }
     let key = cfg
         .secret_key_str()
         .ok_or_else(|| PaymentElementCreateError::Other("STRIPE_SECRET_KEY not set".into()))?;
@@ -6022,6 +6039,12 @@ pub async fn create_renew_payment_element_tracked(
     secret_authenticated: bool,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<PaymentElementBootstrap, String> {
+    if cfg.automatic_tax {
+        return Err(
+            "embedded Payment Element checkout is disabled when STRIPE_AUTOMATIC_TAX is enabled; use Hosted Checkout"
+                .into(),
+        );
+    }
     let key = cfg.secret_key_str().ok_or("STRIPE_SECRET_KEY not set")?;
     let publishable_key = cfg
         .sanitized_publishable_key()
@@ -6134,6 +6157,12 @@ pub async fn create_topup_payment_element_tracked(
     secret_authenticated: bool,
     guard: Option<&StripeLookupGuard>,
 ) -> Result<PaymentElementBootstrap, String> {
+    if cfg.automatic_tax {
+        return Err(
+            "embedded Payment Element checkout is disabled when STRIPE_AUTOMATIC_TAX is enabled; use Hosted Checkout"
+                .into(),
+        );
+    }
     if !(1..=MAX_TOPUP_QUANTITY).contains(&quantity) {
         return Err(format!(
             "invalid top-up quantity {quantity}: must be between 1 and {MAX_TOPUP_QUANTITY}"
@@ -17060,5 +17089,386 @@ mod tests {
                 assert_eq!(cs_rec["auto_renew"], false);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn automatic_tax_disables_publishable_key_and_payment_element_with_zero_stripe_requests_while_hosted_checkout_keeps_tax()
+     {
+        let captured = std::sync::Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let captured_clone = captured.clone();
+        let mock =
+            axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+                let captured = captured_clone.clone();
+                async move {
+                    let path = req.uri().path().to_string();
+                    let body = axum::body::to_bytes(req.into_body(), 1024 * 64)
+                        .await
+                        .unwrap();
+                    let body_str = String::from_utf8_lossy(&body).to_string();
+                    let is_empty_body = body_str.is_empty();
+                    captured.lock().unwrap().push((path.clone(), body_str));
+                    if path == "/v1/checkout/sessions" {
+                        return axum::Json(serde_json::json!({
+                            "id": "cs_test_tax_parity_123456",
+                            "url": "https://checkout.stripe.com/c/pay/cs_test_tax_parity_123456"
+                        }));
+                    }
+                    if path == "/v1/customers" {
+                        return axum::Json(serde_json::json!({ "id": "cus_tax_parity_1" }));
+                    }
+                    if path == "/v1/products" {
+                        if is_empty_body {
+                            return axum::Json(serde_json::json!({
+                                "data": [{ "id": "prod_tax_parity_1", "active": true }]
+                            }));
+                        }
+                        return axum::Json(serde_json::json!({ "id": "prod_tax_parity_1" }));
+                    }
+                    if path == "/v1/subscriptions" {
+                        return axum::Json(serde_json::json!({
+                            "id": "sub_tax_parity_1",
+                            "latest_invoice": {
+                                "id": "in_tax_parity_1",
+                                "amount_due": 10000,
+                                "currency": "usd",
+                                "payment_intent": {
+                                    "id": "pi_tax_parity_sub",
+                                    "client_secret": "pi_tax_parity_sub_secret_AbCdEfGhIjKl1234",
+                                    "amount": 10000,
+                                    "currency": "usd"
+                                }
+                            }
+                        }));
+                    }
+                    axum::Json(serde_json::json!({
+                        "id": "pi_tax_parity_onetime",
+                        "client_secret": "pi_tax_parity_onetime_secret_AbCdEfGhIjKl1234",
+                        "amount": 4000,
+                        "currency": "usd"
+                    }))
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, mock).await.unwrap();
+        });
+
+        let mut test_cfg = cfg();
+        test_cfg.secret_key = Some(shared_secret("sk_test_TaxParitySecret123456"));
+        test_cfg.publishable_key = Some("pk_test_TaxParityValidKey123456".into());
+        test_cfg.api_base = format!("http://{addr}");
+        test_cfg.automatic_tax = true;
+
+        let mut live_cfg = test_cfg.clone();
+        live_cfg.secret_key = Some(shared_secret("sk_live_TaxParitySecret123456"));
+        live_cfg.publishable_key = Some("pk_live_TaxParityLiveKey123456".into());
+
+        for (label, cfg_case) in [("test", &test_cfg), ("live", &live_cfg)] {
+            assert!(
+                cfg_case.sanitized_publishable_key().is_none(),
+                "{label}: sanitized_publishable_key() must be None when automatic_tax is true"
+            );
+            assert!(
+                !cfg_case.has_valid_publishable_key(),
+                "{label}: has_valid_publishable_key() must be false when automatic_tax is true"
+            );
+
+            let sub_err =
+                create_subscription_payment_element_with_invite_tracked(cfg_case, None, None, None)
+                    .await
+                    .expect_err("subscription Payment Element must fail closed with automatic_tax");
+            assert!(
+                sub_err.to_string().contains("STRIPE_AUTOMATIC_TAX"),
+                "{label}: unexpected subscription error: {sub_err}"
+            );
+
+            let sub_wrap_err = create_subscription_payment_element_tracked(cfg_case, None, None)
+                .await
+                .expect_err("subscription wrapper must fail closed with automatic_tax");
+            assert!(sub_wrap_err.to_string().contains("STRIPE_AUTOMATIC_TAX"));
+
+            let pass_err = create_pass_payment_element_with_invite_tracked(
+                cfg_case,
+                CheckoutPassPlan::Starter6Mo,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect_err("pass Payment Element must fail closed with automatic_tax");
+            assert!(
+                pass_err.to_string().contains("STRIPE_AUTOMATIC_TAX"),
+                "{label}: unexpected pass error: {pass_err}"
+            );
+
+            let pass_wrap_err = create_pass_payment_element_tracked(
+                cfg_case,
+                CheckoutPassPlan::Annual1Yr,
+                None,
+                None,
+            )
+            .await
+            .expect_err("pass wrapper must fail closed with automatic_tax");
+            assert!(pass_wrap_err.to_string().contains("STRIPE_AUTOMATIC_TAX"));
+
+            let renew_err = create_renew_payment_element_tracked(
+                cfg_case,
+                "AKIA1234567890ABCDEF",
+                CheckoutPassPlan::Annual1Yr,
+                Some("cus_tax_parity_1"),
+                true,
+                None,
+            )
+            .await
+            .expect_err("renew Payment Element must fail closed with automatic_tax");
+            assert!(
+                renew_err.contains("STRIPE_AUTOMATIC_TAX"),
+                "{label}: unexpected renew error: {renew_err}"
+            );
+
+            let topup_err = create_topup_payment_element_tracked(
+                cfg_case,
+                "AKIA1234567890ABCDEF",
+                0,
+                Some("cus_tax_parity_1"),
+                true,
+                None,
+            )
+            .await
+            .expect_err("topup Payment Element must fail closed before validation/HTTP");
+            assert!(
+                topup_err.contains("STRIPE_AUTOMATIC_TAX"),
+                "{label}: unexpected topup error: {topup_err}"
+            );
+        }
+
+        assert!(
+            captured.lock().unwrap().is_empty(),
+            "automatic_tax Payment Element rejections must emit zero outbound Stripe HTTP requests: {:?}",
+            *captured.lock().unwrap()
+        );
+
+        create_checkout_session_with_locale_and_invite_tracked(
+            &test_cfg,
+            crate::i18n::SiteLocale::En,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        create_pass_checkout_session_with_locale_and_invite_tracked(
+            &test_cfg,
+            CheckoutPassPlan::Starter6Mo,
+            crate::i18n::SiteLocale::En,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        create_renew_checkout_session_with_auth_plan_and_locale_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            CheckoutPassPlan::Annual1Yr,
+            Some("cus_tax_parity_1"),
+            true,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+        create_topup_checkout_session_with_auth_quantity_and_locale_tracked(
+            &test_cfg,
+            "AKIA1234567890ABCDEF",
+            1,
+            Some("cus_tax_parity_1"),
+            true,
+            crate::i18n::SiteLocale::En,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let checkout_reqs = captured.lock().unwrap().clone();
+        assert_eq!(checkout_reqs.len(), 4);
+        for (path, body) in &checkout_reqs {
+            assert_eq!(path, "/v1/checkout/sessions");
+            assert!(
+                body.contains("automatic_tax%5Benabled%5D=true"),
+                "Hosted Checkout must keep automatic_tax[enabled]=true: {body}"
+            );
+        }
+
+        // Flipping automatic_tax off restores publishable key availability and all four creators.
+        captured.lock().unwrap().clear();
+        let mut tax_off_cfg = test_cfg.clone();
+        tax_off_cfg.automatic_tax = false;
+        let mut live_tax_off_cfg = live_cfg.clone();
+        live_tax_off_cfg.automatic_tax = false;
+
+        assert_eq!(
+            tax_off_cfg.sanitized_publishable_key().as_deref(),
+            Some("pk_test_TaxParityValidKey123456")
+        );
+        assert!(tax_off_cfg.has_valid_publishable_key());
+        assert_eq!(
+            live_tax_off_cfg.sanitized_publishable_key().as_deref(),
+            Some("pk_live_TaxParityLiveKey123456")
+        );
+        assert!(live_tax_off_cfg.has_valid_publishable_key());
+
+        let sub_pe =
+            create_subscription_payment_element_with_invite_tracked(&tax_off_cfg, None, None, None)
+                .await
+                .expect("subscription Payment Element must succeed when automatic_tax is false");
+        assert_eq!(sub_pe.publishable_key, "pk_test_TaxParityValidKey123456");
+
+        let pass_pe = create_pass_payment_element_with_invite_tracked(
+            &tax_off_cfg,
+            CheckoutPassPlan::Starter6Mo,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("pass Payment Element must succeed when automatic_tax is false");
+        assert_eq!(pass_pe.publishable_key, "pk_test_TaxParityValidKey123456");
+
+        let renew_pe = create_renew_payment_element_tracked(
+            &tax_off_cfg,
+            "AKIA1234567890ABCDEF",
+            CheckoutPassPlan::Starter6Mo,
+            Some("cus_tax_parity_1"),
+            true,
+            None,
+        )
+        .await
+        .expect("renew Payment Element must succeed when automatic_tax is false");
+        assert_eq!(renew_pe.publishable_key, "pk_test_TaxParityValidKey123456");
+
+        let topup_pe = create_topup_payment_element_tracked(
+            &tax_off_cfg,
+            "AKIA1234567890ABCDEF",
+            1,
+            Some("cus_tax_parity_1"),
+            true,
+            None,
+        )
+        .await
+        .expect("topup Payment Element must succeed when automatic_tax is false");
+        assert_eq!(topup_pe.publishable_key, "pk_test_TaxParityValidKey123456");
+
+        assert!(
+            !captured.lock().unwrap().is_empty(),
+            "expected outbound Stripe requests when automatic_tax is false"
+        );
+
+        srv.abort();
+    }
+
+    #[test]
+    fn automatic_tax_preserves_publishable_key_syntax_and_mode_validation() {
+        let base_prod = || {
+            let mut c = cfg();
+            c.secret_key = Some(shared_secret("sk_live_ProdValidKey1234567890"));
+            c.webhook_secret = Some(shared_secret("whsec_ProdValidWebhook1234567890"));
+            c.price_id = Some("price_prod_annual_1".into());
+            c.topup_price_id = Some("price_prod_topup_1".into());
+            c.site_url = "https://s3nomi.net".into();
+            c.automatic_tax = true;
+            c
+        };
+
+        let mut valid_prod = base_prod();
+        valid_prod.publishable_key = Some("pk_live_ProdValidPubKey1234567890".into());
+        assert!(valid_prod.validate_production().is_empty());
+        assert!(valid_prod.sanitized_publishable_key().is_none());
+
+        let mut malformed_pk = base_prod();
+        malformed_pk.publishable_key = Some("not_a_stripe_publishable_key".into());
+        assert!(
+            malformed_pk
+                .validate()
+                .iter()
+                .any(|e| e.contains("STRIPE_PUBLISHABLE_KEY")),
+            "expected malformed pk rejection in validate(): {:?}",
+            malformed_pk.validate()
+        );
+        assert!(
+            malformed_pk
+                .validate_production()
+                .iter()
+                .any(|e| e.contains("STRIPE_PUBLISHABLE_KEY")),
+            "expected malformed pk rejection in validate_production(): {:?}",
+            malformed_pk.validate_production()
+        );
+
+        let mut live_sk_test_pk = base_prod();
+        live_sk_test_pk.publishable_key = Some("pk_test_MismatchedInProd1234567890".into());
+        assert!(
+            live_sk_test_pk
+                .validate()
+                .iter()
+                .any(|e| e.contains("does not match live STRIPE_SECRET_KEY")),
+            "expected pk_test_/sk_live_ mismatch in validate(): {:?}",
+            live_sk_test_pk.validate()
+        );
+        assert!(
+            live_sk_test_pk
+                .validate_production()
+                .iter()
+                .any(|e| e.contains("STRIPE_PUBLISHABLE_KEY")),
+            "expected pk_test_/sk_live_ mismatch in validate_production(): {:?}",
+            live_sk_test_pk.validate_production()
+        );
+
+        let mut test_sk_live_pk = base_prod();
+        test_sk_live_pk.secret_key = Some(shared_secret("sk_test_SandboxKey1234567890"));
+        test_sk_live_pk.publishable_key = Some("pk_live_MismatchedWithTestSk123456".into());
+        assert!(
+            test_sk_live_pk
+                .validate()
+                .iter()
+                .any(|e| e.contains("does not match test STRIPE_SECRET_KEY")),
+            "expected pk_live_/sk_test_ mismatch in validate(): {:?}",
+            test_sk_live_pk.validate()
+        );
+
+        let mut valid_devnet = base_prod();
+        valid_devnet.devnet_sandbox = true;
+        valid_devnet.secret_key = Some(shared_secret("sk_test_DevnetSandboxKey123456"));
+        valid_devnet.publishable_key = Some("pk_test_DevnetSandboxPub12345678".into());
+        assert!(valid_devnet.validate_production_devnet_alpha().is_empty());
+        assert!(valid_devnet.sanitized_publishable_key().is_none());
+
+        let mut devnet_live_pk = valid_devnet.clone();
+        devnet_live_pk.publishable_key = Some("pk_live_ForbiddenInDevnet12345678".into());
+        assert!(
+            devnet_live_pk
+                .validate()
+                .iter()
+                .any(|e| e.contains("refusing pk_live_ in devnet")),
+            "expected pk_live_ rejection in devnet validate(): {:?}",
+            devnet_live_pk.validate()
+        );
+        assert!(
+            devnet_live_pk
+                .validate_production_devnet_alpha()
+                .iter()
+                .any(|e| e.contains("refusing pk_live_ in devnet")),
+            "expected pk_live_ rejection in devnet alpha validation: {:?}",
+            devnet_live_pk.validate_production_devnet_alpha()
+        );
+
+        let mut devnet_malformed_pk = valid_devnet;
+        devnet_malformed_pk.publishable_key = Some("pk_test_bad space key".into());
+        assert!(
+            devnet_malformed_pk
+                .validate_production_devnet_alpha()
+                .iter()
+                .any(|e| e.contains("STRIPE_PUBLISHABLE_KEY")),
+            "expected malformed pk rejection in devnet alpha validation: {:?}",
+            devnet_malformed_pk.validate_production_devnet_alpha()
+        );
     }
 }

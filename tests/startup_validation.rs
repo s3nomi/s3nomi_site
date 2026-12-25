@@ -1414,3 +1414,1014 @@ async fn public_https_devnet_alpha_and_release_loopback_devnet_enforce_fail_clos
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TomlMultilineKind {
+    Basic,
+    Literal,
+}
+
+enum TomlLineScan<'a> {
+    MultilineBody,
+    Code {
+        code: &'a str,
+        has_multiline_delim: bool,
+        opened_multiline: bool,
+    },
+}
+
+enum ActiveTomlTable {
+    Root,
+    Table(Vec<String>),
+    NonProfileArrayTable,
+}
+
+type TomlTableMap = std::collections::BTreeMap<String, String>;
+type TomlDocumentMap = std::collections::BTreeMap<Vec<String>, TomlTableMap>;
+
+fn find_toml_multiline_close(s: &str, kind: TomlMultilineKind) -> Option<usize> {
+    let quote = match kind {
+        TomlMultilineKind::Basic => b'"',
+        TomlMultilineKind::Literal => b'\'',
+    };
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut escaped = false;
+    while i < bytes.len() {
+        if kind == TomlMultilineKind::Basic {
+            if escaped {
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'\\' {
+                escaped = true;
+                i += 1;
+                continue;
+            }
+        }
+        if bytes[i] == quote {
+            let mut run = 0;
+            while i + run < bytes.len() && bytes[i + run] == quote {
+                run += 1;
+            }
+            if (3..=5).contains(&run) {
+                return Some(i + run);
+            }
+            i += run;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_toml_line<'a>(
+    raw_line: &'a str,
+    in_multiline: &mut Option<TomlMultilineKind>,
+) -> Result<TomlLineScan<'a>, String> {
+    if let Some(kind) = *in_multiline {
+        if let Some(close_end) = find_toml_multiline_close(raw_line, kind) {
+            *in_multiline = None;
+            let tail = raw_line[close_end..].trim_start();
+            if !tail.is_empty() && !tail.starts_with('#') {
+                return Err(format!(
+                    "unexpected trailing tokens after multiline string: `{tail}`"
+                ));
+            }
+        }
+        return Ok(TomlLineScan::MultilineBody);
+    }
+
+    let bytes = raw_line.as_bytes();
+    let mut i = 0;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut has_multiline_delim = false;
+    let mut code_end = bytes.len();
+
+    while i < bytes.len() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if bytes[i] == b'\\' {
+                escaped = true;
+            } else if bytes[i] == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if bytes[i] == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"\"\"\"") {
+            has_multiline_delim = true;
+            if let Some(rel_end) =
+                find_toml_multiline_close(&raw_line[i + 3..], TomlMultilineKind::Basic)
+            {
+                i += 3 + rel_end;
+                continue;
+            }
+            *in_multiline = Some(TomlMultilineKind::Basic);
+            break;
+        }
+        if bytes[i..].starts_with(b"'''") {
+            has_multiline_delim = true;
+            if let Some(rel_end) =
+                find_toml_multiline_close(&raw_line[i + 3..], TomlMultilineKind::Literal)
+            {
+                i += 3 + rel_end;
+                continue;
+            }
+            *in_multiline = Some(TomlMultilineKind::Literal);
+            break;
+        }
+        match bytes[i] {
+            b'"' => in_double = true,
+            b'\'' => in_single = true,
+            b'#' => {
+                code_end = i;
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    Ok(TomlLineScan::Code {
+        code: raw_line[..code_end].trim(),
+        has_multiline_delim,
+        opened_multiline: in_multiline.is_some(),
+    })
+}
+
+fn scan_toml_value_structure(val: &str, array_depth: &mut usize) -> Result<bool, String> {
+    let bytes = val.as_bytes();
+    let mut i = 0;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut has_unquoted_brace = false;
+
+    while i < bytes.len() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if bytes[i] == b'\\' {
+                escaped = true;
+            } else if bytes[i] == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if bytes[i] == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"\"\"\"") {
+            if let Some(rel_end) =
+                find_toml_multiline_close(&val[i + 3..], TomlMultilineKind::Basic)
+            {
+                i += 3 + rel_end;
+                continue;
+            }
+            break;
+        }
+        if bytes[i..].starts_with(b"'''") {
+            if let Some(rel_end) =
+                find_toml_multiline_close(&val[i + 3..], TomlMultilineKind::Literal)
+            {
+                i += 3 + rel_end;
+                continue;
+            }
+            break;
+        }
+        match bytes[i] {
+            b'"' => in_double = true,
+            b'\'' => in_single = true,
+            b'[' => *array_depth += 1,
+            b']' => {
+                *array_depth = array_depth
+                    .checked_sub(1)
+                    .ok_or_else(|| format!("unmatched ']' in `{val}`"))?;
+            }
+            b'{' | b'}' => has_unquoted_brace = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    Ok(has_unquoted_brace)
+}
+
+fn parse_toml_dotted_path(input: &str) -> Result<Vec<String>, String> {
+    let bytes = input.as_bytes();
+    let mut pos = 0;
+    let mut parts = Vec::new();
+
+    loop {
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err(format!("empty key segment in `{input}`"));
+        }
+
+        let segment = match bytes[pos] {
+            b'"' => {
+                pos += 1;
+                let mut seg = String::new();
+                let mut closed = false;
+                while pos < input.len() {
+                    let ch = input[pos..].chars().next().expect("non-empty tail");
+                    pos += ch.len_utf8();
+                    if ch == '"' {
+                        closed = true;
+                        break;
+                    }
+                    if ch == '\\' {
+                        let esc = input[pos..]
+                            .chars()
+                            .next()
+                            .ok_or_else(|| format!("unterminated escape in `{input}`"))?;
+                        pos += esc.len_utf8();
+                        match esc {
+                            '"' => seg.push('"'),
+                            '\\' => seg.push('\\'),
+                            _ => {
+                                return Err(format!(
+                                    "unsupported escape `\\{esc}` in key segment `{input}`"
+                                ));
+                            }
+                        }
+                    } else {
+                        seg.push(ch);
+                    }
+                }
+                if !closed {
+                    return Err(format!("unclosed double-quoted key segment in `{input}`"));
+                }
+                if seg.is_empty() {
+                    return Err(format!("empty double-quoted key segment in `{input}`"));
+                }
+                seg
+            }
+            b'\'' => {
+                pos += 1;
+                let start = pos;
+                while pos < bytes.len() && bytes[pos] != b'\'' {
+                    pos += 1;
+                }
+                if pos >= bytes.len() {
+                    return Err(format!("unclosed single-quoted key segment in `{input}`"));
+                }
+                let seg = &input[start..pos];
+                pos += 1;
+                if seg.is_empty() {
+                    return Err(format!("empty single-quoted key segment in `{input}`"));
+                }
+                seg.to_owned()
+            }
+            _ => {
+                let start = pos;
+                while pos < bytes.len()
+                    && (bytes[pos].is_ascii_alphanumeric()
+                        || bytes[pos] == b'_'
+                        || bytes[pos] == b'-')
+                {
+                    pos += 1;
+                }
+                if pos == start {
+                    if bytes[pos] == b'.' {
+                        return Err(format!("empty key segment in `{input}`"));
+                    }
+                    return Err(format!("invalid key segment in `{input}`"));
+                }
+                input[start..pos].to_owned()
+            }
+        };
+
+        parts.push(segment);
+
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        if bytes[pos] != b'.' {
+            return Err(format!("expected '.' between key segments in `{input}`"));
+        }
+        pos += 1;
+    }
+
+    Ok(parts)
+}
+
+fn split_toml_key_value(line: &str) -> Result<(&str, &str), String> {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '=' => return Ok((&line[..idx], &line[idx + 1..])),
+                _ => {}
+            }
+        }
+    }
+    if in_double || in_single {
+        return Err(format!("unclosed quote in `{line}`"));
+    }
+    Err(format!("missing '=' in line `{line}`"))
+}
+
+fn format_toml_path(path: &[String]) -> String {
+    path.join(".")
+}
+
+fn is_profile_table_path(path: &[String]) -> bool {
+    path.first().map(String::as_str) == Some("profile")
+}
+
+fn parse_toml_sections(manifest: &str) -> Result<TomlDocumentMap, String> {
+    let mut sections: TomlDocumentMap = std::collections::BTreeMap::new();
+    let mut explicit_tables: std::collections::BTreeSet<Vec<String>> =
+        std::collections::BTreeSet::new();
+    let mut current = ActiveTomlTable::Root;
+    let mut in_multiline: Option<TomlMultilineKind> = None;
+    let mut array_depth: usize = 0;
+
+    for (line_idx, raw_line) in manifest.lines().enumerate() {
+        let line_no = line_idx + 1;
+        let scan = scan_toml_line(raw_line, &mut in_multiline)
+            .map_err(|err| format!("line {line_no}: {err}"))?;
+        let TomlLineScan::Code {
+            code,
+            has_multiline_delim,
+            opened_multiline,
+        } = scan
+        else {
+            continue;
+        };
+        if code.is_empty() {
+            continue;
+        }
+        if array_depth > 0 {
+            scan_toml_value_structure(code, &mut array_depth)
+                .map_err(|err| format!("line {line_no}: {err}"))?;
+            continue;
+        }
+        if code.starts_with("[[") {
+            let Some(inner) = code.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) else {
+                return Err(format!(
+                    "line {line_no}: malformed array-of-tables header `{code}`"
+                ));
+            };
+            let path = parse_toml_dotted_path(inner.trim())
+                .map_err(|err| format!("line {line_no}: {err}"))?;
+            if is_profile_table_path(&path) {
+                return Err(format!(
+                    "line {line_no}: array-of-tables header `[[{}]]` is forbidden under `[profile]`",
+                    format_toml_path(&path)
+                ));
+            }
+            current = ActiveTomlTable::NonProfileArrayTable;
+            continue;
+        }
+        if code.starts_with('[') {
+            let Some(inner) = code.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+                return Err(format!("line {line_no}: malformed table header `{code}`"));
+            };
+            let path = parse_toml_dotted_path(inner.trim())
+                .map_err(|err| format!("line {line_no}: {err}"))?;
+            if !explicit_tables.insert(path.clone()) {
+                return Err(format!(
+                    "line {line_no}: duplicate table header `[{}]`",
+                    format_toml_path(&path)
+                ));
+            }
+            sections.entry(path.clone()).or_default();
+            current = ActiveTomlTable::Table(path);
+            continue;
+        }
+
+        let (raw_key, raw_val) =
+            split_toml_key_value(code).map_err(|err| format!("line {line_no}: {err}"))?;
+        let key_path = parse_toml_dotted_path(raw_key.trim())
+            .map_err(|err| format!("line {line_no}: {err}"))?;
+        let val = raw_val.trim();
+
+        match &current {
+            ActiveTomlTable::NonProfileArrayTable => {
+                if !opened_multiline {
+                    scan_toml_value_structure(val, &mut array_depth)
+                        .map_err(|err| format!("line {line_no}: {err}"))?;
+                }
+            }
+            ActiveTomlTable::Root | ActiveTomlTable::Table(_) => {
+                let base_path = match &current {
+                    ActiveTomlTable::Root => &[][..],
+                    ActiveTomlTable::Table(path) => path.as_slice(),
+                    ActiveTomlTable::NonProfileArrayTable => unreachable!(),
+                };
+                let (leaf_key, sub_table) = key_path
+                    .split_last()
+                    .expect("parsed dotted path is always non-empty");
+                let mut full_table_path = base_path.to_vec();
+                full_table_path.extend_from_slice(sub_table);
+                let is_profile = is_profile_table_path(&full_table_path)
+                    || (full_table_path.is_empty() && leaf_key == "profile");
+
+                if is_profile {
+                    if has_multiline_delim {
+                        return Err(format!(
+                            "line {line_no}: multiline string is forbidden under `[profile]`"
+                        ));
+                    }
+                    if val.is_empty() {
+                        return Err(format!(
+                            "line {line_no}: empty value for `{leaf_key}` in `[{}]`",
+                            format_toml_path(&full_table_path)
+                        ));
+                    }
+                    let has_unquoted_brace = scan_toml_value_structure(val, &mut array_depth)
+                        .map_err(|err| format!("line {line_no}: {err}"))?;
+                    if has_unquoted_brace {
+                        return Err(format!(
+                            "line {line_no}: inline table is forbidden under `[profile]`"
+                        ));
+                    }
+                    if array_depth > 0 {
+                        return Err(format!(
+                            "line {line_no}: multiline array is forbidden under `[profile]`"
+                        ));
+                    }
+                } else {
+                    if val.is_empty() {
+                        return Err(format!(
+                            "line {line_no}: empty value for `{leaf_key}` in `[{}]`",
+                            format_toml_path(&full_table_path)
+                        ));
+                    }
+                    if !opened_multiline {
+                        scan_toml_value_structure(val, &mut array_depth)
+                            .map_err(|err| format!("line {line_no}: {err}"))?;
+                    }
+                }
+
+                let table = sections.entry(full_table_path.clone()).or_default();
+                if table.insert(leaf_key.clone(), val.to_owned()).is_some() {
+                    return Err(format!(
+                        "line {line_no}: duplicate key `{leaf_key}` in `[{}]`",
+                        format_toml_path(&full_table_path)
+                    ));
+                }
+            }
+        }
+    }
+
+    if in_multiline.is_some() {
+        return Err("unclosed multiline string at end of manifest".to_owned());
+    }
+    if array_depth > 0 {
+        return Err("unclosed array at end of manifest".to_owned());
+    }
+
+    Ok(sections)
+}
+
+fn verify_toml_raw_value(
+    sections: &TomlDocumentMap,
+    section: &[String],
+    key: &str,
+    expected: &str,
+) -> Result<(), String> {
+    let section_name = format_toml_path(section);
+    let table = sections
+        .get(section)
+        .ok_or_else(|| format!("missing table `[{section_name}]`"))?;
+    let actual = table
+        .get(key)
+        .ok_or_else(|| format!("missing `{key}` in `[{section_name}]`"))?;
+    if actual != expected {
+        return Err(format!(
+            "expected `{key} = {expected}` in `[{section_name}]`, found `{actual}`"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_toml_string_value(
+    sections: &TomlDocumentMap,
+    section: &[String],
+    key: &str,
+    expected: &str,
+) -> Result<(), String> {
+    let section_name = format_toml_path(section);
+    let table = sections
+        .get(section)
+        .ok_or_else(|| format!("missing table `[{section_name}]`"))?;
+    let actual = table
+        .get(key)
+        .ok_or_else(|| format!("missing `{key}` in `[{section_name}]`"))?;
+    let unquoted = actual
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| actual.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')));
+    if unquoted != Some(expected) {
+        return Err(format!(
+            "expected `{key} = \"{expected}\"` in `[{section_name}]`, found `{actual}`"
+        ));
+    }
+    Ok(())
+}
+
+fn toml_path(segments: &[&str]) -> Vec<String> {
+    segments.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn verify_cargo_profile_disk_hygiene(manifest: &str) -> Result<(), String> {
+    let sections = parse_toml_sections(manifest)?;
+
+    for profile_name in ["dev", "test"] {
+        let profile = toml_path(&["profile", profile_name]);
+        verify_toml_raw_value(&sections, &profile, "debug", "false")?;
+        verify_toml_string_value(&sections, &profile, "split-debuginfo", "off")?;
+        verify_toml_string_value(&sections, &profile, "strip", "debuginfo")?;
+        verify_toml_raw_value(&sections, &profile, "incremental", "false")?;
+
+        let pkg_wildcard = toml_path(&["profile", profile_name, "package", "*"]);
+        verify_toml_raw_value(&sections, &pkg_wildcard, "debug", "false")?;
+    }
+
+    // Enforce disk-hygiene invariants on every canonical subtable under [profile.dev.*] and [profile.test.*],
+    // including per-package overrides, build-override, and dotted-key expansions.
+    let dev_prefix = toml_path(&["profile", "dev"]);
+    let test_prefix = toml_path(&["profile", "test"]);
+    for (path, table) in &sections {
+        if !(path.starts_with(&dev_prefix) || path.starts_with(&test_prefix)) {
+            continue;
+        }
+        if table.contains_key("debug") {
+            verify_toml_raw_value(&sections, path, "debug", "false")?;
+        }
+        if table.contains_key("split-debuginfo") {
+            verify_toml_string_value(&sections, path, "split-debuginfo", "off")?;
+        }
+        if table.contains_key("incremental") {
+            verify_toml_raw_value(&sections, path, "incremental", "false")?;
+        }
+        if table.contains_key("strip") {
+            verify_toml_string_value(&sections, path, "strip", "debuginfo")?;
+        }
+    }
+
+    let wasm_release = toml_path(&["profile", "wasm-release"]);
+    verify_toml_string_value(&sections, &wasm_release, "inherits", "release")?;
+    verify_toml_string_value(&sections, &wasm_release, "opt-level", "z")?;
+    verify_toml_raw_value(&sections, &wasm_release, "lto", "true")?;
+    verify_toml_raw_value(&sections, &wasm_release, "codegen-units", "1")?;
+    verify_toml_string_value(&sections, &wasm_release, "panic", "abort")?;
+
+    Ok(())
+}
+
+#[test]
+fn cargo_manifest_enforces_disk_hygiene_dev_test_profiles_and_wasm_release_settings() {
+    let manifest = include_str!("../Cargo.toml");
+    assert_eq!(verify_cargo_profile_disk_hygiene(manifest), Ok(()));
+}
+
+#[test]
+fn cargo_manifest_profile_verifier_rejects_debuginfo_split_debuginfo_incremental_strip_and_release_regressions()
+ {
+    let valid_dev_block = "[profile.dev]\ndebug = false\nsplit-debuginfo = \"off\"\nstrip = \"debuginfo\"\nincremental = false\n";
+    let valid_test_block = "[profile.test]\ndebug = false\nsplit-debuginfo = \"off\"\nstrip = \"debuginfo\"\nincremental = false\n";
+    let valid_dev_pkg_block = "[profile.dev.package.\"*\"]\ndebug = false\n";
+    let valid_test_pkg_block = "[profile.test.package.\"*\"]\ndebug = false\n";
+    let valid_wasm_block = "[profile.wasm-release]\ninherits = \"release\"\nopt-level = \"z\"\nlto = true\ncodegen-units = 1\npanic = \"abort\"\n";
+
+    let baseline = format!(
+        "[package]\nname = \"s3nomi_site\" # inline comment\nnote = \"contains # hash\"\ndesc = \"\"\"\n[profile.dev]\ndebug = true\n\"\"\" # multiline comment ignored\n\n{valid_dev_block}\n{valid_dev_pkg_block}\n{valid_test_block}\n{valid_test_pkg_block}\n{valid_wasm_block}"
+    );
+    assert_eq!(verify_cargo_profile_disk_hygiene(&baseline), Ok(()));
+
+    // Inline comments on valid settings must still pass.
+    let with_inline_comments = baseline
+        .replace(
+            "debug = false\nsplit-debuginfo = \"off\"",
+            "debug = false # disabled to avoid dwarf bloat\nsplit-debuginfo = \"off\" # no dwo shards",
+        )
+        .replace(
+            "strip = \"debuginfo\"\nincremental = false",
+            "strip = \"debuginfo\" # strip residual symbols\nincremental = false # avoid cgu caches",
+        );
+    assert_eq!(
+        verify_cargo_profile_disk_hygiene(&with_inline_comments),
+        Ok(())
+    );
+
+    // Every violation in [profile.dev] and [profile.test] must fail closed.
+    for (section, valid_block) in [
+        ("profile.dev", valid_dev_block),
+        ("profile.test", valid_test_block),
+    ] {
+        let bad_cases = [
+            (
+                "debug = \"line-tables-only\"",
+                valid_block.replace("debug = false", "debug = \"line-tables-only\""),
+                "debug",
+            ),
+            (
+                "debug = true",
+                valid_block.replace("debug = false", "debug = true"),
+                "debug",
+            ),
+            (
+                "debug = 1",
+                valid_block.replace("debug = false", "debug = 1"),
+                "debug",
+            ),
+            (
+                "missing debug",
+                valid_block.replace("debug = false\n", ""),
+                "missing `debug`",
+            ),
+            (
+                "commented debug",
+                valid_block.replace("debug = false", "# debug = false"),
+                "missing `debug`",
+            ),
+            (
+                "split-debuginfo = \"unpacked\"",
+                valid_block.replace(
+                    "split-debuginfo = \"off\"",
+                    "split-debuginfo = \"unpacked\"",
+                ),
+                "split-debuginfo",
+            ),
+            (
+                "split-debuginfo = \"packed\"",
+                valid_block.replace("split-debuginfo = \"off\"", "split-debuginfo = \"packed\""),
+                "split-debuginfo",
+            ),
+            (
+                "missing split-debuginfo",
+                valid_block.replace("split-debuginfo = \"off\"\n", ""),
+                "missing `split-debuginfo`",
+            ),
+            (
+                "incremental = true",
+                valid_block.replace("incremental = false", "incremental = true"),
+                "incremental",
+            ),
+            (
+                "missing incremental",
+                valid_block.replace("incremental = false\n", ""),
+                "missing `incremental`",
+            ),
+            (
+                "missing strip",
+                valid_block.replace("strip = \"debuginfo\"\n", ""),
+                "missing `strip`",
+            ),
+            (
+                "strip = \"none\"",
+                valid_block.replace("strip = \"debuginfo\"", "strip = \"none\""),
+                "strip",
+            ),
+            (
+                "strip = false",
+                valid_block.replace("strip = \"debuginfo\"", "strip = false"),
+                "strip",
+            ),
+            (
+                "duplicate debug override",
+                format!("{valid_block}debug = true\n"),
+                "duplicate key `debug`",
+            ),
+            (
+                "duplicate double-quoted debug override",
+                format!("{valid_block}\"debug\" = true\n"),
+                "duplicate key `debug`",
+            ),
+            (
+                "duplicate single-quoted debug override",
+                format!("{valid_block}'debug' = true\n"),
+                "duplicate key `debug`",
+            ),
+            (
+                "unrecognized bare line",
+                format!("{valid_block}not_a_key_value_pair\n"),
+                "missing '='",
+            ),
+            (
+                "build-override dotted key debug override",
+                format!("{valid_block}build-override.debug = true\n"),
+                "profile.dev.build-override",
+            ),
+            (
+                "package dotted key debug override",
+                format!("{valid_block}package.s3nomi_site.debug = true\n"),
+                "package.s3nomi_site",
+            ),
+            (
+                "inline table build-override",
+                format!("{valid_block}build-override = {{ debug = true }}\n"),
+                "inline table is forbidden",
+            ),
+        ];
+
+        for (label, mutated_block, expected_err) in bad_cases {
+            let expected_err =
+                if section == "profile.test" && expected_err == "profile.dev.build-override" {
+                    "profile.test.build-override"
+                } else {
+                    expected_err
+                };
+            let mutated = baseline.replace(valid_block, &mutated_block);
+            let err = verify_cargo_profile_disk_hygiene(&mutated)
+                .expect_err(&format!("{section}: expected failure for {label}"));
+            assert!(
+                err.contains(expected_err),
+                "{section} ({label}): expected `{expected_err}` in `{err}`"
+            );
+        }
+    }
+
+    // Missing or non-false debug in [profile.dev.package."*"] and [profile.test.package."*"] must fail closed.
+    for (section, valid_block) in [
+        ("profile.dev.package.*", valid_dev_pkg_block),
+        ("profile.test.package.*", valid_test_pkg_block),
+    ] {
+        for (label, mutated_block, expected_err) in [
+            (
+                "missing debug",
+                valid_block.replace("debug = false\n", ""),
+                "missing `debug`",
+            ),
+            (
+                "debug = true",
+                valid_block.replace("debug = false", "debug = true"),
+                "debug",
+            ),
+            (
+                "debug = \"line-tables-only\"",
+                valid_block.replace("debug = false", "debug = \"line-tables-only\""),
+                "debug",
+            ),
+            (
+                "debug = 1",
+                valid_block.replace("debug = false", "debug = 1"),
+                "debug",
+            ),
+            ("missing table", String::new(), "missing table"),
+        ] {
+            let mutated = baseline.replace(valid_block, &mutated_block);
+            let err = verify_cargo_profile_disk_hygiene(&mutated)
+                .expect_err(&format!("{section}: expected failure for {label}"));
+            assert!(
+                err.contains(expected_err),
+                "{section} ({label}): expected `{expected_err}` in `{err}`"
+            );
+        }
+    }
+
+    // Per-package and build-override subtables must enforce all four disk-hygiene keys.
+    for (label, extra, expected_err) in [
+        (
+            "dev package crate debug true",
+            "[profile.dev.package.s3nomi_site]\ndebug = true\n",
+            "profile.dev.package.s3nomi_site",
+        ),
+        (
+            "dev package crate line tables",
+            "[profile.dev.package.s3nomi_site]\ndebug = \"line-tables-only\"\n",
+            "debug = false",
+        ),
+        (
+            "test build-override debug 1",
+            "[profile.test.build-override]\ndebug = 1\n",
+            "profile.test.build-override",
+        ),
+        (
+            "dev package crate split-debuginfo unpacked",
+            "[profile.dev.package.s3nomi_site]\nsplit-debuginfo = \"unpacked\"\n",
+            "split-debuginfo",
+        ),
+        (
+            "test build-override incremental true",
+            "[profile.test.build-override]\nincremental = true\n",
+            "incremental",
+        ),
+        (
+            "dev build-override strip none",
+            "[profile.dev.build-override]\nstrip = \"none\"\n",
+            "strip",
+        ),
+        (
+            "root dotted profile.dev.debug override",
+            "",
+            "duplicate key `debug`",
+        ),
+        (
+            "profile section inline table",
+            "[profile]\ndev = { debug = true }\n",
+            "inline table is forbidden",
+        ),
+        (
+            "profile section dotted key duplicate override",
+            "[profile]\ndev.debug = true\n",
+            "duplicate key `debug`",
+        ),
+        (
+            "dotted key colliding with subtable header",
+            "[profile.dev.build-override]\ndebug = false\n",
+            "duplicate key `debug`",
+        ),
+    ] {
+        let mutated = match label {
+            "root dotted profile.dev.debug override" => {
+                format!("profile.dev.debug = true\n{baseline}")
+            }
+            "dotted key colliding with subtable header" => {
+                baseline.replace(
+                    valid_dev_block,
+                    &format!("{valid_dev_block}build-override.debug = true\n"),
+                ) + "\n"
+                    + extra
+            }
+            _ => format!("{baseline}\n{extra}"),
+        };
+        let err = verify_cargo_profile_disk_hygiene(&mutated)
+            .expect_err(&format!("subtable override: expected failure for {label}"));
+        assert!(
+            err.contains(expected_err),
+            "subtable override ({label}): expected `{expected_err}` in `{err}`"
+        );
+    }
+
+    // Root dotted key and [profile] dotted key without duplicating [profile.dev] must still fail closed.
+    let root_dotted_at_top = format!(
+        "profile.dev.debug = true\n{}",
+        baseline.replace(valid_dev_block, "")
+    );
+    for (label, manifest_case, expected_err) in [
+        (
+            "root dotted key at top replacing [profile.dev]",
+            root_dotted_at_top,
+            "expected `debug = false` in `[profile.dev]`",
+        ),
+        (
+            "root profile inline table",
+            format!("profile = {{ dev = {{ debug = true }} }}\n{baseline}"),
+            "inline table is forbidden",
+        ),
+        (
+            "profile table dotted key replacing [profile.dev]",
+            baseline.replace(
+                valid_dev_block,
+                "[profile]\ndev.debug = true\ndev.split-debuginfo = \"off\"\ndev.strip = \"debuginfo\"\ndev.incremental = false\n",
+            ),
+            "expected `debug = false` in `[profile.dev]`",
+        ),
+    ] {
+        let err = verify_cargo_profile_disk_hygiene(&manifest_case)
+            .expect_err(&format!("expected failure for {label}"));
+        assert!(
+            err.contains(expected_err),
+            "root/profile ({label}): expected `{expected_err}` in `{err}`"
+        );
+    }
+
+    // Regressions in [profile.wasm-release] must fail closed.
+    for (label, mutated_block, expected_err) in [
+        (
+            "inherits changed",
+            valid_wasm_block.replace("inherits = \"release\"", "inherits = \"dev\""),
+            "inherits",
+        ),
+        (
+            "opt-level changed to 0",
+            valid_wasm_block.replace("opt-level = \"z\"", "opt-level = 0"),
+            "opt-level",
+        ),
+        (
+            "opt-level changed to s",
+            valid_wasm_block.replace("opt-level = \"z\"", "opt-level = \"s\""),
+            "opt-level",
+        ),
+        (
+            "opt-level removed",
+            valid_wasm_block.replace("opt-level = \"z\"\n", ""),
+            "missing `opt-level`",
+        ),
+        (
+            "lto disabled",
+            valid_wasm_block.replace("lto = true", "lto = false"),
+            "lto",
+        ),
+        (
+            "codegen-units widened",
+            valid_wasm_block.replace("codegen-units = 1", "codegen-units = 16"),
+            "codegen-units",
+        ),
+        (
+            "panic changed",
+            valid_wasm_block.replace("panic = \"abort\"", "panic = \"unwind\""),
+            "panic",
+        ),
+        ("missing wasm-release table", String::new(), "missing table"),
+    ] {
+        let mutated = baseline.replace(valid_wasm_block, &mutated_block);
+        let err = verify_cargo_profile_disk_hygiene(&mutated)
+            .expect_err(&format!("wasm-release: expected failure for {label}"));
+        assert!(
+            err.contains(expected_err),
+            "wasm-release ({label}): expected `{expected_err}` in `{err}`"
+        );
+    }
+
+    // Duplicate table headers (including whitespace and quoted variants) and malformed syntax must fail closed.
+    for (label, extra, expected_err) in [
+        (
+            "exact duplicate header",
+            valid_dev_block,
+            "duplicate table header",
+        ),
+        (
+            "whitespace-variant duplicate header",
+            "[profile . dev]\ndebug = false\n",
+            "duplicate table header",
+        ),
+        (
+            "double-quoted duplicate header",
+            "[profile.\"dev\"]\ndebug = false\n",
+            "duplicate table header",
+        ),
+        (
+            "single-quoted duplicate header",
+            "[profile.'dev']\ndebug = false\n",
+            "duplicate table header",
+        ),
+        (
+            "array of tables under profile",
+            "[[profile.dev.package]]\ndebug = false\n",
+            "forbidden under `[profile]`",
+        ),
+        (
+            "unclosed table header",
+            "[profile.extra\ndebug = false\n",
+            "malformed table header",
+        ),
+        (
+            "empty table segment",
+            "[profile..dev]\ndebug = false\n",
+            "empty key segment",
+        ),
+        (
+            "unclosed quote in table header",
+            "[profile.\"dev]\ndebug = false\n",
+            "unclosed double-quoted key segment",
+        ),
+        (
+            "multiline string under profile",
+            "[profile.dev.package.foo]\nnote = \"\"\"\ndebug = false\n\"\"\"\n",
+            "multiline string is forbidden",
+        ),
+    ] {
+        let mutated = format!("{baseline}\n{extra}");
+        let err = verify_cargo_profile_disk_hygiene(&mutated).expect_err(&format!(
+            "syntax/duplicate check: expected failure for {label}"
+        ));
+        assert!(
+            err.contains(expected_err),
+            "syntax/duplicate ({label}): expected `{expected_err}` in `{err}`"
+        );
+    }
+}
