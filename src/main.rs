@@ -779,7 +779,10 @@ mod server {
                 form_body_timeout: Duration::from_secs(5),
                 pair_seal_body_timeout: Duration::from_secs(20),
                 webhook_body_timeout: Duration::from_secs(10),
-                request_timeout: Duration::from_secs(25),
+                // Sized above worst-case `POST /account/rotate-key` / `POST /welcome/claim-secret`
+                // (`5s` body + `5s` pre-auth + `15s` mutating admin call + `5s` `LOCK_EX` = `30s`)
+                // with `5s` headroom.
+                request_timeout: Duration::from_secs(35),
                 concurrency_acquire_timeout: Duration::from_secs(2),
                 max_concurrent_requests: 256,
                 max_connections: 512,
@@ -1214,19 +1217,34 @@ mod server {
         ServiceUnavailable(String),
     }
 
+    fn build_admin_http_client(timeout: Duration, label: &str) -> Result<reqwest::Client, String> {
+        let tls_config = stripe::build_pq_rustls_client_config()?;
+        reqwest::Client::builder()
+            .use_preconfigured_tls(tls_config)
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|e| format!("cannot initialize {label}: {e}"))
+    }
+
     fn admin_http_client() -> Result<&'static reqwest::Client, String> {
         static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
         CLIENT
+            .get_or_init(|| build_admin_http_client(Duration::from_secs(5), "admin HTTP client"))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Dedicated HTTP client for mutating / recovery admin calls (`rotate_key` and
+    /// `replay_only` unclaimed-secret recovery), sized above `s3nomi`'s `10s` per-stage
+    /// admin timeout so a committed rotation is never aborted mid-flight at `5s`.
+    fn mutating_admin_http_client() -> Result<&'static reqwest::Client, String> {
+        static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+        CLIENT
             .get_or_init(|| {
-                let tls_config = stripe::build_pq_rustls_client_config()?;
-                reqwest::Client::builder()
-                    .use_preconfigured_tls(tls_config)
-                    .connect_timeout(Duration::from_secs(3))
-                    .timeout(Duration::from_secs(5))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .no_proxy()
-                    .build()
-                    .map_err(|e| format!("cannot initialize admin HTTP client: {e}"))
+                build_admin_http_client(Duration::from_secs(15), "mutating admin HTTP client")
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -1852,7 +1870,7 @@ mod server {
         };
         orders::zeroize_json_value(&mut payload);
 
-        let client = match admin_http_client() {
+        let client = match mutating_admin_http_client() {
             Ok(c) => c,
             Err(e) => return KeyRotationOutcome::ServiceUnavailable(e),
         };
@@ -5806,6 +5824,9 @@ mod server {
                     .entry(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
                     .or_insert(hv);
                 headers
+                    .entry(axum::http::header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                    .or_insert(HeaderValue::from_static("Retry-After"));
+                headers
                     .entry(axum::http::header::VARY)
                     .or_insert(HeaderValue::from_static("Origin"));
             }
@@ -6578,8 +6599,16 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
     ) -> Result<Option<String>, ()> {
         let _host_check = single_header_str(headers, &axum::http::header::HOST)?;
         let sfs_opt = single_header_str(headers, &HeaderName::from_static("sec-fetch-site"))?;
+        let ref_opt = single_header_str(headers, &axum::http::header::REFERER)?;
         let Some(norm_orig) = extract_single_normalized_origin(headers)? else {
             return Ok(None);
+        };
+        let ref_norm_opt = match ref_opt.filter(|r| !r.is_empty()) {
+            Some(r) => match normalize_origin_scheme_authority(r) {
+                Some(norm) => Some(norm),
+                None => return Err(()),
+            },
+            None => None,
         };
         let site_origin = normalize_origin_scheme_authority(&st.stripe.site_url);
         let web_app_origin =
@@ -6599,13 +6628,34 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
         if !is_site_or_loopback && !is_web_app {
             return Ok(None);
         }
-        if let Some(sfs) = sfs_opt {
-            let ok = if is_web_app {
-                sfs.eq_ignore_ascii_case("same-origin") || sfs.eq_ignore_ascii_case("same-site")
-            } else {
-                sfs.eq_ignore_ascii_case("same-origin")
-            };
-            if !ok {
+        if is_site_or_loopback {
+            if sfs_opt.is_some_and(|s| !s.eq_ignore_ascii_case("same-origin")) {
+                return Err(());
+            }
+            if let Some(ref_norm) = ref_norm_opt
+                && site_origin.as_deref() != Some(ref_norm.as_str())
+                && loopback_origin.as_deref() != Some(ref_norm.as_str())
+            {
+                return Err(());
+            }
+        } else {
+            if sfs_opt.is_some_and(|s| {
+                !s.eq_ignore_ascii_case("same-origin")
+                    && !s.eq_ignore_ascii_case("same-site")
+                    && !s.eq_ignore_ascii_case("cross-site")
+            }) {
+                return Err(());
+            }
+            if let Some(ref_norm) = ref_norm_opt
+                && web_app_origin.as_deref() != Some(ref_norm.as_str())
+                && site_origin.as_deref() != Some(ref_norm.as_str())
+                && !is_dev_loopback_web_vault_origin(
+                    &ref_norm,
+                    &st.stripe.site_url,
+                    st.is_production(),
+                    headers,
+                )
+            {
                 return Err(());
             }
         }
@@ -6668,13 +6718,6 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
         let site_origin = normalize_origin_scheme_authority(site_url);
         let web_app_origin = normalize_origin_scheme_authority(web_app_url);
 
-        if let Some(sfs) = sfs_opt
-            && !sfs.eq_ignore_ascii_case("same-origin")
-            && !sfs.eq_ignore_ascii_case("same-site")
-        {
-            return false;
-        }
-
         let ref_norm_opt = match ref_opt.filter(|r| !r.is_empty()) {
             Some(r) => match normalize_origin_scheme_authority(r) {
                 Some(norm) => Some(norm),
@@ -6700,6 +6743,13 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 }
                 true
             } else if is_web_app {
+                if sfs_opt.is_some_and(|s| {
+                    !s.eq_ignore_ascii_case("same-origin")
+                        && !s.eq_ignore_ascii_case("same-site")
+                        && !s.eq_ignore_ascii_case("cross-site")
+                }) {
+                    return false;
+                }
                 if let Some(ref_norm) = ref_norm_opt
                     && web_app_origin.as_deref() != Some(ref_norm.as_str())
                     && site_origin.as_deref() != Some(ref_norm.as_str())
@@ -6712,7 +6762,7 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 false
             }
         } else {
-            if sfs_opt.is_some_and(|s| s.eq_ignore_ascii_case("same-site")) {
+            if sfs_opt.is_some_and(|s| !s.eq_ignore_ascii_case("same-origin")) {
                 return false;
             }
             if production
@@ -6762,12 +6812,6 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
         let site_origin = normalize_origin_scheme_authority(site_url);
         let web_app_origin = normalize_origin_scheme_authority(web_app_url);
 
-        if let Some(sfs) = sfs_opt
-            && !sfs.eq_ignore_ascii_case("same-origin")
-            && !sfs.eq_ignore_ascii_case("same-site")
-        {
-            return false;
-        }
         let ref_norm_opt = match ref_opt.filter(|r| !r.is_empty()) {
             Some(r) => match normalize_origin_scheme_authority(r) {
                 Some(norm) => Some(norm),
@@ -6793,6 +6837,13 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 }
                 true
             } else if is_web_app {
+                if sfs_opt.is_some_and(|s| {
+                    !s.eq_ignore_ascii_case("same-origin")
+                        && !s.eq_ignore_ascii_case("same-site")
+                        && !s.eq_ignore_ascii_case("cross-site")
+                }) {
+                    return false;
+                }
                 if let Some(ref_norm) = ref_norm_opt
                     && web_app_origin.as_deref() != Some(ref_norm.as_str())
                     && site_origin.as_deref() != Some(ref_norm.as_str())
@@ -6805,7 +6856,7 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 false
             }
         } else {
-            if sfs_opt.is_some_and(|s| s.eq_ignore_ascii_case("same-site")) {
+            if sfs_opt.is_some_and(|s| !s.eq_ignore_ascii_case("same-origin")) {
                 return false;
             }
             if let Some(ref_norm) = ref_norm_opt.as_deref()
@@ -6858,6 +6909,7 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
             .map_err(AdminRecoverFailure::Transient)?;
         let mut payload = serde_json::json!({
             "order_type": "subscription",
+            "replay_only": true,
             "tenant_id": meta.tenant_id,
             "quota_gb": meta.quota_gb.max(1),
             "payment_ref": payment_ref,
@@ -6874,8 +6926,8 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
         if let Some(auto_renew) = meta.auto_renew {
             payload["auto_renew"] = serde_json::json!(auto_renew);
         }
-        let client = admin_http_client().map_err(AdminRecoverFailure::Transient)?;
-        let resp = client
+        let client = mutating_admin_http_client().map_err(AdminRecoverFailure::Transient)?;
+        let mut resp = client
             .post(&endpoint)
             .bearer_auth(token)
             .json(&payload)
@@ -6922,20 +6974,80 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                     "missing secret_key in /_s3nomi/admin/onboard replay response".into(),
                 )),
             }
-        } else if matches!(
-            status,
-            reqwest::StatusCode::BAD_REQUEST
-                | reqwest::StatusCode::NOT_FOUND
-                | reqwest::StatusCode::GONE
-                | reqwest::StatusCode::UNPROCESSABLE_ENTITY
-        ) {
-            Err(AdminRecoverFailure::Permanent(format!(
-                "admin endpoint rejected claim with HTTP {status}"
-            )))
         } else {
-            Err(AdminRecoverFailure::Transient(format!(
-                "admin endpoint returned HTTP {status}"
-            )))
+            const MAX_ADMIN_ERROR_BODY_BYTES: usize = 16 * 1024;
+            let mut body_buf = Zeroizing::new(Vec::new());
+            let mut oversized_or_read_err = false;
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if body_buf.len().saturating_add(chunk.len()) > MAX_ADMIN_ERROR_BODY_BYTES {
+                            oversized_or_read_err = true;
+                            break;
+                        }
+                        body_buf.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        oversized_or_read_err = true;
+                        break;
+                    }
+                }
+            }
+            let error_code = if oversized_or_read_err {
+                None
+            } else {
+                serde_json::from_slice::<serde_json::Value>(body_buf.as_slice())
+                    .ok()
+                    .and_then(|mut json| {
+                        let code = json
+                            .get("error_code")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_owned());
+                        orders::zeroize_json_value(&mut json);
+                        code
+                    })
+            };
+            body_buf.zeroize();
+
+            let logged_code = match error_code.as_deref() {
+                Some(
+                    c @ ("tenant_deactivated"
+                    | "expired_subscription"
+                    | "payment_revoked"
+                    | "account_inactive"
+                    | "payment_ref_conflict"
+                    | "payment_ref_not_found"
+                    | "invalid_request"
+                    | "internal_error"),
+                ) => c,
+                Some(_) => "other",
+                None => "none",
+            };
+            let is_terminal_client_status =
+                status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS;
+            let is_permanent = status == reqwest::StatusCode::GONE
+                || (is_terminal_client_status
+                    && matches!(
+                        error_code.as_deref(),
+                        Some(
+                            "tenant_deactivated"
+                                | "expired_subscription"
+                                | "payment_revoked"
+                                | "account_inactive"
+                        )
+                    ))
+                || (status == reqwest::StatusCode::CONFLICT
+                    && error_code.as_deref() == Some("payment_ref_conflict"));
+            if is_permanent {
+                Err(AdminRecoverFailure::Permanent(format!(
+                    "admin endpoint rejected claim with HTTP {status} (error_code={logged_code})"
+                )))
+            } else {
+                Err(AdminRecoverFailure::Transient(format!(
+                    "admin endpoint returned retryable HTTP {status} (error_code={logged_code})"
+                )))
+            }
         }
     }
 
@@ -9613,6 +9725,10 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 let headers = resp.headers_mut();
                 if let Ok(hv) = HeaderValue::from_str(&matched_orig) {
                     headers.insert(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, hv);
+                    headers.insert(
+                        axum::http::header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                        HeaderValue::from_static("Retry-After"),
+                    );
                 }
                 headers.insert(
                     axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
@@ -27251,6 +27367,1109 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                     "expected {origin} rejected in production"
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn cross_site_trusted_web_vault_origin_allowed_while_untrusted_form_and_site_cross_site_fail_closed()
+         {
+            use fips203::traits::SerDes;
+            use s3nomi_site::vault_kit::{
+                compute_pair_sas4, generate_mlkem768_keypair, seal_pair_envelope_local,
+            };
+
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi_cross_site_vault_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(
+                        |axum::Json(body): axum::Json<serde_json::Value>| async move {
+                            assert_eq!(body["order_type"], "rotate_key");
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "status": "ok",
+                                    "tenant_id": "cus_cross_site_vault",
+                                    "bucket": "sn-crosssitevault01",
+                                    "access_key": "AKIACROSSSITENEW0001",
+                                    "secret_key": "ROTATED_CROSS_SITE_SECRET_0123456789ABCD",
+                                    "endpoint_url": "https://s3.s3nomi.net",
+                                    "monthly_quota_bytes": 1000,
+                                    "yearly_quota_bytes": 12000
+                                })),
+                            )
+                        },
+                    ),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let gen_device = || {
+                let mut sk_raw = [0u8; 32];
+                getrandom::getrandom(&mut sk_raw).unwrap();
+                let sk = x25519_dalek::StaticSecret::from(sk_raw);
+                let pk = x25519_dalek::PublicKey::from(&sk).to_bytes();
+                let (ek, dk) = generate_mlkem768_keypair().unwrap();
+                let ek_bytes = ek.into_bytes();
+                let dk_bytes = dk.into_bytes();
+                let pin4 = *generate_csprng_crockford_4().unwrap();
+                (sk_raw, pk, ek_bytes, dk_bytes, pin4)
+            };
+
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            // (a) Production deployment with separate registrable web-vault origin.
+            let mut st_prod = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_cross_site"),
+            )
+            .await;
+            st_prod.effective_production = true;
+            st_prod.stripe.site_url = "https://s3nomi.net".into();
+            st_prod.app_release.web_app_url = "https://vault.s3nomi-mirror.org".into();
+            let prod_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let prod_addr = prod_listener.local_addr().unwrap();
+            let prod_srv = tokio::spawn({
+                let r = build_app_router(st_prod);
+                async move {
+                    let _ = axum::serve(prod_listener, r).await;
+                }
+            });
+
+            for path in [
+                "/api/pair/init",
+                "/api/pair/lookup",
+                "/api/pair/seal",
+                "/api/pair/consume",
+                "/account/rotate-key",
+            ] {
+                let preflight = client
+                    .request(
+                        reqwest::Method::OPTIONS,
+                        format!("http://{prod_addr}{path}"),
+                    )
+                    .header("host", "s3nomi.net")
+                    .header("origin", "https://vault.s3nomi-mirror.org")
+                    .header("sec-fetch-site", "cross-site")
+                    .header("access-control-request-method", "POST")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    preflight.status(),
+                    reqwest::StatusCode::NO_CONTENT,
+                    "preflight {path}"
+                );
+                assert_eq!(
+                    preflight
+                        .headers()
+                        .get("access-control-allow-origin")
+                        .unwrap(),
+                    "https://vault.s3nomi-mirror.org"
+                );
+                assert_eq!(
+                    preflight
+                        .headers()
+                        .get("access-control-expose-headers")
+                        .unwrap(),
+                    "Retry-After"
+                );
+            }
+
+            let (_app_sk, app_pk, app_ek, _app_dk, pin4) = gen_device();
+            let pk_b64 = encode_base64url_nopad(&app_pk).unwrap();
+            let ek_b64 = encode_base64url_nopad(&app_ek).unwrap();
+            let init_resp = client
+                .post(format!("http://{prod_addr}/api/pair/init"))
+                .header("host", "s3nomi.net")
+                .header("origin", "https://vault.s3nomi-mirror.org")
+                .header("sec-fetch-site", "cross-site")
+                .header("content-type", "application/json")
+                .header("x-real-ip", "198.51.100.11")
+                .body(
+                    serde_json::json!({
+                        "app_x25519_pk": pk_b64.as_str(),
+                        "app_mlkem768_ek": ek_b64.as_str(),
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(init_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                init_resp
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .unwrap(),
+                "https://vault.s3nomi-mirror.org"
+            );
+            assert_eq!(
+                init_resp
+                    .headers()
+                    .get("access-control-expose-headers")
+                    .unwrap(),
+                "Retry-After"
+            );
+            let init_json: serde_json::Value = init_resp.json().await.unwrap();
+            let slot_str = init_json["slot_id"].as_str().unwrap().to_owned();
+            let consume_tok = init_json["consume_token"].as_str().unwrap().to_owned();
+
+            let lookup_resp = client
+                .get(format!(
+                    "http://{prod_addr}/api/pair/lookup?slot={slot_str}"
+                ))
+                .header("host", "s3nomi.net")
+                .header("origin", "https://vault.s3nomi-mirror.org")
+                .header("sec-fetch-site", "cross-site")
+                .header("x-real-ip", "198.51.100.12")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(lookup_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                lookup_resp
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .unwrap(),
+                "https://vault.s3nomi-mirror.org"
+            );
+            assert_eq!(
+                lookup_resp
+                    .headers()
+                    .get("access-control-expose-headers")
+                    .unwrap(),
+                "Retry-After"
+            );
+
+            let slot4 = normalize_crockford_4(&slot_str, "slot").unwrap();
+            let sas4 = compute_pair_sas4(&pin4, &slot4, &app_pk, &app_ek);
+            let sealed = seal_pair_envelope_local(&app_pk, &app_ek, &slot4, &sas4, &pin4, b"{}")
+                .expect("local X-Wing seal");
+            let spk_b64 = encode_base64url_nopad(&sealed.sender_x25519_pk).unwrap();
+            let ct_b64 = encode_base64url_nopad(&sealed.mlkem768_ct).unwrap();
+            let cipher_b64 = encode_base64url_nopad(&sealed.ciphertext).unwrap();
+
+            let seal_resp = client
+                .post(format!("http://{prod_addr}/api/pair/seal"))
+                .header("host", "s3nomi.net")
+                .header("origin", "https://vault.s3nomi-mirror.org")
+                .header("sec-fetch-site", "cross-site")
+                .header("referer", "https://vault.s3nomi-mirror.org/vault")
+                .header("content-type", "application/json")
+                .header("x-real-ip", "198.51.100.13")
+                .body(
+                    serde_json::json!({
+                        "slot_id": slot_str,
+                        "sender_x25519_pk": spk_b64.as_str(),
+                        "mlkem768_ct": ct_b64.as_str(),
+                        "ciphertext": cipher_b64.as_str(),
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(seal_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                seal_resp
+                    .headers()
+                    .get("access-control-expose-headers")
+                    .unwrap(),
+                "Retry-After"
+            );
+
+            let consume_resp = client
+                .post(format!("http://{prod_addr}/api/pair/consume"))
+                .header("host", "s3nomi.net")
+                .header("origin", "https://vault.s3nomi-mirror.org")
+                .header("sec-fetch-site", "cross-site")
+                .header("authorization", format!("Bearer {consume_tok}"))
+                .header("content-type", "application/json")
+                .header("x-real-ip", "198.51.100.14")
+                .body(serde_json::json!({ "slot_id": slot_str }).to_string())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(consume_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                consume_resp
+                    .headers()
+                    .get("access-control-expose-headers")
+                    .unwrap(),
+                "Retry-After"
+            );
+
+            let rotate_json_resp = client
+                .post(format!("http://{prod_addr}/account/rotate-key"))
+                .header("host", "s3nomi.net")
+                .header("origin", "https://vault.s3nomi-mirror.org")
+                .header("sec-fetch-site", "cross-site")
+                .header("referer", "https://vault.s3nomi-mirror.org/settings")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("x-real-ip", "198.51.100.15")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIACROSSSITEOLD0001",
+                        "secret_access_key": "CURRENT_CROSS_SITE_SECRET_0123456789ABCD",
+                        "confirm_rotate": "1",
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rotate_json_resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                rotate_json_resp
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .unwrap(),
+                "https://vault.s3nomi-mirror.org"
+            );
+            assert_eq!(
+                rotate_json_resp
+                    .headers()
+                    .get("access-control-expose-headers")
+                    .unwrap(),
+                "Retry-After"
+            );
+
+            // Fail-closed 403 checks: form/multipart/text-plain rotate POSTs from trusted web-vault origin.
+            for (idx, ct) in [
+                "application/x-www-form-urlencoded",
+                "multipart/form-data; boundary=xyz",
+                "text/plain",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let resp = client
+                    .post(format!("http://{prod_addr}/account/rotate-key"))
+                    .header("host", "s3nomi.net")
+                    .header("origin", "https://vault.s3nomi-mirror.org")
+                    .header("sec-fetch-site", "cross-site")
+                    .header("content-type", ct)
+                    .header("x-real-ip", format!("198.51.100.{}", 30 + idx))
+                    .body("access_key_id=AKIACROSSSITEOLD0001&secret_access_key=CURRENT_CROSS_SITE_SECRET_0123456789ABCD&confirm_rotate=1")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::FORBIDDEN,
+                    "cross-site non-JSON content-type {ct} must fail closed"
+                );
+            }
+
+            // Fail-closed 403 checks: untrusted Origin, bad Sec-Fetch-Site, bad Referer,
+            // site's own Origin with cross-site, and Origin-less / Origin: null with cross-site.
+            type RejectCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+            let reject_headers: &[RejectCase<'_>] = &[
+                (
+                    "untrusted_origin",
+                    &[
+                        ("origin", "https://attacker.example"),
+                        ("sec-fetch-site", "cross-site"),
+                    ],
+                    "/api/pair/init",
+                ),
+                (
+                    "untrusted_origin_lookup",
+                    &[
+                        ("origin", "https://attacker.example"),
+                        ("sec-fetch-site", "cross-site"),
+                    ],
+                    "/api/pair/lookup",
+                ),
+                (
+                    "trusted_origin_sfs_none",
+                    &[
+                        ("origin", "https://vault.s3nomi-mirror.org"),
+                        ("sec-fetch-site", "none"),
+                    ],
+                    "/api/pair/init",
+                ),
+                (
+                    "trusted_origin_bad_referer",
+                    &[
+                        ("origin", "https://vault.s3nomi-mirror.org"),
+                        ("sec-fetch-site", "cross-site"),
+                        ("referer", "https://evil.example/claim"),
+                    ],
+                    "/api/pair/init",
+                ),
+                (
+                    "site_origin_cross_site",
+                    &[
+                        ("origin", "https://s3nomi.net"),
+                        ("sec-fetch-site", "cross-site"),
+                    ],
+                    "/api/pair/init",
+                ),
+                (
+                    "missing_origin_cross_site_with_claim_hdr",
+                    &[("sec-fetch-site", "cross-site"), ("x-s3nomi-claim", "1")],
+                    "/api/pair/init",
+                ),
+                (
+                    "null_origin_cross_site",
+                    &[
+                        ("origin", "null"),
+                        ("sec-fetch-site", "cross-site"),
+                        ("x-s3nomi-claim", "1"),
+                    ],
+                    "/account/rotate-key",
+                ),
+                (
+                    "duplicate_origin_cross_site",
+                    &[
+                        ("origin", "https://vault.s3nomi-mirror.org"),
+                        ("origin", "https://evil.example"),
+                        ("sec-fetch-site", "cross-site"),
+                    ],
+                    "/api/pair/init",
+                ),
+                (
+                    "duplicate_sec_fetch_site_cross_site",
+                    &[
+                        ("origin", "https://vault.s3nomi-mirror.org"),
+                        ("sec-fetch-site", "cross-site"),
+                        ("sec-fetch-site", "same-origin"),
+                    ],
+                    "/api/pair/init",
+                ),
+                (
+                    "duplicate_referer_cross_site",
+                    &[
+                        ("origin", "https://vault.s3nomi-mirror.org"),
+                        ("sec-fetch-site", "cross-site"),
+                        ("referer", "https://vault.s3nomi-mirror.org/vault"),
+                        ("referer", "https://evil.example/claim"),
+                    ],
+                    "/api/pair/init",
+                ),
+                (
+                    "malformed_referer_cross_site",
+                    &[
+                        ("origin", "https://vault.s3nomi-mirror.org"),
+                        ("sec-fetch-site", "cross-site"),
+                        ("referer", "not-a-valid-url"),
+                    ],
+                    "/api/pair/init",
+                ),
+            ];
+            for (idx, (label, hdrs, path)) in reject_headers.iter().enumerate() {
+                let mut req = if *path == "/api/pair/lookup" {
+                    client.get(format!("http://{prod_addr}{path}?slot={slot_str}"))
+                } else {
+                    client
+                        .post(format!("http://{prod_addr}{path}"))
+                        .header("content-type", "application/json")
+                        .body("{}")
+                };
+                req = req
+                    .header("host", "s3nomi.net")
+                    .header("x-real-ip", format!("198.51.100.{}", 50 + idx));
+                for (k, v) in *hdrs {
+                    req = req.header(*k, *v);
+                }
+                let resp = req.send().await.unwrap();
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::FORBIDDEN,
+                    "expected 403 for {label}"
+                );
+            }
+
+            // When S3NOMI_WEB_APP_URL equals SITE_URL, Sec-Fetch-Site: cross-site on site Origin stays 403.
+            let mut same_orig_hdrs = HeaderMap::new();
+            same_orig_hdrs.insert(
+                axum::http::header::ORIGIN,
+                HeaderValue::from_static("https://s3nomi.net"),
+            );
+            same_orig_hdrs.insert(
+                HeaderName::from_static("sec-fetch-site"),
+                HeaderValue::from_static("cross-site"),
+            );
+            assert!(!verify_pair_or_json_rotate_origin(
+                &same_orig_hdrs,
+                "https://s3nomi.net",
+                "https://s3nomi.net",
+                true,
+                true,
+            ));
+            assert!(!verify_pair_lookup_origin(
+                &same_orig_hdrs,
+                "https://s3nomi.net",
+                "https://s3nomi.net",
+                true,
+            ));
+
+            prod_srv.abort();
+
+            // (b) Dev loopback: http://localhost:18088 calling http://127.0.0.1:{dev_port} with cross-site.
+            let dev_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let dev_addr = dev_listener.local_addr().unwrap();
+            let mut st_dev = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_cross_site"),
+            )
+            .await;
+            st_dev.effective_production = false;
+            st_dev.stripe.site_url = format!("http://127.0.0.1:{}", dev_addr.port());
+            st_dev.app_release.web_app_url = "https://app.s3nomi.net".into();
+            let dev_srv = tokio::spawn({
+                let r = build_app_router(st_dev);
+                async move {
+                    let _ = axum::serve(dev_listener, r).await;
+                }
+            });
+
+            let dev_opt = client
+                .request(
+                    reqwest::Method::OPTIONS,
+                    format!("http://{dev_addr}/api/pair/init"),
+                )
+                .header("origin", "http://localhost:18088")
+                .header("sec-fetch-site", "cross-site")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dev_opt.status(), reqwest::StatusCode::NO_CONTENT);
+            assert_eq!(
+                dev_opt
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .unwrap(),
+                "http://localhost:18088"
+            );
+            assert_eq!(
+                dev_opt
+                    .headers()
+                    .get("access-control-expose-headers")
+                    .unwrap(),
+                "Retry-After"
+            );
+
+            let dev_init = client
+                .post(format!("http://{dev_addr}/api/pair/init"))
+                .header("origin", "http://localhost:18088")
+                .header("sec-fetch-site", "cross-site")
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::json!({
+                        "app_x25519_pk": pk_b64.as_str(),
+                        "app_mlkem768_ek": ek_b64.as_str(),
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dev_init.status(), reqwest::StatusCode::OK);
+            let dev_slot = dev_init.json::<serde_json::Value>().await.unwrap()["slot_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+
+            let dev_lookup = client
+                .get(format!("http://{dev_addr}/api/pair/lookup?slot={dev_slot}"))
+                .header("origin", "http://localhost:18088")
+                .header("sec-fetch-site", "cross-site")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dev_lookup.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                dev_lookup
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .unwrap(),
+                "http://localhost:18088"
+            );
+
+            let dev_rot_json = client
+                .post(format!("http://{dev_addr}/account/rotate-key"))
+                .header("origin", "http://localhost:18088")
+                .header("sec-fetch-site", "cross-site")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .body(
+                    serde_json::json!({
+                        "access_key_id": "AKIADEVCROSSSITE0001",
+                        "secret_access_key": "CURRENT_DEV_CROSS_SITE_SECRET_0123456789",
+                        "confirm_rotate": "1",
+                        "format": "json"
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dev_rot_json.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                dev_rot_json
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .unwrap(),
+                "http://localhost:18088"
+            );
+            assert_eq!(
+                dev_rot_json
+                    .headers()
+                    .get("access-control-expose-headers")
+                    .unwrap(),
+                "Retry-After"
+            );
+
+            // Non-JSON form POST and proxied loopback Origin both fail closed 403 in dev mode.
+            let dev_rot_form = client
+                .post(format!("http://{dev_addr}/account/rotate-key"))
+                .header("origin", "http://localhost:18088")
+                .header("sec-fetch-site", "cross-site")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("access_key_id=AKIADEVCROSSSITE0001&secret_access_key=CURRENT_DEV_CROSS_SITE_SECRET_0123456789&confirm_rotate=1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dev_rot_form.status(), reqwest::StatusCode::FORBIDDEN);
+
+            let dev_proxied = client
+                .post(format!("http://{dev_addr}/api/pair/init"))
+                .header("origin", "http://localhost:18088")
+                .header("sec-fetch-site", "cross-site")
+                .header("x-forwarded-for", "203.0.113.9")
+                .header("content-type", "application/json")
+                .body("{}")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dev_proxied.status(), reqwest::StatusCode::FORBIDDEN);
+
+            dev_srv.abort();
+            admin_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn cross_origin_rate_limit_responses_expose_retry_after_header() {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi_cors_retry_after_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+
+            let mut st = make_test_state(&orders_path, "http://127.0.0.1:9", None).await;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            st.app_release.web_app_url = "https://vault.s3nomi-mirror.org".into();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn({
+                let r = build_app_router(st);
+                async move {
+                    let _ = axum::serve(listener, r).await;
+                }
+            });
+
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            let assert_429_exposes_retry_after = |resp: &reqwest::Response, label: &str| {
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::TOO_MANY_REQUESTS,
+                    "{label}"
+                );
+                assert!(
+                    resp.headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .is_some_and(|n| n >= 1),
+                    "{label} missing numeric Retry-After"
+                );
+                assert_eq!(
+                    resp.headers().get("access-control-allow-origin").unwrap(),
+                    "https://vault.s3nomi-mirror.org",
+                    "{label} missing ACAO"
+                );
+                assert_eq!(
+                    resp.headers().get("access-control-expose-headers").unwrap(),
+                    "Retry-After",
+                    "{label} missing Access-Control-Expose-Headers: Retry-After"
+                );
+            };
+
+            let pair_cases: &[(&str, &str, u16, reqwest::Method, &str)] = &[
+                ("init", "/api/pair/init", 15, reqwest::Method::POST, "{}"),
+                (
+                    "lookup",
+                    "/api/pair/lookup?slot=ZZZZ",
+                    20,
+                    reqwest::Method::GET,
+                    "",
+                ),
+                ("seal", "/api/pair/seal", 15, reqwest::Method::POST, "{}"),
+                (
+                    "consume",
+                    "/api/pair/consume",
+                    120,
+                    reqwest::Method::POST,
+                    "{}",
+                ),
+                (
+                    "rotate",
+                    "/account/rotate-key",
+                    15,
+                    reqwest::Method::POST,
+                    "{}",
+                ),
+            ];
+            for (case_idx, (label, path, max_attempts, method, body)) in
+                pair_cases.iter().enumerate()
+            {
+                let ip = format!("2001:db8:cafe:{case_idx:x}::1");
+                let mut resp_429 = None;
+                for _ in 0..*max_attempts {
+                    let mut req = client
+                        .request(method.clone(), format!("http://{site_addr}{path}"))
+                        .header("host", "s3nomi.net")
+                        .header("origin", "https://vault.s3nomi-mirror.org")
+                        .header("sec-fetch-site", "cross-site")
+                        .header("x-real-ip", &ip);
+                    if *method == reqwest::Method::POST {
+                        req = req
+                            .header("content-type", "application/json")
+                            .header("accept", "application/json")
+                            .body(*body);
+                    }
+                    let resp = req.send().await.unwrap();
+                    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                        resp_429 = Some(resp);
+                        break;
+                    }
+                }
+                let resp_429 = resp_429.unwrap_or_else(|| {
+                    panic!("{label} did not return 429 within {max_attempts} requests")
+                });
+                assert_429_exposes_retry_after(&resp_429, label);
+            }
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+
+        #[tokio::test]
+        async fn mutating_rotate_key_survives_slow_admin_commit_while_validate_key_keeps_fast_timeout()
+         {
+            let fast_client = admin_http_client().expect("read-only admin client");
+            let mutating_client = mutating_admin_http_client().expect("mutating admin client");
+            let mutating_client_again =
+                mutating_admin_http_client().expect("repeat mutating admin client");
+            assert!(std::ptr::eq(mutating_client, mutating_client_again));
+            assert!(!std::ptr::eq(fast_client, mutating_client));
+
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv =
+                tokio::spawn(async move {
+                    let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+                        tokio::time::sleep(Duration::from_millis(5_600)).await;
+                        if body["order_type"] == "rotate_key" {
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "status": "ok",
+                                    "tenant_id": "cus_slow_rotate",
+                                    "bucket": "sn-slowrotate01",
+                                    "access_key": "AKIASLOWROTNEW000001",
+                                    "secret_key": "SURVIVED_SLOW_ROTATION_SECRET_0123456789",
+                                    "endpoint_url": "https://s3.s3nomi.net",
+                                    "monthly_quota_bytes": 1000,
+                                    "yearly_quota_bytes": 12000
+                                })),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "status": "ok",
+                                    "tenant_id": "cus_slow_validate"
+                                })),
+                            )
+                        }
+                    }),
+                );
+                    let _ = axum::serve(admin_listener, app).await;
+                });
+
+            let admin = AdminAuthConfig {
+                admin_url: format!("http://{admin_addr}"),
+                admin_token: Some(Zeroizing::new("tok_slow_admin_test".into())),
+                admin_token_error: None,
+            };
+            let (rot_out, val_out) = tokio::join!(
+                rotate_key_against_s3nomi(
+                    &admin,
+                    "AKIASLOWROTOLD000001",
+                    "CURRENT_SLOW_ROTATE_SECRET_0123456789AB",
+                    "https://s3.s3nomi.net",
+                ),
+                validate_key_against_s3nomi(&admin, "AKIASLOWROTOLD000001", None),
+            );
+
+            match rot_out {
+                KeyRotationOutcome::Rotated(creds) => {
+                    assert_eq!(creds.access_key, "AKIASLOWROTNEW000001");
+                    assert_eq!(
+                        creds.secret_key.as_str(),
+                        "SURVIVED_SLOW_ROTATION_SECRET_0123456789"
+                    );
+                }
+                other => panic!("expected slow rotate_key commit to succeed, got {other:?}"),
+            }
+            assert!(
+                matches!(val_out, KeyValidationOutcome::ServiceUnavailable(_)),
+                "read-only validate_key must keep its 5s timeout, got {val_out:?}"
+            );
+
+            admin_srv.abort();
+        }
+
+        #[tokio::test]
+        async fn replay_only_unclaimed_secret_recovery_preserves_retryability_unless_terminal_error()
+         {
+            use std::collections::VecDeque;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let responses: Arc<std::sync::Mutex<VecDeque<(StatusCode, serde_json::Value)>>> =
+                Arc::new(std::sync::Mutex::new(VecDeque::new()));
+            let seen_replay_flags: Arc<std::sync::Mutex<Vec<Option<bool>>>> =
+                Arc::new(std::sync::Mutex::new(Vec::new()));
+            let admin_calls = Arc::new(AtomicUsize::new(0));
+
+            let resp_srv = responses.clone();
+            let flag_srv = seen_replay_flags.clone();
+            let calls_srv = admin_calls.clone();
+            let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let admin_addr = admin_listener.local_addr().unwrap();
+            let admin_srv = tokio::spawn(async move {
+                let app = Router::new().route(
+                    "/_s3nomi/admin/onboard",
+                    post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                        let resp_q = resp_srv.clone();
+                        let flags = flag_srv.clone();
+                        let calls = calls_srv.clone();
+                        async move {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            flags
+                                .lock()
+                                .unwrap()
+                                .push(body.get("replay_only").and_then(|v| v.as_bool()));
+                            let (st, json) = resp_q.lock().unwrap().pop_front().unwrap_or((
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                serde_json::json!({}),
+                            ));
+                            (st, axum::Json(json))
+                        }
+                    }),
+                );
+                let _ = axum::serve(admin_listener, app).await;
+            });
+
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "s3nomi_replay_only_recover_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let orders_path = tmp_dir.join("orders.jsonl").to_string_lossy().into_owned();
+            let results_path = format!("{orders_path}.results.jsonl");
+
+            let make_row = |sid: &str, evt: &str, tid: &str, ak: &str| {
+                serde_json::json!({
+                    "event_id": test_pr1_evt(evt),
+                    "session_id": test_pr1_sid(sid),
+                    "order_type": "subscription",
+                    "tenant_id": tid,
+                    "access_key": ak,
+                    "bucket": "sn-replayonlytest01",
+                    "endpoint_url": "https://s3.s3nomi.net",
+                    "quota_gb": 100,
+                    "monthly_quota_gb": "8.4",
+                    "secret_key_burned": true,
+                    "secret_key_claimed": false,
+                    "provisioned_at": orders::current_unix_secs()
+                })
+            };
+
+            let retry_sid = "cs_live_replay_retryable_0001";
+            let terminal_cases: &[(&str, StatusCode, serde_json::Value)] = &[
+                (
+                    "cs_live_replay_term_gone_0001",
+                    StatusCode::GONE,
+                    serde_json::json!({}),
+                ),
+                (
+                    "cs_live_replay_term_deact_0002",
+                    StatusCode::FORBIDDEN,
+                    serde_json::json!({ "error_code": "tenant_deactivated" }),
+                ),
+                (
+                    "cs_live_replay_term_exp_0003",
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({ "error_code": "expired_subscription" }),
+                ),
+                (
+                    "cs_live_replay_term_rev_0004",
+                    StatusCode::NOT_FOUND,
+                    serde_json::json!({ "error_code": "payment_revoked" }),
+                ),
+                (
+                    "cs_live_replay_term_inact_0005",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    serde_json::json!({ "error_code": "account_inactive" }),
+                ),
+                (
+                    "cs_live_replay_term_conf_0006",
+                    StatusCode::CONFLICT,
+                    serde_json::json!({ "error_code": "payment_ref_conflict" }),
+                ),
+            ];
+
+            let mut lines = vec![
+                make_row(
+                    retry_sid,
+                    "evt_replay_retry",
+                    "cus_replay_retry",
+                    "AKIAREPLAYRETRY00001",
+                )
+                .to_string(),
+            ];
+            for (idx, (sid, _, _)) in terminal_cases.iter().enumerate() {
+                lines.push(
+                    make_row(
+                        sid,
+                        &format!("evt_replay_term_{idx}"),
+                        &format!("cus_replay_term_{idx}"),
+                        &format!("AKIAREPLAYTERM00000{idx}"),
+                    )
+                    .to_string(),
+                );
+            }
+            std::fs::write(&results_path, format!("{}\n", lines.join("\n"))).unwrap();
+
+            let mut st = make_test_state(
+                &orders_path,
+                &format!("http://{admin_addr}"),
+                Some("tok_admin_replay_only"),
+            )
+            .await;
+            st.effective_production = true;
+            st.stripe.site_url = "https://s3nomi.net".into();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site_addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn({
+                let r = build_app_router(st);
+                async move {
+                    let _ = axum::serve(listener, r).await;
+                }
+            });
+
+            let client = test_reqwest_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            let read_row = |sid: &str| -> serde_json::Value {
+                let target = test_pr1_sid(sid);
+                std::fs::read_to_string(&results_path)
+                    .unwrap()
+                    .lines()
+                    .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+                    .find(|r| r["session_id"] == target)
+                    .unwrap()
+            };
+
+            // Passive GETs on /welcome and /api/order-status never invoke admin recovery or burn secret.
+            let get_welcome = client
+                .get(format!("http://{site_addr}/welcome?session_id={retry_sid}"))
+                .header("host", "s3nomi.net")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(get_welcome.status(), reqwest::StatusCode::OK);
+            let get_status = client
+                .get(format!(
+                    "http://{site_addr}/api/order-status?session_id={retry_sid}"
+                ))
+                .header("host", "s3nomi.net")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(get_status.status(), reqwest::StatusCode::OK);
+            assert_eq!(admin_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(read_row(retry_sid)["secret_key_claimed"], false);
+
+            // Retryable failures leave secret_key_claimed == false and release the claim lease.
+            let retryable_responses = [
+                (
+                    StatusCode::NOT_FOUND,
+                    serde_json::json!({ "error_code": "payment_ref_not_found" }),
+                ),
+                (
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({ "error": "invalid request" }),
+                ),
+                (StatusCode::NOT_FOUND, serde_json::json!({})),
+                (StatusCode::CONFLICT, serde_json::json!({})),
+                (StatusCode::UNPROCESSABLE_ENTITY, serde_json::json!({})),
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    serde_json::json!({ "error_code": "tenant_deactivated" }),
+                ),
+                (
+                    StatusCode::NOT_FOUND,
+                    serde_json::json!({ "pad": "x".repeat(32 * 1024) }),
+                ),
+                (
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({
+                        "error_code": "expired_subscription",
+                        "pad": "x".repeat(32 * 1024),
+                    }),
+                ),
+            ];
+            let retryable_len = retryable_responses.len();
+            for (idx, (code, body)) in retryable_responses.into_iter().enumerate() {
+                responses.lock().unwrap().push_back((code, body));
+                let r = client
+                    .post(format!("http://{site_addr}/welcome/claim-secret"))
+                    .header("host", "s3nomi.net")
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", format!("198.51.100.{}", 10 + idx))
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json")
+                    .body(serde_json::json!({ "session_id": retry_sid }).to_string())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    r.status(),
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    "retryable case {idx} ({code}) must return 503"
+                );
+                let disk = read_row(retry_sid);
+                assert_eq!(
+                    disk["secret_key_claimed"], false,
+                    "retryable case {idx} ({code}) must not burn secret_key_claimed"
+                );
+                assert!(
+                    disk["secret_key_claiming_at"].is_null(),
+                    "retryable case {idx} ({code}) must release claim lease"
+                );
+            }
+
+            // Final retry succeeds and claims the secret cleanly.
+            responses.lock().unwrap().push_back((
+                StatusCode::OK,
+                serde_json::json!({
+                    "status": "ok",
+                    "secret_key": "REPLAY_ONLY_RECOVERED_SECRET_0123456789A"
+                }),
+            ));
+            let ok_claim = client
+                .post(format!("http://{site_addr}/welcome/claim-secret"))
+                .header("host", "s3nomi.net")
+                .header("origin", "https://s3nomi.net")
+                .header("sec-fetch-site", "same-origin")
+                .header("x-real-ip", "198.51.100.25")
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .body(serde_json::json!({ "session_id": retry_sid }).to_string())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ok_claim.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                ok_claim.json::<serde_json::Value>().await.unwrap()["secret_key"],
+                "REPLAY_ONLY_RECOVERED_SECRET_0123456789A"
+            );
+            assert_eq!(read_row(retry_sid)["secret_key_claimed"], true);
+
+            // Explicit 410 Gone and canonical terminal error codes mark permanent expiry (410).
+            for (idx, (sid, code, body)) in terminal_cases.iter().enumerate() {
+                responses.lock().unwrap().push_back((*code, body.clone()));
+                let r = client
+                    .post(format!("http://{site_addr}/welcome/claim-secret"))
+                    .header("host", "s3nomi.net")
+                    .header("origin", "https://s3nomi.net")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-real-ip", format!("198.51.100.{}", 40 + idx))
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json")
+                    .body(serde_json::json!({ "session_id": sid }).to_string())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    r.status(),
+                    reqwest::StatusCode::GONE,
+                    "terminal case {sid} ({code} {body}) must return 410"
+                );
+                assert_eq!(
+                    read_row(sid)["secret_key_claimed"],
+                    true,
+                    "terminal case {sid} must mark secret_key_claimed = true"
+                );
+            }
+
+            let flags = seen_replay_flags.lock().unwrap().clone();
+            assert_eq!(flags.len(), retryable_len + 1 + terminal_cases.len());
+            assert!(
+                flags.iter().all(|f| *f == Some(true)),
+                "every unclaimed-secret recovery call must send replay_only: true, got {flags:?}"
+            );
+
+            srv.abort();
+            admin_srv.abort();
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
     }
 }
