@@ -366,6 +366,14 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("beta_invite_placeholder", p.beta_invite_placeholder),
             ("beta_invite_hint", p.beta_invite_hint),
             (
+                "beta_invite_request_before_email",
+                p.beta_invite_request_before_email,
+            ),
+            (
+                "beta_invite_request_after_email",
+                p.beta_invite_request_after_email,
+            ),
+            (
                 "checkout_error_invalid_invite",
                 p.checkout_error_invalid_invite,
             ),
@@ -374,6 +382,49 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("guard_invalid_invite_h1", p.guard_invalid_invite_h1),
         ] {
             check_catalog_str("pricing", loc, f, v);
+        }
+        let am = pricing::alpha_invite_modal_copy(loc);
+        for (f, v) in [
+            ("dialog_title", am.dialog_title),
+            ("dialog_lead", am.dialog_lead),
+            (
+                "disclaimer_temp_storage_strong",
+                am.disclaimer_temp_storage_strong,
+            ),
+            (
+                "disclaimer_temp_storage_body",
+                am.disclaimer_temp_storage_body,
+            ),
+            (
+                "disclaimer_no_charge_strong",
+                am.disclaimer_no_charge_strong,
+            ),
+            ("disclaimer_no_charge_body", am.disclaimer_no_charge_body),
+            (
+                "disclaimer_full_claim_strong",
+                am.disclaimer_full_claim_strong,
+            ),
+            ("disclaimer_full_claim_body", am.disclaimer_full_claim_body),
+            ("invite_label", am.invite_label),
+            ("invite_placeholder", am.invite_placeholder),
+            ("invite_hint", am.invite_hint),
+            (
+                "request_invite_before_email",
+                am.request_invite_before_email,
+            ),
+            ("request_invite_after_email", am.request_invite_after_email),
+            ("err_invite_empty", am.err_invite_empty),
+            ("err_skip_forbidden", am.err_skip_forbidden),
+            ("continue_stripe_btn", am.continue_stripe_btn),
+            ("continue_stripe_busy_btn", am.continue_stripe_busy_btn),
+            ("skip_stripe_btn", am.skip_stripe_btn),
+            ("skip_stripe_busy_btn", am.skip_stripe_busy_btn),
+            ("cancel_btn", am.cancel_btn),
+            ("sandbox_card_hint_strong", am.sandbox_card_hint_strong),
+            ("sandbox_card_hint_body", am.sandbox_card_hint_body),
+            ("noscript_disclaimer", am.noscript_disclaimer),
+        ] {
+            check_catalog_str("alpha_invite_modal", loc, f, v);
         }
         for (i, t) in p.annual_ticks_before_app.iter().enumerate() {
             check_catalog_str("pricing", loc, &format!("annual_ticks_before_app[{i}]"), t);
@@ -1563,6 +1614,14 @@ fn all_six_locales_cover_beta_checkout_gates_and_path_style_s3_cli_flags() {
             ("beta_invite_placeholder", p.beta_invite_placeholder),
             ("beta_invite_hint", p.beta_invite_hint),
             (
+                "beta_invite_request_before_email",
+                p.beta_invite_request_before_email,
+            ),
+            (
+                "beta_invite_request_after_email",
+                p.beta_invite_request_after_email,
+            ),
+            (
                 "checkout_error_invalid_invite",
                 p.checkout_error_invalid_invite,
             ),
@@ -2143,6 +2202,67 @@ fn all_six_locales_seo_keywords_and_feature_lists_cover_three_pillars() {
                 gib_surface.contains("8.4 GiB") && gib_surface.contains("100 GiB"),
                 "[{code}] home meta_description must preserve binary 8.4 GiB and 100 GiB quota clarity"
             );
+        }
+    }
+}
+
+#[test]
+fn invitation_request_email_copy_is_non_empty_balanced_and_zero_email_safe_across_all_locales() {
+    let forbidden_phrases = [
+        "checkout email",
+        "billing email",
+        "email-verified",
+        "@no-email.s3nomi.net",
+    ];
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let p = pricing::pricing_copy(loc);
+        let am = pricing::alpha_invite_modal_copy(loc);
+        for (surface, field, val) in [
+            (
+                "pricing",
+                "beta_invite_request_before_email",
+                p.beta_invite_request_before_email,
+            ),
+            (
+                "pricing",
+                "beta_invite_request_after_email",
+                p.beta_invite_request_after_email,
+            ),
+            (
+                "alpha_invite_modal",
+                "request_invite_before_email",
+                am.request_invite_before_email,
+            ),
+            (
+                "alpha_invite_modal",
+                "request_invite_after_email",
+                am.request_invite_after_email,
+            ),
+        ] {
+            check_catalog_str(surface, loc, field, val);
+            assert_eq!(
+                val.matches('(').count(),
+                val.matches(')').count(),
+                "[{code}] {surface}.{field} has unbalanced parentheses: {val:?}"
+            );
+            assert_eq!(
+                val.matches('[').count(),
+                val.matches(']').count(),
+                "[{code}] {surface}.{field} has unbalanced brackets: {val:?}"
+            );
+            assert_eq!(
+                val.matches('"').count() % 2,
+                0,
+                "[{code}] {surface}.{field} has unbalanced quotes: {val:?}"
+            );
+            let lower = val.to_ascii_lowercase();
+            for phrase in forbidden_phrases {
+                assert!(
+                    !lower.contains(phrase),
+                    "[{code}] {surface}.{field} must not contain forbidden phrase {phrase:?}: {val:?}"
+                );
+            }
         }
     }
 }

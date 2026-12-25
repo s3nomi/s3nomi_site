@@ -2859,6 +2859,18 @@ fn AlphaInviteModal(
                         />
                         <p id=move || hint_id_sv.get_value() class="fine">
                             {move || alpha_invite_modal_copy(active_locale()).invite_hint}
+                            " "
+                            {move || {
+                                let c = alpha_invite_modal_copy(active_locale());
+                                let legal = crate::legal::active_legal_config();
+                                let mailto_href = format!("mailto:{}", legal.contact_email);
+                                let email_label = legal.contact_email;
+                                view! {
+                                    {c.request_invite_before_email}
+                                    <a href=mailto_href dir="ltr">{email_label}</a>
+                                    {c.request_invite_after_email}
+                                }
+                            }}
                         </p>
                     </div>
                     {move || {
@@ -3394,6 +3406,18 @@ fn CheckoutForm(
                             />
                             <p id=move || inv_hint_sv.get_value() class="fine">
                                 {move || pricing_copy(active_locale()).beta_invite_hint}
+                                " "
+                                {move || {
+                                    let p = pricing_copy(active_locale());
+                                    let legal = crate::legal::active_legal_config();
+                                    let mailto_href = format!("mailto:{}", legal.contact_email);
+                                    let email_label = legal.contact_email;
+                                    view! {
+                                        {p.beta_invite_request_before_email}
+                                        <a href=mailto_href dir="ltr">{email_label}</a>
+                                        {p.beta_invite_request_after_email}
+                                    }
+                                }}
                             </p>
                         </div>
                         </Show>
@@ -18464,5 +18488,108 @@ assert.ok(firstTimerId > 0);
             !nf_html.contains("name=\"keywords\""),
             "404 NoIndexPageMeta must not emit <meta name=\"keywords\">"
         );
+    }
+
+    #[test]
+    fn invitation_surfaces_render_contact_email_link_across_all_locales_and_custom_legal_config() {
+        let default_legal = crate::legal::LegalConfig::default();
+        let custom_legal = crate::legal::LegalConfig {
+            contact_email: "invites@s3nomi.net".to_string(),
+            ..default_legal.clone()
+        };
+
+        for loc in ALL_LOCALES {
+            let code = loc.code();
+            let am = alpha_invite_modal_copy(loc);
+            let p = pricing_copy(loc);
+
+            for (legal_cfg, expected_email) in [
+                (default_legal.clone(), "info@s3nomi.net"),
+                (custom_legal.clone(), "invites@s3nomi.net"),
+            ] {
+                let expected_anchor =
+                    format!(r#"<a href="mailto:{expected_email}" dir="ltr">{expected_email}</a>"#);
+
+                // AlphaInviteModal (open = true)
+                let modal_owner = leptos::prelude::Owner::new();
+                let modal_html = modal_owner.with(|| {
+                    provide_context(loc);
+                    provide_context(legal_cfg.clone());
+                    let noop = Callback::new(|_: ()| {});
+                    let open = RwSignal::new(true);
+                    let invite_code = RwSignal::new(Zeroizing::new(String::new()));
+                    let stripe_busy = RwSignal::new(false);
+                    let invite_invalid = RwSignal::new(false);
+                    let modal_error = RwSignal::new(Option::<String>::None);
+                    view! {
+                        <AlphaInviteModal
+                            id_prefix="test-"
+                            open=open
+                            invite_code=invite_code
+                            stripe_busy=stripe_busy
+                            invite_invalid=invite_invalid
+                            modal_error=modal_error
+                            on_continue_stripe=noop
+                            on_close=noop
+                        />
+                    }
+                    .to_html()
+                });
+                assert!(
+                    modal_html.contains(am.invite_hint),
+                    "[{code}] AlphaInviteModal must keep invite_hint"
+                );
+                assert!(
+                    modal_html.contains(am.request_invite_before_email)
+                        && modal_html.contains(am.request_invite_after_email),
+                    "[{code}] AlphaInviteModal must render localized invitation request copy around email"
+                );
+                assert!(
+                    modal_html.contains(&expected_anchor),
+                    "[{code}] AlphaInviteModal must render {expected_anchor} (got: {modal_html})"
+                );
+
+                // CheckoutForm with beta_invite_required = true for both devnet_alpha_mode = true and false
+                for devnet_alpha_mode in [true, false] {
+                    let gate = crate::legal::CheckoutGatePublicConfig {
+                        checkout_paused: false,
+                        beta_invite_required: true,
+                        devnet_alpha_mode,
+                    };
+                    let form_owner = leptos::prelude::Owner::new();
+                    let form_html = form_owner.with(|| {
+                        provide_context(leptos_router::location::RequestUrl::new("/pricing"));
+                        provide_context(loc);
+                        provide_context(crate::i18n::DetailMode::Simple);
+                        provide_context(legal_cfg.clone());
+                        provide_context(gate);
+                        provide_context(crate::legal::SiteOrigin("https://s3nomi.net".to_string()));
+                        provide_context(crate::download::AppReleaseConfig::default());
+                        provide_context(InMemoryLocaleOverride(RwSignal::new(None)));
+                        provide_context(InMemoryDetailModeOverride(RwSignal::new(None)));
+                        provide_context(OneTimeSecretLiveFlag(RwSignal::new(false)));
+                        view! {
+                            <Router>
+                                <CheckoutForm />
+                            </Router>
+                        }
+                        .to_html()
+                    });
+                    assert!(
+                        form_html.contains(p.beta_invite_hint),
+                        "[{code}] CheckoutForm (alpha={devnet_alpha_mode}) must keep beta_invite_hint"
+                    );
+                    assert!(
+                        form_html.contains(p.beta_invite_request_before_email)
+                            && form_html.contains(p.beta_invite_request_after_email),
+                        "[{code}] CheckoutForm (alpha={devnet_alpha_mode}) must render localized invitation request copy"
+                    );
+                    assert!(
+                        form_html.contains(&expected_anchor),
+                        "[{code}] CheckoutForm (alpha={devnet_alpha_mode}) must render {expected_anchor}"
+                    );
+                }
+            }
+        }
     }
 }
