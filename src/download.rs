@@ -1000,7 +1000,6 @@ pub fn WelcomeAppQuickstart(
     secret_claimable: bool,
     #[prop(optional)] revealed_secret: Option<zeroize::Zeroizing<String>>,
     #[prop(optional)] hydrated: Option<RwSignal<bool>>,
-    #[prop(optional)] saved_confirmed: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let rel = active_app_release_config();
     let web_url = rel.web_app_url;
@@ -1124,79 +1123,28 @@ pub fn WelcomeAppQuickstart(
                     <p class="adv-prompt-row">
                         <InlineAdvancedSwitch label=ws.adv_prompt_quickstart anchor="app-quickstart" />
                     </p>
-                    {saved_confirmed.map(|confirmed| {
-                        view! {
-                            <div class="creds-confirm-box">
-                                <label class="checkbox-row" for="confirm-secret-saved-quickstart">
-                                    <input
-                                        id="confirm-secret-saved-quickstart"
-                                        type="checkbox"
-                                        prop:checked=move || confirmed.get()
-                                        on:change=move |ev| confirmed.set(event_target_checked(&ev))
-                                    />
-                                    <span>{move || render_prose_with_ltr_code(crate::i18n::welcome::welcome_copy(active_locale()).confirm_saved_checkbox)}</span>
-                                </label>
-                                <p id="confirm-secret-hint-quickstart" class="fine">
-                                    {move || {
-                                        let w = crate::i18n::welcome::welcome_copy(active_locale());
-                                        if confirmed.get() {
-                                            w.confirm_saved_recorded
-                                        } else {
-                                            w.confirm_saved_guard_active
-                                        }
-                                    }}
-                                </p>
-                            </div>
-                        }
-                    })}
                     <div class="cta-row">
                         {move || {
-                            let locked = saved_confirmed.is_some_and(|sig| !sig.get());
                             let cur_loc = active_locale();
                             let cur_mode = active_detail_mode();
                             let cur_ws = welcome_simple_copy(cur_loc);
-                            if locked {
-                                view! {
-                                    <button
-                                        type="button"
-                                        class="btn btn-primary"
-                                        disabled=true
-                                        aria-disabled="true"
-                                        aria-describedby="confirm-secret-hint-quickstart"
-                                    >
-                                        {cur_ws.download_app_btn}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="btn btn-ghost"
-                                        disabled=true
-                                        aria-disabled="true"
-                                        aria-describedby="confirm-secret-hint-quickstart"
-                                    >
-                                        {cur_ws.launch_web_btn}
-                                    </button>
-                                }
-                                .into_any()
-                            } else {
-                                view! {
-                                    <a
-                                        class="btn btn-primary"
-                                        href=preserve_view_mode_href(&cur_loc.localize_path("/download#platforms"), cur_mode)
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                    >
-                                        {cur_ws.download_app_btn}
-                                    </a>
-                                    <a
-                                        class="btn btn-ghost"
-                                        href=web_url_btn.clone()
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                    >
-                                        {cur_ws.launch_web_btn}
-                                    </a>
-                                }
-                                .into_any()
+                            view! {
+                                <a
+                                    class="btn btn-primary"
+                                    href=preserve_view_mode_href(&cur_loc.localize_path("/download#platforms"), cur_mode)
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    {cur_ws.download_app_btn}
+                                </a>
+                                <a
+                                    class="btn btn-ghost"
+                                    href=web_url_btn.clone()
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    {cur_ws.launch_web_btn}
+                                </a>
                             }
                         }}
                     </div>
@@ -1307,79 +1255,28 @@ pub fn WelcomeAppQuickstart(
                 <p class="fine">{render_prose_with_ltr_code(dl.path_privacy_note)}</p>
                 <p class="fine">{grover_view}</p>
                 <p class="fine">{render_prose_with_ltr_code(dl.family_safety_callout)}</p>
-                {saved_confirmed.map(|confirmed| {
-                    view! {
-                        <div class="creds-confirm-box">
-                            <label class="checkbox-row" for="confirm-secret-saved-quickstart">
-                                <input
-                                    id="confirm-secret-saved-quickstart"
-                                    type="checkbox"
-                                    prop:checked=move || confirmed.get()
-                                    on:change=move |ev| confirmed.set(event_target_checked(&ev))
-                                />
-                                <span>{move || render_prose_with_ltr_code(crate::i18n::welcome::welcome_copy(active_locale()).confirm_saved_checkbox)}</span>
-                            </label>
-                            <p id="confirm-secret-hint-quickstart" class="fine">
-                                {move || {
-                                    let w = crate::i18n::welcome::welcome_copy(active_locale());
-                                    if confirmed.get() {
-                                        w.confirm_saved_recorded
-                                    } else {
-                                        w.confirm_saved_guard_active
-                                    }
-                                }}
-                            </p>
-                        </div>
-                    }
-                })}
                 <div class="cta-row">
                     {move || {
-                        let locked = saved_confirmed.is_some_and(|sig| !sig.get());
                         let cur_loc = active_locale();
                         let cur_mode = active_detail_mode();
                         let cur_dl = download_copy(cur_loc);
-                        if locked {
-                            view! {
-                                <button
-                                    type="button"
-                                    class="btn btn-primary"
-                                    disabled=true
-                                    aria-disabled="true"
-                                    aria-describedby="confirm-secret-hint-quickstart"
-                                >
-                                    {cur_dl.download_app_new_tab}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="btn btn-ghost"
-                                    disabled=true
-                                    aria-disabled="true"
-                                    aria-describedby="confirm-secret-hint-quickstart"
-                                >
-                                    {cur_dl.launch_web_new_tab}
-                                </button>
-                            }
-                            .into_any()
-                        } else {
-                            view! {
-                                <a
-                                    class="btn btn-primary"
-                                    href=preserve_view_mode_href(&cur_loc.localize_path("/download#platforms"), cur_mode)
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                >
-                                    {cur_dl.download_app_new_tab}
-                                </a>
-                                <a
-                                    class="btn btn-ghost"
-                                    href=web_url_btn.clone()
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                >
-                                    {cur_dl.launch_web_new_tab}
-                                </a>
-                            }
-                            .into_any()
+                        view! {
+                            <a
+                                class="btn btn-primary"
+                                href=preserve_view_mode_href(&cur_loc.localize_path("/download#platforms"), cur_mode)
+                                target="_blank"
+                                rel="noopener noreferrer"
+                            >
+                                {cur_dl.download_app_new_tab}
+                            </a>
+                            <a
+                                class="btn btn-ghost"
+                                href=web_url_btn.clone()
+                                target="_blank"
+                                rel="noopener noreferrer"
+                            >
+                                {cur_dl.launch_web_new_tab}
+                            </a>
                         }
                     }}
                 </div>

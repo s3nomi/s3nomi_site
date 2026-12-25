@@ -47,10 +47,7 @@ mod server {
                 format_notices_heading, format_rotated_alert, format_rotated_app_note,
                 pricing_copy,
             },
-            welcome::{
-                format_app_quickstart_grover_note, format_app_quickstart_salt_warning,
-                format_claim_err_zerojs_rate_limited, format_gib_localized, welcome_copy,
-            },
+            welcome::{format_claim_err_zerojs_rate_limited, format_gib_localized, welcome_copy},
         },
         legal::LegalConfig,
         orders::{
@@ -84,6 +81,9 @@ mod server {
         s3nomi_site::vault_kit::MAX_PAIR_SEALED_CIPHERTEXT_BYTES;
     const MAX_PAIR_TOMBSTONES: usize = 2_048;
     pub(crate) const FAVICON_SVG: &str = include_str!("../public/favicon.svg");
+    pub(crate) const FAVICON_ICO: &[u8] = include_bytes!("../public/favicon.ico");
+    pub(crate) const FAVICON_48_PNG: &[u8] = include_bytes!("../public/favicon-48x48.png");
+    pub(crate) const FAVICON_96_PNG: &[u8] = include_bytes!("../public/favicon-96x96.png");
     pub(crate) const OG_CARD_PNG: &[u8] = include_bytes!("../public/og-card.png");
     pub(crate) const APPLE_TOUCH_ICON_PNG: &[u8] = include_bytes!("../public/apple-touch-icon.png");
     pub(crate) const ROBOTS_TXT: &str = include_str!("../public/robots.txt");
@@ -5567,6 +5567,9 @@ mod server {
                 | "/healthz/"
                 | "/api/order-status"
                 | "/api/pair/lookup"
+                | "/favicon.ico"
+                | "/favicon-48x48.png"
+                | "/favicon-96x96.png"
                 | "/favicon.svg"
                 | "/og-card.png"
                 | "/apple-touch-icon.png"
@@ -5590,6 +5593,9 @@ mod server {
             path,
             "/healthz"
                 | "/healthz/"
+                | "/favicon.ico"
+                | "/favicon-48x48.png"
+                | "/favicon-96x96.png"
                 | "/favicon.svg"
                 | "/og-card.png"
                 | "/apple-touch-icon.png"
@@ -5738,7 +5744,12 @@ mod server {
         let origin_is_web_app = single_origin.is_some() && single_origin == web_app_norm;
         let is_public_seo_asset = matches!(
             trimmed_path,
-            "/favicon.svg" | "/og-card.png" | "/apple-touch-icon.png"
+            "/favicon.ico"
+                | "/favicon-48x48.png"
+                | "/favicon-96x96.png"
+                | "/favicon.svg"
+                | "/og-card.png"
+                | "/apple-touch-icon.png"
         );
         let allow_cross_origin_resource = is_pair_route
             || (is_rotate_route
@@ -6018,6 +6029,33 @@ mod server {
             .header(axum::http::header::CONTENT_TYPE, "image/svg+xml")
             .header(axum::http::header::CACHE_CONTROL, "public, max-age=86400")
             .body(Body::from(FAVICON_SVG))
+            .unwrap()
+    }
+
+    async fn serve_favicon_ico() -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "image/x-icon")
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(FAVICON_ICO))
+            .unwrap()
+    }
+
+    async fn serve_favicon_48_png() -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "image/png")
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(FAVICON_48_PNG))
+            .unwrap()
+    }
+
+    async fn serve_favicon_96_png() -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(axum::http::header::CONTENT_TYPE, "image/png")
+            .header(axum::http::header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(FAVICON_96_PNG))
             .unwrap()
     }
 
@@ -6953,12 +6991,16 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
         let skip_esc = escape_html_zeroizing(c.skip_to_main);
         let brand_aria_esc = escape_html_zeroizing(c.brand_home_aria);
         let nav_main_aria_esc = escape_html_zeroizing(c.nav_main_aria);
+        let nav_menu_aria_esc = escape_html_zeroizing(c.nav_menu_toggle_aria);
+        let nav_menu_jump_esc = escape_html_zeroizing(c.nav_menu_jump_to_links);
         let nav_footer_aria_esc = escape_html_zeroizing(c.nav_footer_aria);
         let pricing_lbl = escape_html_zeroizing(c.nav_pricing);
         let download_lbl = escape_html_zeroizing(c.nav_download);
         let docs_lbl = escape_html_zeroizing(c.nav_developers);
         let mission_lbl = escape_html_zeroizing(c.nav_mission);
         let faq_lbl = escape_html_zeroizing(c.nav_faq);
+        let github_lbl = escape_html_zeroizing(c.nav_github);
+        let github_aria_esc = escape_html_zeroizing(c.nav_github_aria);
         let terms_lbl = escape_html_zeroizing(c.nav_terms);
         let privacy_lbl = escape_html_zeroizing(c.nav_privacy);
         let law_lbl = escape_html_zeroizing(c.nav_law_enforcement);
@@ -6994,7 +7036,11 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 <meta name=\"referrer\" content=\"no-referrer\" />\
                 <meta name=\"robots\" content=\"noindex, nofollow\" />\
                 <link id=\"leptos\" rel=\"stylesheet\" href=\"{css_href}\" />\
-                <link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" />\
+                <link rel=\"icon\" href=\"/favicon.ico\" sizes=\"48x48\" />\
+                <link rel=\"icon\" type=\"image/png\" sizes=\"96x96\" href=\"/favicon-96x96.png\" />\
+                <link rel=\"icon\" type=\"image/png\" sizes=\"48x48\" href=\"/favicon-48x48.png\" />\
+                <link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\" sizes=\"any\" />\
+                <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon.png\" />\
                 <title>{}</title>\
             </head>\
             <body>\
@@ -7009,16 +7055,26 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                             </svg>\
                             <span>s3nomi</span>\
                         </a>\
-                        <nav aria-label=\"{}\">\
+                        <nav id=\"site-main-nav\" class=\"site-main-nav\" tabindex=\"-1\" aria-label=\"{}\">\
                             <ul class=\"nav-list\">\
                                 <li><a href=\"{}\"{nav_target}>{}</a></li>\
                                 <li><a href=\"{}\"{nav_target}>{}</a></li>\
                                 <li><a href=\"{}\"{nav_target}>{}</a></li>\
                                 <li><a href=\"{}\"{nav_target}>{}</a></li>\
                                 <li><a href=\"{}\"{nav_target}>{}</a></li>\
+                                <li><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" aria-label=\"{}\">{}</a></li>\
                             </ul>\
                         </nav>\
-                        {switcher_html}\
+                        <div class=\"header-controls\">\
+                            {switcher_html}\
+                            <input type=\"checkbox\" id=\"nav-menu-toggle\" class=\"nav-menu-toggle\" aria-controls=\"site-main-nav\" aria-label=\"{}\" />\
+                            <label for=\"nav-menu-toggle\" id=\"nav-menu-button\" class=\"nav-menu-btn\">\
+                                <span class=\"visually-hidden\">{}</span>\
+                                <svg class=\"nav-menu-icon nav-menu-icon-open\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" aria-hidden=\"true\" focusable=\"false\"><line x1=\"4\" y1=\"6\" x2=\"20\" y2=\"6\" /><line x1=\"4\" y1=\"12\" x2=\"20\" y2=\"12\" /><line x1=\"4\" y1=\"18\" x2=\"20\" y2=\"18\" /></svg>\
+                                <svg class=\"nav-menu-icon nav-menu-icon-close\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" aria-hidden=\"true\" focusable=\"false\"><line x1=\"6\" y1=\"6\" x2=\"18\" y2=\"18\" /><line x1=\"18\" y1=\"6\" x2=\"6\" y2=\"18\" /></svg>\
+                            </label>\
+                            <a href=\"#site-main-nav\" class=\"nav-menu-jump\">{}</a>\
+                        </div>\
                     </div>\
                 </header>\
                 <main id=\"main\" tabindex=\"-1\">\
@@ -7061,6 +7117,12 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
             mission_lbl.as_str(),
             faq_href.as_str(),
             faq_lbl.as_str(),
+            s3nomi_site::download::S3NOMI_APP_GITHUB_URL,
+            github_aria_esc.as_str(),
+            github_lbl.as_str(),
+            nav_menu_aria_esc.as_str(),
+            nav_menu_aria_esc.as_str(),
+            nav_menu_jump_esc.as_str(),
             company_esc.as_str(),
             address_esc.as_str(),
             email_esc.as_str(),
@@ -7219,37 +7281,6 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 let card_h2_html = escape_html_zeroizing(w.revealed_card_h2);
                 let cli_h3_html = escape_html_zeroizing(w.quickstart_cli_h3);
                 let cli_aria_html = escape_html_zeroizing(w.cli_pre_aria);
-                let app_h2_html = escape_html_zeroizing(w.app_quickstart_h2);
-                let salt_warn_html = format_backtick_html_escaped(
-                    &format_app_quickstart_salt_warning(locale, &creds.metadata.tenant_id),
-                );
-                let open_lead_html = format_backtick_html_escaped(w.app_quickstart_open_lead);
-                let passphrase_desc_html =
-                    format_backtick_html_escaped(w.app_field_passphrase_desc);
-                let connect_note_html = format_backtick_html_escaped(w.app_quickstart_connect_note);
-                let privacy_note_html = format_backtick_html_escaped(w.app_quickstart_privacy_note);
-                let grover_note_html = if locale == SiteLocale::En {
-                    format!(
-                        "<strong>Grover passphrase bound &amp; Web-Vault trust boundary:</strong> \
-                         Under Grover's quantum search algorithm (2^(n/2)), 256-bit keys (<code>ChaCha20-Poly1305</code>, \
-                         256-bit keyless <code>Vault Key</code> / 24-word BIP-39 Recovery Kit, and <code>age-keygen -pq</code> \
-                         <code>age1pq1...</code> recipients) retain 128-bit post-quantum security, whereas Master Passphrase \
-                         Mode or <code>age -p</code> passphrases should carry &ge; 256 bits of entropy (&ge; 20 random \
-                         Diceware/EFF words). Unlike native <code>s3nomi_app</code> and <code>s3nomi-cli</code> binaries \
-                         (verified once offline against 2-of-2 <code>Ed25519 + ML-DSA-65</code> \
-                         <code>release-manifest.v1.json</code> + the Autonomi <code>ML-DSA-65</code> <code>Pointer</code>), \
-                         the browser Web Vault (<code>{}</code>) inherently trusts the live HTTPS web \
-                         origin on each load—high-assurance users should run \
-                         <code>s3nomi-cli audit-web {}</code> first or use verified native binaries.",
-                        web_app_html.as_str(),
-                        web_app_html.as_str(),
-                    )
-                } else {
-                    format_backtick_html_escaped(&format_app_quickstart_grover_note(
-                        locale,
-                        &safe_app_rel.web_app_url,
-                    ))
-                };
                 let dl_href = escape_html_zeroizing(&format!(
                     "{}#platforms",
                     locale.localize_path("/download")
@@ -7284,19 +7315,39 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                              <p class=\"alert\" role=\"note\">{no_vk_warn_html}</p>\
                              <p class=\"fine\">{zerojs_note_html}</p>\
                              <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>{}</code></pre>\
+                             <div class=\"cta-row\">\
+                                 <a class=\"btn btn-primary\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
+                                 <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
+                             </div>\
                              <p class=\"kit-safety-callout fine\">{safety_html}</p>\
                          </div>",
                         kit_h2_html.as_str(),
                         pre_aria_html.as_str(),
                         token_html.as_str(),
+                        dl_href.as_str(),
+                        dl_btn.as_str(),
+                        web_app_html.as_str(),
+                        wv_btn.as_str(),
                     ))
                 } else {
-                    Zeroizing::new(String::new())
+                    Zeroizing::new(format!(
+                        "<div class=\"creds-card\" id=\"welcome-conn-kit\">\
+                             <div class=\"cta-row\">\
+                                 <a class=\"btn btn-primary\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
+                                 <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
+                             </div>\
+                         </div>",
+                        dl_href.as_str(),
+                        dl_btn.as_str(),
+                        web_app_html.as_str(),
+                        wv_btn.as_str(),
+                    ))
                 };
 
                 let inner = Zeroizing::new(format!(
                     "<h1>{}</h1>\
                      <p class=\"alert\" role=\"alert\">{alert_html}</p>\
+                     {}\
                      <div class=\"creds-card\">\
                          <h2>{}</h2>\
                          <dl class=\"creds-grid\">\
@@ -7309,29 +7360,10 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                              <dt>{}</dt><dd>{}</dd>\
                              <dt>{}</dt><dd>{}</dd>\
                          </dl>\
-                         <h3>{}</h3>\
-                         <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>{}</code></pre>\
-                     </div>\
-                     {}\
-                     <div class=\"creds-card\" id=\"app-quickstart\">\
-                         <h2>{}</h2>\
-                         <p class=\"alert\" role=\"note\">{salt_warn_html}</p>\
-                         <p>{open_lead_html}</p>\
-                         <dl class=\"creds-grid\">\
-                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
-                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code>{}</dd>\
-                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
-                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
-                             <dt>{}</dt><dd><code dir=\"ltr\">{}</code></dd>\
-                             <dt>{}</dt><dd>{passphrase_desc_html}</dd>\
-                         </dl>\
-                         <p class=\"fine\">{connect_note_html}</p>\
-                         <p class=\"fine\">{privacy_note_html}</p>\
-                         <p class=\"fine\">{grover_note_html}</p>\
-                         <div class=\"cta-row\">\
-                             <a class=\"btn btn-primary\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
-                             <a class=\"btn btn-ghost\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>\
-                         </div>\
+                         <details class=\"cli-quickstart-expander\">\
+                             <summary>{}</summary>\
+                             <pre tabindex=\"0\" aria-label=\"{}\" lang=\"en\" dir=\"ltr\"><code>{}</code></pre>\
+                         </details>\
                      </div>\
                      <details class=\"confirm-leave-gate\">\
                          <summary class=\"btn btn-ghost\">{}</summary>\
@@ -7341,6 +7373,7 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                          </div>\
                      </details>",
                     h1_html.as_str(),
+                    conn_kit_card_html.as_str(),
                     card_h2_html.as_str(),
                     escape_html_zeroizing(w.field_ak).as_str(),
                     ak_html.as_str(),
@@ -7360,24 +7393,6 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                     cli_h3_html.as_str(),
                     cli_aria_html.as_str(),
                     cli_html.as_str(),
-                    conn_kit_card_html.as_str(),
-                    app_h2_html.as_str(),
-                    escape_html_zeroizing(w.app_field_ep).as_str(),
-                    ep_html.as_str(),
-                    escape_html_zeroizing(w.app_field_tid).as_str(),
-                    tid_html.as_str(),
-                    escape_html_zeroizing(w.app_field_tid_suffix).as_str(),
-                    escape_html_zeroizing(w.field_bucket).as_str(),
-                    bkt_html.as_str(),
-                    escape_html_zeroizing(w.app_field_ak).as_str(),
-                    ak_html.as_str(),
-                    escape_html_zeroizing(w.app_field_sk).as_str(),
-                    sk_html.as_str(),
-                    escape_html_zeroizing(w.app_field_passphrase).as_str(),
-                    dl_href.as_str(),
-                    dl_btn.as_str(),
-                    web_app_html.as_str(),
-                    wv_btn.as_str(),
                     leave_summary.as_str(),
                     leave_fine.as_str(),
                     home_href.as_str(),
@@ -10386,6 +10401,9 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
         let outer_state = state.clone();
 
         let mut router = Router::new()
+            .route("/favicon.ico", get(serve_favicon_ico))
+            .route("/favicon-48x48.png", get(serve_favicon_48_png))
+            .route("/favicon-96x96.png", get(serve_favicon_96_png))
             .route("/favicon.svg", get(serve_favicon_svg))
             .route("/og-card.png", get(serve_og_card_png))
             .route("/apple-touch-icon.png", get(serve_apple_touch_icon_png))
@@ -14606,6 +14624,152 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                     "{icon_path} must be a valid PNG"
                 );
             }
+            let fav_ico_resp = client
+                .get(format!("http://{addr}/favicon.ico"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(fav_ico_resp.status(), StatusCode::OK);
+            assert_eq!(
+                fav_ico_resp
+                    .headers()
+                    .get(axum::http::header::CONTENT_TYPE)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "image/x-icon"
+            );
+            assert_eq!(
+                fav_ico_resp
+                    .headers()
+                    .get(axum::http::header::CACHE_CONTROL)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "public, max-age=86400"
+            );
+            assert_eq!(
+                fav_ico_resp
+                    .headers()
+                    .get("cross-origin-resource-policy")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "cross-origin",
+                "/favicon.ico must allow cross-origin SERP icon rendering"
+            );
+            let ico_bytes = fav_ico_resp.bytes().await.unwrap();
+            assert!(ico_bytes.len() >= 6 + 3 * 16);
+            assert_eq!(&ico_bytes[0..4], b"\x00\x00\x01\x00");
+            let ico_count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]);
+            assert_eq!(ico_count, 3);
+            let ico_dims: Vec<(u8, u8)> = (0..ico_count as usize)
+                .map(|i| {
+                    let off = 6 + i * 16;
+                    (ico_bytes[off], ico_bytes[off + 1])
+                })
+                .collect();
+            assert_eq!(ico_dims, vec![(16, 16), (32, 32), (48, 48)]);
+            let fav_ico_head = client
+                .head(format!("http://{addr}/favicon.ico"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(fav_ico_head.status(), StatusCode::OK);
+
+            for (icon_path, expected_dim) in
+                [("/favicon-48x48.png", 48u32), ("/favicon-96x96.png", 96u32)]
+            {
+                assert_eq!(expected_dim % 48, 0);
+                let resp = client
+                    .get(format!("http://{addr}{icon_path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK, "{icon_path}");
+                assert_eq!(
+                    resp.headers()
+                        .get(axum::http::header::CONTENT_TYPE)
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
+                    "image/png"
+                );
+                assert_eq!(
+                    resp.headers()
+                        .get(axum::http::header::CACHE_CONTROL)
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
+                    "public, max-age=86400"
+                );
+                assert_eq!(
+                    resp.headers()
+                        .get("cross-origin-resource-policy")
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
+                    "cross-origin",
+                    "{icon_path} must allow cross-origin SERP icon rendering"
+                );
+                let png_bytes = resp.bytes().await.unwrap();
+                assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+                assert_eq!(&png_bytes[12..16], b"IHDR");
+                let w = u32::from_be_bytes([
+                    png_bytes[16],
+                    png_bytes[17],
+                    png_bytes[18],
+                    png_bytes[19],
+                ]);
+                let h = u32::from_be_bytes([
+                    png_bytes[20],
+                    png_bytes[21],
+                    png_bytes[22],
+                    png_bytes[23],
+                ]);
+                assert_eq!((w, h), (expected_dim, expected_dim));
+                let head_resp = client
+                    .head(format!("http://{addr}{icon_path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(head_resp.status(), StatusCode::OK, "HEAD {icon_path}");
+            }
+
+            let home_head_html = client
+                .get(format!("http://{addr}/"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert_eq!(
+                home_head_html
+                    .matches("href=\"/favicon.ico\" sizes=\"48x48\"")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                home_head_html
+                    .matches("type=\"image/png\" sizes=\"96x96\" href=\"/favicon-96x96.png\"")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                home_head_html
+                    .matches("type=\"image/png\" sizes=\"48x48\" href=\"/favicon-48x48.png\"")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                home_head_html
+                    .matches("type=\"image/svg+xml\" sizes=\"any\" href=\"/favicon.svg\"")
+                    .count(),
+                1
+            );
+            assert_eq!(home_head_html.matches("rel=\"icon\"").count(), 4);
+
             let fav_corp_resp = client
                 .get(format!("http://{addr}/favicon.svg"))
                 .send()
@@ -14878,6 +15042,9 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                         || href.starts_with("https://")
                         || href.starts_with("mailto:")
                         || href.starts_with("/pkg/")
+                        || href == "/favicon.ico"
+                        || href == "/favicon-48x48.png"
+                        || href == "/favicon-96x96.png"
                         || href == "/favicon.svg"
                         || href == "/apple-touch-icon.png"
                         || href == "/og-card.png"
@@ -15115,15 +15282,9 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 .text()
                 .await
                 .unwrap();
-            assert!(pre_claim_welcome_simple.contains("id=\"app-quickstart\""));
-            assert!(pre_claim_welcome_simple.contains("Connect the s3nomi App in Minutes"));
+            assert!(!pre_claim_welcome_simple.contains("id=\"app-quickstart\""));
             assert!(pre_claim_welcome_simple.contains("cus_CaseSensitiveSalt99"));
-            assert!(pre_claim_welcome_simple.contains(
-                "href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
-            ));
-            assert!(pre_claim_welcome_simple.contains(
-                "href=\"https://app.s3nomi.net\" target=\"_blank\" rel=\"noopener noreferrer\""
-            ));
+            assert!(pre_claim_welcome_simple.contains("Passphrase Setup"));
 
             let pre_claim_welcome = client
                 .get(format!(
@@ -15135,17 +15296,9 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 .text()
                 .await
                 .unwrap();
-            assert!(pre_claim_welcome.contains("id=\"app-quickstart\""));
-            assert!(pre_claim_welcome.contains("Quickstart with the s3nomi App"));
+            assert!(!pre_claim_welcome.contains("id=\"app-quickstart\""));
             assert!(pre_claim_welcome.contains("cus_CaseSensitiveSalt99"));
-            assert!(pre_claim_welcome.contains("s3nomi-v3-argon2id-tenant-salt"));
-            assert!(pre_claim_welcome.contains("Connect to Gateway"));
-            assert!(pre_claim_welcome.contains(
-                "href=\"/download?view=advanced#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
-            ));
-            assert!(pre_claim_welcome.contains(
-                "href=\"https://app.s3nomi.net\" target=\"_blank\" rel=\"noopener noreferrer\""
-            ));
+            assert!(pre_claim_welcome.contains("Passphrase Setup"));
 
             let claimed_html = client
                 .post(format!("http://{addr}/welcome/claim-secret"))
@@ -15159,11 +15312,12 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 .await
                 .unwrap();
             assert!(claimed_html.contains("SECRET_3_1_HTML_CLAIM_KEY_0123456789ABCD"));
+            assert!(claimed_html.contains("id=\"welcome-conn-kit\""));
+            assert!(!claimed_html.contains("id=\"app-quickstart\""));
+            assert!(claimed_html.contains("<details class=\"cli-quickstart-expander\">"));
             assert!(claimed_html.contains("Quickstart with AWS CLI"));
-            assert!(claimed_html.contains("Quickstart with the s3nomi App"));
             assert!(claimed_html.contains("cus_CaseSensitiveSalt99"));
-            assert!(claimed_html.contains("s3nomi-v3-argon2id-tenant-salt"));
-            assert!(claimed_html.contains("Start Local s3nomi Server"));
+            assert!(claimed_html.contains("Passphrase Setup"));
             assert!(claimed_html.contains(
                 "href=\"/download#platforms\" target=\"_blank\" rel=\"noopener noreferrer\""
             ));
@@ -15171,32 +15325,18 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 "href=\"https://app.s3nomi.net\" target=\"_blank\" rel=\"noopener noreferrer\""
             ));
             assert!(claimed_html.contains("10 GiB quota top-up"));
-            assert!(claimed_html.contains("s3nomi-cli"));
-            assert!(!claimed_html.contains("open-share"));
-            assert!(claimed_html.contains("audit-web"));
-            assert!(claimed_html.contains("SIV"));
-            assert!(claimed_html.contains("rclone crypt"));
-            assert!(claimed_html.contains("filename_encryption = standard"));
-            assert!(claimed_html.contains("--require-opaque-keys"));
-            assert!(
-                claimed_html.contains("sn-&lt;16-char-base32&gt;")
-                    || claimed_html.contains("sn-<16-char-base32>")
-            );
             assert!(claimed_html.contains("8.4 GiB (9019431321 bytes)"));
             assert!(claimed_html.contains("100.0 GiB (107374182400 bytes)"));
             assert!(!claimed_html.contains("10 GB"));
             assert!(!claimed_html.contains("8.4 GB"));
             assert!(!claimed_html.contains("100.0 GB"));
-            // 6.12 Zero-JS claimed HTML positive assertions
-            assert!(claimed_html.contains("age-keygen -pq"));
-            assert!(claimed_html.contains("age1pq1..."));
-            assert!(claimed_html.contains("20 random Diceware/EFF words"));
-            assert!(claimed_html.contains("256 bits of entropy"));
-            assert!(claimed_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
-            assert!(claimed_html.contains("Ed25519 + ML-DSA-65"));
-            assert!(!claimed_html.contains("age -pq"));
+            let kit_pos = claimed_html.find("id=\"welcome-conn-kit\"").unwrap();
+            let cli_pos = claimed_html
+                .find("class=\"cli-quickstart-expander\"")
+                .unwrap();
+            assert!(kit_pos < cli_pos);
 
-            // Verify custom `S3NOMI_WEB_APP_URL` propagates across all 3 slots of Zero-JS `render_claimed_credentials_response`
+            // Verify custom `S3NOMI_WEB_APP_URL` propagates into Zero-JS `render_claimed_credentials_response`
             let custom_zerojs_resp = render_claimed_credentials_response(
                 orders::ClaimedCredentials {
                     metadata: orders::ProvisionedOrderMetadata {
@@ -15237,10 +15377,38 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                     .to_vec(),
             )
             .unwrap();
-            assert!(
-                custom_zerojs_html.contains("Web Vault (<code>https://vault.s3nomi.net</code>)")
+            assert!(!custom_zerojs_html.contains("id=\"app-quickstart\""));
+            assert!(custom_zerojs_html.contains("<details class=\"cli-quickstart-expander\">"));
+            assert_eq!(
+                custom_zerojs_html.matches("id=\"site-main-nav\"").count(),
+                1
             );
-            assert!(custom_zerojs_html.contains("s3nomi-cli audit-web https://vault.s3nomi.net"));
+            let z_controls_pos = custom_zerojs_html
+                .find("class=\"header-controls\"")
+                .expect("standalone /welcome header must wrap controls in .header-controls");
+            let z_header_end = custom_zerojs_html
+                .find("</header>")
+                .expect("missing </header>");
+            let z_controls = &custom_zerojs_html[z_controls_pos..z_header_end];
+            assert!(z_controls.contains("class=\"lang-menu\""));
+            let z_lang_pos = z_controls.find("class=\"lang-menu\"").unwrap();
+            let z_toggle_pos = z_controls.find("id=\"nav-menu-toggle\"").unwrap();
+            let z_btn_pos = z_controls.find("id=\"nav-menu-button\"").unwrap();
+            assert!(z_lang_pos < z_toggle_pos && z_toggle_pos < z_btn_pos);
+            let z_jump_pos = z_controls
+                .find("class=\"nav-menu-jump\"")
+                .expect("standalone /welcome header must include No-JS .nav-menu-jump link");
+            assert!(z_btn_pos < z_jump_pos);
+            assert!(z_controls.contains("href=\"#site-main-nav\""));
+            assert!(
+                custom_zerojs_html
+                    .contains("id=\"site-main-nav\" class=\"site-main-nav\" tabindex=\"-1\"")
+            );
+            assert!(z_controls.contains("aria-controls=\"site-main-nav\""));
+            assert!(
+                custom_zerojs_html.contains(s3nomi_site::download::S3NOMI_APP_GITHUB_URL),
+                "standalone /welcome header nav must include GitHub link matching SiteHeader"
+            );
             assert!(custom_zerojs_html.contains("href=\"https://vault.s3nomi.net\""));
             assert!(!custom_zerojs_html.contains("https://app.s3nomi.net"));
 
@@ -15255,8 +15423,8 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 .await
                 .unwrap();
             assert!(post_claim_welcome_simple.contains("Your s3nomi Account Is Active"));
-            assert!(post_claim_welcome_simple.contains("id=\"app-quickstart\""));
-            assert!(post_claim_welcome_simple.contains("Connect the s3nomi App in Minutes"));
+            assert!(!post_claim_welcome_simple.contains("id=\"app-quickstart\""));
+            assert!(post_claim_welcome_simple.contains("Download s3nomi App / Web Vault"));
 
             let post_claim_welcome = client
                 .get(format!(
@@ -15269,8 +15437,8 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 .await
                 .unwrap();
             assert!(post_claim_welcome.contains("Your s3nomi Account Is Active"));
-            assert!(post_claim_welcome.contains("id=\"app-quickstart\""));
-            assert!(post_claim_welcome.contains("s3nomi-v3-argon2id-tenant-salt"));
+            assert!(!post_claim_welcome.contains("id=\"app-quickstart\""));
+            assert!(post_claim_welcome.contains("Download s3nomi App / Web Vault"));
 
             let claimed_env = client
                 .post(format!("http://{addr}/welcome/claim-secret"))
@@ -17802,6 +17970,9 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 "/healthz/",
                 "/api/order-status",
                 "/api/pair/lookup",
+                "/favicon.ico",
+                "/favicon-48x48.png",
+                "/favicon-96x96.png",
                 "/favicon.svg",
                 "/robots.txt",
                 "/pkg/s3nomi_site.css",
@@ -17839,6 +18010,7 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 "/ar/.env",
                 "/es/healthz",
                 "/es/api/order-status",
+                "/es/favicon.ico",
                 "/es/favicon.svg",
                 "/pkg/",
                 "/pkg/.js",

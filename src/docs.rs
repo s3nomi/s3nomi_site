@@ -854,12 +854,17 @@ mod tests {
             let after = &rest[pos + "href=\"#".len()..];
             let end = after.find('"').expect("closing quote");
             let anchor = &after[..end];
-            if anchor != "main" {
+            if anchor != "main" && anchor != "site-main-nav" {
                 assert!(
                     html.contains(&format!("id=\"{anchor}\"")),
                     "/docs TOC anchor #{anchor} missing matching heading id"
                 );
                 anchors.push(anchor.to_string());
+            } else {
+                assert!(
+                    html.contains(&format!("id=\"{anchor}\"")),
+                    "/docs chrome anchor #{anchor} missing matching id"
+                );
             }
             rest = &after[end + 1..];
         }

@@ -1692,12 +1692,17 @@ mod tests {
             let after = &rest[pos + "href=\"#".len()..];
             let end = after.find('"').expect("closing quote on href");
             let anchor = &after[..end];
-            if anchor != "main" {
+            if anchor != "main" && anchor != "site-main-nav" {
                 assert!(
                     html.contains(&format!("id=\"{anchor}\"")),
                     "{route} TOC anchor #{anchor} missing matching id attribute"
                 );
                 checked_anchors += 1;
+            } else {
+                assert!(
+                    html.contains(&format!("id=\"{anchor}\"")),
+                    "{route} chrome anchor #{anchor} missing matching id attribute"
+                );
             }
             rest = &after[end + 1..];
         }
