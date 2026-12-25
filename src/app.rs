@@ -6194,8 +6194,40 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined' && !window.
   window.__s3nomiWelcomeExitInstalled = true;
 }
 
+const MAX_ACTIVE_DOWNLOAD_BLOBS = 32;
+const DOWNLOAD_BLOB_REVOKE_MS = 60000;
+const s3nomiActiveDownloadBlobs = new Map();
+
+function s3nomiRevokeSingleDownloadBlob(url) {
+  const entry = s3nomiActiveDownloadBlobs.get(url);
+  if (!entry) return;
+  s3nomiActiveDownloadBlobs.delete(url);
+  try {
+    if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function' && entry.timerId != null) {
+      window.clearTimeout(entry.timerId);
+    }
+  } catch (_) {}
+  try {
+    if (typeof window !== 'undefined' && window.URL && typeof window.URL.revokeObjectURL === 'function') {
+      window.URL.revokeObjectURL(url);
+    }
+  } catch (_) {}
+}
+
+export function s3nomi_revoke_active_download_blobs() {
+  const urls = Array.from(s3nomiActiveDownloadBlobs.keys());
+  for (const url of urls) {
+    s3nomiRevokeSingleDownloadBlob(url);
+  }
+  s3nomiActiveDownloadBlobs.clear();
+}
+
 export function s3nomi_set_one_time_secret_live(live) {
-  s3nomiOneTimeSecretLive = !!live;
+  const nextLive = !!live;
+  s3nomiOneTimeSecretLive = nextLive;
+  if (!nextLive) {
+    s3nomi_revoke_active_download_blobs();
+  }
 }
 
 export function s3nomi_allow_programmatic_navigation() {
@@ -6528,20 +6560,53 @@ export function s3nomi_copy_text(text, onDone) {
 
 function s3nomi_download_blob_with_mime(filename, content, mimeType) {
   try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.userActivation &&
+      !navigator.userActivation.isActive
+    ) {
+      return false;
+    }
     if (typeof window === 'undefined' || typeof document === 'undefined' || typeof Blob === 'undefined' || !window.URL || !window.URL.createObjectURL) {
       return false;
     }
+    while (s3nomiActiveDownloadBlobs.size >= MAX_ACTIVE_DOWNLOAD_BLOBS) {
+      const oldestKey = s3nomiActiveDownloadBlobs.keys().next().value;
+      if (oldestKey === undefined) break;
+      s3nomiRevokeSingleDownloadBlob(oldestKey);
+    }
     const blob = new Blob([content], { type: mimeType });
     const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.rel = 'noopener';
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => { try { window.URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      try {
+        a.click();
+      } finally {
+        document.body.removeChild(a);
+      }
+    } catch (_) {
+      try {
+        if (typeof window.URL.revokeObjectURL === 'function') {
+          window.URL.revokeObjectURL(url);
+        }
+      } catch (_) {}
+      return false;
+    }
+    try {
+      const entry = { url, timerId: null };
+      s3nomiActiveDownloadBlobs.set(url, entry);
+      entry.timerId = window.setTimeout(() => {
+        s3nomiRevokeSingleDownloadBlob(url);
+      }, DOWNLOAD_BLOB_REVOKE_MS);
+    } catch (_) {
+      s3nomiRevokeSingleDownloadBlob(url);
+      return false;
+    }
     return true;
   } catch (_) {
     return false;
@@ -6553,7 +6618,7 @@ export function s3nomi_download_env_blob(filename, content) {
 }
 
 export function s3nomi_download_json_blob(filename, content) {
-  return s3nomi_download_blob_with_mime(filename, content, 'application/json;charset=utf-8');
+  return s3nomi_download_blob_with_mime(filename, content, 'application/octet-stream');
 }
 
 let activeRecoverySaveToken = 0;
@@ -7623,6 +7688,7 @@ extern "C" {
     fn s3nomi_copy_text(text: &str, on_done: &wasm_bindgen::closure::Closure<dyn FnMut(bool)>);
     fn s3nomi_download_env_blob(filename: &str, content: &str) -> bool;
     fn s3nomi_download_json_blob(filename: &str, content: &str) -> bool;
+    fn s3nomi_revoke_active_download_blobs();
     fn s3nomi_cancel_recovery_kit_save_as();
     fn s3nomi_save_recovery_kit_as(
         filename: &str,
@@ -8492,6 +8558,8 @@ pub(crate) fn RotationVaultKitPanel(
     let qr_uri_for_panel = StoredValue::new(qr_uri);
     let token_copy = setup_token;
     on_cleanup(move || {
+        #[cfg(feature = "hydrate")]
+        s3nomi_revoke_active_download_blobs();
         let _ = kit_bytes_for_pair.try_update_value(|slot| {
             if let Some(ref mut z) = *slot {
                 z.zeroize();
@@ -8550,9 +8618,14 @@ pub(crate) fn RotationVaultKitPanel(
             </div>
             {move || kit_dl_ok.get().map(|ok| {
                 let p = pricing_copy(active_locale());
+                let (cls, role, live, msg) = if ok {
+                    ("fine", "status", "polite", p.rotated_kit_dl_ok)
+                } else {
+                    ("alert", "alert", "assertive", p.rotated_kit_dl_blocked)
+                };
                 view! {
-                    <p class="fine" role="status" aria-live="polite">
-                        {if ok { p.rotated_kit_dl_ok } else { p.rotated_kit_dl_blocked }}
+                    <p class=cls role=role aria-live=live>
+                        {msg}
                     </p>
                 }
             })}
@@ -8592,6 +8665,8 @@ fn RotatedCredentialsReveal(
     creds: HydratedRotatedCredentials,
     saved_confirmed: RwSignal<bool>,
     hydrated: RwSignal<bool>,
+    #[prop(default = None)] initial_env_dl_ok: Option<bool>,
+    #[prop(default = None)] initial_kit_dl_ok: Option<bool>,
 ) -> impl IntoView {
     let one_time_live = use_context::<OneTimeSecretLiveFlag>();
     if let Some(flag) = one_time_live {
@@ -8601,7 +8676,10 @@ fn RotatedCredentialsReveal(
     s3nomi_set_one_time_secret_live(true);
     on_cleanup(move || {
         #[cfg(feature = "hydrate")]
-        s3nomi_set_one_time_secret_live(false);
+        {
+            s3nomi_revoke_active_download_blobs();
+            s3nomi_set_one_time_secret_live(false);
+        }
         if let Some(flag) = one_time_live {
             flag.0.set(false);
         }
@@ -8621,7 +8699,8 @@ fn RotatedCredentialsReveal(
         &creds.bucket,
     );
     let env_for_download = StoredValue::new(env_file.clone());
-    let dl_ok = RwSignal::new(Option::<bool>::None);
+    let dl_ok = RwSignal::new(initial_env_dl_ok);
+    let kit_dl_ok = RwSignal::new(initial_kit_dl_ok);
 
     let on_download_env = move |_| {
         #[cfg(feature = "hydrate")]
@@ -8754,10 +8833,17 @@ fn RotatedCredentialsReveal(
                         />
                     })}
                 </div>
-                {dl_ok.get().map(|ok| view! {
-                    <p class="fine" role="status" aria-live="polite">
-                        {if ok { p.rotated_dl_ok } else { p.rotated_dl_blocked }}
-                    </p>
+                {dl_ok.get().map(|ok| {
+                    let (cls, role, live, msg) = if ok {
+                        ("fine", "status", "polite", p.rotated_dl_ok)
+                    } else {
+                        ("alert", "alert", "assertive", p.rotated_dl_blocked)
+                    };
+                    view! {
+                        <p class=cls role=role aria-live=live>
+                            {msg}
+                        </p>
+                    }
                 })}
                 {(!creds.bucket.is_empty()).then(|| view! {
                     <pre tabindex="0" aria-label=p.rotated_cli_aria lang="en" dir="ltr">
@@ -8774,6 +8860,7 @@ fn RotatedCredentialsReveal(
             access_key=kit_ak
             secret_key=kit_sk
             hydrated=hydrated
+            kit_dl_ok_signal=kit_dl_ok
         />
         <div class="creds-confirm-box">
             <label class="checkbox-row" for="confirm-rotated-secret-saved">
@@ -9782,6 +9869,8 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
         )
     };
     let rotated_creds = RwSignal::new(Option::<HydratedRotatedCredentials>::None);
+    let rotated_env_dl_ok = RwSignal::new(Option::<bool>::None);
+    let rotated_kit_dl_ok = RwSignal::new(Option::<bool>::None);
     let saved_rotated_confirmed = RwSignal::new(false);
 
     #[cfg(feature = "hydrate")]
@@ -9883,7 +9972,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                         rotate_sk.update(|z| z.zeroize());
                         rotate_sk_revealed.set(false);
                         rotate_inline_creds_invalid.set(false);
-                        match auto_dl {
+                        let (env_dl_ok, kit_dl_ok) = match auto_dl {
                             AutoDownloadMode::Env => {
                                 let env_buf = build_credentials_env_file_zeroizing(
                                     &creds.access_key,
@@ -9892,10 +9981,11 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                     &creds.bucket,
                                     &creds.tenant_id,
                                 );
-                                let _ = s3nomi_download_env_blob(
+                                let ok = s3nomi_download_env_blob(
                                     "s3nomi-credentials.env",
                                     env_buf.as_str(),
                                 );
+                                (Some(ok), None)
                             }
                             AutoDownloadMode::Kit => {
                                 let kit = ParsedRecoveryKitV1 {
@@ -9908,15 +9998,21 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                                     vault_key: None,
                                     path_mode: ProfilePathMode::Siv,
                                 };
-                                if let Ok(kit_json) = kit.to_canonical_json_string() {
-                                    let _ = s3nomi_download_json_blob(
-                                        "s3nomi-rotation-kit.s3nomi-kit",
-                                        kit_json.as_str(),
-                                    );
-                                }
+                                let ok = kit
+                                    .to_canonical_json_string()
+                                    .map(|kit_json| {
+                                        s3nomi_download_json_blob(
+                                            "s3nomi-rotation-kit.s3nomi-kit",
+                                            kit_json.as_str(),
+                                        )
+                                    })
+                                    .unwrap_or(false);
+                                (None, Some(ok))
                             }
-                            AutoDownloadMode::None => {}
-                        }
+                            AutoDownloadMode::None => (None, None),
+                        };
+                        rotated_env_dl_ok.set(env_dl_ok);
+                        rotated_kit_dl_ok.set(kit_dl_ok);
                         saved_rotated_confirmed.set(false);
                         rotated_creds.set(Some(creds));
                     }
@@ -10152,11 +10248,15 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                 }}
                 {move || {
                     if let Some(creds) = rotated_creds.get() {
+                        let init_env_dl_ok = rotated_env_dl_ok.get_untracked();
+                        let init_kit_dl_ok = rotated_kit_dl_ok.get_untracked();
                         return view! {
                             <RotatedCredentialsReveal
                                 creds=creds
                                 saved_confirmed=saved_rotated_confirmed
                                 hydrated=hydrated
+                                initial_env_dl_ok=init_env_dl_ok
+                                initial_kit_dl_ok=init_kit_dl_ok
                             />
                         }
                         .into_any();
@@ -10789,6 +10889,7 @@ pub(crate) fn WelcomeVaultKitPanel(
     on_cleanup(move || {
         let _ = alive.try_set_value(false);
         s3nomi_cancel_recovery_kit_save_as();
+        s3nomi_revoke_active_download_blobs();
         let _ = save_as_cb_slot.try_update_value(|slot| slot.take());
     });
 
@@ -10837,13 +10938,13 @@ pub(crate) fn WelcomeVaultKitPanel(
     let on_download_conn_kit = move |_| {
         #[cfg(feature = "hydrate")]
         {
-            if let Some(kit) = build_conn_kit()
-                && let Ok(json_z) = kit.to_canonical_json_string()
-            {
-                let ok =
-                    s3nomi_download_json_blob("s3nomi-connection-kit.s3nomi-kit", json_z.as_str());
-                kit_dl_ok.set(Some(ok));
-            }
+            let ok = build_conn_kit()
+                .and_then(|kit| kit.to_canonical_json_string().ok())
+                .map(|json_z| {
+                    s3nomi_download_json_blob("s3nomi-connection-kit.s3nomi-kit", json_z.as_str())
+                })
+                .unwrap_or(false);
+            kit_dl_ok.set(Some(ok));
         }
         #[cfg(not(feature = "hydrate"))]
         {
@@ -10996,9 +11097,14 @@ pub(crate) fn WelcomeVaultKitPanel(
                 </div>
                 {move || kit_dl_ok.get().map(|ok| {
                     let w = welcome_copy(active_locale());
+                    let (cls, role, live, msg) = if ok {
+                        ("fine", "status", "polite", w.kit_dl_ok_msg)
+                    } else {
+                        ("alert", "alert", "assertive", w.kit_dl_blocked_msg)
+                    };
                     view! {
-                        <p class="fine" role="status" aria-live="polite">
-                            {render_prose_with_ltr_code(if ok { w.kit_dl_ok_msg } else { w.kit_dl_blocked_msg })}
+                        <p class=cls role=role aria-live=live>
+                            {render_prose_with_ltr_code(msg)}
                         </p>
                     }
                 })}
@@ -11022,9 +11128,14 @@ pub(crate) fn WelcomeVaultKitPanel(
                     </div>
                     {move || recovery_dl_ok.get().map(|ok| {
                         let w = welcome_copy(active_locale());
+                        let (cls, role, live, msg) = if ok {
+                            ("fine", "status", "polite", w.kit_recovery_dl_ok_msg)
+                        } else {
+                            ("alert", "alert", "assertive", w.kit_recovery_dl_blocked_msg)
+                        };
                         view! {
-                            <p class="fine" role="status" aria-live="polite">
-                                {render_prose_with_ltr_code(if ok { w.kit_recovery_dl_ok_msg } else { w.kit_recovery_dl_blocked_msg })}
+                            <p class=cls role=role aria-live=live>
+                                {render_prose_with_ltr_code(msg)}
                             </p>
                         }
                     })}
@@ -11068,6 +11179,8 @@ fn WelcomeRevealedCredentials(
     creds: HydratedClaimedCredentials,
     hydrated: RwSignal<bool>,
     #[prop(optional)] pre_minted_vk: Option<Zeroizing<[u8; 32]>>,
+    #[prop(default = None)] initial_env_dl_ok: Option<bool>,
+    #[prop(default = None)] initial_kit_dl_ok: Option<bool>,
 ) -> impl IntoView {
     let one_time_live = use_context::<OneTimeSecretLiveFlag>();
     if let Some(flag) = one_time_live {
@@ -11098,7 +11211,10 @@ fn WelcomeRevealedCredentials(
             }
         });
         #[cfg(feature = "hydrate")]
-        s3nomi_set_one_time_secret_live(false);
+        {
+            s3nomi_revoke_active_download_blobs();
+            s3nomi_set_one_time_secret_live(false);
+        }
         if let Some(flag) = one_time_live {
             flag.0.set(false);
         }
@@ -11118,7 +11234,8 @@ fn WelcomeRevealedCredentials(
         &creds.bucket,
     );
     let env_for_download = StoredValue::new(env_file.clone());
-    let dl_ok = RwSignal::new(Option::<bool>::None);
+    let dl_ok = RwSignal::new(initial_env_dl_ok);
+    let kit_dl_ok = RwSignal::new(initial_kit_dl_ok);
 
     let on_download_env = move |_| {
         #[cfg(feature = "hydrate")]
@@ -11152,6 +11269,7 @@ fn WelcomeRevealedCredentials(
             secret_key=kit_sk
             local_vk=local_vk
             hydrated=hydrated
+            kit_dl_ok_signal=kit_dl_ok
         />
         {move || {
             let loc = active_locale();
@@ -11256,10 +11374,17 @@ fn WelcomeRevealedCredentials(
                             hydrated=hydrated
                         />
                     </div>
-                    {dl_ok.get().map(|ok| view! {
-                        <p class="fine" role="status" aria-live="polite">
-                            {if ok { w.dl_ok_msg } else { w.dl_blocked_msg }}
-                        </p>
+                    {dl_ok.get().map(|ok| {
+                        let (cls, role, live, msg) = if ok {
+                            ("fine", "status", "polite", w.dl_ok_msg)
+                        } else {
+                            ("alert", "alert", "assertive", w.dl_blocked_msg)
+                        };
+                        view! {
+                            <p class=cls role=role aria-live=live>
+                                {msg}
+                            </p>
+                        }
                     })}
                     <details class="cli-quickstart-expander">
                         <summary>{w.quickstart_cli_h3}</summary>
@@ -11379,6 +11504,8 @@ fn Welcome() -> impl IntoView {
     let want_auto_download_env = RwSignal::new(AutoDownloadMode::None);
     let claim_error = RwSignal::new(Option::<String>::None);
     let claimed_creds = RwSignal::new(Option::<HydratedClaimedCredentials>::None);
+    let claimed_env_dl_ok = RwSignal::new(Option::<bool>::None);
+    let claimed_kit_dl_ok = RwSignal::new(Option::<bool>::None);
     let pre_minted_vk: StoredValue<Option<Zeroizing<[u8; 32]>>> = StoredValue::new(None);
     let saved_pending_claim = RwSignal::new(Option::<(String, String)>::None);
 
@@ -11469,6 +11596,8 @@ fn Welcome() -> impl IntoView {
                             c.secret_key.zeroize();
                         }
                     });
+                    claimed_env_dl_ok.set(None);
+                    claimed_kit_dl_ok.set(None);
                     let _ = pre_minted_vk.try_update_value(|slot| {
                         if let Some(mut z) = slot.take() {
                             z.zeroize();
@@ -11631,12 +11760,16 @@ fn Welcome() -> impl IntoView {
                     let sid = session_id();
                     if let Some(creds) = claimed_creds.get().filter(|c| c.session_id == sid) {
                         let vk_opt = pre_minted_vk.with_value(Clone::clone);
+                        let init_env_dl_ok = claimed_env_dl_ok.get_untracked();
+                        let init_kit_dl_ok = claimed_kit_dl_ok.get_untracked();
                         return match vk_opt {
                             Some(vk) => view! {
                                 <WelcomeRevealedCredentials
                                     creds=creds
                                     hydrated=hydrated
                                     pre_minted_vk=vk
+                                    initial_env_dl_ok=init_env_dl_ok
+                                    initial_kit_dl_ok=init_kit_dl_ok
                                 />
                             }
                             .into_any(),
@@ -11644,6 +11777,8 @@ fn Welcome() -> impl IntoView {
                                 <WelcomeRevealedCredentials
                                     creds=creds
                                     hydrated=hydrated
+                                    initial_env_dl_ok=init_env_dl_ok
+                                    initial_kit_dl_ok=init_kit_dl_ok
                                 />
                             }
                             .into_any(),
@@ -11938,7 +12073,7 @@ fn Welcome() -> impl IntoView {
                                                         }
                                                         *slot = minted_vk.clone();
                                                     });
-                                                    match auto_dl {
+                                                    let (env_dl_ok, kit_dl_ok) = match auto_dl {
                                                         AutoDownloadMode::Env => {
                                                             let env_buf =
                                                                 build_credentials_env_file_zeroizing(
@@ -11948,25 +12083,34 @@ fn Welcome() -> impl IntoView {
                                                                     &creds.bucket,
                                                                     &creds.tenant_id,
                                                                 );
-                                                            let _ = s3nomi_download_env_blob(
+                                                            let ok = s3nomi_download_env_blob(
                                                                 "s3nomi-credentials.env",
                                                                 env_buf.as_str(),
                                                             );
+                                                            (Some(ok), None)
                                                         }
                                                         AutoDownloadMode::Kit => {
-                                                            if let Some((kit, filename)) =
-                                                                build_auto_download_kit(&creds)
-                                                                && let Ok(kit_json) =
+                                                            let ok = build_auto_download_kit(&creds)
+                                                                .and_then(|(kit, filename)| {
                                                                     kit.to_canonical_json_string()
-                                                            {
-                                                                let _ = s3nomi_download_json_blob(
-                                                                    filename,
-                                                                    kit_json.as_str(),
-                                                                );
-                                                            }
+                                                                        .ok()
+                                                                        .map(|kit_json| {
+                                                                            (filename, kit_json)
+                                                                        })
+                                                                })
+                                                                .map(|(filename, kit_json)| {
+                                                                    s3nomi_download_json_blob(
+                                                                        filename,
+                                                                        kit_json.as_str(),
+                                                                    )
+                                                                })
+                                                                .unwrap_or(false);
+                                                            (None, Some(ok))
                                                         }
-                                                        AutoDownloadMode::None => {}
-                                                    }
+                                                        AutoDownloadMode::None => (None, None),
+                                                    };
+                                                    claimed_env_dl_ok.set(env_dl_ok);
+                                                    claimed_kit_dl_ok.set(kit_dl_ok);
                                                     s3nomi_clear_pending_claim_session(&creds.session_id);
                                                     saved_pending_claim.set(None);
                                                     claimed_creds.set(Some(creds));
@@ -14483,6 +14627,504 @@ mod tests {
         assert!(
             validate_js_delimiters_and_strings("const s = `ok ${a + { b: 1 }.b} done`;").is_ok()
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_blob_helper_enforces_user_activation_octet_stream_grace_window_and_cleanup() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let blocks = extract_wasm_inline_js_blocks(include_str!("app.rs"));
+        let raw_js = blocks
+            .iter()
+            .find(|b| b.contains("s3nomi_download_blob_with_mime"))
+            .expect("inline_js block defining s3nomi_download_blob_with_mime");
+
+        assert!(raw_js.contains("const DOWNLOAD_BLOB_REVOKE_MS = 60000;"));
+        assert!(raw_js.contains("const MAX_ACTIVE_DOWNLOAD_BLOBS = 32;"));
+        assert!(raw_js.contains("export function s3nomi_revoke_active_download_blobs()"));
+        assert!(raw_js.contains("s3nomi_revoke_active_download_blobs();"));
+        assert!(raw_js.contains(
+            "return s3nomi_download_blob_with_mime(filename, content, 'application/octet-stream');"
+        ));
+        assert!(
+            !raw_js.contains("revokeObjectURL(url); } catch (_) {} }, 1000)"),
+            "legacy 1000ms revokeObjectURL timer must be replaced by 60000ms grace window"
+        );
+
+        let js_no_exports = raw_js
+            .lines()
+            .map(|line| {
+                if let Some(rest) = line.strip_prefix("export function ") {
+                    format!("function {rest}")
+                } else if let Some(rest) = line.strip_prefix("export async function ") {
+                    format!("async function {rest}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let harness = r#"
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const moduleSrc = JSON.parse(process.env.S3NOMI_JS_SRC);
+
+let nextUrl = 0;
+let nextTimer = 0;
+let clickShouldThrow = false;
+const blobs = [];
+const createdUrls = [];
+const revokedUrls = [];
+const clicks = [];
+const removedCount = { value: 0 };
+const timers = new Map();
+const clearedTimers = [];
+
+const sandbox = {
+  Map,
+  Array,
+  Set,
+  Number,
+  String,
+  Boolean,
+  JSON,
+  Error,
+  RegExp,
+  URL,
+  console,
+  navigator: { userActivation: { isActive: false } },
+  Blob: class FakeBlob {
+    constructor(parts, opts) {
+      this.parts = parts;
+      this.type = opts && opts.type ? opts.type : '';
+      blobs.push(this);
+    }
+  },
+  document: {
+    body: {
+      appendChild(el) { this.last = el; },
+      removeChild() { removedCount.value += 1; }
+    },
+    createElement(tag) {
+      return {
+        tagName: tag.toUpperCase(),
+        style: {},
+        click() {
+          if (clickShouldThrow) throw new Error('blocked');
+          clicks.push({ href: this.href, download: this.download, rel: this.rel });
+        }
+      };
+    },
+    addEventListener() {},
+    removeEventListener() {}
+  },
+  window: {
+    URL: {
+      createObjectURL(blob) {
+        const u = `blob:https://s3nomi.net/${++nextUrl}`;
+        createdUrls.push({ url: u, type: blob.type });
+        return u;
+      },
+      revokeObjectURL(url) {
+        revokedUrls.push(url);
+      }
+    },
+    setTimeout(fn, delay) {
+      const id = ++nextTimer;
+      timers.set(id, { fn, delay });
+      return id;
+    },
+    clearTimeout(id) {
+      clearedTimers.push(id);
+      timers.delete(id);
+    },
+    addEventListener() {},
+    removeEventListener() {}
+  }
+};
+
+vm.runInNewContext(
+  moduleSrc + '\nglobalThis.__api = { s3nomi_download_env_blob, s3nomi_download_json_blob, s3nomi_revoke_active_download_blobs, s3nomi_set_one_time_secret_live };',
+  sandbox
+);
+const api = sandbox.__api;
+
+// 1. Expired transient user activation returns false without creating blobs or object URLs.
+assert.equal(api.s3nomi_download_env_blob('s3nomi-credentials.env', 'A=B'), false);
+assert.equal(api.s3nomi_download_json_blob('s3nomi-connection-kit.s3nomi-kit', '{}'), false);
+assert.equal(blobs.length, 0);
+assert.equal(createdUrls.length, 0);
+assert.equal(clicks.length, 0);
+assert.equal(timers.size, 0);
+
+// 2. Active user gesture downloads .s3nomi-kit as application/octet-stream with a 60000ms timer.
+sandbox.navigator.userActivation.isActive = true;
+assert.equal(api.s3nomi_download_json_blob('s3nomi-connection-kit.s3nomi-kit', '{"v":1}'), true);
+assert.equal(blobs.length, 1);
+assert.equal(blobs[0].type, 'application/octet-stream');
+assert.equal(createdUrls.length, 1);
+assert.equal(clicks.length, 1);
+assert.equal(clicks[0].download, 's3nomi-connection-kit.s3nomi-kit');
+assert.equal(clicks[0].rel, 'noopener');
+assert.equal(removedCount.value, 1);
+assert.equal(revokedUrls.length, 0);
+assert.equal(timers.size, 1);
+const [firstTimerId, firstTimer] = timers.entries().next().value;
+assert.ok(firstTimer.delay >= 60000, `expected >= 60000ms grace, got ${firstTimer.delay}`);
+assert.equal(firstTimer.delay, 60000);
+
+// 3. Grace timer revokes the URL when fired.
+firstTimer.fn();
+assert.deepEqual(revokedUrls, [createdUrls[0].url]);
+assert.equal(timers.size, 0);
+
+// 4. Browsers without navigator.userActivation remain allowed.
+sandbox.navigator.userActivation = undefined;
+assert.equal(api.s3nomi_download_env_blob('s3nomi-credentials.env', 'K=V'), true);
+assert.equal(blobs[1].type, 'text/plain;charset=utf-8');
+assert.equal(timers.size, 1);
+api.s3nomi_revoke_active_download_blobs();
+assert.equal(timers.size, 0);
+assert.equal(revokedUrls.length, 2);
+
+// 5. Bounded tracking evicts oldest entries above MAX_ACTIVE_DOWNLOAD_BLOBS (32).
+sandbox.navigator.userActivation = { isActive: true };
+const revokedBeforeCap = revokedUrls.length;
+const clearedBeforeCap = clearedTimers.length;
+const capUrls = [];
+for (let i = 0; i < 35; i += 1) {
+  assert.equal(api.s3nomi_download_env_blob(`k-${i}.env`, `V=${i}`), true);
+  capUrls.push(createdUrls[createdUrls.length - 1].url);
+}
+assert.equal(timers.size, 32);
+assert.deepEqual(revokedUrls.slice(revokedBeforeCap), capUrls.slice(0, 3));
+assert.equal(clearedTimers.length - clearedBeforeCap, 3);
+
+// 6. s3nomi_set_one_time_secret_live(false) immediately revokes all remaining blobs and clears timers.
+api.s3nomi_set_one_time_secret_live(true);
+assert.equal(timers.size, 32);
+api.s3nomi_set_one_time_secret_live(false);
+assert.equal(timers.size, 0);
+assert.equal(revokedUrls.length, revokedBeforeCap + 35);
+api.s3nomi_revoke_active_download_blobs();
+assert.equal(revokedUrls.length, revokedBeforeCap + 35);
+
+// 7. Synchronous a.click() throw revokes immediately and returns false without leaking a timer.
+const revokedBeforeThrow = revokedUrls.length;
+clickShouldThrow = true;
+assert.equal(api.s3nomi_download_json_blob('s3nomi-rotation-kit.s3nomi-kit', '{}'), false);
+assert.equal(timers.size, 0);
+assert.equal(revokedUrls.length, revokedBeforeThrow + 1);
+assert.equal(removedCount.value, 38);
+assert.ok(firstTimerId > 0);
+"#;
+
+        let mut child = Command::new("node")
+            .arg("-")
+            .env(
+                "S3NOMI_JS_SRC",
+                serde_json::to_string(&js_no_exports).expect("serialize inline js"),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn node to verify inline download blob JS");
+        child
+            .stdin
+            .as_mut()
+            .expect("node stdin")
+            .write_all(harness.as_bytes())
+            .expect("write harness to node");
+        let output = child.wait_with_output().expect("wait for node");
+        assert!(
+            output.status.success(),
+            "node download blob verification failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn revealed_credentials_views_keep_confirmation_unlatched_and_alert_when_auto_download_blocked()
+    {
+        use leptos::prelude::{GetUntracked, Owner, RwSignal};
+
+        fn unescape_html_entities(s: &str) -> String {
+            s.replace("&quot;", "\"")
+                .replace("&#x27;", "'")
+                .replace("&#39;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+        }
+
+        fn strip_tags_and_markers(s: &str) -> String {
+            let mut out = String::with_capacity(s.len());
+            let mut in_tag = false;
+            for ch in s.chars() {
+                match ch {
+                    '<' => in_tag = true,
+                    '>' if in_tag => in_tag = false,
+                    _ if !in_tag => out.push(ch),
+                    _ => {}
+                }
+            }
+            unescape_html_entities(&out)
+        }
+
+        fn extract_paragraphs_with_role(
+            html: &str,
+            role_attr: &str,
+            live_attr: &str,
+        ) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut cursor = 0;
+            while let Some(rel) = html[cursor..].find("<p ") {
+                let start = cursor + rel;
+                let Some(gt_rel) = html[start..].find('>') else {
+                    break;
+                };
+                let open_tag = &html[start..start + gt_rel + 1];
+                let body_start = start + gt_rel + 1;
+                let Some(end_rel) = html[body_start..].find("</p>") else {
+                    break;
+                };
+                let body = &html[body_start..body_start + end_rel];
+                if open_tag.contains(role_attr) && open_tag.contains(live_attr) {
+                    out.push(strip_tags_and_markers(body));
+                }
+                cursor = body_start + end_rel + 4;
+            }
+            out
+        }
+
+        fn find_opening_tag_by_id<'a>(html: &'a str, id: &str) -> &'a str {
+            let needle = format!("id=\"{id}\"");
+            let pos = html
+                .find(&needle)
+                .unwrap_or_else(|| panic!("missing element with {needle}"));
+            let start = html[..pos].rfind('<').expect("opening <");
+            let end = html[pos..].find('>').expect("closing >") + pos;
+            &html[start..=end]
+        }
+
+        fn find_button_opening_tag<'a>(html: &'a str, label: &str) -> &'a str {
+            let escaped = label
+                .replace('&', "&amp;")
+                .replace('"', "&quot;")
+                .replace('\'', "&#x27;");
+            let marker = format!(">{escaped}</button>");
+            let pos = html
+                .find(&marker)
+                .or_else(|| html.find(&format!(">{label}</button>")))
+                .unwrap_or_else(|| panic!("missing button labeled {label:?}"));
+            let start = html[..pos].rfind("<button").expect("opening <button");
+            let end = html[start..].find('>').expect("closing >") + start;
+            &html[start..=end]
+        }
+
+        for loc in crate::i18n::ALL_LOCALES {
+            let owner = Owner::new();
+            owner.with(|| {
+                let in_mem = InMemoryLocaleOverride(RwSignal::new(Some(loc)));
+                let one_time_live = OneTimeSecretLiveFlag(RwSignal::new(false));
+                provide_context(in_mem);
+                provide_context(InMemoryDetailModeOverride(RwSignal::new(None)));
+                provide_context(one_time_live);
+                provide_context(loc);
+                provide_context(crate::i18n::DetailMode::Simple);
+                provide_context(crate::legal::LegalConfig::default());
+                provide_context(crate::legal::SiteOrigin("https://s3nomi.net".to_string()));
+                provide_context(crate::download::AppReleaseConfig::default());
+
+                let p = pricing_copy(loc);
+                let w = welcome_copy(loc);
+                let hydrated = RwSignal::new(true);
+
+                // Rotated view with blocked post-fetch auto-downloads keeps checkbox unchecked
+                // and surfaces localized alerts + enabled manual download buttons.
+                let saved_rot_blocked = RwSignal::new(false);
+                let rot_creds = HydratedRotatedCredentials {
+                    old_access_key: "AKIABLOCKOLD00000001".to_string(),
+                    tenant_id: "cus_blocked_rot".to_string(),
+                    bucket: "sn-blocked-rot".to_string(),
+                    access_key: "AKIABLOCKNEW00000002".to_string(),
+                    secret_key: Zeroizing::new("BLOCKED_ROT_SECRET_0123456789ABCDEFGHIJK".to_string()),
+                    endpoint_url: "https://s3.s3nomi.net".to_string(),
+                    monthly_quota_bytes: 9_019_431_321,
+                    yearly_quota_bytes: 107_374_182_400,
+                };
+                let rot_blocked_owner = Owner::current().map(|o| o.child()).unwrap_or_default();
+                let rot_blocked_html = rot_blocked_owner.with(|| {
+                    view! {
+                        <RotatedCredentialsReveal
+                            creds=rot_creds.clone()
+                            saved_confirmed=saved_rot_blocked
+                            hydrated=hydrated
+                            initial_env_dl_ok=Some(false)
+                            initial_kit_dl_ok=Some(false)
+                        />
+                    }
+                    .to_html()
+                });
+                assert!(!saved_rot_blocked.get_untracked());
+                let rot_checkbox =
+                    find_opening_tag_by_id(&rot_blocked_html, "confirm-rotated-secret-saved");
+                assert!(
+                    !rot_checkbox.contains("checked"),
+                    "blocked auto-download must never check confirm-rotated-secret-saved for {loc:?}"
+                );
+                let rot_env_btn = find_button_opening_tag(&rot_blocked_html, p.rotated_download_env_btn);
+                let rot_kit_btn = find_button_opening_tag(&rot_blocked_html, p.rotated_download_kit_btn);
+                assert!(!rot_env_btn.contains("disabled"));
+                assert!(!rot_kit_btn.contains("disabled"));
+                let rot_alerts = extract_paragraphs_with_role(
+                    &rot_blocked_html,
+                    "role=\"alert\"",
+                    "aria-live=\"assertive\"",
+                );
+                assert!(
+                    rot_alerts.iter().any(|t| t == p.rotated_dl_blocked),
+                    "missing rotated .env blocked alert for {loc:?}: {rot_alerts:?}"
+                );
+                assert!(
+                    rot_alerts.iter().any(|t| t == p.rotated_kit_dl_blocked),
+                    "missing rotated .s3nomi-kit blocked alert for {loc:?}: {rot_alerts:?}"
+                );
+                assert!(one_time_live.0.get_untracked());
+                drop(rot_blocked_owner);
+                assert!(!one_time_live.0.get_untracked());
+
+                // Rotated view with succeeded auto-downloads still keeps saved_confirmed false
+                // and renders polite status feedback without alerts.
+                let saved_rot_ok = RwSignal::new(false);
+                let rot_ok_owner = Owner::current().map(|o| o.child()).unwrap_or_default();
+                let rot_ok_html = rot_ok_owner.with(|| {
+                    view! {
+                        <RotatedCredentialsReveal
+                            creds=rot_creds
+                            saved_confirmed=saved_rot_ok
+                            hydrated=hydrated
+                            initial_env_dl_ok=Some(true)
+                            initial_kit_dl_ok=Some(true)
+                        />
+                    }
+                    .to_html()
+                });
+                assert!(!saved_rot_ok.get_untracked());
+                assert!(
+                    !find_opening_tag_by_id(&rot_ok_html, "confirm-rotated-secret-saved")
+                        .contains("checked")
+                );
+                let rot_statuses = extract_paragraphs_with_role(
+                    &rot_ok_html,
+                    "role=\"status\"",
+                    "aria-live=\"polite\"",
+                );
+                assert!(rot_statuses.iter().any(|t| t == p.rotated_dl_ok));
+                assert!(rot_statuses.iter().any(|t| t == p.rotated_kit_dl_ok));
+                assert!(
+                    extract_paragraphs_with_role(
+                        &rot_ok_html,
+                        "role=\"alert\"",
+                        "aria-live=\"assertive\"",
+                    )
+                    .is_empty()
+                );
+                drop(rot_ok_owner);
+
+                // Welcome view with blocked post-fetch auto-downloads keeps leave guard live
+                // and surfaces localized alerts + enabled manual download buttons.
+                let welcome_creds = HydratedClaimedCredentials {
+                    session_id: "cs_live_blocked_dl_0001".to_string(),
+                    order_type: "new".to_string(),
+                    tenant_id: "cus_blocked_welcome".to_string(),
+                    bucket: "sn-blocked-welcome".to_string(),
+                    access_key: "AKIABLOCKWLC00000001".to_string(),
+                    secret_key: Zeroizing::new("BLOCKED_WLC_SECRET_0123456789ABCDEFGHIJK".to_string()),
+                    endpoint_url: "https://s3.s3nomi.net".to_string(),
+                    quota_gb: 100,
+                    monthly_quota_bytes: 9_019_431_321,
+                    yearly_quota_bytes: 107_374_182_400,
+                };
+                let wlc_blocked_owner = Owner::current().map(|o| o.child()).unwrap_or_default();
+                let wlc_blocked_html = wlc_blocked_owner.with(|| {
+                    view! {
+                        <WelcomeRevealedCredentials
+                            creds=welcome_creds.clone()
+                            hydrated=hydrated
+                            initial_env_dl_ok=Some(false)
+                            initial_kit_dl_ok=Some(false)
+                        />
+                    }
+                    .to_html()
+                });
+                assert!(one_time_live.0.get_untracked());
+                let wlc_env_btn = find_button_opening_tag(&wlc_blocked_html, w.download_env_btn);
+                let wlc_kit_btn =
+                    find_button_opening_tag(&wlc_blocked_html, w.kit_download_conn_btn);
+                assert!(!wlc_env_btn.contains("disabled"));
+                assert!(!wlc_kit_btn.contains("disabled"));
+                let wlc_alerts = extract_paragraphs_with_role(
+                    &wlc_blocked_html,
+                    "role=\"alert\"",
+                    "aria-live=\"assertive\"",
+                );
+                assert!(
+                    wlc_alerts.iter().any(|t| t == w.dl_blocked_msg),
+                    "missing welcome .env blocked alert for {loc:?}: {wlc_alerts:?}"
+                );
+                assert!(
+                    wlc_alerts.iter().any(|t| t == w.kit_dl_blocked_msg),
+                    "missing welcome .s3nomi-kit blocked alert for {loc:?}: {wlc_alerts:?}"
+                );
+                drop(wlc_blocked_owner);
+                assert!(!one_time_live.0.get_untracked());
+
+                // Welcome view with succeeded auto-downloads renders polite status feedback.
+                let wlc_ok_owner = Owner::current().map(|o| o.child()).unwrap_or_default();
+                let wlc_ok_html = wlc_ok_owner.with(|| {
+                    view! {
+                        <WelcomeRevealedCredentials
+                            creds=welcome_creds
+                            hydrated=hydrated
+                            initial_env_dl_ok=Some(true)
+                            initial_kit_dl_ok=Some(true)
+                        />
+                    }
+                    .to_html()
+                });
+                assert!(one_time_live.0.get_untracked());
+                let wlc_statuses = extract_paragraphs_with_role(
+                    &wlc_ok_html,
+                    "role=\"status\"",
+                    "aria-live=\"polite\"",
+                );
+                let expected_kit_ok = w.kit_dl_ok_msg.replace('`', "");
+                assert!(
+                    wlc_statuses.iter().any(|t| t == w.dl_ok_msg),
+                    "missing welcome .env ok status for {loc:?}: {wlc_statuses:?}"
+                );
+                assert!(
+                    wlc_statuses.iter().any(|t| t == &expected_kit_ok),
+                    "missing welcome .s3nomi-kit ok status for {loc:?}: {wlc_statuses:?}"
+                );
+                assert!(
+                    extract_paragraphs_with_role(
+                        &wlc_ok_html,
+                        "role=\"alert\"",
+                        "aria-live=\"assertive\"",
+                    )
+                    .is_empty()
+                );
+                drop(wlc_ok_owner);
+            });
+        }
     }
 
     #[cfg(feature = "ssr")]

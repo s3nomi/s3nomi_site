@@ -7237,10 +7237,8 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 match kit.to_canonical_json_bytes() {
                     Ok(body_z) => Response::builder()
                         .status(StatusCode::OK)
-                        .header(
-                            axum::http::header::CONTENT_TYPE,
-                            "application/json; charset=utf-8",
-                        )
+                        .header(axum::http::header::CONTENT_TYPE, "application/octet-stream")
+                        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                         .header(
                             axum::http::header::CONTENT_DISPOSITION,
                             "attachment; filename=\"s3nomi-connection-kit.s3nomi-kit\"",
@@ -7493,10 +7491,8 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 match kit.to_canonical_json_bytes() {
                     Ok(body_z) => Response::builder()
                         .status(StatusCode::OK)
-                        .header(
-                            axum::http::header::CONTENT_TYPE,
-                            "application/json; charset=utf-8",
-                        )
+                        .header(axum::http::header::CONTENT_TYPE, "application/octet-stream")
+                        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                         .header(
                             axum::http::header::CONTENT_DISPOSITION,
                             "attachment; filename=\"s3nomi-rotation-kit.s3nomi-kit\"",
@@ -22648,14 +22644,13 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 .await
                 .unwrap();
             assert_eq!(kit_resp.status(), reqwest::StatusCode::OK);
-            assert!(
-                kit_resp
-                    .headers()
-                    .get("content-type")
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .starts_with("application/json")
+            assert_eq!(
+                kit_resp.headers().get("content-type").unwrap(),
+                "application/octet-stream"
+            );
+            assert_eq!(
+                kit_resp.headers().get("x-content-type-options").unwrap(),
+                "nosniff"
             );
             assert_eq!(
                 kit_resp.headers().get("content-disposition").unwrap(),
@@ -22761,6 +22756,27 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 .await
                 .unwrap();
             assert_eq!(rot_kit.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                rot_kit.headers().get("content-type").unwrap(),
+                "application/octet-stream"
+            );
+            assert_eq!(
+                rot_kit.headers().get("x-content-type-options").unwrap(),
+                "nosniff"
+            );
+            assert_eq!(
+                rot_kit.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            assert!(
+                rot_kit
+                    .headers()
+                    .get("x-robots-tag")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains("noindex")
+            );
             assert_eq!(
                 rot_kit.headers().get("content-disposition").unwrap(),
                 "attachment; filename=\"s3nomi-rotation-kit.s3nomi-kit\""
