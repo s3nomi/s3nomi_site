@@ -656,7 +656,16 @@ mod server {
                     ));
                 }
             } else {
-                p.extend(app_release_cfg.validate_production());
+                let app_rel_errs = app_release_cfg.validate_production();
+                let app_rel_ok = app_rel_errs.is_empty();
+                p.extend(app_rel_errs);
+                if app_rel_ok {
+                    for var in app_release_cfg.missing_platform_sha256_vars() {
+                        warnings.push(format!(
+                            "{var} is unset in production (staggered release mode); native download link remains disabled with Web Vault fallback until configured"
+                        ));
+                    }
+                }
             }
             p.extend(orders::validate_public_s3_endpoint_env(true));
             if let Some(err) = blind_index_resolution.explicit_error {
@@ -11106,16 +11115,26 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
             eprintln!("refusing to start: {e}");
             std::process::exit(1);
         });
+        let effective_devnet_alpha = (checkout_gate.is_devnet_mode() || stripe_cfg.devnet_sandbox)
+            && !stripe_cfg.is_live_key();
+        let is_devnet_alpha_prod = report.effective_production
+            && !matches!(leptos_options.env, Env::DEV)
+            && (stripe_cfg.devnet_sandbox || checkout_gate.is_devnet_mode());
         let probe_cfg = app_release_cfg
             .sanitized_for_render()
             .resolve_localhost_devnet_app_release_config(
                 report.effective_production,
-                stripe_cfg.devnet_sandbox,
+                effective_devnet_alpha,
                 &stripe_cfg.site_url,
                 None,
             );
-        let release_tracker =
-            Arc::new(s3nomi_site::download::ReleaseAvailabilityTracker::from_config(&probe_cfg));
+        let release_tracker = Arc::new(
+            s3nomi_site::download::ReleaseAvailabilityTracker::from_config_for_mode(
+                &probe_cfg,
+                (report.effective_production && !is_devnet_alpha_prod)
+                    || app_release_cfg.has_any_primary_sha256(),
+            ),
+        );
         match s3nomi_site::download::build_release_probe_client() {
             Ok(probe_client) => {
                 let _ = tokio::time::timeout(
@@ -15216,13 +15235,13 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 dl_html.contains("name=\"s3nomi-web-app-url\" content=\"https://app.s3nomi.net\"")
             );
             assert!(dl_html.contains(
-                "name=\"s3nomi-releases-url\" content=\"https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.0\""
+                "name=\"s3nomi-releases-url\" content=\"https://releases.s3nomi.net/v1.0.2\""
             ));
-            assert!(dl_html.contains("name=\"s3nomi-app-version\" content=\"1.0.0\""));
-            assert!(dl_html.contains("s3nomi-app-1.0.0-linux-x86_64.AppImage"));
-            assert!(dl_html.contains("s3nomi-app-1.0.0-macos-universal.dmg"));
-            assert!(dl_html.contains("s3nomi-app-1.0.0-windows-x86_64.exe"));
-            assert!(dl_html.contains("s3nomi-app-1.0.0-android-universal.apk"));
+            assert!(dl_html.contains("name=\"s3nomi-app-version\" content=\"1.0.2\""));
+            assert!(dl_html.contains("s3nomi-app-1.0.2-linux-x86_64.AppImage"));
+            assert!(dl_html.contains("s3nomi-app-1.0.2-macos-universal.dmg"));
+            assert!(dl_html.contains("s3nomi-app-1.0.2-windows-x86_64.exe"));
+            assert!(dl_html.contains("s3nomi-app-1.0.2-android-universal.apk"));
             assert!(!dl_html.contains("<pre"));
 
             let dl_adv_html = client
@@ -15239,7 +15258,11 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
             assert!(dl_adv_html.contains(RELEASE_AUTONOMI_POINTER_WITNESS));
             assert!(dl_adv_html.contains(CODEBERG_RELEASES_MIRROR_URL));
             assert!(dl_adv_html.contains("s3nomi-cli self-verify"));
-            assert!(dl_adv_html.contains("s3nomi-cli audit-web https://app.s3nomi.net"));
+            assert!(dl_adv_html.contains(
+                "s3nomi-cli audit-web https://app.s3nomi.net --manifest release-manifest.v1.json"
+            ));
+            assert!(dl_adv_html.contains("s3nomi-cli-1.0.2-macos-universal.tar.gz"));
+            assert!(dl_adv_html.contains("s3nomi-cli-1.0.2-windows-x86_64.zip"));
             assert!(dl_adv_html.contains("s3nomi-v3-argon2id-tenant-salt"));
 
             let results_path = format!("{orders_path}.results.jsonl");
@@ -17088,6 +17111,7 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 "S3NOMI_PUBLIC_ENDPOINT",
                 "S3NOMI_WEB_APP_URL",
                 "S3NOMI_RELEASES_BASE_URL",
+                "S3NOMI_RELEASE_MANIFEST_URL",
                 "S3NOMI_APP_VERSION",
                 "S3NOMI_IOS_APP_URL",
                 "S3NOMI_SHA256_LINUX",
@@ -17095,6 +17119,9 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 "S3NOMI_SHA256_WINDOWS",
                 "S3NOMI_SHA256_ANDROID",
                 "S3NOMI_SHA256_CLI",
+                "S3NOMI_SHA256_CLI_LINUX",
+                "S3NOMI_SHA256_CLI_MACOS",
+                "S3NOMI_SHA256_CLI_WINDOWS",
                 "LEGAL_COMPANY_NAME",
                 "LEGAL_COMPANY_ADDRESS",
                 "LEGAL_GOVERNING_STATE",
@@ -17649,6 +17676,7 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 "S3NOMI_PUBLIC_ENDPOINT",
                 "S3NOMI_WEB_APP_URL",
                 "S3NOMI_RELEASES_BASE_URL",
+                "S3NOMI_RELEASE_MANIFEST_URL",
                 "S3NOMI_APP_VERSION",
                 "S3NOMI_IOS_APP_URL",
                 "S3NOMI_SHA256_LINUX",
@@ -17656,6 +17684,9 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 "S3NOMI_SHA256_WINDOWS",
                 "S3NOMI_SHA256_ANDROID",
                 "S3NOMI_SHA256_CLI",
+                "S3NOMI_SHA256_CLI_LINUX",
+                "S3NOMI_SHA256_CLI_MACOS",
+                "S3NOMI_SHA256_CLI_WINDOWS",
                 "LEGAL_COMPANY_NAME",
                 "LEGAL_COMPANY_ADDRESS",
                 "LEGAL_GOVERNING_STATE",
@@ -17668,7 +17699,7 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 "S3NOMI_ALPHA_INVITE_CODE_FILE",
                 "RUST_LOG",
             ];
-            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 69);
+            assert_eq!(ALL_RUNTIME_ENV_VARS.len(), 73);
 
             let doc = |target: &str| -> &'static str {
                 FOURTEEN_DOC_SUITE
@@ -20764,8 +20795,10 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
 
         #[tokio::test]
         async fn prod_startup_requires_platform_sha256s_and_validate_key_error_code_parity() {
-            // 1. `evaluate_startup_config_for_build` rejects missing `S3NOMI_SHA256_*` in PROD
-            //    while keeping `S3NOMI_SHA256_CLI` optional.
+            // 1. `evaluate_startup_config_for_build` rejects 0-of-4 primary `S3NOMI_SHA256_*`
+            //    digests in non-devnet PROD (even when `S3NOMI_SHA256_CLI*` is set), permits
+            //    staggered 1..=3 primary digests with structured warnings for omitted platforms,
+            //    and accepts 4-of-4 with zero warnings.
             let valid_stripe = StripeConfig {
                 secret_key: Some(stripe::shared_secret("sk_live_prod_615_key")),
                 secret_key_error: None,
@@ -20805,7 +20838,7 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 orders::BlindIndexKeyResolution::for_key([0x11; 32]),
             );
             assert!(missing_sha_report.effective_production);
-            assert_eq!(missing_sha_report.problems.len(), 4);
+            assert_eq!(missing_sha_report.problems.len(), 1);
             for var in [
                 "S3NOMI_SHA256_LINUX",
                 "S3NOMI_SHA256_MACOS",
@@ -20816,6 +20849,74 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                     missing_sha_report.problems.iter().any(|p| p.contains(var)),
                     "missing {var} in {:?}",
                     missing_sha_report.problems
+                );
+            }
+
+            let cli_only_rel = AppReleaseConfig {
+                sha256_cli: Some(
+                    "f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2".into(),
+                ),
+                sha256_cli_macos: Some(
+                    "315f5bdb76d078c43b8ac0064e4a0164612b1fce77c869345bfc94c75894edd3".into(),
+                ),
+                sha256_cli_windows: Some(
+                    "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b".into(),
+                ),
+                ..AppReleaseConfig::default()
+            };
+            let cli_only_report = evaluate_startup_config_for_build(
+                &Env::PROD,
+                &valid_stripe,
+                &valid_admin,
+                &valid_legal,
+                &cli_only_rel,
+                Some("false"),
+                None,
+                true,
+                orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                orders::BlindIndexKeyResolution::for_key([0x11; 32]),
+            );
+            assert!(
+                !cli_only_report.problems.is_empty(),
+                "CLI-only digests without a primary platform digest must fail closed in PROD"
+            );
+
+            let staggered_rel = AppReleaseConfig {
+                sha256_linux: Some(
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+                ),
+                ..AppReleaseConfig::default()
+            };
+            let staggered_report = evaluate_startup_config_for_build(
+                &Env::PROD,
+                &valid_stripe,
+                &valid_admin,
+                &valid_legal,
+                &staggered_rel,
+                Some("false"),
+                None,
+                true,
+                orders::resolve_secret_key_ttl_from_env_result(Ok(None)),
+                orders::BlindIndexKeyResolution::for_key([0x11; 32]),
+            );
+            assert!(
+                staggered_report.problems.is_empty(),
+                "expected staggered Linux-only PROD report to succeed: {:?}",
+                staggered_report.problems
+            );
+            assert_eq!(staggered_report.warnings.len(), 3);
+            for omitted_var in [
+                "S3NOMI_SHA256_MACOS",
+                "S3NOMI_SHA256_WINDOWS",
+                "S3NOMI_SHA256_ANDROID",
+            ] {
+                assert!(
+                    staggered_report
+                        .warnings
+                        .iter()
+                        .any(|w| w.contains(omitted_var)),
+                    "missing staggered warning for {omitted_var} in {:?}",
+                    staggered_report.warnings
                 );
             }
 
@@ -20835,6 +20936,11 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 ok_prod_report.problems.is_empty(),
                 "expected valid PROD report with 4 platform SHA-256s and None CLI: {:?}",
                 ok_prod_report.problems
+            );
+            assert!(
+                ok_prod_report.warnings.is_empty(),
+                "expected zero warnings when all 4 primary platform SHA-256s are set: {:?}",
+                ok_prod_report.warnings
             );
 
             // 2. `classify_topup_validation_error` maps all 6 canonical `../s3nomi`

@@ -743,7 +743,7 @@ async fn prod_requires_explicit_non_default_blind_index_key_and_dev_rejects_malf
 }
 
 #[tokio::test]
-async fn prod_requires_all_four_platform_sha256_digests_and_rejects_malformed_cli_digest() {
+async fn prod_allows_staggered_platform_sha256s_and_rejects_zero_primary_or_malformed_digests() {
     let tmp_dir =
         std::env::temp_dir().join(format!("s3nomi_site_sha256_boot_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -768,10 +768,12 @@ async fn prod_requires_all_four_platform_sha256_digests_and_rejects_malformed_cl
             "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
         ),
     ];
+    let cli_linux = "f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2";
+    let cli_macos = "315f5bdb76d078c43b8ac0064e4a0164612b1fce77c869345bfc94c75894edd3";
+    let cli_windows = "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b";
 
-    // 1. Omitting ANY single `S3NOMI_SHA256_{LINUX,MACOS,WINDOWS,ANDROID}` exits with code 1 in PROD.
-    for omit_var in all_four.iter().map(|(k, _)| *k) {
-        let mut envs: Vec<(&str, &str)> = vec![
+    let base_prod_envs = || -> Vec<(&str, &str)> {
+        vec![
             ("LEPTOS_ENV", "PROD"),
             ("SITE_URL", "https://s3nomi.net"),
             ("STRIPE_SECRET_KEY", "sk_live_prod_boot_test_key_12345"),
@@ -783,39 +785,174 @@ async fn prod_requires_all_four_platform_sha256_digests_and_rejects_malformed_cl
                 "1111111111111111111111111111111111111111111111111111111111111111",
             ),
             ("ORDERS_FILE", &orders_path),
-        ];
-        for (k, v) in &all_four {
-            if *k != omit_var {
-                envs.push((k, v));
-            }
-        }
-        let (code, out) = run_expecting_startup_exit(&envs).await;
-        assert_eq!(code, Some(1), "omit={omit_var}\n{out}");
-        assert!(out.contains(omit_var), "omit={omit_var}\n{out}");
+        ]
+    };
+
+    // 1. Zero of the 4 primary app platform digests exits 1 in PROD, even when CLI digests are valid.
+    let zero_primary_envs = base_prod_envs();
+    let (code_zero, out_zero) = run_expecting_startup_exit(&zero_primary_envs).await;
+    assert_eq!(code_zero, Some(1), "zero primary digests\n{out_zero}");
+    for (var, _) in &all_four {
+        assert!(out_zero.contains(var), "missing {var} in\n{out_zero}");
     }
 
-    // 2. Malformed/dummy `S3NOMI_SHA256_CLI` exits with code 1 in PROD (even when all 4 platform digests are valid).
-    let mut bad_cli_envs: Vec<(&str, &str)> = vec![
-        ("LEPTOS_ENV", "PROD"),
-        ("SITE_URL", "https://s3nomi.net"),
-        ("STRIPE_SECRET_KEY", "sk_live_prod_boot_test_key_12345"),
-        ("STRIPE_WEBHOOK_SECRET", "whsec_prod_boot_test_secret_12345"),
-        ("S3NOMI_ADMIN_TOKEN", "live_admin_bearer_token_12345"),
-        ("S3NOMI_ADMIN_URL", "http://127.0.0.1:8080"),
+    let mut cli_only_envs = base_prod_envs();
+    cli_only_envs.push(("S3NOMI_SHA256_CLI", cli_linux));
+    cli_only_envs.push(("S3NOMI_SHA256_CLI_MACOS", cli_macos));
+    cli_only_envs.push(("S3NOMI_SHA256_CLI_WINDOWS", cli_windows));
+    let (code_cli_only, out_cli_only) = run_expecting_startup_exit(&cli_only_envs).await;
+    assert_eq!(code_cli_only, Some(1), "cli-only digests\n{out_cli_only}");
+    assert!(
+        out_cli_only.contains("S3NOMI_SHA256_LINUX"),
+        "{out_cli_only}"
+    );
+
+    // 2. Staggered 1-of-4 (`S3NOMI_SHA256_LINUX` only) boots cleanly in PROD, logs warnings for
+    //    omitted OSes, disables omitted OS download cards, and exposes all 3 CLI archives +
+    //    `--manifest release-manifest.v1.json`.
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let site_addr = format!("127.0.0.1:{port}");
+    let mut cmd = Command::new(bin_path());
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("RUST_LOG", "warn,s3nomi_site=info")
+        .env("NO_COLOR", "1")
+        .env("LEPTOS_OUTPUT_NAME", "s3nomi_site")
+        .env("LEPTOS_SITE_ADDR", &site_addr)
+        .env("LEPTOS_SITE_ROOT", "target/site")
+        .env("LEPTOS_SITE_PKG_DIR", "pkg")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in base_prod_envs() {
+        cmd.env(k, v);
+    }
+    cmd.env(all_four[0].0, all_four[0].1);
+    cmd.env("S3NOMI_SHA256_CLI_LINUX", cli_linux);
+    cmd.env("S3NOMI_SHA256_CLI_MACOS", cli_macos);
+    cmd.env("S3NOMI_SHA256_CLI_WINDOWS", cli_windows);
+    struct KillChildOnDrop(Option<std::process::Child>);
+    impl Drop for KillChildOnDrop {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    let mut child_guard = KillChildOnDrop(Some(cmd.spawn().expect("spawn staggered prod server")));
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(s3nomi_site::stripe::build_pq_rustls_client_config().unwrap())
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let mut healthy = false;
+    for _ in 0..40 {
+        if let Ok(Some(status)) = child_guard.0.as_mut().unwrap().try_wait() {
+            let out = child_guard.0.take().unwrap().wait_with_output().unwrap();
+            panic!(
+                "staggered prod server exited early with {status}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        if let Ok(resp) = client
+            .get(format!("http://{site_addr}/healthz"))
+            .send()
+            .await
+            && resp.status().is_success()
+        {
+            healthy = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(healthy, "staggered prod server did not serve /healthz");
+    let dl_html = client
+        .get(format!("http://{site_addr}/download?view=advanced"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let mut child = child_guard.0.take().unwrap();
+    let _ = child.kill();
+    let out = child.wait_with_output().unwrap();
+    let combined_log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for omitted in [
+        "S3NOMI_SHA256_MACOS",
+        "S3NOMI_SHA256_WINDOWS",
+        "S3NOMI_SHA256_ANDROID",
+    ] {
+        assert!(
+            combined_log.contains(omitted),
+            "expected startup warning for {omitted}:\n{combined_log}"
+        );
+    }
+    assert!(
+        dl_html.contains("name=\"s3nomi-platform-availability\" content=\"linux\"")
+            || dl_html.contains("name=\"s3nomi-platform-availability\" content=\"\""),
+        "unpinned macos/windows/android must never appear in platform availability"
+    );
+    assert!(dl_html.contains(&format!(
+        "name=\"s3nomi-sha256-linux\" content=\"{}\"",
+        all_four[0].1
+    )));
+    assert!(dl_html.contains("platform-card-unavailable"));
+    assert!(dl_html.contains("Use Web Vault instead"));
+    assert!(dl_html.contains(
+        "s3nomi-cli audit-web https://app.s3nomi.net --manifest release-manifest.v1.json"
+    ));
+    assert!(dl_html.contains("s3nomi-cli-1.0.2-linux-x86_64.tar.gz"));
+    assert!(dl_html.contains("s3nomi-cli-1.0.2-macos-universal.tar.gz"));
+    assert!(dl_html.contains("s3nomi-cli-1.0.2-windows-x86_64.zip"));
+    assert!(dl_html.contains(cli_linux));
+    assert!(dl_html.contains(cli_macos));
+    assert!(dl_html.contains(cli_windows));
+
+    // 3. Malformed, all-zero, or conflicting `S3NOMI_SHA256_*` digests exit 1 in PROD.
+    for (bad_var, bad_val) in [
         (
-            "S3NOMI_BLIND_INDEX_KEY",
-            "1111111111111111111111111111111111111111111111111111111111111111",
+            "S3NOMI_SHA256_MACOS",
+            "0000000000000000000000000000000000000000000000000000000000000000",
         ),
         (
             "S3NOMI_SHA256_CLI",
             "0000000000000000000000000000000000000000000000000000000000000000",
         ),
-        ("ORDERS_FILE", &orders_path),
-    ];
-    bad_cli_envs.extend(all_four);
-    let (code_bad_cli, out_bad_cli) = run_expecting_startup_exit(&bad_cli_envs).await;
-    assert_eq!(code_bad_cli, Some(1), "{out_bad_cli}");
-    assert!(out_bad_cli.contains("S3NOMI_SHA256_CLI"), "{out_bad_cli}");
+        (
+            "S3NOMI_SHA256_CLI_LINUX",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        ),
+        ("S3NOMI_SHA256_CLI_MACOS", "not-a-sha256"),
+        ("S3NOMI_SHA256_CLI_WINDOWS", "deadbeef"),
+    ] {
+        let mut envs = base_prod_envs();
+        envs.push(all_four[0]);
+        envs.push((bad_var, bad_val));
+        let (code_bad, out_bad) = run_expecting_startup_exit(&envs).await;
+        assert_eq!(code_bad, Some(1), "var={bad_var}\n{out_bad}");
+        assert!(out_bad.contains(bad_var), "var={bad_var}\n{out_bad}");
+    }
+
+    let mut conflict_envs = base_prod_envs();
+    conflict_envs.push(all_four[0]);
+    conflict_envs.push(("S3NOMI_SHA256_CLI", cli_linux));
+    conflict_envs.push(("S3NOMI_SHA256_CLI_LINUX", cli_macos));
+    let (code_conflict, out_conflict) = run_expecting_startup_exit(&conflict_envs).await;
+    assert_eq!(code_conflict, Some(1), "{out_conflict}");
+    assert!(
+        out_conflict.contains("S3NOMI_SHA256_CLI")
+            && out_conflict.contains("S3NOMI_SHA256_CLI_LINUX"),
+        "{out_conflict}"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

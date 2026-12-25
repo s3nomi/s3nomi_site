@@ -520,14 +520,22 @@ fn HydrationLegalMetas() -> impl IntoView {
 }
 
 /// Emits app-release URL, version, and pinned SHA-256 SSR-to-WASM hydration `<meta>` tags
-/// (`11` children) so every `view!` stays strictly below `tachys`'s 16-child tuple limit.
+/// (`14` children) so every `view!` stays strictly below `tachys`'s 16-child tuple limit.
 #[component]
 fn HydrationAppReleaseMetas() -> impl IntoView {
     let app_rel = crate::download::active_app_release_config();
     let platform_availability = app_rel.platform_availability_meta_value();
+    let effective_cli_linux = app_rel
+        .effective_sha256_cli_linux()
+        .unwrap_or_default()
+        .to_string();
     view! {
         <meta name=crate::download::META_WEB_APP_URL content=app_rel.web_app_url />
         <meta name=crate::download::META_RELEASES_URL content=app_rel.releases_base_url />
+        <meta
+            name=crate::download::META_RELEASE_MANIFEST_URL
+            content=app_rel.release_manifest_url.unwrap_or_default()
+        />
         <meta name=crate::download::META_APP_VERSION content=app_rel.app_version />
         <meta
             name=crate::download::META_IOS_URL
@@ -555,7 +563,15 @@ fn HydrationAppReleaseMetas() -> impl IntoView {
         />
         <meta
             name=crate::download::META_SHA256_CLI
-            content=app_rel.sha256_cli.unwrap_or_default()
+            content=effective_cli_linux
+        />
+        <meta
+            name=crate::download::META_SHA256_CLI_MACOS
+            content=app_rel.sha256_cli_macos.unwrap_or_default()
+        />
+        <meta
+            name=crate::download::META_SHA256_CLI_WINDOWS
+            content=app_rel.sha256_cli_windows.unwrap_or_default()
         />
         <meta
             name=crate::download::META_PLATFORM_AVAILABILITY
