@@ -13,7 +13,9 @@ Copy-pasteable operator runbook for **`s3nomi_site`** (`https://s3nomi.net`). Ex
 Use this path to test the full UI, 6-locale Alpha banner, Terms & Privacy scrollwrap, Stripe Sandbox Payment Element, `/welcome` claim ceremony, and `:18088` Web Vault pairing locally before touching bare metal.
 
 1. **Build & Verify Locally:**
+   Use low-footprint debug compilation flags and a post-build sweep so local Leptos SSR + WASM builds do not exhaust workstation disk space:
    ```bash
+   export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2
    cargo fmt --all -- --check
    cargo clippy --all-targets --features ssr -- -D warnings
    cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features hydrate -- -D warnings
@@ -21,6 +23,7 @@ Use this path to test the full UI, 6-locale Alpha banner, Terms & Privacy scroll
    cargo test --bins --features ssr
    cargo test --test startup_validation --features ssr
    cargo leptos build --release
+   cargo sweep --maxsize 4GB . && rm -f sweep.timestamp
    ```
 2. **Loopback Devnet Runtime Rules:**
    - `--release` builds allow `LEPTOS_ENV="DEV"` **without** `S3NOMI_ALLOW_DEV` **only** when `S3NOMI_DEVNET="true"`, `SITE_URL` is a loopback URL (`http://127.0.0.1:13000`, `http://localhost:13000`, or `http://[::1]:13000`), and no live Stripe key (`sk_live_`, `rk_live_`, `pk_live_`) is set.
@@ -142,7 +145,7 @@ Zero live keys ever touch workstation or server disk in plaintext. Zero invite c
 ## 5. Day-2 Verification, WASM Bundle Metrics & Alpha-to-Stable Cutover
 
 1. **Supply-Chain & Static-Asset Gate:**
-   - Confirm `cargo audit --deny warnings` reports zero advisories (`rustls` / `rustls-post-quantum` past `RUSTSEC-2026-0349`; `patches/curve25519-dalek` past `RUSTSEC-2026-0620`) and `public/` contains strictly `apple-touch-icon.png`, `favicon.svg`, `og-card.png`, and `robots.txt`.
+   - Confirm `cargo audit --deny warnings` reports zero advisories (`rustls` / `rustls-post-quantum` past `RUSTSEC-2026-0349`; `patches/curve25519-dalek` past `RUSTSEC-2026-0620`) and `public/` contains strictly `apple-touch-icon.png`, `favicon-48x48.png`, `favicon-96x96.png`, `favicon.ico`, `favicon.svg`, `og-card.png`, and `robots.txt`.
 2. **Content-Hashed Assets & WASM Bundle Ceiling (`hash-files = true`):**
    - Stage `target/release/hash.txt` alongside `/usr/local/bin/s3nomi_site` so `HydrationScripts` emits content-hashed `/pkg/s3nomi_site.<hash>.{js,wasm}` URLs (`Cache-Control: public, max-age=31536000, immutable`; unhashed fallbacks serve `no-cache`).
    - CI enforces a **`25,165,824` B (`24 MiB`)** raw pre-`wasm-bindgen` ceiling on `target/front/wasm32-unknown-unknown/wasm-release/s3nomi_site.wasm` (verified after every `cargo leptos build --release`).
@@ -150,6 +153,8 @@ Zero live keys ever touch workstation or server disk in plaintext. Zero invite c
    ```bash
    curl -fsSI http://127.0.0.1:3000/healthz
    curl -fsSI https://s3nomi.net/healthz
+   curl -fsSI https://s3nomi.net/favicon.ico
+   curl -fsSI https://s3nomi.net/download
    curl -fsSI https://s3nomi.net/pricing
    curl -fsSI https://s3nomi.net/ar/pricing
    curl -fsSI https://s3nomi.net/law-enforcement
@@ -157,7 +162,10 @@ Zero live keys ever touch workstation or server disk in plaintext. Zero invite c
    ```
    - Verify `HTTP/2 200`, TLS 1.3 `X25519MLKEM768`, `strict-transport-security`, per-request `'nonce-...'` CSP, `COOP`/`CORP: same-origin`, and `cache-control: no-store` + `referrer-policy: no-referrer` + `x-robots-tag: noindex` on `/welcome`.
    - Complete a checkout -> `/welcome?session_id=cs_live_...` -> verify quick-burn leave warning fires before and after reveal -> **Reveal One-Time Secret Key** (`POST /welcome/claim-secret`, second call `410 Gone`) -> pair via `SLOT4-SAS4-PIN4` (`K7M4-9R2W-T8X3`) over `/api/pair/{init,lookup,seal,consume}` (second consume `410 Gone`) -> verify secretless `$10` top-up, `POST /account/status`, `/billing-portal` (uniform `401` anti-oracle), `s3nomi-cli audit-web https://app.s3nomi.net`, and `/account/rotate-key` (`300s` cooldown `429`).
-4. **Alpha -> Paid Beta / Stable Cutover:**
+4. **Day-2 Client Release Digest Sync (`/download` & Partial-Matrix `HEAD` Probe):**
+   - When shipping a new client version (`1.0.x`), update `S3NOMI_APP_VERSION`, `S3NOMI_RELEASES_BASE_URL`, `S3NOMI_SHA256_LINUX`, `S3NOMI_SHA256_MACOS`, `S3NOMI_SHA256_WINDOWS`, `S3NOMI_SHA256_ANDROID`, and `S3NOMI_SHA256_CLI` in `/etc/s3nomi/s3nomi_site.env` (and local `.secrets/<IP>_22/s3nomi_site.env`) **in place**, then run `sv restart /etc/runit/runsvdir/current/s3nomi_site`. Never overwrite `/run/s3nomi-secrets-site/alpha_invite_code.key` or `<ORDERS_FILE>.invites.used` during a client release bump.
+   - During Alpha (`S3NOMI_DEVNET="true"`), `/download` runs a cached live `HEAD` availability check against `S3NOMI_RELEASES_BASE_URL` and automatically greys out unavailable platform downloads (for example if hosted macOS runners are unavailable on a tag) while keeping built desktop/Android assets and the `S3NOMI_WEB_APP_URL` Web Vault fallback active. Paid Beta & Stable (`S3NOMI_DEVNET="false"`) fail startup closed unless all 4 mandatory platform digests are present.
+5. **Alpha -> Paid Beta / Stable Cutover:**
    - Wipe `/var/lib/s3nomi_site/orders.jsonl*` alongside the devnet `s3nomi` Fjall DB.
    - Rotate the offline `Ed25519 + ML-DSA-65` release signing root in `../s3nomi` and update `RELEASE_ROOT_COMPOSITE_FINGERPRINT` and `RELEASE_AUTONOMI_POINTER_WITNESS` in `src/download.rs` to match `../s3nomi_app/rust/s3nomi_loader_verify/src/lib.rs` (checked by `../s3nomi/deploy.sh prelaunch-check`).
    - Switch `S3NOMI_DEVNET="false"`, seal live Stripe secrets in RAM into `/etc/s3nomi/s3nomi_site.secrets.age`, remove `S3NOMI_ALPHA_INVITE_CODE` / `S3NOMI_ALPHA_INVITE_CODE_FILE` and all test Stripe variables, confirm all 4 mandatory platform SHA-256 digests are set, and restart `s3nomi_site`.
