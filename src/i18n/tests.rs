@@ -3439,7 +3439,7 @@ fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_
         ]
         .join("\n");
 
-        for required in ["55", "40", "413"] {
+        for required in ["55", "42", "433"] {
             assert!(
                 simple_all.contains(required),
                 "[{code}] mission_simple_copy must contain {required:?}"
@@ -3454,6 +3454,8 @@ fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_
             "37-बिंदु",
             "v0.22.0",
             "pureMultikernelOSLTS",
+            "413",
+            "CI",
             "`",
         ] {
             assert!(
@@ -3508,9 +3510,14 @@ fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_
 
         for required in [
             "55",
-            "40",
-            "413",
+            "af03080",
+            "42",
+            "156,726",
+            "16,112",
+            "433",
+            "15",
             "ant-protocol v6.0.0",
+            "ant-node v0.24.0+",
             "seL4-17.0.0",
             "Microkit 2.4.0",
             "rust-sel4 v6.0.0",
@@ -3518,6 +3525,9 @@ fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_
             "libcrux v0.0.9",
             "BLAKE3",
             "Vermilion",
+            "SysML v2",
+            "HAMR GUMBO",
+            "GitHub Actions CI",
         ] {
             assert!(
                 adv_all.contains(required),
@@ -3532,6 +3542,41 @@ fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_
             "37-пункт",
             "37-बिंदु",
             "v0.22.0",
+            "314b1aa",
+            "124,319",
+            "13,772",
+            "413",
+            "1.48",
+            "2.20",
+            "2.63",
+            "3.2",
+            "3.3",
+            "3.4",
+            "4.8",
+            "4.14",
+            "4.15",
+            "1.37",
+            "2.74",
+            "closed items",
+            "elementos cerrados",
+            "بندًا مغلقًا",
+            "بندان مغلقان",
+            "项已完成",
+            "закрытых пунктов",
+            "закрытых пункта",
+            "पूर्ण मदें",
+            "5-cone",
+            "submodule import DAG",
+            "split into a parallel proof leaf",
+            "ShmDecodingAndSingleStep",
+            "g2_g3_check.sh",
+            "check_cone.sh",
+            "L4vMultikernelLTS.lean",
+            "scripts/gates/run_all.sh",
+            "cone5",
+            "17 ",
+            "17 条",
+            "17 `.protocolStep`",
         ] {
             assert!(
                 !adv_all.contains(forbidden),
@@ -3549,18 +3594,23 @@ fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_
             m.s3_completed_items[0]
         );
         assert!(
-            m.s4_open_items[0].contains("ADR-0016")
-                && m.s4_open_items[0].contains("ADR-0018")
-                && m.s4_open_items[0].contains("MlDsaPublicKey::from_bytes"),
-            "[{code}] mission.s4_open_items[0] must cite ADR-0016/ADR-0018 and MlDsaPublicKey::from_bytes: {}",
-            m.s4_open_items[0]
+            m.s3_completed_items[0].contains("ADR-0016")
+                && m.s3_completed_items[0].contains("ADR-0018")
+                && m.s3_completed_items[0].contains("ADR-0030")
+                && m.s3_completed_items[0].contains("ADR-0013")
+                && m.s3_completed_items[0].contains("MlDsaPublicKey::from_bytes")
+                && m.s3_completed_items[0].contains("ant_merkle")
+                && !m.s3_completed_items[0].contains("payment verifiers over salted"),
+            "[{code}] mission.s3_completed_items[0] must cite proved Layer 1 parity items and scope ant_merkle to Merkle (0x02): {}",
+            m.s3_completed_items[0]
         );
         assert!(
             m.s2_honesty_note.contains("Lean.collectAxioms")
                 && m.s2_honesty_note.contains("unsafe")
-                && m.s2_honesty_note.contains("check_cone.sh")
-                && m.s2_honesty_note.contains("L4vMultikernelLTS.lean"),
-            "[{code}] mission.s2_honesty_note must accurately describe G1 source scan + collectAxioms and G2/check_cone.sh isolation: {}",
+                && m.s2_honesty_note.contains("statements.sha")
+                && m.s2_honesty_note.contains("GitHub Actions CI")
+                && !m.s2_honesty_note.contains("theorem and definition types"),
+            "[{code}] mission.s2_honesty_note must accurately describe G1 source scan + collectAxioms, G2 statements.sha (types + definition values + inductive/constructor signatures), and CI: {}",
             m.s2_honesty_note
         );
         assert!(
@@ -3571,11 +3621,19 @@ fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_
             m.s2_layers[1]
         );
         assert!(
-            m.s2_layers[2].contains("ShmDecodingAndSingleStep")
-                && m.s2_layers[2].contains("4.15")
-                && m.s3_completed_items[2].contains("ShmDecodingAndSingleStep")
-                && m.s3_completed_items[2].contains("4.15"),
-            "[{code}] mission Layer 3 copy must disclose ShmDecodingAndSingleStep facade decoupling tracked in 4.15"
+            m.s3_completed_items[1].contains("15")
+                && m.s3_completed_items[1].contains("21")
+                && m.s3_completed_items[1].contains("8")
+                && m.s3_completed_items[1].contains("CarrelVerifiedCache"),
+            "[{code}] mission.s3_completed_items[1] must describe 1 anchored + 8 dynamic slots, 15 .protocolStep contracts / 21 MultikernelTr transitions, and CarrelVerifiedCache: {}",
+            m.s3_completed_items[1]
+        );
+        assert!(
+            m.s3_completed_items[2].contains("11")
+                && m.s3_completed_items[2].contains("9")
+                && m.s3_completed_items[2].contains("PROVENANCE.md"),
+            "[{code}] mission.s3_completed_items[2] must describe Layer 3 deterministic export package: {}",
+            m.s3_completed_items[2]
         );
         assert!(
             !ms.s4_bullets[0].contains("CI"),
@@ -3583,56 +3641,42 @@ fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_
             ms.s4_bullets[0]
         );
         assert!(
-            m.s4_open_items[0].contains(">= 8"),
-            "[{code}] mission.s4_open_items[0] must specify >= 8 dynamic carrel SHM slots: {}",
-            m.s4_open_items[0]
+            !m.s3_completed_items[0].contains("غير المؤرّخ"),
+            "[{code}] mission.s3_completed_items[0] must not mistranslate unversioned as undated: {}",
+            m.s3_completed_items[0]
         );
-        assert!(
-            !m.s2_layers[2].contains("DifferentialVectors"),
-            "[{code}] mission.s2_layers[2] (Layer 3) must not claim DifferentialVectors: {}",
-            m.s2_layers[2]
-        );
-        assert!(
-            m.s2_layers[0].contains("DifferentialVectors"),
-            "[{code}] mission.s2_layers[0] (Layer 1) must list DifferentialVectors: {}",
-            m.s2_layers[0]
-        );
-        assert!(
-            !m.s4_intro.contains("cone5"),
-            "[{code}] mission.s4_intro must not mention unmerged branch name cone5: {}",
-            m.s4_intro
-        );
-        assert!(
-            !m.s4_open_items[0].contains("غير المؤرّخ"),
-            "[{code}] mission.s4_open_items[0] must not mistranslate unversioned as undated: {}",
-            m.s4_open_items[0]
-        );
-        if loc == SiteLocale::En {
-            assert!(
-                !m.s2_layers[2].starts_with("Layer 3 — Decoupled")
-                    && !m.s3_completed_items[2].contains("— Decoupled"),
-                "[en] mission Layer 3 copy must not unconditionally claim Decoupled"
-            );
-        }
         if loc == SiteLocale::Ar {
             assert!(
-                m.s4_open_items[0].contains("سجل `HCR_EL2` ذي 64 بت")
+                m.s3_completed_items[1].contains("سجل `HCR_EL2` ذي 64 بت")
+                    && m.s3_completed_items[1].contains("فتحة واحدة مُرساة")
+                    && !m.s3_completed_items[1].contains("فتحة `1`")
                     && m.s2_honesty_note.contains("الستة")
+                    && !m.s2_honesty_note.contains("المقفلة الستة")
                     && m.s3_intro.contains("المقفلة الست")
                     && !m.s3_intro.contains("الستة")
-                    && m.s2_layers[0].contains("(معزولة عن")
+                    && m.s2_layers[0].contains("معزول عن استيرادات نظام التشغيل والطبقة 3")
                     && !m.s2_honesty_note.contains("الـ`6`")
-                    && !m.s3_intro.contains("الـ`6`"),
-                "[ar] mission copy must use genitive ذي, الستة for masculine repos, الست for feminine libraries, and معزولة"
+                    && !m.s3_intro.contains("الـ`6`")
+                    && m.s3_completed_items[0].contains("دون رقم إصدار")
+                    && m.s3_completed_items[0].contains("الضغط العكسي عند انشغال الجلب")
+                    && m.s3_completed_items[2].contains("11 واصفًا")
+                    && m.s3_completed_items[2].contains("المُحاذاة")
+                    && m.s3_completed_items[2].contains("(`0` أسطر)")
+                    && m.s4_open_items[0].contains("بأغلفة معالجة ومشغّلات عتاد"),
+                "[ar] mission copy must use genitive ذي, فتحة واحدة مُرساة, الستة for masculine repos without redundant المقفلة, الست for feminine libraries, دون رقم إصدار for unversioned, الضغط العكسي عند انشغال الجلب, 11 واصفًا, المُحاذاة, plural أسطر, أغلفة, and complete معزول clause"
             );
         }
         if loc == SiteLocale::Ru {
             assert!(
                 !m.s3_completed_items[2].contains("типажей")
-                    && m.s4_open_items[0]
+                    && m.s3_completed_items[2].contains("трейтов")
+                    && m.s3_completed_items[0]
                         .contains("обход шлюза расчётов неверсионированными котировками")
-                    && ms.s4_bullets[1].matches('—').count() == 1,
-                "[ru] mission copy must use трейтов, accurate ADR-0013 settlement-gate bypass case, and single em-dash in mission_simple.s4_bullets[1]"
+                    && m.s3_completed_items[0].contains("занятости выборки")
+                    && m.s3_completed_items[1]
+                        .contains("к конкретному свидетельству загрузки по умолчанию")
+                    && ms.s4_bullets[1].matches('—').count() <= 1,
+                "[ru] mission copy must use трейтов, accurate ADR-0013 settlement-gate bypass case, fetch-busy backpressure, dative к свидетельству загрузки, and at most one em-dash in mission_simple.s4_bullets[1]"
             );
         }
 
@@ -3644,8 +3688,12 @@ fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_
         if loc == SiteLocale::Es {
             assert!(
                 !simple_all.to_lowercase().contains("frase de paso")
-                    && !adv_all.to_lowercase().contains("frase de paso"),
-                "[es] mission copy must not use frase de paso"
+                    && !adv_all.to_lowercase().contains("frase de paso")
+                    && !adv_all.contains("Calificación:")
+                    && m.s3_completed_items
+                        .iter()
+                        .all(|s| s.contains("Aclaración:")),
+                "[es] mission copy must not use frase de paso or Calificación:, and must use Aclaración:"
             );
         }
         if loc == SiteLocale::Zh {

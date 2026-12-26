@@ -13310,8 +13310,10 @@ mod tests {
         assert_eq!(simple_mission_st, axum::http::StatusCode::OK);
         assert!(simple_mission_html.contains("<title>Mission — s3nomi</title>"));
         assert!(simple_mission_html.contains("href=\"/mission?view=advanced#today\""));
-        assert!(simple_mission_html.contains("413"));
+        assert!(simple_mission_html.contains("42-module"));
+        assert!(simple_mission_html.contains("433"));
         assert!(simple_mission_html.contains("55"));
+        assert!(!simple_mission_html.contains("413"));
         assert!(!simple_mission_html.contains("pureMultikernelOSLTS"));
 
         let (simple_faq_st, simple_faq_html) =
@@ -13444,8 +13446,11 @@ mod tests {
         assert!(mission_html.contains("<title>Mission — s3nomi</title>"));
         assert!(mission_html.contains("href=\"https://s3nomi.net/mission\""));
         assert!(mission_html.contains("bigger_picture"));
-        assert!(mission_html.contains("13,772"));
-        assert!(mission_html.contains("413 headline theorems"));
+        assert!(mission_html.contains("af03080"));
+        assert!(mission_html.contains("42 Lean modules"));
+        assert!(mission_html.contains("156,726"));
+        assert!(mission_html.contains("16,112"));
+        assert!(mission_html.contains("433 headline theorems"));
         assert!(mission_html.contains("propext"));
         assert!(mission_html.contains("Classical.choice"));
         assert!(mission_html.contains("Quot.sound"));
@@ -13459,6 +13464,14 @@ mod tests {
         assert!(mission_html.contains("Microkit 2.4.0"));
         assert!(mission_html.contains("vest_lib v0.2.4"));
         assert!(mission_html.contains("rust-sel4 v6.0.0"));
+        assert!(!mission_html.contains("314b1aa"));
+        assert!(!mission_html.contains("13,772"));
+        assert!(!mission_html.contains("413 headline"));
+        assert!(!mission_html.contains("124,319"));
+        assert!(!mission_html.contains("5-cone"));
+        assert!(!mission_html.contains("closed items"));
+        assert!(!mission_html.contains("4.14"));
+        assert!(!mission_html.contains("4.15"));
         assert!(!mission_html.contains("ant-node v0.22.0"));
         assert!(!mission_html.contains("37-point"));
         assert!(mission_html.contains("id=\"today\""));
@@ -13469,7 +13482,7 @@ mod tests {
             mission_html
                 .contains("<code dir=\"ltr\">0</code> lines of production Rust/C node code")
         );
-        assert!(mission_html.matches("Qualification:").count() >= 2);
+        assert!(mission_html.matches("Qualification:").count() >= 3);
         assert!(!mission_html.contains("8,563"));
         assert!(!mission_html.contains("215 headline"));
         assert!(!mission_html.contains("11-step"));
