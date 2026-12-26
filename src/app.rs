@@ -13310,6 +13310,8 @@ mod tests {
         assert_eq!(simple_mission_st, axum::http::StatusCode::OK);
         assert!(simple_mission_html.contains("<title>Mission — s3nomi</title>"));
         assert!(simple_mission_html.contains("href=\"/mission?view=advanced#today\""));
+        assert!(simple_mission_html.contains("413"));
+        assert!(simple_mission_html.contains("55"));
         assert!(!simple_mission_html.contains("pureMultikernelOSLTS"));
 
         let (simple_faq_st, simple_faq_html) =
@@ -13450,7 +13452,15 @@ mod tests {
         assert!(mission_html.contains("pureMultikernelOSLTS"));
         assert!(mission_html.contains("multikernelLTS"));
         assert!(mission_html.contains("CarrelVerifiedCache"));
-        assert!(mission_html.contains("ant-node v0.22.0"));
+        assert!(mission_html.contains("55-point"));
+        assert!(mission_html.contains("ant-protocol v6.0.0"));
+        assert!(mission_html.contains("ant-node v0.24.0"));
+        assert!(mission_html.contains("seL4-17.0.0"));
+        assert!(mission_html.contains("Microkit 2.4.0"));
+        assert!(mission_html.contains("vest_lib v0.2.4"));
+        assert!(mission_html.contains("rust-sel4 v6.0.0"));
+        assert!(!mission_html.contains("ant-node v0.22.0"));
+        assert!(!mission_html.contains("37-point"));
         assert!(mission_html.contains("id=\"today\""));
         assert!(mission_html.contains("id=\"funding\""));
         assert!(!mission_html.contains("kcWord"));

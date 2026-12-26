@@ -707,7 +707,9 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("s2_audit_body", m.s2_audit_body),
             ("s2_honesty_note", m.s2_honesty_note),
             ("s3_h2", m.s3_h2),
+            ("s3_intro", m.s3_intro),
             ("s4_h2", m.s4_h2),
+            ("s4_intro", m.s4_intro),
             ("s5_h2", m.s5_h2),
             ("s5_funding_h2", m.s5_funding_h2),
         ] {
@@ -3384,4 +3386,275 @@ fn zh_docs_simple_notices_suffix_and_hi_q10_claim_window_stay_accurate() {
         hi_note.contains("30 दिनों के भीतर एक बार") && !hi_note.contains("30 दिन में एक बार"),
         "[hi] faq_simple Q10 note must say once within 30 days: {hi_note}"
     );
+}
+
+#[test]
+fn mission_copy_reflects_current_bigger_picture_architecture_and_parity_targets_across_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let ms = home_mission_simple::mission_simple_copy(loc);
+        let simple_all = [
+            ms.meta_title,
+            ms.meta_description,
+            ms.eyebrow,
+            ms.h1,
+            ms.lead,
+            ms.toc_aria_label,
+            ms.toc_today,
+            ms.toc_audit,
+            ms.toc_proved,
+            ms.toc_remaining,
+            ms.toc_funding,
+            ms.s1_h2,
+            ms.s1_intro,
+            ms.s1_bullets[0],
+            ms.s1_bullets[1],
+            ms.s1_bullets[2],
+            ms.s1_download_link_label,
+            ms.adv_prompt_today,
+            ms.s2_h2,
+            ms.s2_body,
+            ms.s2_note,
+            ms.adv_prompt_audit,
+            ms.s3_h2,
+            ms.s3_intro,
+            ms.s3_bullets[0],
+            ms.s3_bullets[1],
+            ms.s3_bullets[2],
+            ms.adv_prompt_proved,
+            ms.s4_h2,
+            ms.s4_intro,
+            ms.s4_bullets[0],
+            ms.s4_bullets[1],
+            ms.s4_bullets[2],
+            ms.adv_prompt_remaining,
+            ms.s5_h2,
+            ms.s5_body,
+            ms.s5_funding_h2,
+            ms.s5_funding_before_terms,
+            ms.s5_terms_link_label,
+            ms.s5_funding_after_terms,
+            ms.adv_prompt_funding,
+            ms.cta_subscribe_pricing,
+        ]
+        .join("\n");
+
+        for required in ["55", "40", "413"] {
+            assert!(
+                simple_all.contains(required),
+                "[{code}] mission_simple_copy must contain {required:?}"
+            );
+        }
+        for forbidden in [
+            "37-point",
+            "37 puntos",
+            "37 نقطة",
+            "37 项",
+            "37-пункт",
+            "37-बिंदु",
+            "v0.22.0",
+            "pureMultikernelOSLTS",
+            "`",
+        ] {
+            assert!(
+                !simple_all.contains(forbidden),
+                "[{code}] mission_simple_copy must not contain {forbidden:?}"
+            );
+        }
+
+        let m = mission::mission_copy(loc);
+        assert!(
+            !m.meta_description.contains('`'),
+            "[{code}] mission.meta_description must not contain raw backticks"
+        );
+        let mut adv_parts = vec![
+            m.meta_title,
+            m.meta_description,
+            m.eyebrow,
+            m.h1,
+            m.lead,
+            m.toc_aria_label,
+            m.toc_today,
+            m.toc_audit,
+            m.toc_proved,
+            m.toc_remaining,
+            m.toc_funding,
+            m.s1_h2,
+            m.s1_intro,
+            m.s1_gateway_bullet,
+            m.s1_client_before_link,
+            m.s1_download_link_label,
+            m.s1_client_after_link,
+            m.s1_pq_and_boundaries_bullet,
+            m.s2_h2,
+            m.s2_audit_body,
+            m.s2_honesty_note,
+            m.s3_h2,
+            m.s3_intro,
+            m.s4_h2,
+            m.s4_intro,
+            m.s5_h2,
+            m.s5_open_source_and_network_body,
+            m.s5_funding_h2,
+            m.s5_funding_disclaimer_before_terms,
+            m.s5_terms_link_label,
+            m.s5_funding_disclaimer_after_terms,
+            m.cta_subscribe_pricing,
+        ];
+        adv_parts.extend_from_slice(&m.s2_layers);
+        adv_parts.extend_from_slice(&m.s3_completed_items);
+        adv_parts.extend_from_slice(&m.s4_open_items);
+        let adv_all = adv_parts.join("\n");
+
+        for required in [
+            "55",
+            "40",
+            "413",
+            "ant-protocol v6.0.0",
+            "seL4-17.0.0",
+            "Microkit 2.4.0",
+            "rust-sel4 v6.0.0",
+            "vest_lib v0.2.4",
+            "libcrux v0.0.9",
+            "BLAKE3",
+            "Vermilion",
+        ] {
+            assert!(
+                adv_all.contains(required),
+                "[{code}] mission_copy must contain {required:?}"
+            );
+        }
+        for forbidden in [
+            "37-point",
+            "37 puntos",
+            "37 نقطة",
+            "37 项",
+            "37-пункт",
+            "37-बिंदु",
+            "v0.22.0",
+        ] {
+            assert!(
+                !adv_all.contains(forbidden),
+                "[{code}] mission_copy must not contain {forbidden:?}"
+            );
+        }
+        assert!(
+            m.s3_completed_items[0].contains(">= 4"),
+            "[{code}] mission.s3_completed_items[0] must state >= 4 honest majority: {}",
+            m.s3_completed_items[0]
+        );
+        assert!(
+            !m.s3_completed_items[0].contains("ونزاهة `< 4`"),
+            "[{code}] mission.s3_completed_items[0] must not invert Byzantine threshold to < 4 honest: {}",
+            m.s3_completed_items[0]
+        );
+        assert!(
+            m.s4_open_items[0].contains("ADR-0016")
+                && m.s4_open_items[0].contains("ADR-0018")
+                && m.s4_open_items[0].contains("MlDsaPublicKey::from_bytes"),
+            "[{code}] mission.s4_open_items[0] must cite ADR-0016/ADR-0018 and MlDsaPublicKey::from_bytes: {}",
+            m.s4_open_items[0]
+        );
+        assert!(
+            m.s2_honesty_note.contains("Lean.collectAxioms")
+                && m.s2_honesty_note.contains("unsafe")
+                && m.s2_honesty_note.contains("check_cone.sh")
+                && m.s2_honesty_note.contains("L4vMultikernelLTS.lean"),
+            "[{code}] mission.s2_honesty_note must accurately describe G1 source scan + collectAxioms and G2/check_cone.sh isolation: {}",
+            m.s2_honesty_note
+        );
+        assert!(
+            !m.s2_layers[1].contains("9 worker carrels")
+                && m.s2_layers[1].contains("pureMultikernelOSLTS")
+                && m.s2_layers[1].contains("multikernelLTS"),
+            "[{code}] mission.s2_layers[1] must clarify 10 PDs / 9 carrels and pureMultikernelOSLTS vs multikernelLTS placement: {}",
+            m.s2_layers[1]
+        );
+        assert!(
+            m.s2_layers[2].contains("ShmDecodingAndSingleStep")
+                && m.s2_layers[2].contains("4.15")
+                && m.s3_completed_items[2].contains("ShmDecodingAndSingleStep")
+                && m.s3_completed_items[2].contains("4.15"),
+            "[{code}] mission Layer 3 copy must disclose ShmDecodingAndSingleStep facade decoupling tracked in 4.15"
+        );
+        assert!(
+            !ms.s4_bullets[0].contains("CI"),
+            "[{code}] mission_simple.s4_bullets[0] must avoid CI jargon: {}",
+            ms.s4_bullets[0]
+        );
+        assert!(
+            m.s4_open_items[0].contains(">= 8"),
+            "[{code}] mission.s4_open_items[0] must specify >= 8 dynamic carrel SHM slots: {}",
+            m.s4_open_items[0]
+        );
+        assert!(
+            !m.s2_layers[2].contains("DifferentialVectors"),
+            "[{code}] mission.s2_layers[2] (Layer 3) must not claim DifferentialVectors: {}",
+            m.s2_layers[2]
+        );
+        assert!(
+            m.s2_layers[0].contains("DifferentialVectors"),
+            "[{code}] mission.s2_layers[0] (Layer 1) must list DifferentialVectors: {}",
+            m.s2_layers[0]
+        );
+        assert!(
+            !m.s4_intro.contains("cone5"),
+            "[{code}] mission.s4_intro must not mention unmerged branch name cone5: {}",
+            m.s4_intro
+        );
+        assert!(
+            !m.s4_open_items[0].contains("غير المؤرّخ"),
+            "[{code}] mission.s4_open_items[0] must not mistranslate unversioned as undated: {}",
+            m.s4_open_items[0]
+        );
+        if loc == SiteLocale::En {
+            assert!(
+                !m.s2_layers[2].starts_with("Layer 3 — Decoupled")
+                    && !m.s3_completed_items[2].contains("— Decoupled"),
+                "[en] mission Layer 3 copy must not unconditionally claim Decoupled"
+            );
+        }
+        if loc == SiteLocale::Ar {
+            assert!(
+                m.s4_open_items[0].contains("سجل `HCR_EL2` ذي 64 بت")
+                    && m.s2_honesty_note.contains("الستة")
+                    && m.s3_intro.contains("المقفلة الست")
+                    && !m.s3_intro.contains("الستة")
+                    && m.s2_layers[0].contains("(معزولة عن")
+                    && !m.s2_honesty_note.contains("الـ`6`")
+                    && !m.s3_intro.contains("الـ`6`"),
+                "[ar] mission copy must use genitive ذي, الستة for masculine repos, الست for feminine libraries, and معزولة"
+            );
+        }
+        if loc == SiteLocale::Ru {
+            assert!(
+                !m.s3_completed_items[2].contains("типажей")
+                    && m.s4_open_items[0]
+                        .contains("обход шлюза расчётов неверсионированными котировками")
+                    && ms.s4_bullets[1].matches('—').count() == 1,
+                "[ru] mission copy must use трейтов, accurate ADR-0013 settlement-gate bypass case, and single em-dash in mission_simple.s4_bullets[1]"
+            );
+        }
+
+        let hb = home::home_copy(loc).mission_body;
+        assert!(
+            hb.contains("SysML v2 / HAMR GUMBO") && !hb.contains("Sireum HAMR"),
+            "[{code}] home.mission_body must reference SysML v2 / HAMR GUMBO instead of Sireum HAMR: {hb}"
+        );
+        if loc == SiteLocale::Es {
+            assert!(
+                !simple_all.to_lowercase().contains("frase de paso")
+                    && !adv_all.to_lowercase().contains("frase de paso"),
+                "[es] mission copy must not use frase de paso"
+            );
+        }
+        if loc == SiteLocale::Zh {
+            for forbidden_zh in ["守护人", "保管库"] {
+                assert!(
+                    !simple_all.contains(forbidden_zh) && !adv_all.contains(forbidden_zh),
+                    "[zh] mission copy must not use {forbidden_zh:?}"
+                );
+            }
+        }
+    }
 }
