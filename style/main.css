@@ -410,8 +410,8 @@ details.confirm-leave-gate[open] > summary { border-bottom: 0; margin-bottom: 0.
 .hero:has(.pe-panel) aside.price-card { display: none; }
 .pricing-page:has(.checkout-block.pe-active) .toc,
 .pricing-page:has(.pe-panel) .toc,
-.pricing-page:has(.checkout-block.pe-active) .pricing-shared-features,
-.pricing-page:has(.pe-panel) .pricing-shared-features,
+.pricing-page:has(.checkout-block.pe-active) .pricing-gib-note,
+.pricing-page:has(.pe-panel) .pricing-gib-note,
 .pricing-page:has(.checkout-block.pe-active) #manage-account,
 .pricing-page:has(.pe-panel) #manage-account { display: none; }
 .pricing-grid:has(.checkout-block.pe-active) > .price-card:not(:has(.checkout-block.pe-active)),
@@ -666,7 +666,11 @@ meter.status-meter {
 /* Hero */
 .hero { background: var(--hero-glow); padding-block: clamp(3rem, 9vw, 6.5rem); border-bottom: 1px solid var(--border); }
 .hero-grid { display: grid; gap: 3rem; align-items: center; grid-template-columns: 1fr; }
-@media (min-width: 60rem) { .hero-grid { grid-template-columns: 1.4fr 1fr; } }
+.hero aside.price-card { display: none; }
+@media (min-width: 60rem) {
+  .hero-grid { grid-template-columns: 1.4fr 1fr; }
+  .hero aside.price-card { display: block; }
+}
 .eyebrow { text-transform: uppercase; letter-spacing: 0.12em; font-size: 0.85rem; font-weight: 700; color: var(--accent); margin-bottom: 1rem; }
 .lead { font-size: 1.3rem; color: var(--muted); }
 
@@ -676,7 +680,7 @@ meter.status-meter {
 .pricing-grid { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); margin-block: 1.5rem; align-items: start; scroll-margin-top: 1.5rem; }
 .pricing-grid-2 { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); margin-block: 1.5rem; align-items: start; }
 .pricing-grid .price-card.standalone, .pricing-grid-2 .price-card.standalone { margin-block: 0; padding: 1.5rem; }
-.pricing-shared-features { margin-block: 1.5rem; }
+.pricing-gib-note { margin-block: 0 1.5rem; }
 .price { display: flex; align-items: baseline; gap: 0.15rem; margin: 0 0 1rem; line-height: 1; }
 .currency { font-size: 2rem; font-weight: 700; align-self: flex-start; margin-top: 0.4rem; }
 .amount { font-size: 5rem; font-weight: 800; letter-spacing: -0.04em; }

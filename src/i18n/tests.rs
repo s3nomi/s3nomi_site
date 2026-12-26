@@ -272,7 +272,9 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("hero_h1_before_em", h.hero_h1_before_em),
             ("hero_h1_em", h.hero_h1_em),
             ("hero_h1_after_em", h.hero_h1_after_em),
-            ("hero_lead", h.hero_lead),
+            ("hero_lead_before_topups", h.hero_lead_before_topups),
+            ("hero_lead_topups_link_label", h.hero_lead_topups_link_label),
+            ("hero_lead_after_topups", h.hero_lead_after_topups),
             ("cta_how_it_works", h.cta_how_it_works),
             ("plan_summary_sr_h2", h.plan_summary_sr_h2),
             ("price_per_year", h.price_per_year),
@@ -2264,6 +2266,66 @@ fn invitation_request_email_copy_is_non_empty_balanced_and_zero_email_safe_acros
                     "[{code}] {surface}.{field} must not contain forbidden phrase {phrase:?}: {val:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn home_hero_lead_topups_fields_are_non_empty_balanced_and_preserve_autonomi() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let hs = home_mission_simple::home_simple_copy(loc);
+        let h = home::home_copy(loc);
+        for (surface, before, label, after) in [
+            (
+                "home_simple",
+                hs.hero_lead_before_topups,
+                hs.hero_lead_topups_link_label,
+                hs.hero_lead_after_topups,
+            ),
+            (
+                "home",
+                h.hero_lead_before_topups,
+                h.hero_lead_topups_link_label,
+                h.hero_lead_after_topups,
+            ),
+        ] {
+            for (field, val) in [
+                ("hero_lead_before_topups", before),
+                ("hero_lead_topups_link_label", label),
+                ("hero_lead_after_topups", after),
+            ] {
+                check_catalog_str(surface, loc, field, val);
+                assert_eq!(
+                    val.matches('(').count(),
+                    val.matches(')').count(),
+                    "[{code}] {surface}.{field} has unbalanced ASCII parentheses: {val:?}"
+                );
+                assert_eq!(
+                    val.matches('（').count(),
+                    val.matches('）').count(),
+                    "[{code}] {surface}.{field} has unbalanced fullwidth parentheses: {val:?}"
+                );
+                assert_eq!(
+                    val.matches('[').count(),
+                    val.matches(']').count(),
+                    "[{code}] {surface}.{field} has unbalanced brackets: {val:?}"
+                );
+                assert_eq!(
+                    val.matches('"').count() % 2,
+                    0,
+                    "[{code}] {surface}.{field} has unbalanced quotes: {val:?}"
+                );
+            }
+            assert_eq!(
+                label,
+                label.trim(),
+                "[{code}] {surface}.hero_lead_topups_link_label must not have leading/trailing whitespace: {label:?}"
+            );
+            assert!(
+                before.contains("Autonomi") || after.contains("Autonomi"),
+                "[{code}] {surface} hero lead must retain standalone Autonomi token for auto-linking"
+            );
         }
     }
 }

@@ -4133,6 +4133,33 @@ fn TopupCheckoutForm(
     }
 }
 
+fn has_standalone_autonomi(text: &str) -> bool {
+    let needle = "Autonomi";
+    let mut in_code = false;
+    let bytes = text.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'`' {
+            in_code = !in_code;
+            idx += 1;
+            continue;
+        }
+        if !in_code && text[idx..].starts_with(needle) {
+            let before_ok =
+                idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+            let end = idx + needle.len();
+            let after_ok =
+                end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        let ch_len = text[idx..].chars().next().map_or(1, char::len_utf8);
+        idx += ch_len;
+    }
+    false
+}
+
 #[component]
 fn Home() -> impl IntoView {
     provide_context(TosScrollwrapState {
@@ -4193,7 +4220,33 @@ fn Home() -> impl IntoView {
                             <div>
                                 <p class="eyebrow">{hs.hero_eyebrow}</p>
                                 <h1>{hs.hero_h1_before_em}<em>{hs.hero_h1_em}</em>{hs.hero_h1_after_em}</h1>
-                                <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(hs.hero_lead)}</p>
+                                <p class="lead">
+                                    {
+                                        let autonomi_in_before =
+                                            has_standalone_autonomi(hs.hero_lead_before_topups);
+                                        let before_view = if autonomi_in_before {
+                                            crate::i18n::render_prose_linking_first_autonomi(
+                                                hs.hero_lead_before_topups,
+                                            )
+                                        } else {
+                                            render_prose_with_ltr_code(hs.hero_lead_before_topups)
+                                        };
+                                        let after_view = if autonomi_in_before {
+                                            render_prose_with_ltr_code(hs.hero_lead_after_topups)
+                                        } else {
+                                            crate::i18n::render_prose_linking_first_autonomi(
+                                                hs.hero_lead_after_topups,
+                                            )
+                                        };
+                                        view! {
+                                            {before_view}
+                                            <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode)>
+                                                {hs.hero_lead_topups_link_label}
+                                            </A>
+                                            {after_view}
+                                        }
+                                    }
+                                </p>
                                 <div class="cta-row">
                                     <CheckoutForm />
                                     <a class="btn btn-ghost" href="#how">{hs.cta_how_it_works}</a>
@@ -4302,7 +4355,33 @@ fn Home() -> impl IntoView {
                         <div>
                             <p class="eyebrow">{h.hero_eyebrow}</p>
                             <h1>{h.hero_h1_before_em}<em>{h.hero_h1_em}</em>{h.hero_h1_after_em}</h1>
-                            <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(h.hero_lead)}</p>
+                            <p class="lead">
+                                {
+                                    let autonomi_in_before =
+                                        has_standalone_autonomi(h.hero_lead_before_topups);
+                                    let before_view = if autonomi_in_before {
+                                        crate::i18n::render_prose_linking_first_autonomi(
+                                            h.hero_lead_before_topups,
+                                        )
+                                    } else {
+                                        render_prose_with_ltr_code(h.hero_lead_before_topups)
+                                    };
+                                    let after_view = if autonomi_in_before {
+                                        render_prose_with_ltr_code(h.hero_lead_after_topups)
+                                    } else {
+                                        crate::i18n::render_prose_linking_first_autonomi(
+                                            h.hero_lead_after_topups,
+                                        )
+                                    };
+                                    view! {
+                                        {before_view}
+                                        <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), mode)>
+                                            {h.hero_lead_topups_link_label}
+                                        </A>
+                                        {after_view}
+                                    }
+                                }
+                            </p>
                             <div class="cta-row">
                                 <CheckoutForm />
                                 <a class="btn btn-ghost" href="#how">{h.cta_how_it_works}</a>
@@ -4941,64 +5020,25 @@ fn Pricing() -> impl IntoView {
             </div>
             </div>
 
-            <div class="panel pricing-shared-features">
-                <h3>
-                    {move || {
-                        let loc = active_locale();
-                        if active_detail_mode().is_advanced() {
-                            pricing_copy(loc).shared_features_h3
-                        } else {
-                            pricing_simple_copy(loc).shared_features_h3
-                        }
-                    }}
-                </h3>
+            <p class="fine pricing-gib-note">
                 {move || {
                     let loc = active_locale();
-                    let mode = active_detail_mode();
-                    if !mode.is_advanced() {
-                        let ps = pricing_simple_copy(loc);
-                        let ticks = ps
-                            .shared_ticks
-                            .into_iter()
-                            .map(|t| view! { <li>{t}</li> })
-                            .collect_view();
-                        return view! {
-                            <ul class="ticks">{ticks}</ul>
-                            <p class="fine">{ps.binary_gib_note}</p>
-                            <p class="fine">{ps.annual_fine_print}</p>
-                            <p class="adv-prompt-row">
-                                <InlineAdvancedSwitch label=ps.adv_prompt_features anchor="plans" />
-                            </p>
+                    if active_detail_mode().is_advanced() {
+                        let punc = match loc {
+                            SiteLocale::Zh => "。",
+                            SiteLocale::Hi => "।",
+                            SiteLocale::En | SiteLocale::Es | SiteLocale::Ar | SiteLocale::Ru => ".",
+                        };
+                        view! {
+                            {render_prose_with_ltr_code(pricing_copy(loc).annual_ticks_before_app[1])}
+                            {punc}
                         }
-                        .into_any();
+                        .into_any()
+                    } else {
+                        pricing_simple_copy(loc).binary_gib_note.into_any()
                     }
-                    let p = pricing_copy(loc);
-                    let before_ticks = p
-                        .annual_ticks_before_app
-                        .into_iter()
-                        .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
-                        .collect_view();
-                    let after_ticks = p
-                        .annual_ticks_after_app
-                        .into_iter()
-                        .map(|t| view! { <li>{render_prose_with_ltr_code(t)}</li> })
-                        .collect_view();
-                    view! {
-                        <ul class="ticks">
-                            {before_ticks}
-                            <li>
-                                <span>
-                                    <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{p.annual_app_link_label}</A>
-                                    {render_prose_with_ltr_code(p.annual_app_after_link)}
-                                </span>
-                            </li>
-                            {after_ticks}
-                        </ul>
-                        <p class="fine">{p.annual_fine_print}</p>
-                    }
-                    .into_any()
                 }}
-            </div>
+            </p>
 
             <div class="pricing-grid-2">
             <div class="price-card standalone" id="renew-pass">
@@ -10422,7 +10462,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             if active_detail_mode().is_advanced() {
                                 render_prose_with_ltr_code(pricing_copy(loc).billing_zero_email_notice)
                             } else {
-                                pricing_simple_copy(loc).billing_zero_email_note.into_any()
+                                render_prose_with_ltr_code(pricing_simple_copy(loc).billing_zero_email_note)
                             }
                         }}
                     </p>
@@ -13353,8 +13393,10 @@ mod tests {
         assert!(pr_html.contains("action=\"/checkout\""));
         assert!(pr_html.contains("action=\"/checkout/topup\""));
         assert!(!pr_html.contains("role=\"alert\""));
-        assert!(pr_html.contains("MIT OR Apache-2.0"));
-        assert!(pr_html.contains("path-style https://s3.s3nomi.net/{bucket}/{key}"));
+        assert!(!pr_html.contains("pricing-shared-features"));
+        assert!(!pr_html.contains("Included with every plan"));
+        assert!(pr_html.contains("class=\"fine pricing-gib-note\""));
+        assert!(pr_html.contains("1,073,741,824 bytes"));
         assert!(!pr_html.contains("s3nomi-cus-"));
         assert!(!pr_html.contains("Code Vault"));
         assert!(!pr_html.contains("DRM"));
@@ -13550,21 +13592,15 @@ mod tests {
                 .any(|l| l.trim() == "age -p -o backup.tar.enc backup.tar")
         );
 
-        // Pricing (`/pricing`) 6.5 positive assertions
+        // Pricing (`/pricing`) positive assertions (shared feature card removed across desktop & mobile)
         assert!(pr_html.contains("$100/year"));
-        assert!(pr_html.contains("~$8.33/month, billed annually — zero automatic overage fees."));
-        assert!(pr_html.contains("/run/s3nomi-fastspool"));
-        assert!(pr_html.contains("100% zero-email"));
+        assert!(!pr_html.contains("pricing-shared-features"));
+        assert!(!pr_html.contains("Included with every plan"));
+        assert!(pr_html.contains("class=\"fine pricing-gib-note\""));
+        assert!(pr_html.contains("1,073,741,824 bytes"));
+        assert!(pr_html.contains("stores zero customer email addresses"));
         assert!(pr_html.contains("pr1:"));
         assert!(!pr_html.contains("em2:"));
-        assert!(pr_html.contains("3-way keyless onboarding"));
-        assert!(pr_html.contains("3 local vault postures"));
-        assert!(pr_html.contains("OS Keychain"));
-        assert!(pr_html.contains("Ed25519"));
-        assert!(pr_html.contains("ML-DSA-65"));
-        assert!(pr_html.contains("S3G\\x01"));
-        assert!(pr_html.contains(".s3nomi-manifest.v3"));
-        assert!(pr_html.contains("151"));
         assert_eq!(
             pr_html.matches("Renews yearly; cancel any time.").count(),
             1
@@ -16144,7 +16180,8 @@ assert.deepEqual(locationAssignCalls, ['https://s3nomi.net/pricing']);
                 "/pricing",
                 axum::http::StatusCode::OK,
                 vec![
-                    "8.4 GiB per month (100 GiB per year)",
+                    "8.4 GiB/mo",
+                    "100 GiB/yr",
                     "10 GiB top-ups",
                     "10–100 GiB",
                     "1,073,741,824 bytes",
@@ -18965,6 +19002,209 @@ assert.deepEqual(locationAssignCalls, ['https://s3nomi.net/pricing']);
                         "[{code}] CheckoutForm (alpha={devnet_alpha_mode}) must render {expected_anchor}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn home_hero_price_card_hides_on_mobile_while_desktop_two_column_grid_stays_active() {
+        let css = include_str!("../style/main.css");
+        assert!(
+            css.contains(".hero aside.price-card { display: none; }"),
+            "mobile hero price summary card must default to display: none"
+        );
+        assert!(
+            css.contains(
+                "@media (min-width: 60rem) {\n  .hero-grid { grid-template-columns: 1.4fr 1fr; }\n  .hero aside.price-card { display: block; }\n}"
+            ),
+            "desktop hero two-column grid and price summary card must activate together at >= 60rem without fractional-zoom gap"
+        );
+        assert!(
+            !css.contains("max-width: 59.9375rem"),
+            "fractional-zoom gap media query must not remain in style/main.css"
+        );
+        assert!(
+            css.contains(".hero:has(.checkout-block.pe-active) .simple-prompt-row")
+                && css.contains(".hero:has(.pe-panel) .simple-prompt-row"),
+            "Payment Element active state must hide inline simple-switch prompt row in hero"
+        );
+        assert!(
+            !css.contains("pricing-shared-features"),
+            "removed pricing-shared-features card CSS must not remain in style/main.css"
+        );
+        assert!(
+            css.contains(".pricing-gib-note"),
+            "unboxed pricing-gib-note footnote rule should be styled"
+        );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn home_hero_lead_links_topups_to_pricing_and_preserves_autonomi_links_across_locales() {
+        let legal = crate::legal::LegalConfig::default();
+        let rel = crate::download::AppReleaseConfig::default();
+        let gate = crate::legal::CheckoutGatePublicConfig::default();
+
+        for loc in crate::i18n::ALL_LOCALES {
+            let code = loc.code();
+            let hs = home_simple_copy(loc);
+            let h = home_copy(loc);
+            let simple_home = loc.localize_path("/");
+            let adv_home = format!("{simple_home}?view=advanced");
+            let simple_pricing = loc.localize_path("/pricing");
+            let adv_pricing = format!("{simple_pricing}?view=advanced");
+
+            for (uri, expected_pricing_href, expected_label, expect_autonomi_in_lead) in [
+                (
+                    simple_home.as_str(),
+                    simple_pricing.as_str(),
+                    hs.hero_lead_topups_link_label,
+                    true,
+                ),
+                (
+                    adv_home.as_str(),
+                    adv_pricing.as_str(),
+                    h.hero_lead_topups_link_label,
+                    true,
+                ),
+            ] {
+                let (st, html) = render_ssr_for_test_with_release_and_gate(
+                    uri,
+                    legal.clone(),
+                    rel.clone(),
+                    gate,
+                    "https://s3nomi.net",
+                )
+                .await;
+                assert_eq!(st, axum::http::StatusCode::OK, "[{code}] uri={uri}");
+
+                let hero_start = html
+                    .find("<section class=\"hero\">")
+                    .unwrap_or_else(|| panic!("[{code}] missing hero section on {uri}"));
+                let hero_end = html[hero_start..]
+                    .find("id=\"features-title\"")
+                    .map(|o| hero_start + o)
+                    .unwrap_or_else(|| {
+                        panic!("[{code}] missing features section after hero on {uri}")
+                    });
+                let hero_html = &html[hero_start..hero_end];
+
+                let lead_start = hero_html
+                    .find("<p class=\"lead\">")
+                    .unwrap_or_else(|| panic!("[{code}] missing hero lead on {uri}"));
+                let lead_end = hero_html[lead_start..]
+                    .find("</p>")
+                    .map(|o| lead_start + o)
+                    .unwrap_or_else(|| panic!("[{code}] unclosed hero lead on {uri}"));
+                let lead_html = &hero_html[lead_start..lead_end];
+
+                let expected_anchor =
+                    format!("href=\"{expected_pricing_href}\">{expected_label}</a>");
+                assert!(
+                    lead_html.contains(&expected_anchor),
+                    "[{code}] hero lead on {uri} must link localized top-ups via {expected_anchor} (got: {lead_html})"
+                );
+                assert!(
+                    hero_html
+                        .split("<aside ")
+                        .skip(1)
+                        .filter_map(|s| s.split('>').next())
+                        .any(|attrs| attrs.contains("class=\"price-card\"")),
+                    "[{code}] desktop hero aside.price-card must stay rendered in SSR HTML on {uri}"
+                );
+                if expect_autonomi_in_lead {
+                    assert!(
+                        lead_html.contains(
+                            "<a href=\"https://autonomi.com\" target=\"_blank\" rel=\"noopener noreferrer\">Autonomi</a>"
+                        ),
+                        "[{code}] Advanced hero lead on {uri} must preserve Autonomi external link (got: {lead_html})"
+                    );
+                }
+                assert!(
+                    html.contains("href=\"https://autonomi.com\""),
+                    "[{code}] {uri} must preserve Autonomi external link"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn pricing_omits_shared_features_card_while_keeping_plans_and_gib_disclosure_across_locales()
+     {
+        let legal = crate::legal::LegalConfig::default();
+        let rel = crate::download::AppReleaseConfig::default();
+        let gate = crate::legal::CheckoutGatePublicConfig::default();
+
+        for loc in crate::i18n::ALL_LOCALES {
+            let code = loc.code();
+            let p = pricing_copy(loc);
+            let ps = pricing_simple_copy(loc);
+            let simple_pricing = loc.localize_path("/pricing");
+            let adv_pricing = format!("{simple_pricing}?view=advanced");
+
+            for (uri, expected_gib_note, expected_zero_email) in [
+                (
+                    simple_pricing.as_str(),
+                    ps.binary_gib_note,
+                    ps.billing_zero_email_note,
+                ),
+                (
+                    adv_pricing.as_str(),
+                    p.annual_ticks_before_app[1],
+                    p.billing_zero_email_notice,
+                ),
+            ] {
+                let (st, html) = render_ssr_for_test_with_release_and_gate(
+                    uri,
+                    legal.clone(),
+                    rel.clone(),
+                    gate,
+                    "https://s3nomi.net",
+                )
+                .await;
+                assert_eq!(st, axum::http::StatusCode::OK, "[{code}] uri={uri}");
+                assert!(
+                    !html.contains("pricing-shared-features"),
+                    "[{code}] {uri} must not render removed pricing-shared-features card"
+                );
+                assert!(
+                    !html.contains(p.shared_features_h3) && !html.contains(ps.shared_features_h3),
+                    "[{code}] {uri} must not render removed shared_features_h3 heading"
+                );
+                for section_id in [
+                    "id=\"plans\"",
+                    "id=\"prepaid-pass\"",
+                    "id=\"starter-pass\"",
+                    "id=\"renew-pass\"",
+                    "id=\"topup\"",
+                    "id=\"manage-account\"",
+                ] {
+                    assert!(
+                        html.contains(section_id),
+                        "[{code}] {uri} must retain {section_id}"
+                    );
+                }
+                assert!(
+                    html.contains("class=\"fine pricing-gib-note\"")
+                        && html.contains(expected_gib_note)
+                        && html.contains("1,073,741,824")
+                        && html.contains("1.074 GB"),
+                    "[{code}] {uri} must keep unboxed binary GiB disclosure footnote"
+                );
+                let zero_email_prefix = expected_zero_email.split('`').next().unwrap_or("");
+                assert!(
+                    !zero_email_prefix.is_empty() && html.contains(zero_email_prefix),
+                    "[{code}] {uri} must include localized zero-email disclosure prefix {zero_email_prefix:?}"
+                );
+                assert!(
+                    html.contains("pr1:") && !html.contains("`pr1:"),
+                    "[{code}] {uri} must render opaque pr1: receipt-token disclosure as HTML code without literal backticks"
+                );
+                assert!(
+                    !html.contains(concat!("em", "2:")),
+                    "[{code}] {uri} must not contain retired email-index marker"
+                );
             }
         }
     }
