@@ -288,10 +288,10 @@ static WELCOME_EN: WelcomeCopy = WelcomeCopy {
     renewal_h2_secretless: "Renewal summary",
     renewal_duration_label: "Storage credited",
     preclaim_h1: "Your s3nomi Account Is Ready",
-    preclaim_lead: "Your S3 bucket and access key are active. To protect your credentials from browser prefetching and link scanners, your `AWS_SECRET_ACCESS_KEY` is held until you explicitly reveal it below.",
+    preclaim_lead: "Your S3 bucket and access key are active. Your `AWS_SECRET_ACCESS_KEY` stays hidden from link scanners until you click below.",
     account_metadata_h2: "S3 Account Metadata",
     one_time_claim_h3: "One-Time Secret Key Claim",
-    one_time_secret_ready_note: "Clicking either button claims your `AWS_SECRET_ACCESS_KEY` once and permanently erases it from our server. Have your password manager or `.env` file ready before clicking—and save your `Tenant ID` alongside your Master Passphrase if using the s3nomi app.",
+    one_time_secret_ready_note: "Clicking any button above claims `AWS_SECRET_ACCESS_KEY` once and permanently erases it from our server. Have your password manager ready, and save `Tenant ID` with your Master Passphrase if using `s3nomi_app`.",
     reveal_secret_btn: "Reveal One-Time Secret Key",
     revealing_secret_btn: "Revealing secret key…",
     download_env_btn: "Download s3nomi-credentials.env",
@@ -322,7 +322,7 @@ static WELCOME_EN: WelcomeCopy = WelcomeCopy {
     download_app_vault_btn: "Download s3nomi App / Web Vault",
     revealed_page_title: "Your s3nomi Credentials — s3nomi",
     revealed_h1: "Your s3nomi Credentials",
-    revealed_alert: "Save your `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `Tenant ID` now before closing or navigating away from this tab—this secret key is shown only once and has now been permanently erased from our server. s3nomi is zero-knowledge and never emails your secret key. Keep your `AWS_ACCESS_KEY_ID` handy—you will also use it whenever you purchase a 10 GiB quota top-up.",
+    revealed_alert: "Save `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `Tenant ID` before leaving—this secret key is shown once and permanently erased from our server. s3nomi is zero-knowledge and never emails it. Keep `AWS_ACCESS_KEY_ID` for 10 GiB quota top-ups.",
     revealed_card_h2: "S3 Account & Access Keys",
     copy_env_btn: "Copy .env exports",
     copy_cli_btn: "Copy CLI commands",
@@ -345,7 +345,7 @@ static WELCOME_EN: WelcomeCopy = WelcomeCopy {
     app_field_sk: "AWS Secret Access Key",
     app_field_passphrase: "Client-Side Master Passphrase",
     app_field_passphrase_desc: "Choose a strong passphrase (confirmed twice via `Confirm Passphrase` on first connect to initialize `.s3nomi-vault-canary.v3`), then click Connect to Gateway.",
-    app_quickstart_connect_note: "Click Connect to Gateway—do not click \"Start Local s3nomi Server\" (local developer utility), and do not pre-encrypt files with `age` when uploading through `s3nomi_app` or shared-core `s3nomi-cli` (both encrypt in-place with 8 MiB STREAM ChaCha20-Poly1305, `S3N\\x03`).",
+    app_quickstart_connect_note: "Click Connect to Gateway—not \"Start Local s3nomi Server\" (local dev tool). Do not pre-encrypt with `age`; `s3nomi_app` and `s3nomi-cli` encrypt in-place (8 MiB STREAM ChaCha20-Poly1305, `S3N\\x03`).",
     app_quickstart_privacy_note: "Path & key privacy: Both `s3nomi_app` and `s3nomi-cli` (`audit-web`, `self-verify`) share prefix-preserving SIV path encryption with zero GUI/CLI path collisions alongside your opaque `sn-<16-char-base32>` bucket. Using external S3 tools? Pair `rclone crypt` (`filename_encryption = standard` EME) and opt-in `--require-opaque-keys` to keep object keys opaque, and prefer `age-keygen -pq` (`age1pq1...`) hybrid `X25519 + ML-KEM-768` recipients.",
     app_download_new_tab_btn: "Download s3nomi App (new tab)",
     app_webvault_new_tab_btn: "Launch Web Vault (new tab)",
@@ -379,7 +379,7 @@ static WELCOME_EN: WelcomeCopy = WelcomeCopy {
     claim_err_daemon_after: " and try again in a moment.",
     claim_err_durable_before_ref: "We could not durably record your secret claim right now (ref ",
     download_kit_btn: "Download Connection Kit (.s3nomi-kit)",
-    preclaim_zerojs_kit_note: "Zero-JS connection kits (`m: conn`) omit `vk` for Passphrase Setup—you choose your own Vault Passphrase inside `s3nomi_app` (sealing an encrypted `.s3nomi-profile.v3` locally without storing unencrypted vault keys on disk). Keep your `Tenant ID` saved alongside your passphrase.",
+    preclaim_zerojs_kit_note: "Zero-JS kits (`m: conn`) omit `vk` for Passphrase Setup: pick your passphrase inside `s3nomi_app` (seals `.s3nomi-profile.v3` locally, no unencrypted keys on disk). Save `Tenant ID` with it.",
     kit_h2: "1-Click App Setup & Vault Kit",
     kit_mode_legend: "Choose onboarding mode",
     kit_mode_claim_label: "Keyless High-Assurance Mode (`m: claim`, recommended)",
@@ -389,7 +389,7 @@ static WELCOME_EN: WelcomeCopy = WelcomeCopy {
     kit_pm_legend: "Filename path mode (`pm`)",
     kit_pm_siv_label: "Encrypted filenames (`pm: siv`, default — recommended for `s3nomi_app` & `s3nomi-cli`)",
     kit_pm_cleartext_label: "Cleartext object paths (`pm: cleartext`, external S3 CLI compatibility)",
-    kit_conn_no_vk_warning: "Passphrase Setup (`m: conn`): This Setup QR, Setup Token, and Connection Kit contain your S3 credentials WITHOUT a Vault Encryption Key (`vk` omitted). You set your own Vault Passphrase inside `s3nomi_app` (sealing an encrypted `.s3nomi-profile.v3` locally on your device without storing unencrypted vault keys on disk). Save your `Tenant ID` alongside your passphrase, and scan with `s3nomi_app` or your local camera—do not paste or search tokens in cloud search engines.",
+    kit_conn_no_vk_warning: "Passphrase Setup (`m: conn`): S3 credentials only (`vk` omitted). Pick your passphrase in `s3nomi_app` (seals `.s3nomi-profile.v3` locally, no key on disk) and save `Tenant ID` with it. Scan locally—do not paste tokens into search engines.",
     kit_download_recovery_btn: "Save Complete Recovery Kit As…",
     kit_download_conn_btn: "Download s3nomi-connection-kit.s3nomi-kit",
     kit_copy_token_btn: "Copy App Setup Token",
@@ -411,7 +411,7 @@ static WELCOME_EN: WelcomeCopy = WelcomeCopy {
     kit_either_or_note: "Choose EITHER Option A (Passphrase Setup) OR Option B (Complete Recovery Kit) for this vault—they derive different vault encryption keys, so do not mix both on the same vault.",
     kit_section_a_h3: "Option A — Passphrase Setup (Sealed Local Profile, No Key on Disk)",
     kit_section_b_h3: "Option B — Complete Recovery Kit (Baked-In Vault Key on Disk)",
-    kit_recovery_disk_warning: "Disk-key warning (`m: claim`): `s3nomi-recovery-kit.s3nomi-kit` writes a random 256-bit Vault Encryption Key (`vk`) and your S3 credentials unencrypted directly to your disk. Anyone with this file can unlock your vault without a passphrase. Use Save As to store it directly on a removable USB drive or external device without persisting it to this machine (Firefox/Safari without a direct Save As picker may fall back to a browser download—move it out of `Downloads` immediately). Do not combine it with Option A (Passphrase Setup) above.",
+    kit_recovery_disk_warning: "Disk-key warning (`m: claim`): `s3nomi-recovery-kit.s3nomi-kit` writes a 256-bit Vault Key (`vk`) and S3 credentials unencrypted directly to your disk—anyone with this file can unlock your vault without a passphrase. Save As onto a removable USB drive (if auto-downloaded, move it out of `Downloads` immediately). Do not combine with Option A.",
     kit_recovery_dl_ok_msg: "Saved `s3nomi-recovery-kit.s3nomi-kit`—if your browser fell back to `Downloads`, move it to encrypted or offline storage immediately (permissions 0600).",
     kit_recovery_dl_blocked_msg: "Saving `s3nomi-recovery-kit.s3nomi-kit` was blocked or failed—click \"Save Complete Recovery Kit As…\" again and pick a writable folder or removable USB drive. Do not substitute Option A's Setup Token (it omits `vk`).",
     pair_h3: "Pair directly with s3nomi App or CLI (`SLOT4-SAS4-PIN4`)",
@@ -481,7 +481,7 @@ static WELCOME_ES: WelcomeCopy = WelcomeCopy {
     return_pricing_btn: "Volver a Precios",
     contact_support_btn: "Contactar a Soporte",
     failed_h1: "No se pudo completar el aprovisionamiento de la cuenta",
-    failed_before_email: "No pudimos aplicar este pedido automáticamente (por ejemplo, si falló la liquidación del pago o una recarga refirió a una clave de acceso inactiva). Escribe a ",
+    failed_before_email: "No pudimos aplicar este pedido automáticamente (por ejemplo, si falló la liquidación del pago o una recarga apuntaba a una clave de acceso inactiva). Escribe a ",
     failed_before_sid: " indicando el ID de sesión ",
     failed_after_sid: " para resolver o reembolsar tu pedido a la brevedad.",
     not_found_h1: "Sesión de pago no encontrada",
@@ -502,10 +502,10 @@ static WELCOME_ES: WelcomeCopy = WelcomeCopy {
     renewal_h2_secretless: "Resumen de renovación",
     renewal_duration_label: "Almacenamiento acreditado",
     preclaim_h1: "Tu cuenta de s3nomi está lista",
-    preclaim_lead: "Tu bucket S3 y clave de acceso están activos. Para proteger tus credenciales frente a precargas del navegador y escáneres de enlaces, tu `AWS_SECRET_ACCESS_KEY` se resguarda hasta que la reveles explícitamente abajo.",
+    preclaim_lead: "Tu bucket S3 y clave de acceso están activos. Tu `AWS_SECRET_ACCESS_KEY` permanece oculta frente a escáneres de enlaces hasta que hagas clic abajo.",
     account_metadata_h2: "Metadatos de la cuenta S3",
     one_time_claim_h3: "Reclamo único de clave secreta",
-    one_time_secret_ready_note: "Hacer clic en cualquiera de los botones reclama tu `AWS_SECRET_ACCESS_KEY` una sola vez y la borra permanentemente de nuestro servidor. Ten listo tu gestor de contraseñas o archivo `.env` antes de hacer clic—y guarda tu `Tenant ID` junto con tu Frase de Contraseña Maestra si usas la app s3nomi.",
+    one_time_secret_ready_note: "Al hacer clic se reclama tu `AWS_SECRET_ACCESS_KEY` una sola vez y se borra permanentemente de nuestro servidor. Ten listo tu gestor de contraseñas y guarda tu `Tenant ID` junto con tu Frase de Contraseña Maestra si usas `s3nomi_app`.",
     reveal_secret_btn: "Revelar clave secreta de un solo uso",
     revealing_secret_btn: "Revelando clave secreta…",
     download_env_btn: "Descargar s3nomi-credentials.env",
@@ -528,7 +528,7 @@ static WELCOME_ES: WelcomeCopy = WelcomeCopy {
     claim_err_csrf: "Falló la verificación de seguridad de mismo origen. Recarga esta página de Bienvenida directamente en s3nomi e intenta de nuevo.",
     claim_err_not_found: "Aún no se encontró ninguna clave secreta reclamable para este ID de sesión. Actualiza el estado de tu pedido e intenta de nuevo.",
     claim_err_network: "Se interrumpió la conexión de red al contactar a s3nomi. Verifica tu conexión e intenta de nuevo.",
-    claim_err_temp: "Error temporal al recuperar tu clave secreta—tu clave secreta NO se quemó. Intenta de nuevo en un momento.",
+    claim_err_temp: "Error temporal al recuperar tu clave secreta—tu clave secreta NO se consumió. Intenta de nuevo en un momento.",
     active_h1: "Tu cuenta de s3nomi está activa",
     already_claimed_note: "Por seguridad de conocimiento cero, tu `AWS_SECRET_ACCESS_KEY` se revela una sola vez y ya fue reclamada y borrada permanentemente de nuestro servidor.",
     expired_unclaimed_note: "Por seguridad de conocimiento cero, tu `AWS_SECRET_ACCESS_KEY` se revela una sola vez, no fue reclamada dentro de la ventana de seguridad y fue borrada permanentemente de nuestro servidor.",
@@ -536,7 +536,7 @@ static WELCOME_ES: WelcomeCopy = WelcomeCopy {
     download_app_vault_btn: "Descargar App s3nomi / Bóveda Web",
     revealed_page_title: "Tus credenciales de s3nomi — s3nomi",
     revealed_h1: "Tus credenciales de s3nomi",
-    revealed_alert: "Guarda tu `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` y `Tenant ID` ahora antes de cerrar o salir de esta pestaña—esta clave secreta se muestra una sola vez y ya fue borrada permanentemente de nuestro servidor. s3nomi es de conocimiento cero y nunca envía tu clave secreta por correo. Ten a mano tu `AWS_ACCESS_KEY_ID`—también lo usarás cuando compres una recarga de cuota de 10 GiB.",
+    revealed_alert: "Guarda tu `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` y `Tenant ID` antes de salir—esta clave secreta se muestra una sola vez y ya fue borrada permanentemente de nuestro servidor. s3nomi es de conocimiento cero y nunca la envía por correo. Conserva tu `AWS_ACCESS_KEY_ID` para recargas de 10 GiB.",
     revealed_card_h2: "Cuenta S3 y claves de acceso",
     copy_env_btn: "Copiar exportaciones .env",
     copy_cli_btn: "Copiar comandos CLI",
@@ -559,7 +559,7 @@ static WELCOME_ES: WelcomeCopy = WelcomeCopy {
     app_field_sk: "AWS Secret Access Key",
     app_field_passphrase: "Frase de Contraseña Maestra del lado del cliente",
     app_field_passphrase_desc: "Elige una frase de contraseña sólida (confirmada dos veces mediante `Confirm Passphrase` al conectar por primera vez para inicializar `.s3nomi-vault-canary.v3`), luego haz clic en Conectar a la pasarela.",
-    app_quickstart_connect_note: "Haz clic en Conectar a la pasarela—no hagas clic en \"Start Local s3nomi Server\" (utilidad local para desarrolladores), ni pre-cifres archivos con `age` al subir mediante `s3nomi_app` o `s3nomi-cli` (ambos cifran en el acto con STREAM ChaCha20-Poly1305 de 8 MiB, `S3N\\x03`).",
+    app_quickstart_connect_note: "Haz clic en Conectar a la pasarela—no en \"Start Local s3nomi Server\" (herramienta local de desarrollo). No pre-cifres con `age`; `s3nomi_app` y `s3nomi-cli` cifran en el acto (8 MiB STREAM ChaCha20-Poly1305, `S3N\\x03`).",
     app_quickstart_privacy_note: "Privacidad de rutas y claves: Tanto `s3nomi_app` como `s3nomi-cli` (`audit-web`, `self-verify`) comparten cifrado de rutas SIV que preserva prefijos sin colisiones GUI/CLI junto a tu bucket opaco `sn-<16-char-base32>`. ¿Usas herramientas S3 externas? Combina `rclone crypt` (`filename_encryption = standard` EME) y `--require-opaque-keys` para mantener opacas las claves de objeto, y prefiere destinatarios híbridos `age-keygen -pq` (`age1pq1...`) `X25519 + ML-KEM-768`.",
     app_download_new_tab_btn: "Descargar App s3nomi (nueva pestaña)",
     app_webvault_new_tab_btn: "Abrir Bóveda Web (nueva pestaña)",
@@ -586,24 +586,24 @@ static WELCOME_ES: WelcomeCopy = WelcomeCopy {
     claim_err_temp_storage_h1: "Error temporal de almacenamiento",
     claim_err_temp_daemon_h1: "Error temporal al recuperar la clave secreta",
     claim_err_internal_before_ref: "No pudimos registrar tu reclamo de clave secreta en este momento (ref. ",
-    claim_err_internal_mid: "). Tu clave secreta NO se quemó—por favor ",
+    claim_err_internal_mid: "). Tu clave secreta NO se consumió—por favor ",
     claim_err_internal_link: "vuelve a tu página de Bienvenida",
     claim_err_internal_after: " e intenta de nuevo.",
     claim_err_daemon_before_ref: "Nuestro servicio de almacenamiento está temporalmente ocupado (ref. ",
     claim_err_daemon_after: " e intenta de nuevo en un momento.",
-    claim_err_durable_before_ref: "No pudimos guardar de forma durable tu reclamo de clave secreta en este momento (ref. ",
+    claim_err_durable_before_ref: "No pudimos guardar de forma duradera tu reclamo de clave secreta en este momento (ref. ",
     download_kit_btn: "Descargar Kit de Conexión (.s3nomi-kit)",
-    preclaim_zerojs_kit_note: "Los kits de conexión sin JS (`m: conn`) omiten `vk` para la Configuración con Frase de Contraseña: eliges tu propia Frase de Contraseña de Bóveda dentro de `s3nomi_app` (sellando un perfil `.s3nomi-profile.v3` cifrado localmente sin guardar claves sin cifrar en disco). Guarda tu `Tenant ID` junto con tu frase de contraseña.",
+    preclaim_zerojs_kit_note: "Los kits sin JS (`m: conn`) omiten `vk` para la Configuración con Frase de Contraseña: elige tu frase dentro de `s3nomi_app` (sella `.s3nomi-profile.v3` localmente sin claves sin cifrar en disco). Guarda tu `Tenant ID` junto con ella.",
     kit_h2: "Configuración en 1 clic y Kit de Bóveda",
     kit_mode_legend: "Elige el modo de incorporación",
-    kit_mode_claim_label: "Modo sin clave de alta seguridad (`m: claim`, recomendado)",
+    kit_mode_claim_label: "Modo sin claves de alta seguridad (`m: claim`, recomendado)",
     kit_mode_claim_hint: "Tu `Vault Key` de 256 bits (`vk`) se generó estrictamente en la RAM de tu navegador y nunca se envió a `s3nomi_site` ni a `s3nomi`.",
     kit_mode_conn_label: "Modo Frase de Contraseña Maestra / CLI S3 externo (`m: conn`)",
     kit_mode_conn_hint: "Omite `vk` para configurar una Frase de Contraseña Maestra o una CLI S3 externa localmente.",
     kit_pm_legend: "Modo de privacidad de rutas (`pm`)",
     kit_pm_siv_label: "Nombres de archivo cifrados (`pm: siv`, predeterminado — recomendado para `s3nomi_app` y `s3nomi-cli`)",
     kit_pm_cleartext_label: "Rutas en texto claro (`pm: cleartext`, compatibilidad con CLI S3 externa)",
-    kit_conn_no_vk_warning: "Configuración con Frase de Contraseña (`m: conn`): Este código QR, token y Kit de Conexión contienen tus credenciales S3 SIN Clave de Cifrado de Bóveda (`vk` omitida). Eliges tu propia Frase de Contraseña dentro de `s3nomi_app` (sellando un `.s3nomi-profile.v3` cifrado localmente en tu dispositivo sin almacenar claves sin cifrar en disco). Guarda tu `Tenant ID` junto con tu frase de contraseña y escanéalo con `s3nomi_app` o tu cámara local—no pegues ni busques tokens en buscadores en la nube.",
+    kit_conn_no_vk_warning: "Configuración con Frase de Contraseña (`m: conn`): solo credenciales S3 (`vk` omitida). Elige tu frase en `s3nomi_app` (sella `.s3nomi-profile.v3` localmente sin clave en disco) y guarda tu `Tenant ID` junto con ella. Escanea localmente—no pegues tokens en buscadores.",
     kit_download_recovery_btn: "Guardar Kit de Recuperación Completo como…",
     kit_download_conn_btn: "Descargar s3nomi-connection-kit.s3nomi-kit",
     kit_copy_token_btn: "Copiar token de configuración",
@@ -625,7 +625,7 @@ static WELCOME_ES: WelcomeCopy = WelcomeCopy {
     kit_either_or_note: "Elige la Opción A (Configuración con Frase de Contraseña) O BIEN la Opción B (Kit de Recuperación Completo) para esta bóveda—derivan claves de cifrado distintas, así que no mezcles ambas en la misma bóveda.",
     kit_section_a_h3: "Opción A — Configuración con Frase de Contraseña (perfil local sellado, sin clave en disco)",
     kit_section_b_h3: "Opción B — Kit de Recuperación Completo (clave de bóveda integrada en disco)",
-    kit_recovery_disk_warning: "Advertencia de clave en disco (`m: claim`): `s3nomi-recovery-kit.s3nomi-kit` guarda una Clave de Cifrado de Bóveda (`vk`) aleatoria de 256 bits y tus credenciales S3 sin cifrar directamente en tu disco. Cualquier persona con este archivo puede abrir tu bóveda sin frase de contraseña. Usa Guardar como para almacenarlo directamente en una memoria USB o dispositivo externo sin persistirlo en este equipo (Firefox/Safari sin selector directo pueden usar una descarga del navegador—muévelo fuera de `Downloads` de inmediato). No lo combines con la Opción A (Configuración con Frase de Contraseña) arriba.",
+    kit_recovery_disk_warning: "Advertencia de clave en disco (`m: claim`): `s3nomi-recovery-kit.s3nomi-kit` guarda una Clave de Bóveda (`vk`) de 256 bits y tus credenciales S3 sin cifrar directamente en tu disco—cualquiera con este archivo puede abrir tu bóveda sin frase de contraseña. Usa Guardar como en una memoria USB extraíble (si se descarga automáticamente, muévelo fuera de `Downloads` de inmediato). No lo combines con la Opción A.",
     kit_recovery_dl_ok_msg: "Se guardó `s3nomi-recovery-kit.s3nomi-kit`—si tu navegador lo descargó en `Downloads`, muévelo a almacenamiento cifrado u offline de inmediato (permisos 0600).",
     kit_recovery_dl_blocked_msg: "Se bloqueó o falló el guardado de `s3nomi-recovery-kit.s3nomi-kit`—vuelve a hacer clic en \"Guardar Kit de Recuperación Completo como…\" y elige una carpeta escribible o una unidad USB extraíble. No uses el token de configuración de la Opción A en su lugar (omite `vk`).",
     pair_h3: "Emparejar directamente con s3nomi App o CLI (`SLOT4-SAS4-PIN4`)",
@@ -681,7 +681,7 @@ static WELCOME_AR: WelcomeCopy = WelcomeCopy {
     retrying_verification_btn: "جارٍ إعادة محاولة التحقق…",
     awaiting_h1: "الدفع البنكي قيد المعالجة — احفظ هذه الصفحة في المفضلة",
     awaiting_part1: "سجّل Stripe طلب الدفع الخاص بك (",
-    awaiting_part2: ") وينتظر تسوية التحويل البنكي أو الخصم المباشر. نظراً لأن s3nomi عديم المعرفة ولا يرسل `AWS_SECRET_ACCESS_KEY` عبر البريد الإلكتروني أبداً، يرجى حفظ رابط هذه الصفحة بالضبط في المفضلة الآن والعودة فور تسوية الدفع لكشف مفتاحك السري ذي المرة الواحدة.",
+    awaiting_part2: ") وينتظر تسوية التحويل البنكي أو الخصم المباشر. نظراً لأن s3nomi عديمة المعرفة ولا ترسل `AWS_SECRET_ACCESS_KEY` عبر البريد الإلكتروني أبداً، يرجى حفظ رابط هذه الصفحة بالضبط في المفضلة الآن والعودة فور تسوية الدفع لكشف مفتاحك السري للاستخدام الواحد.",
     awaiting_check_btn: "فحص حالة الدفع",
     awaiting_checking_btn: "جارٍ فحص حالة الدفع…",
     eea_h1: "تم استرداد الطلب تلقائياً — المشتريات من المنطقة الاقتصادية الأوروبية مستثناة",
@@ -716,11 +716,11 @@ static WELCOME_AR: WelcomeCopy = WelcomeCopy {
     renewal_h2_secretless: "ملخص التجديد",
     renewal_duration_label: "التخزين المضاف",
     preclaim_h1: "حساب s3nomi الخاص بك جاهز",
-    preclaim_lead: "حاوية S3 ومفتاح الوصول الخاصان بك نشطان. لحماية بيانات اعتمادك من الجلب المسبق للمتصفح وماسحات الروابط، يتم حفظ `AWS_SECRET_ACCESS_KEY` حتى تكشف عنها صراحةً أدناه.",
+    preclaim_lead: "حاوية S3 ومفتاح الوصول نشطان. يبقى `AWS_SECRET_ACCESS_KEY` مخفياً عن ماسحات الروابط حتى تنقر أدناه.",
     account_metadata_h2: "بيانات حساب S3 الوصفية",
     one_time_claim_h3: "المطالبة بالمفتاح السري لمرة واحدة",
-    one_time_secret_ready_note: "النقر على أي من الزرين يطالب بـ `AWS_SECRET_ACCESS_KEY` مرة واحدة ويمحوه نهائياً من خادمنا. جهّز مدير كلمات المرور أو ملف `.env` قبل النقر — واحفظ `Tenant ID` مع عبارة المرور الرئيسية إذا كنت تستخدم تطبيق s3nomi.",
-    reveal_secret_btn: "كشف المفتاح السري ذي المرة الواحدة",
+    one_time_secret_ready_note: "النقر على أي من الأزرار أعلاه يطالب بـ `AWS_SECRET_ACCESS_KEY` مرة واحدة ويمحوه نهائياً من خادمنا. جهّز مدير كلمات المرور، واحفظ `Tenant ID` مع عبارة المرور الرئيسية إذا كنت تستخدم `s3nomi_app`.",
+    reveal_secret_btn: "كشف المفتاح السري لمرة واحدة",
     revealing_secret_btn: "جارٍ كشف المفتاح السري…",
     download_env_btn: "تنزيل s3nomi-credentials.env",
     field_ak: "AWS_ACCESS_KEY_ID",
@@ -750,18 +750,18 @@ static WELCOME_AR: WelcomeCopy = WelcomeCopy {
     download_app_vault_btn: "تنزيل تطبيق s3nomi / خزنة الويب",
     revealed_page_title: "بيانات اعتماد s3nomi الخاصة بك — s3nomi",
     revealed_h1: "بيانات اعتماد s3nomi الخاصة بك",
-    revealed_alert: "احفظ `AWS_ACCESS_KEY_ID` و`AWS_SECRET_ACCESS_KEY` و`Tenant ID` الآن قبل إغلاق هذا التبويب أو مغادرته — يُعرض هذا المفتاح السري مرة واحدة فقط وقد مُسح الآن نهائياً من خادمنا. s3nomi عديم المعرفة ولا يرسل مفتاحك السري بالبريد أبداً. احتفظ بـ `AWS_ACCESS_KEY_ID` في متناول يدك — ستستخدمه أيضاً كلما اشتريت شحناً بسعة 10 GiB.",
+    revealed_alert: "احفظ `AWS_ACCESS_KEY_ID` و`AWS_SECRET_ACCESS_KEY` و`Tenant ID` قبل المغادرة — يُعرض هذا المفتاح السري مرة واحدة فقط وقد مُسح نهائياً من خادمنا. s3nomi عديمة المعرفة ولا ترسله بالبريد أبداً. احتفظ بـ `AWS_ACCESS_KEY_ID` لشحنات 10 GiB.",
     revealed_card_h2: "حساب S3 ومفاتيح الوصول",
     copy_env_btn: "نسخ متغيرات .env",
     copy_cli_btn: "نسخ أوامر CLI",
     quickstart_cli_h3: "البدء السريع مع AWS CLI",
     cli_pre_aria: "متغيرات بيئة AWS CLI وأمر الرفع",
-    confirm_saved_checkbox: "لقد حفظت `AWS_SECRET_ACCESS_KEY` ذا المرة الواحدة و`Tenant ID` في مكان آمن.",
+    confirm_saved_checkbox: "لقد حفظت `AWS_SECRET_ACCESS_KEY` للاستخدام الواحد و`Tenant ID` في مكان آمن.",
     confirm_saved_recorded: "تم تسجيل التأكيد. يمكنك مغادرة هذه الصفحة بأمان.",
     confirm_saved_guard_active: "تظل تحذيرات إغلاق التبويب العرضي والتنقل نشطة حتى تحدد هذا المربع.",
     back_home_confirm_above_btn: "العودة إلى الرئيسية (أكد الحفظ أعلاه)",
     confirm_leave_summary: "لقد حفظت AWS_SECRET_ACCESS_KEY وTenant ID…",
-    confirm_leave_fine: "مغادرة هذه الصفحة تغلق عرض السر ذي المرة الواحدة نهائياً.",
+    confirm_leave_fine: "مغادرة هذه الصفحة تغلق عرض المفتاح السري لمرة واحدة نهائياً.",
     dl_ok_msg: "تم تنزيل s3nomi-credentials.env (حافظ على الأذونات 0600).",
     dl_blocked_msg: "منع المتصفح التنزيل التلقائي — استخدم \"نسخ متغيرات .env\" بدلاً من ذلك.",
     app_quickstart_h2: "البدء السريع مع تطبيق s3nomi (سطح المكتب والجوال والويب)",
@@ -773,7 +773,7 @@ static WELCOME_AR: WelcomeCopy = WelcomeCopy {
     app_field_sk: "AWS Secret Access Key",
     app_field_passphrase: "عبارة المرور الرئيسية من جانب العميل",
     app_field_passphrase_desc: "اختر عبارة مرور قوية (تُؤكد مرتين عبر `Confirm Passphrase` عند أول اتصال لتهيئة `.s3nomi-vault-canary.v3`)، ثم انقر على الاتصال بالبوابة.",
-    app_quickstart_connect_note: "انقر على الاتصال بالبوابة — لا تنقر على \"Start Local s3nomi Server\" (أداة محلية للمطورين)، ولا تشفّر الملفات مسبقاً بـ `age` عند الرفع عبر `s3nomi_app` أو `s3nomi-cli` (كلاهما يشفر في الموضع باستخدام 8 MiB STREAM ChaCha20-Poly1305، `S3N\\x03`).",
+    app_quickstart_connect_note: "انقر على الاتصال بالبوابة — لا تنقر على \"Start Local s3nomi Server\" (أداة محلية للمطورين). لا تشفّر الملفات مسبقاً بـ `age`؛ يشفر كل من `s3nomi_app` و`s3nomi-cli` في الموضع (8 MiB STREAM ChaCha20-Poly1305، `S3N\\x03`).",
     app_quickstart_privacy_note: "خصوصية المسار والمفاتيح: يشترك كل من `s3nomi_app` و`s3nomi-cli` (`audit-web`، `self-verify`) في تشفير مسارات SIV الحافظ للبادئة دون تعارضات بين الواجهة الرسومية وسطر الأوامر مع حاويتك المعتمة `sn-<16-char-base32>`. هل تستخدم أدوات S3 خارجية؟ أقرن `rclone crypt` (`filename_encryption = standard` EME) و`--require-opaque-keys` الاختياري لإبقاء مفاتيح الكائنات معتمة، وفضّل مستلمي `age-keygen -pq` (`age1pq1...`) الهجينة `X25519 + ML-KEM-768`.",
     app_download_new_tab_btn: "تنزيل تطبيق s3nomi (تبويب جديد)",
     app_webvault_new_tab_btn: "تشغيل خزنة الويب (تبويب جديد)",
@@ -789,12 +789,12 @@ static WELCOME_AR: WelcomeCopy = WelcomeCopy {
     claim_err_already_claimed_msg: "لأمان عدم المعرفة، يُكشف عن `AWS_SECRET_ACCESS_KEY` مرة واحدة فقط وقد تمت المطالبة به ومسحه نهائياً من خادمنا.",
     claim_err_expired_h1: "انتهت نافذة استرداد المفتاح السري",
     claim_err_expired_msg: "لأمان عدم المعرفة، تنتهي صلاحية المفاتيح السرية غير المطالب بها تلقائياً وتم مسحها نهائياً من خادمنا.",
-    claim_err_expired_permanent_msg: "لم يعد `AWS_SECRET_ACCESS_KEY` ذو المرة الواحدة متاحاً للاسترداد.",
+    claim_err_expired_permanent_msg: "لم يعد `AWS_SECRET_ACCESS_KEY` للاستخدام الواحد متاحاً للاسترداد.",
     claim_err_not_ready_h1: "الطلب غير موجود أو لا يزال قيد التهيئة",
     claim_err_not_ready_msg: "لم يتم العثور على بيانات اعتماد قابلة للمطالبة لمعرّف الجلسة هذا.",
     claim_err_rate_limited_h1: "محاولات مطالبة ببيانات الاعتماد كثيرة جداً",
     claim_err_csrf_rejected_h1: "تم حظر طلب عابر للأصول",
-    claim_err_csrf_rejected_msg: "لأسباب أمنية، يجب إرسال مطالبات السر ذي المرة الواحدة مباشرة من صفحة الترحيب في s3nomi.",
+    claim_err_csrf_rejected_msg: "لأسباب أمنية، يجب إرسال مطالبات المفتاح السري لمرة واحدة مباشرة من صفحة الترحيب في s3nomi.",
     claim_err_in_progress_h1: "المطالبة بالسر قيد التنفيذ",
     claim_err_in_progress_msg: "هناك طلب آخر يطالب بهذا المفتاح السري حالياً. يرجى الانتظار لحظة.",
     claim_err_temp_storage_h1: "خطأ تخزين مؤقت",
@@ -807,17 +807,17 @@ static WELCOME_AR: WelcomeCopy = WelcomeCopy {
     claim_err_daemon_after: " والمحاولة مرة أخرى بعد قليل.",
     claim_err_durable_before_ref: "تعذر علينا حفظ مطالبتك بالسر بشكل دائم الآن (المرجع ",
     download_kit_btn: "تنزيل حزمة الاتصال (.s3nomi-kit)",
-    preclaim_zerojs_kit_note: "حزم الاتصال دون JS (`m: conn`) تحذف `vk` لإعداد عبارة المرور: أنت تختار عبارة مرور الخزنة الخاصة بك داخل `s3nomi_app` (مما يختم ملف `.s3nomi-profile.v3` مشفراً محلياً دون حفظ مفاتيح خزنة غير مشفرة على القرص). احتفظ بـ `Tenant ID` مع عبارة المرور.",
+    preclaim_zerojs_kit_note: "حزم الاتصال دون JS (`m: conn`) تحذف `vk` لإعداد عبارة المرور: اختر عبارتك داخل `s3nomi_app` (يختم `.s3nomi-profile.v3` محلياً دون مفاتيح غير مشفرة على القرص). احفظ `Tenant ID` معها.",
     kit_h2: "إعداد التطبيق بنقرة واحدة وحزمة الخزنة",
     kit_mode_legend: "اختر وضع الإعداد",
-    kit_mode_claim_label: "الوضع بلا مفتاح عالي الأمان (`m: claim`، موصى به)",
-    kit_mode_claim_hint: "تم توليد مفتاح الخزنة `Vault Key` ذي 256 بت (`vk`) حصراً داخل ذاكرة المتصفح ولم يُرسل أبداً إلى `s3nomi_site` أو `s3nomi`.",
+    kit_mode_claim_label: "الوضع بلا مفاتيح عالي الأمان (`m: claim`، موصى به)",
+    kit_mode_claim_hint: "تم توليد مفتاح الخزنة `Vault Key` بطول 256 بت (`vk`) حصراً داخل ذاكرة المتصفح ولم يُرسل أبداً إلى `s3nomi_site` أو `s3nomi`.",
     kit_mode_conn_label: "وضع عبارة المرور الرئيسية / S3 CLI خارجي (`m: conn`)",
     kit_mode_conn_hint: "يحذف `vk` لتعيين عبارة مرور رئيسية أو أداة S3 CLI خارجية محلياً.",
     kit_pm_legend: "وضع خصوصية أسماء المسارات (`pm`)",
     kit_pm_siv_label: "أسماء ملفات مشفرة (`pm: siv`، الافتراضي — موصى به لتطبيق `s3nomi_app` و`s3nomi-cli`)",
     kit_pm_cleartext_label: "مسارات نصية واضحة (`pm: cleartext`، لتوافق أدوات S3 CLI الخارجية)",
-    kit_conn_no_vk_warning: "إعداد عبارة المرور (`m: conn`): يحتوي رمز QR ورمز الإعداد وحزمة الاتصال على بيانات اعتماد S3 الخاصة بك دون مفتاح تشفير الخزنة (تم حذف `vk`). تختار عبارة مرور الخزنة بنفسك داخل `s3nomi_app` (يتم ختم `.s3nomi-profile.v3` مشفراً محلياً على جهازك دون حفظ مفاتيح خزنة غير مشفرة على القرص). احفظ `Tenant ID` مع عبارة المرور وامسح الرمز عبر `s3nomi_app` أو الكاميرا المحلية — لا تلصق الرموز أو تبحث عنها في محركات البحث السحابية.",
+    kit_conn_no_vk_warning: "إعداد عبارة المرور (`m: conn`): بيانات اعتماد S3 فقط (`vk` محذوف). اختر عبارتك في `s3nomi_app` (يختم `.s3nomi-profile.v3` محلياً دون مفتاح على القرص) واحفظ `Tenant ID` معها. امسح محلياً — لا تلصق الرموز في محركات البحث.",
     kit_download_recovery_btn: "حفظ حزمة الاسترداد الكاملة باسم…",
     kit_download_conn_btn: "تنزيل s3nomi-connection-kit.s3nomi-kit",
     kit_copy_token_btn: "نسخ رمز إعداد التطبيق",
@@ -839,8 +839,8 @@ static WELCOME_AR: WelcomeCopy = WelcomeCopy {
     kit_either_or_note: "اختر إما الخيار أ (إعداد عبارة المرور) أو الخيار ب (حزمة الاسترداد الكاملة) لهذه الخزنة — إنهما يشتقان مفتاحي تشفير مختلفين، لذا لا تخلط بينهما على نفس الخزنة.",
     kit_section_a_h3: "الخيار أ — إعداد عبارة المرور (ملف محلي مختوم، دون مفتاح على القرص)",
     kit_section_b_h3: "الخيار ب — حزمة الاسترداد الكاملة (مفتاح خزنة مدمج على القرص)",
-    kit_recovery_disk_warning: "تحذير المفتاح على القرص (`m: claim`): يكتب الملف `s3nomi-recovery-kit.s3nomi-kit` مفتاح تشفير خزنة عشوائياً بطول 256 بت (`vk`) وبيانات اعتماد S3 غير مشفرة مباشرة على قرصك. يمكن لأي شخص يملك هذا الملف فتح خزنتك دون عبارة مرور. استخدم حفظ باسم لحفظه مباشرة على ذاكرة USB أو جهاز خارجي دون تخزينه على هذا الجهاز (قد تعود Firefox/Safari إلى تنزيل المتصفح إذا لم يتوفر منتقي الحفظ المباشر — انقله فوراً من `Downloads`). لا تجمعه مع الخيار أ (إعداد عبارة المرور) أعلاه.",
-    kit_recovery_dl_ok_msg: "تم حفظ `s3nomi-recovery-kit.s3nomi-kit` — إذا نُزل في `Downloads` فانقله فوراً إلى تخزين مشفر أو دون اتصال (الأذونات 0600).",
+    kit_recovery_disk_warning: "تحذير المفتاح على القرص (`m: claim`): يكتب `s3nomi-recovery-kit.s3nomi-kit` مفتاح خزنة بطول 256 بت (`vk`) وبيانات اعتماد S3 غير مشفرة مباشرة على قرصك — يمكن لأي شخص يملك هذا الملف فتح خزنتك دون عبارة مرور. احفظه باسم على ذاكرة USB خارجية (وإن نُزِّل تلقائياً فانقله فوراً من `Downloads`). لا تجمعه مع الخيار أ.",
+    kit_recovery_dl_ok_msg: "تم حفظ `s3nomi-recovery-kit.s3nomi-kit` — إذا نُزِّل في `Downloads` فانقله فوراً إلى تخزين مشفر أو دون اتصال (الأذونات 0600).",
     kit_recovery_dl_blocked_msg: "تم منع حفظ `s3nomi-recovery-kit.s3nomi-kit` أو فشل — انقر على \"حفظ حزمة الاسترداد الكاملة باسم…\" مرة أخرى واختر مجلداً قابلاً للكتابة أو وحدة USB خارجية. لا تستبدله برمز إعداد الخيار أ (لأنه لا يتضمن `vk`).",
     pair_h3: "الإقران المباشر مع s3nomi App أو CLI (`SLOT4-SAS4-PIN4`)",
     pair_lead: "أدخل الرمز المكون من 12 محرفاً المعروض على جهازك الهدف. يتحقق متصفحك من `SAS4` مقابل `PIN4` الخاص ويختم بيانات الإعداد من طرف إلى طرف عبر `X25519 + ML-KEM-768` (`X-Wing`، دون إرسال مفتاح تشفير الخزنة).",
@@ -930,10 +930,10 @@ static WELCOME_ZH: WelcomeCopy = WelcomeCopy {
     renewal_h2_secretless: "续费摘要",
     renewal_duration_label: "已计入配额",
     preclaim_h1: "您的 s3nomi 账户已就绪",
-    preclaim_lead: "您的 S3 存储桶和访问密钥已激活。为防止浏览器预取和链接扫描器触及凭据，您的 `AWS_SECRET_ACCESS_KEY` 将保留至您在下方明确点击显示为止。",
+    preclaim_lead: "您的 S3 存储桶和访问密钥已激活。在您点击下方按钮之前，`AWS_SECRET_ACCESS_KEY` 会对链接扫描器保持隐藏。",
     account_metadata_h2: "S3 账户元数据",
     one_time_claim_h3: "一次性秘密密钥认领",
-    one_time_secret_ready_note: "点击任一按钮均会一次性认领您的 `AWS_SECRET_ACCESS_KEY` 并立即从我们的服务器上永久抹除。点击前请准备好密码管理器或 `.env` 文件 — 若使用 s3nomi 应用，请将 `Tenant ID` 与您的主口令一并保存。",
+    one_time_secret_ready_note: "点击任一按钮会一次性认领 `AWS_SECRET_ACCESS_KEY` 并从服务器永久抹除。请准备好密码管理器；若使用 `s3nomi_app`，请将 `Tenant ID` 与主口令一并保存。",
     reveal_secret_btn: "显示一次性秘密密钥",
     revealing_secret_btn: "正在显示秘密密钥…",
     download_env_btn: "下载 s3nomi-credentials.env",
@@ -964,7 +964,7 @@ static WELCOME_ZH: WelcomeCopy = WelcomeCopy {
     download_app_vault_btn: "下载 s3nomi 应用 / Web 保险库",
     revealed_page_title: "您的 s3nomi 凭据 — s3nomi",
     revealed_h1: "您的 s3nomi 凭据",
-    revealed_alert: "请在关闭或离开此标签页前立即保存您的 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 和 `Tenant ID` — 此秘密密钥仅显示一次，现已从我们的服务器永久删除。s3nomi 为零知识服务，绝不会通过邮件发送您的秘密密钥。请妥善保留 `AWS_ACCESS_KEY_ID` — 购买 10 GiB 配额扩容时也会用到它。",
+    revealed_alert: "离开前请先保存 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 和 `Tenant ID` — 此秘密密钥仅显示一次，现已从服务器永久删除。s3nomi 为零知识服务，绝不会通过邮件发送。请保留 `AWS_ACCESS_KEY_ID` 以便购买 10 GiB 扩容。",
     revealed_card_h2: "S3 账户与访问密钥",
     copy_env_btn: "复制 .env 导出",
     copy_cli_btn: "复制 CLI 命令",
@@ -987,7 +987,7 @@ static WELCOME_ZH: WelcomeCopy = WelcomeCopy {
     app_field_sk: "AWS Secret Access Key",
     app_field_passphrase: "客户端主口令",
     app_field_passphrase_desc: "设置强口令（首次连接时需通过 `Confirm Passphrase` 确认两次以初始化 `.s3nomi-vault-canary.v3`），然后点击 连接到网关。",
-    app_quickstart_connect_note: "请点击 连接到网关 — 切勿点击“Start Local s3nomi Server”（本地开发者工具），也不要在通过 `s3nomi_app` 或共享核心 `s3nomi-cli` 上传时提前用 `age` 加密文件（两者均以 8 MiB STREAM ChaCha20-Poly1305 `S3N\\x03` 原地加密）。",
+    app_quickstart_connect_note: "请点击 连接到网关 — 切勿点击“Start Local s3nomi Server”（本地开发工具）。不要提前用 `age` 加密；`s3nomi_app` 和 `s3nomi-cli` 会原地加密（8 MiB STREAM ChaCha20-Poly1305，`S3N\\x03`）。",
     app_quickstart_privacy_note: "路径与密钥隐私：`s3nomi_app` 与 `s3nomi-cli`（`audit-web`、`self-verify`）共用保前缀 SIV 路径加密，配合不透明存储桶 `sn-<16-char-base32>` 实现零 GUI/CLI 路径冲突。使用外部 S3 工具？请搭配 `rclone crypt`（`filename_encryption = standard` EME）和可选 `--require-opaque-keys` 保持对象键不透明，并优先选用 `age-keygen -pq`（`age1pq1...`）混合 `X25519 + ML-KEM-768` 接收方。",
     app_download_new_tab_btn: "下载 s3nomi 应用（新标签页）",
     app_webvault_new_tab_btn: "启动 Web 保险库（新标签页）",
@@ -1021,17 +1021,17 @@ static WELCOME_ZH: WelcomeCopy = WelcomeCopy {
     claim_err_daemon_after: "并稍后重试。",
     claim_err_durable_before_ref: "暂时无法持久化记录您的秘密密钥认领（参考编号 ",
     download_kit_btn: "下载连接套件 (.s3nomi-kit)",
-    preclaim_zerojs_kit_note: "无 JS 连接套件（`m: conn`）不包含 `vk`，用于口令设置：您将在 `s3nomi_app` 内自行设定保险库口令（在设备本地封装加密的 `.s3nomi-profile.v3`，不在磁盘上存放未加密的保险库密钥）。请将 `Tenant ID` 与口令一并保存。",
+    preclaim_zerojs_kit_note: "无 JS 套件（`m: conn`）不含 `vk`，用于口令设置：请在 `s3nomi_app` 内设定口令（在本地封装 `.s3nomi-profile.v3`，磁盘不存明文密钥），并与 `Tenant ID` 一并保存。",
     kit_h2: "一键应用设置与保险库套件",
     kit_mode_legend: "选择初始化模式",
-    kit_mode_claim_label: "无口令高安全模式（`m: claim`，推荐）",
+    kit_mode_claim_label: "无密钥高安全模式（`m: claim`，推荐）",
     kit_mode_claim_hint: "您的 256 位保险库密钥 `Vault Key`（`vk`）严格在浏览器内存中生成，从未发送至 `s3nomi_site` 或 `s3nomi`。",
     kit_mode_conn_label: "主口令 / 外部 S3 CLI 模式（`m: conn`）",
     kit_mode_conn_hint: "不包含 `vk`，便于您在本地设置主口令或配合外部 S3 CLI 使用。",
     kit_pm_legend: "文件名路径模式（`pm`）",
     kit_pm_siv_label: "加密文件名（`pm: siv`，默认 — 推荐用于 `s3nomi_app` 与 `s3nomi-cli`）",
     kit_pm_cleartext_label: "明文路径（`pm: cleartext`，兼容外部 S3 CLI）",
-    kit_conn_no_vk_warning: "口令设置（`m: conn`）：此设置二维码、设置令牌和连接套件仅包含您的 S3 连接凭据，不包含保险库加密密钥（已省略 `vk`）。您将在 `s3nomi_app` 内自行设置保险库口令（在本地封装加密的 `.s3nomi-profile.v3`，不会在磁盘上存储未加密的密钥）。请将 `Tenant ID` 与口令一并保存，并使用 `s3nomi_app` 或本地相机扫描 — 切勿在云端搜索引擎中粘贴或搜索令牌。",
+    kit_conn_no_vk_warning: "口令设置（`m: conn`）：仅含 S3 凭据（不含 `vk`）。请在 `s3nomi_app` 内设定口令（本地封装 `.s3nomi-profile.v3`，磁盘不存密钥）并与 `Tenant ID` 一并保存。请仅在本地扫描 — 切勿将令牌粘贴到搜索引擎。",
     kit_download_recovery_btn: "将完整恢复套件另存为…",
     kit_download_conn_btn: "下载 s3nomi-connection-kit.s3nomi-kit",
     kit_copy_token_btn: "复制应用设置令牌",
@@ -1053,7 +1053,7 @@ static WELCOME_ZH: WelcomeCopy = WelcomeCopy {
     kit_either_or_note: "请为此保险库选择选项 A（口令设置）或选项 B（完整恢复套件）之一 — 二者会派生不同的保险库加密密钥，请勿在同一保险库上混用。",
     kit_section_a_h3: "选项 A — 口令设置（本地加密档案，磁盘不存明文密钥）",
     kit_section_b_h3: "选项 B — 完整恢复套件（磁盘内置保险库密钥）",
-    kit_recovery_disk_warning: "磁盘密钥警告（`m: claim`）：`s3nomi-recovery-kit.s3nomi-kit` 会将随机 256 位保险库加密密钥（`vk`）和您的 S3 凭据以未加密形式直接写入磁盘。任何拥有此文件的人都无需口令即可解锁您的保险库。请使用“另存为”直接保存到 U 盘或外部设备，避免留存在当前设备上（不支持直接“另存为”选择器的 Firefox/Safari 会回退到浏览器下载，请立即移出 `Downloads`）。不要与上方选项 A（口令设置）混用。",
+    kit_recovery_disk_warning: "磁盘密钥警告（`m: claim`）：`s3nomi-recovery-kit.s3nomi-kit` 会将 256 位保险库密钥（`vk`）和 S3 凭据以未加密形式直接写入磁盘 — 持有此文件者无需口令即可解锁您的保险库。请“另存为”至 U 盘（若自动下载，请立即移出 `Downloads`）。不要与选项 A 混用。",
     kit_recovery_dl_ok_msg: "已保存 `s3nomi-recovery-kit.s3nomi-kit` — 若浏览器回退下载至 `Downloads`，请立即移至加密或离线存储（权限 0600）。",
     kit_recovery_dl_blocked_msg: "保存 `s3nomi-recovery-kit.s3nomi-kit` 被阻止或失败 — 请再次点击“将完整恢复套件另存为…”并选择可写文件夹或可移动 U 盘。请勿用选项 A 的设置令牌替代（它不包含 `vk`）。",
     pair_h3: "直接与 s3nomi App 或 CLI 配对（`SLOT4-SAS4-PIN4`）",
@@ -1144,10 +1144,10 @@ static WELCOME_RU: WelcomeCopy = WelcomeCopy {
     renewal_h2_secretless: "Сводка продления",
     renewal_duration_label: "Начислено хранилища",
     preclaim_h1: "Ваш аккаунт s3nomi готов",
-    preclaim_lead: "Ваш бакет S3 и ключ доступа активны. Для защиты учётных данных от предзагрузки браузера и сканеров ссылок ваш `AWS_SECRET_ACCESS_KEY` удерживается, пока вы явно не откроете его ниже.",
+    preclaim_lead: "Ваш бакет S3 и ключ доступа активны. `AWS_SECRET_ACCESS_KEY` скрыт от сканеров ссылок, пока вы не нажмёте ниже.",
     account_metadata_h2: "Метаданные аккаунта S3",
     one_time_claim_h3: "Одноразовое получение секретного ключа",
-    one_time_secret_ready_note: "Нажатие любой кнопки запрашивает ваш `AWS_SECRET_ACCESS_KEY` один раз и безвозвратно стирает его с нашего сервера. Подготовьте менеджер паролей или файл `.env` перед нажатием — и сохраните `Tenant ID` вместе с мастер-парольной фразой, если используете приложение s3nomi.",
+    one_time_secret_ready_note: "Нажатие любой кнопки запрашивает `AWS_SECRET_ACCESS_KEY` один раз и безвозвратно стирает его с сервера. Подготовьте менеджер паролей и сохраните `Tenant ID` с мастер-парольной фразой для `s3nomi_app`.",
     reveal_secret_btn: "Показать одноразовый секретный ключ",
     revealing_secret_btn: "Открытие секретного ключа…",
     download_env_btn: "Скачать s3nomi-credentials.env",
@@ -1178,17 +1178,17 @@ static WELCOME_RU: WelcomeCopy = WelcomeCopy {
     download_app_vault_btn: "Скачать приложение s3nomi / Web-хранилище",
     revealed_page_title: "Ваши учётные данные s3nomi — s3nomi",
     revealed_h1: "Ваши учётные данные s3nomi",
-    revealed_alert: "Сохраните ваш `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` и `Tenant ID` прямо сейчас, прежде чем закрыть или покинуть эту вкладку — этот секретный ключ показывается один раз и уже безвозвратно удалён с нашего сервера. s3nomi придерживается принципа нулевого разглашения и никогда не отправляет секретный ключ по email. Держите `AWS_ACCESS_KEY_ID` под рукой — он также понадобится при покупке пакетов квоты 10 GiB.",
+    revealed_alert: "Сохраните `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` и `Tenant ID` до ухода со страницы — секретный ключ показан один раз и навсегда удалён с сервера. s3nomi работает с нулевым разглашением и никогда не отправляет его по email. Сохраните `AWS_ACCESS_KEY_ID` для пополнений по 10 GiB.",
     revealed_card_h2: "Аккаунт S3 и ключи доступа",
     copy_env_btn: "Копировать экспорт .env",
     copy_cli_btn: "Копировать команды CLI",
     quickstart_cli_h3: "Быстрый старт с AWS CLI",
     cli_pre_aria: "Переменные окружения AWS CLI и команда загрузки",
-    confirm_saved_checkbox: "Я сохранил свой одноразовый `AWS_SECRET_ACCESS_KEY` и `Tenant ID` в надёжном месте.",
+    confirm_saved_checkbox: "Одноразовый `AWS_SECRET_ACCESS_KEY` и `Tenant ID` сохранены в надёжном месте.",
     confirm_saved_recorded: "Подтверждение сохранено. Теперь можно безопасно покинуть эту страницу.",
     confirm_saved_guard_active: "Предупреждения о случайном закрытии вкладки и переходе по ссылкам остаются активными, пока вы не отметите этот флажок.",
     back_home_confirm_above_btn: "На главную (сначала подтвердите сохранение выше)",
-    confirm_leave_summary: "Я сохранил AWS_SECRET_ACCESS_KEY и Tenant ID…",
+    confirm_leave_summary: "Одноразовый AWS_SECRET_ACCESS_KEY и Tenant ID сохранены…",
     confirm_leave_fine: "Уход с этой страницы навсегда закроет одноразовый просмотр секретного ключа.",
     dl_ok_msg: "Файл s3nomi-credentials.env скачан (сохраните права доступа 0600).",
     dl_blocked_msg: "Браузер заблокировал автозагрузку — используйте «Копировать экспорт .env».",
@@ -1201,7 +1201,7 @@ static WELCOME_RU: WelcomeCopy = WelcomeCopy {
     app_field_sk: "AWS Secret Access Key",
     app_field_passphrase: "Клиентская мастер-парольная фраза",
     app_field_passphrase_desc: "Выберите надёжную парольную фразу (подтверждается дважды через `Confirm Passphrase` при первом подключении для инициализации `.s3nomi-vault-canary.v3`), затем нажмите Подключиться к шлюзу.",
-    app_quickstart_connect_note: "Нажмите Подключиться к шлюзу — не нажимайте «Start Local s3nomi Server» (локальная утилита разработчика) и не шифруйте файлы заранее через `age` при загрузке через `s3nomi_app` или `s3nomi-cli` (оба шифруют на лету 8 MiB STREAM ChaCha20-Poly1305, `S3N\\x03`).",
+    app_quickstart_connect_note: "Нажмите Подключиться к шлюзу — не «Start Local s3nomi Server» (утилита разработчика). Не шифруйте файлы через `age`; `s3nomi_app` и `s3nomi-cli` шифруют на лету (8 MiB STREAM ChaCha20-Poly1305, `S3N\\x03`).",
     app_quickstart_privacy_note: "Приватность путей и ключей: и `s3nomi_app`, и `s3nomi-cli` (`audit-web`, `self-verify`) используют единое SIV-шифрование путей с сохранением префиксов без конфликтов GUI/CLI рядом с вашим непрозрачным бакетом `sn-<16-char-base32>`. Используете сторонние S3-утилиты? Настройте `rclone crypt` (`filename_encryption = standard` EME) и флаг `--require-opaque-keys` для непрозрачности ключей объектов, и отдавайте предпочтение гибридным получателям `age-keygen -pq` (`age1pq1...`) `X25519 + ML-KEM-768`.",
     app_download_new_tab_btn: "Скачать приложение s3nomi (новая вкладка)",
     app_webvault_new_tab_btn: "Открыть Web-хранилище (новая вкладка)",
@@ -1235,17 +1235,17 @@ static WELCOME_RU: WelcomeCopy = WelcomeCopy {
     claim_err_daemon_after: " и попробуйте снова через мгновение.",
     claim_err_durable_before_ref: "Не удалось надёжно сохранить факт получения секрета прямо сейчас (код ",
     download_kit_btn: "Скачать набор подключения (.s3nomi-kit)",
-    preclaim_zerojs_kit_note: "Наборы подключения без JS (`m: conn`) не содержат `vk` для настройки по парольной фразе: вы задаёте свою парольную фразу хранилища в `s3nomi_app` (запечатывая зашифрованный `.s3nomi-profile.v3` локально без хранения незашифрованных ключей на диске). Сохраните `Tenant ID` вместе с парольной фразой.",
+    preclaim_zerojs_kit_note: "Наборы без JS (`m: conn`) не содержат `vk` для настройки по парольной фразе: задайте фразу в `s3nomi_app` (запечатывает `.s3nomi-profile.v3` локально без незашифрованных ключей на диске) и сохраните `Tenant ID` вместе с ней.",
     kit_h2: "Настройка приложения в 1 клик и набор хранилища",
     kit_mode_legend: "Выберите режим подключения",
-    kit_mode_claim_label: "Безпарольный режим повышенной защиты (`m: claim`, рекомендуется)",
+    kit_mode_claim_label: "Режим повышенной защиты без ключей (`m: claim`, рекомендуется)",
     kit_mode_claim_hint: "Ваш 256-битный `Vault Key` (`vk`) был создан строго в ОЗУ браузера и никогда не передавался на `s3nomi_site` или `s3nomi`.",
     kit_mode_conn_label: "Режим мастер-парольной фразы / стороннего S3 CLI (`m: conn`)",
     kit_mode_conn_hint: "Не включает `vk`, чтобы вы могли локально задать мастер-парольную фразу или использовать сторонний S3 CLI.",
     kit_pm_legend: "Режим приватности путей файлов (`pm`)",
     kit_pm_siv_label: "Шифрованные имена файлов (`pm: siv`, по умолчанию — рекомендуется для `s3nomi_app` и `s3nomi-cli`)",
     kit_pm_cleartext_label: "Открытые пути объектов (`pm: cleartext`, совместимость со сторонним S3 CLI)",
-    kit_conn_no_vk_warning: "Настройка по парольной фразе (`m: conn`): этот QR-код, токен и набор подключения содержат ваши учётные данные S3 БЕЗ ключа шифрования хранилища (`vk` отсутствует). Вы задаёте собственную парольную фразу внутри `s3nomi_app` (запечатывая зашифрованный `.s3nomi-profile.v3` локально на устройстве без хранения незашифрованных ключей на диске). Сохраните `Tenant ID` вместе с парольной фразой и сканируйте через `s3nomi_app` или локальную камеру — не вставляйте и не ищите токены в облачных поисковиках.",
+    kit_conn_no_vk_warning: "Настройка по парольной фразе (`m: conn`): только учётные данные S3 (`vk` отсутствует). Задайте фразу в `s3nomi_app` (запечатывает `.s3nomi-profile.v3` локально без ключа на диске) и сохраните `Tenant ID` вместе с ней. Сканируйте локально — не вставляйте токены в поисковики.",
     kit_download_recovery_btn: "Сохранить полный набор восстановления как…",
     kit_download_conn_btn: "Скачать s3nomi-connection-kit.s3nomi-kit",
     kit_copy_token_btn: "Копировать токен настройки",
@@ -1267,7 +1267,7 @@ static WELCOME_RU: WelcomeCopy = WelcomeCopy {
     kit_either_or_note: "Выберите ЛИБО вариант А (настройка по парольной фразе), ЛИБО вариант Б (полный набор восстановления) для этого хранилища — они выводят разные ключи шифрования, поэтому не смешивайте оба варианта в одном хранилище.",
     kit_section_a_h3: "Вариант А — Настройка по парольной фразе (запечатанный локальный профиль, без ключа на диске)",
     kit_section_b_h3: "Вариант Б — Полный набор восстановления (встроенный ключ хранилища на диске)",
-    kit_recovery_disk_warning: "Предупреждение о ключе на диске (`m: claim`): `s3nomi-recovery-kit.s3nomi-kit` записывает случайный 256-битный ключ шифрования хранилища (`vk`) и ваши учётные данные S3 в незашифрованном виде прямо на диск. Любой, кто получит этот файл, сможет открыть ваше хранилище без парольной фразы. Используйте «Сохранить как…», чтобы записать файл напрямую на USB-накопитель или внешнее устройство без сохранения на текущем компьютере (Firefox/Safari без прямого диалога сохранения могут использовать обычную загрузку — сразу перенесите файл из `Downloads`). Не совмещайте с вариантом А (настройка по парольной фразе) выше.",
+    kit_recovery_disk_warning: "Предупреждение о ключе на диске (`m: claim`): `s3nomi-recovery-kit.s3nomi-kit` записывает 256-битный ключ (`vk`) и данные S3 незашифрованными прямо на диск — любой с этим файлом сможет открыть хранилище без парольной фразы. Сохраните на USB-накопитель (при автозагрузке сразу перенесите из `Downloads`). Не совмещайте с вариантом А.",
     kit_recovery_dl_ok_msg: "Файл `s3nomi-recovery-kit.s3nomi-kit` сохранён — если браузер использовал папку `Downloads`, немедленно перенесите его в зашифрованное или офлайн-хранилище (права 0600).",
     kit_recovery_dl_blocked_msg: "Сохранение `s3nomi-recovery-kit.s3nomi-kit` было заблокировано или завершилось с ошибкой — снова нажмите «Сохранить полный набор восстановления как…» и выберите доступную для записи папку или съёмный USB-накопитель. Не заменяйте его токеном настройки из варианта А (в нём нет `vk`).",
     pair_h3: "Прямая привязка к s3nomi App или CLI (`SLOT4-SAS4-PIN4`)",
@@ -1294,7 +1294,7 @@ static WELCOME_HI: WelcomeCopy = WelcomeCopy {
     suspense_h1: "आपका s3nomi खाता तैयार किया जा रहा है…",
     suspense_lead: "आपके Stripe चेकआउट सत्र का सत्यापन किया जा रहा है और आपके स्टोरेज क्रेडेंशियल तैयार किए जा रहे हैं…",
     missing_h1: "धन्यवाद",
-    missing_lead: "Stripe Checkout पूरा करने के बाद, आपको अपने `session_id` के साथ यहाँ रीडायरेक्ट किया जाता है ताकि आप सीधे स्क्रीन पर अपनी `AWS_ACCESS_KEY_ID` और `AWS_SECRET_ACCESS_KEY` देख और कॉपी कर सकें।",
+    missing_lead: "Stripe Checkout पूरा करने के बाद, आपको अपने `session_id` के साथ यहाँ रीडायरेक्ट किया जाता है ताकि आप सीधे स्क्रीन पर अपना `AWS_ACCESS_KEY_ID` और अपनी `AWS_SECRET_ACCESS_KEY` देख और कॉपी कर सकें।",
     saved_ticket_region_aria: "सहेजा गया क्लेम टिकट",
     saved_ticket_h2: "सहेजा गया क्लेम टिकट मिला",
     saved_ticket_lead: "इस ब्राउज़र सत्र में आपके हाल के चेकआउट का एक सहेजा गया क्लेम टिकट प्रतीक्षारत है:",
@@ -1358,10 +1358,10 @@ static WELCOME_HI: WelcomeCopy = WelcomeCopy {
     renewal_h2_secretless: "नवीनीकरण सारांश",
     renewal_duration_label: "क्रेडिट किया गया स्टोरेज",
     preclaim_h1: "आपका s3nomi खाता तैयार है",
-    preclaim_lead: "आपका S3 बकेट और एक्सेस कुंजी सक्रिय हैं। आपके क्रेडेंशियल को ब्राउज़र प्रीफ़ेचिंग और लिंक स्कैनर से बचाने के लिए, आपकी `AWS_SECRET_ACCESS_KEY` तब तक सुरक्षित रखी जाती है जब तक आप नीचे इसे स्पष्ट रूप से प्रकट नहीं करते।",
+    preclaim_lead: "आपका S3 बकेट और एक्सेस कुंजी सक्रिय हैं। नीचे क्लिक करने तक आपकी `AWS_SECRET_ACCESS_KEY` लिंक स्कैनर से छिपी रहती है।",
     account_metadata_h2: "S3 खाता मेटाडेटा",
     one_time_claim_h3: "एक-बार का सीक्रेट कुंजी क्लेम",
-    one_time_secret_ready_note: "दोनों में से किसी भी बटन पर क्लिक करने से आपकी `AWS_SECRET_ACCESS_KEY` एक बार क्लेम होती है और हमारे सर्वर से स्थायी रूप से मिटा दी जाती है। क्लिक करने से पहले अपना पासवर्ड मैनेजर या `.env` फ़ाइल तैयार रखें — और यदि आप s3nomi ऐप का उपयोग कर रहे हैं तो अपने मास्टर पासफ़्रेज़ के साथ अपना `Tenant ID` भी सहेजें।",
+    one_time_secret_ready_note: "किसी भी बटन पर क्लिक करते ही `AWS_SECRET_ACCESS_KEY` एक बार क्लेम होकर सर्वर से स्थायी रूप से मिट जाती है। अपना पासवर्ड मैनेजर तैयार रखें और `s3nomi_app` के लिए मास्टर पासफ़्रेज़ के साथ अपना `Tenant ID` सहेजें।",
     reveal_secret_btn: "एक-बार की सीक्रेट कुंजी दिखाएं",
     revealing_secret_btn: "सीक्रेट कुंजी दिखाई जा रही है…",
     download_env_btn: "s3nomi-credentials.env डाउनलोड करें",
@@ -1388,21 +1388,21 @@ static WELCOME_HI: WelcomeCopy = WelcomeCopy {
     active_h1: "आपका s3nomi खाता सक्रिय है",
     already_claimed_note: "ज़ीरो-नॉलेज सुरक्षा के लिए, आपकी `AWS_SECRET_ACCESS_KEY` केवल एक बार दिखाई जाती है और इसे पहले ही क्लेम करके हमारे सर्वर से स्थायी रूप से मिटा दिया गया है।",
     expired_unclaimed_note: "ज़ीरो-नॉलेज सुरक्षा के लिए, आपकी `AWS_SECRET_ACCESS_KEY` केवल एक बार दिखाई जाती है, इसे एक-बार की सुरक्षा अवधि में क्लेम नहीं किया गया था और हमारे सर्वर से स्थायी रूप से मिटा दिया गया है।",
-    compacted_note: "इस ऐतिहासिक चेकआउट सत्र का विस्तृत ऑनबोर्डिंग मेटाडेटा वेब सर्वर से संग्रहीत (archive) कर दिया गया है। आपका S3 बकेट और मौजूदा क्रेडेंशियल गेटवे पर सक्रिय हैं।",
+    compacted_note: "इस ऐतिहासिक चेकआउट सत्र का विस्तृत ऑनबोर्डिंग मेटाडेटा वेब सर्वर से आर्काइव कर दिया गया है। आपका S3 बकेट और मौजूदा क्रेडेंशियल गेटवे पर सक्रिय हैं।",
     download_app_vault_btn: "s3nomi ऐप / वेब वॉल्ट डाउनलोड करें",
     revealed_page_title: "आपके s3nomi क्रेडेंशियल — s3nomi",
     revealed_h1: "आपके s3nomi क्रेडेंशियल",
-    revealed_alert: "इस टैब को बंद करने या यहाँ से जाने से पहले अभी अपनी `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` और `Tenant ID` सहेज लें — यह सीक्रेट कुंजी केवल एक बार दिखाई जाती है और अब हमारे सर्वर से स्थायी रूप से मिटा दी गई है। s3nomi ज़ीरो-नॉलेज है और कभी भी आपकी सीक्रेट कुंजी ईमेल नहीं करता। अपनी `AWS_ACCESS_KEY_ID` संभाल कर रखें — 10 GiB कोटा टॉप-अप खरीदते समय भी आप इसका उपयोग करेंगे।",
+    revealed_alert: "जाने से पहले अपना `AWS_ACCESS_KEY_ID`, `Tenant ID` और अपनी `AWS_SECRET_ACCESS_KEY` सहेज लें — यह सीक्रेट कुंजी केवल एक बार दिखती है और सर्वर से स्थायी रूप से मिटा दी गई है। s3nomi शून्य-ज्ञान है और इसे कभी ईमेल नहीं करता। 10 GiB टॉप-अप के लिए अपना `AWS_ACCESS_KEY_ID` सुरक्षित रखें।",
     revealed_card_h2: "S3 खाता और एक्सेस कुंजियाँ",
     copy_env_btn: ".env एक्सपोर्ट कॉपी करें",
     copy_cli_btn: "CLI कमांड कॉपी करें",
     quickstart_cli_h3: "AWS CLI के साथ त्वरित प्रारंभ",
     cli_pre_aria: "AWS CLI वातावरण चर और अपलोड कमांड",
-    confirm_saved_checkbox: "मैंने अपनी एक-बार की `AWS_SECRET_ACCESS_KEY` और `Tenant ID` को एक सुरक्षित स्थान पर सहेज लिया है।",
+    confirm_saved_checkbox: "मैंने अपनी एक-बार की `AWS_SECRET_ACCESS_KEY` और अपना `Tenant ID` सुरक्षित स्थान पर सहेज लिए हैं।",
     confirm_saved_recorded: "पुष्टि दर्ज कर ली गई है। अब आप सुरक्षित रूप से इस पृष्ठ से जा सकते हैं।",
     confirm_saved_guard_active: "जब तक आप इस बॉक्स को चेक नहीं करते, तब तक आकस्मिक टैब-बंद और लिंक नेविगेशन चेतावनियाँ सक्रिय रहेंगी।",
     back_home_confirm_above_btn: "होम पर लौटें (ऊपर सहेजे जाने की पुष्टि करें)",
-    confirm_leave_summary: "मैंने अपनी AWS_SECRET_ACCESS_KEY और Tenant ID सहेज ली है…",
+    confirm_leave_summary: "मैंने अपनी AWS_SECRET_ACCESS_KEY और अपना Tenant ID सहेज लिए हैं…",
     confirm_leave_fine: "इस पृष्ठ को छोड़ने से आपका एक-बार का सीक्रेट दृश्य स्थायी रूप से बंद हो जाएगा।",
     dl_ok_msg: "s3nomi-credentials.env डाउनलोड हो गई (अनुमतियाँ 0600 रखें)।",
     dl_blocked_msg: "ब्राउज़र ने स्वचालित डाउनलोड अवरुद्ध किया — इसके बजाय \".env एक्सपोर्ट कॉपी करें\" का उपयोग करें।",
@@ -1415,7 +1415,7 @@ static WELCOME_HI: WelcomeCopy = WelcomeCopy {
     app_field_sk: "AWS Secret Access Key",
     app_field_passphrase: "क्लाइंट-साइड मास्टर पासफ़्रेज़",
     app_field_passphrase_desc: "एक मज़बूत पासफ़्रेज़ चुनें (`.s3nomi-vault-canary.v3` को प्रारंभ करने के लिए पहली बार कनेक्ट करते समय `Confirm Passphrase` के माध्यम से दो बार पुष्टि करें), फिर गेटवे से कनेक्ट करें पर क्लिक करें।",
-    app_quickstart_connect_note: "गेटवे से कनेक्ट करें पर क्लिक करें — \"Start Local s3nomi Server\" (स्थानीय डेवलपर उपयोगिता) पर क्लिक न करें, और `s3nomi_app` या साझा-कोर `s3nomi-cli` से अपलोड करते समय फ़ाइलों को पहले से `age` से एन्क्रिप्ट न करें (दोनों 8 MiB STREAM ChaCha20-Poly1305, `S3N\\x03` से इन-प्लेस एन्क्रिप्ट करते हैं)।",
+    app_quickstart_connect_note: "गेटवे से कनेक्ट करें चुनें — \"Start Local s3nomi Server\" नहीं (स्थानीय डेव टूल)। `age` से पहले एन्क्रिप्ट न करें; `s3nomi_app` और `s3nomi-cli` इन-प्लेस एन्क्रिप्ट करते हैं (8 MiB STREAM ChaCha20-Poly1305, `S3N\\x03`)।",
     app_quickstart_privacy_note: "पाथ और कुंजी गोपनीयता: `s3nomi_app` और `s3nomi-cli` (`audit-web`, `self-verify`) दोनों आपके अपारदर्शी `sn-<16-char-base32>` बकेट के साथ शून्य GUI/CLI पाथ टकराव वाली प्रीफ़िक्स-संरक्षित SIV पाथ एन्क्रिप्शन साझा करते हैं। बाहरी S3 टूल उपयोग कर रहे हैं? ऑब्जेक्ट कुंजियों को अपारदर्शी रखने के लिए `rclone crypt` (`filename_encryption = standard` EME) और वैकल्पिक `--require-opaque-keys` जोड़ें, तथा हाइब्रिड `X25519 + ML-KEM-768` प्राप्तकर्ताओं `age-keygen -pq` (`age1pq1...`) को प्राथमिकता दें।",
     app_download_new_tab_btn: "s3nomi ऐप डाउनलोड करें (नया टैब)",
     app_webvault_new_tab_btn: "वेब वॉल्ट लॉन्च करें (नया टैब)",
@@ -1449,7 +1449,7 @@ static WELCOME_HI: WelcomeCopy = WelcomeCopy {
     claim_err_daemon_after: " और कुछ क्षण बाद पुनः प्रयास करें।",
     claim_err_durable_before_ref: "हम अभी आपके सीक्रेट क्लेम को स्थायी रूप से दर्ज नहीं कर सके (संदर्भ ",
     download_kit_btn: "कनेक्शन किट डाउनलोड करें (.s3nomi-kit)",
-    preclaim_zerojs_kit_note: "ज़ीरो-JS कनेक्शन किट (`m: conn`) में पासफ़्रेज़ सेटअप के लिए `vk` नहीं होता है — आप `s3nomi_app` के अंदर अपना वॉल्ट पासफ़्रेज़ चुनते हैं (जो डिस्क पर अनएन्क्रिप्टेड कुंजी सहेजे बिना एक एन्क्रिप्टेड `.s3nomi-profile.v3` स्थानीय रूप से सील करता है)। अपने पासफ़्रेज़ के साथ `Tenant ID` भी सहेजें।",
+    preclaim_zerojs_kit_note: "ज़ीरो-JS किट (`m: conn`) में पासफ़्रेज़ सेटअप के लिए `vk` नहीं होता: `s3nomi_app` में पासफ़्रेज़ चुनें (डिस्क पर सादी कुंजी रखे बिना `.s3nomi-profile.v3` स्थानीय रूप से सील होता है) और अपना `Tenant ID` साथ सहेजें।",
     kit_h2: "1-क्लिक ऐप सेटअप और वॉल्ट किट",
     kit_mode_legend: "ऑनबोर्डिंग मोड चुनें",
     kit_mode_claim_label: "कीलेस उच्च-सुरक्षा मोड (`m: claim`, अनुशंसित)",
@@ -1459,7 +1459,7 @@ static WELCOME_HI: WelcomeCopy = WelcomeCopy {
     kit_pm_legend: "फ़ाइलनाम पाथ गोपनीयता मोड (`pm`)",
     kit_pm_siv_label: "एन्क्रिप्टेड फ़ाइलनाम (`pm: siv`, डिफ़ॉल्ट — `s3nomi_app` और `s3nomi-cli` के लिए अनुशंसित)",
     kit_pm_cleartext_label: "स्पष्ट-पाठ ऑब्जेक्ट पाथ (`pm: cleartext`, बाहरी S3 CLI संगतता)",
-    kit_conn_no_vk_warning: "पासफ़्रेज़ सेटअप (`m: conn`): इस सेटअप QR, सेटअप टोकन और कनेक्शन किट में आपके S3 क्रेडेंशियल हैं लेकिन वॉल्ट एन्क्रिप्शन कुंजी नहीं है (`vk` अनुपस्थित)। आप `s3nomi_app` के अंदर अपना वॉल्ट पासफ़्रेज़ चुनते हैं (डिस्क पर अनएन्क्रिप्टेड वॉल्ट कुंजियाँ रखे बिना डिवाइस पर एन्क्रिप्टेड `.s3nomi-profile.v3` सील होता है)। अपने पासफ़्रेज़ के साथ `Tenant ID` सहेजें, और `s3nomi_app` या स्थानीय कैमरे से स्कैन करें — क्लाउड सर्च इंजन में टोकन पेस्ट या खोजें नहीं।",
+    kit_conn_no_vk_warning: "पासफ़्रेज़ सेटअप (`m: conn`): केवल S3 क्रेडेंशियल (`vk` अनुपस्थित)। `s3nomi_app` में पासफ़्रेज़ चुनें (बिना डिस्क कुंजी के `.s3nomi-profile.v3` सील होता है) और अपना `Tenant ID` साथ सहेजें। स्थानीय रूप से स्कैन करें — टोकन सर्च इंजन में पेस्ट न करें।",
     kit_download_recovery_btn: "पूर्ण रिकवरी किट इस रूप में सहेजें…",
     kit_download_conn_btn: "s3nomi-connection-kit.s3nomi-kit डाउनलोड करें",
     kit_copy_token_btn: "ऐप सेटअप टोकन कॉपी करें",
@@ -1481,7 +1481,7 @@ static WELCOME_HI: WelcomeCopy = WelcomeCopy {
     kit_either_or_note: "इस वॉल्ट के लिए या तो विकल्प A (पासफ़्रेज़ सेटअप) चुनें या विकल्प B (पूर्ण रिकवरी किट) — ये अलग-अलग वॉल्ट एन्क्रिप्शन कुंजियाँ उत्पन्न करते हैं, इसलिए एक ही वॉल्ट पर दोनों को न मिलाएं।",
     kit_section_a_h3: "विकल्प A — पासफ़्रेज़ सेटअप (सीलबंद स्थानीय प्रोफ़ाइल, डिस्क पर कोई कुंजी नहीं)",
     kit_section_b_h3: "विकल्प B — पूर्ण रिकवरी किट (डिस्क पर अंतर्निहित वॉल्ट कुंजी)",
-    kit_recovery_disk_warning: "डिस्क-कुंजी चेतावनी (`m: claim`): `s3nomi-recovery-kit.s3nomi-kit` एक रैंडम 256-बिट वॉल्ट एन्क्रिप्शन कुंजी (`vk`) और आपके S3 क्रेडेंशियल सीधे आपकी डिस्क पर अनएन्क्रिप्टेड रूप से लिखता है। इस फ़ाइल वाला कोई भी व्यक्ति बिना पासफ़्रेज़ के आपका वॉल्ट खोल सकता है। इस डिवाइस पर सहेजे बिना सीधे USB ड्राइव या बाहरी डिवाइस में रखने के लिए “इस रूप में सहेजें” (Save As) का उपयोग करें (सीधे Save As पिकर के बिना Firefox/Safari ब्राउज़र डाउनलोड का उपयोग कर सकते हैं — इसे तुरंत `Downloads` से हटाएं)। इसे ऊपर दिए विकल्प A (पासफ़्रेज़ सेटअप) के साथ न मिलाएं।",
+    kit_recovery_disk_warning: "डिस्क-कुंजी चेतावनी (`m: claim`): `s3nomi-recovery-kit.s3nomi-kit` 256-बिट वॉल्ट कुंजी (`vk`) और S3 क्रेडेंशियल अनएन्क्रिप्टेड सीधे डिस्क पर लिखता है — इस फ़ाइल वाला कोई भी व्यक्ति बिना पासफ़्रेज़ वॉल्ट खोल सकता है। सीधे USB ड्राइव पर सहेजें (ऑटो-डाउनलोड होने पर तुरंत `Downloads` से हटाएं)। विकल्प A के साथ न मिलाएं।",
     kit_recovery_dl_ok_msg: "`s3nomi-recovery-kit.s3nomi-kit` सहेजा गया — यदि ब्राउज़र ने इसे `Downloads` में डाउनलोड किया है, तो इसे तुरंत एन्क्रिप्टेड या ऑफ़लाइन स्टोरेज में ले जाएं (अनुमतियाँ 0600)।",
     kit_recovery_dl_blocked_msg: "`s3nomi-recovery-kit.s3nomi-kit` सहेजना अवरुद्ध या विफल हो गया — \"पूर्ण रिकवरी किट इस रूप में सहेजें…\" पर फिर से क्लिक करें और एक लिखने योग्य फ़ोल्डर या रिमूवेबल USB ड्राइव चुनें। इसके स्थान पर विकल्प A के सेटअप टोकन का उपयोग न करें (इसमें `vk` नहीं होता)।",
     pair_h3: "s3nomi App या CLI से सीधे पेयर करें (`SLOT4-SAS4-PIN4`)",
@@ -1601,9 +1601,12 @@ pub fn format_rate_limited_lead(locale: SiteLocale, retry_secs: u64) -> String {
         SiteLocale::Zh => format!(
             "结账状态查询暂时触发速率限制；我们将在约 {retry_secs} 秒后自动重试。请保持本页面打开。"
         ),
-        SiteLocale::Ru => format!(
-            "Проверки статуса оплаты временно ограничены по частоте; мы автоматически повторим попытку примерно через {retry_secs} секунд. Пожалуйста, не закрывайте эту страницу."
-        ),
+        SiteLocale::Ru => {
+            let word = super::pricing::ru_seconds_word(retry_secs);
+            format!(
+                "Проверки статуса оплаты временно ограничены по частоте; мы автоматически повторим попытку примерно через {retry_secs} {word}. Пожалуйста, не закрывайте эту страницу."
+            )
+        }
         SiteLocale::Hi => format!(
             "चेकआउट स्थिति जांच अस्थायी रूप से दर-सीमित है; हम लगभग {retry_secs} सेकंड में स्वतः पुनः प्रयास करेंगे। कृपया इस पृष्ठ को खुला रखें।"
         ),
@@ -1670,7 +1673,7 @@ pub fn format_claim_err_rate_limited(locale: SiteLocale, secs: u64) -> String {
             "Too many claim attempts from this address. Please wait {secs} seconds and try again—your secret key was not burned."
         ),
         SiteLocale::Es => format!(
-            "Demasiados intentos de reclamo desde esta dirección. Espera {secs} segundos e intenta de nuevo—tu clave secreta no fue quemada."
+            "Demasiados intentos de reclamo desde esta dirección. Espera {secs} segundos e intenta de nuevo—tu clave secreta no fue consumida."
         ),
         SiteLocale::Ar => format!(
             "محاولات مطالبة كثيرة جداً من هذا العنوان. يرجى الانتظار {secs} ثانية ثم المحاولة مرة أخرى — لم يتم إتلاف مفتاحك السري."
@@ -1678,9 +1681,12 @@ pub fn format_claim_err_rate_limited(locale: SiteLocale, secs: u64) -> String {
         SiteLocale::Zh => {
             format!("来自此地址的认领尝试过多。请等待 {secs} 秒后再试 — 您的秘密密钥未被销毁。")
         }
-        SiteLocale::Ru => format!(
-            "Слишком много попыток получения с этого адреса. Подождите {secs} секунд и попробуйте снова — ваш секретный ключ не был уничтожен."
-        ),
+        SiteLocale::Ru => {
+            let word = super::pricing::ru_seconds_word(secs);
+            format!(
+                "Слишком много попыток получения с этого адреса. Подождите {secs} {word} и попробуйте снова — ваш секретный ключ не был уничтожен."
+            )
+        }
         SiteLocale::Hi => format!(
             "इस पते से क्लेम के बहुत अधिक प्रयास किए गए हैं। कृपया {secs} सेकंड प्रतीक्षा करें और पुनः प्रयास करें — आपकी सीक्रेट कुंजी नष्ट नहीं हुई है।"
         ),
@@ -1708,8 +1714,9 @@ pub fn format_claim_err_zerojs_rate_limited(locale: SiteLocale, secs: u64) -> St
             format!("来自此地址的请求过多。请等待 {secs} 秒后再试。")
         }
         SiteLocale::Ru => {
+            let word = super::pricing::ru_seconds_word(secs);
             format!(
-                "Слишком много запросов с этого адреса. Подождите {secs} секунд и попробуйте снова."
+                "Слишком много запросов с этого адреса. Подождите {secs} {word} и попробуйте снова."
             )
         }
         SiteLocale::Hi => {
@@ -1721,22 +1728,22 @@ pub fn format_claim_err_zerojs_rate_limited(locale: SiteLocale, secs: u64) -> St
 pub fn format_app_quickstart_salt_warning(locale: SiteLocale, tenant_id: &str) -> String {
     match locale {
         SiteLocale::En => format!(
-            "Back up your `Tenant ID` (`{tenant_id}`) and Master Passphrase together! The s3nomi app (v3 vault) derives its 256-bit Argon2id master key (`m = 64 MiB, t = 3, p = 1`) using a 16-byte salt bound to your exact case-sensitive `Tenant ID` (`s3nomi-v3-argon2id-tenant-salt`). Losing or changing either your `Tenant ID` or your Master Passphrase makes your encrypted vault objects permanently undecryptable."
+            "Save `Tenant ID` (`{tenant_id}`) and your Master Passphrase together! v3 vaults derive the 256-bit Argon2id key (`m = 64 MiB, t = 3, p = 1`) from your case-sensitive `Tenant ID` (`s3nomi-v3-argon2id-tenant-salt`). Losing or changing either makes your files permanently undecryptable."
         ),
         SiteLocale::Es => format!(
-            "Respalda tu `Tenant ID` (`{tenant_id}`) y tu Frase de Contraseña Maestra juntos. La app s3nomi (bóveda v3) deriva su clave maestra Argon2id de 256 bits (`m = 64 MiB, t = 3, p = 1`) usando una sal de 16 bytes vinculada a tu `Tenant ID` exacto sensible a mayúsculas (`s3nomi-v3-argon2id-tenant-salt`). Perder o cambiar tu `Tenant ID` o tu Frase de Contraseña Maestra vuelve tus objetos cifrados permanentemente indescifrables."
+            "Guarda juntos tu `Tenant ID` (`{tenant_id}`) y tu Frase de Contraseña Maestra. Las bóvedas v3 derivan la clave Argon2id de 256 bits (`m = 64 MiB, t = 3, p = 1`) con tu `Tenant ID` exacto sensible a mayúsculas (`s3nomi-v3-argon2id-tenant-salt`). Perder o cambiar cualquiera de los dos hace tus archivos permanentemente indescifrables."
         ),
         SiteLocale::Ar => format!(
-            "احتفظ بنسخة احتياطية من `Tenant ID` (`{tenant_id}`) وعبارة المرور الرئيسية معاً! يشتق تطبيق s3nomi (خزنة v3) مفتاحه الرئيسي Argon2id ذو 256 بت (`m = 64 MiB, t = 3, p = 1`) باستخدام ملح من 16 بايت مرتبط بـ `Tenant ID` الدقيق الحساس لحالة الأحرف (`s3nomi-v3-argon2id-tenant-salt`). يؤدي فقدان أو تغيير أي من `Tenant ID` أو عبارة المرور الرئيسية إلى تعذر فك تشفير كائنات خزنتك نهائياً."
+            "احفظ `Tenant ID` (`{tenant_id}`) وعبارة المرور الرئيسية معاً! تشتق خزنة v3 مفتاح Argon2id بطول 256 بت (`m = 64 MiB, t = 3, p = 1`) من `Tenant ID` الحساس لحالة الأحرف (`s3nomi-v3-argon2id-tenant-salt`). فقدان أو تغيير أي منهما يمنع فك تشفير ملفاتك نهائياً."
         ),
         SiteLocale::Zh => format!(
-            "请将您的 `Tenant ID`（`{tenant_id}`）与主口令一同备份！s3nomi 应用（v3 保险库）使用绑定到您精确区分大小写的 `Tenant ID` 的 16 字节盐值（`s3nomi-v3-argon2id-tenant-salt`）派生其 256 位 Argon2id 主密钥（`m = 64 MiB, t = 3, p = 1`）。丢失或更改 `Tenant ID` 或主口令中的任何一项，都会导致加密保险库对象永久无法解密。"
+            "请将 `Tenant ID`（`{tenant_id}`）与主口令一并备份！v3 保险库基于区分大小写的 `Tenant ID`（`s3nomi-v3-argon2id-tenant-salt`）派生 256 位 Argon2id 密钥（`m = 64 MiB, t = 3, p = 1`）。丢失或更改任一项都会导致文件永久无法解密。"
         ),
         SiteLocale::Ru => format!(
-            "Сохраните резервную копию `Tenant ID` (`{tenant_id}`) и мастер-парольной фразы вместе! Приложение s3nomi (хранилище v3) вычисляет 256-битный мастер-ключ Argon2id (`m = 64 MiB, t = 3, p = 1`), используя 16-байтовую соль, привязанную к вашему точному регистрозависимому `Tenant ID` (`s3nomi-v3-argon2id-tenant-salt`). Потеря или изменение `Tenant ID` либо мастер-парольной фразы навсегда сделает ваши зашифрованные объекты нерасшифровываемыми."
+            "Сохраните `Tenant ID` (`{tenant_id}`) и мастер-парольную фразу вместе! Хранилище v3 вычисляет 256-битный ключ Argon2id (`m = 64 MiB, t = 3, p = 1`) из регистрозависимого `Tenant ID` (`s3nomi-v3-argon2id-tenant-salt`). Потеря или изменение любого из них сделает файлы навсегда нерасшифровываемыми."
         ),
         SiteLocale::Hi => format!(
-            "अपना `Tenant ID` (`{tenant_id}`) और मास्टर पासफ़्रेज़ एक साथ बैकअप करें! s3nomi ऐप (v3 वॉल्ट) आपकी सटीक केस-संवेदी `Tenant ID` (`s3nomi-v3-argon2id-tenant-salt`) से बंधे 16-बाइट सॉल्ट का उपयोग करके अपनी 256-बिट Argon2id मास्टर कुंजी (`m = 64 MiB, t = 3, p = 1`) प्राप्त करता है। आपका `Tenant ID` या मास्टर पासफ़्रेज़ खोने या बदलने से आपके एन्क्रिप्टेड वॉल्ट ऑब्जेक्ट्स स्थायी रूप से डिक्रिप्ट न होने योग्य हो जाएंगे।"
+            "अपना `Tenant ID` (`{tenant_id}`) और मास्टर पासफ़्रेज़ साथ सहेजें! v3 वॉल्ट आपके सटीक केस-संवेदी `Tenant ID` (`s3nomi-v3-argon2id-tenant-salt`) से 256-बिट Argon2id कुंजी (`m = 64 MiB, t = 3, p = 1`) प्राप्त करता है। दोनों में से कोई खोने या बदलने पर फ़ाइलें हमेशा के लिए डिक्रिप्ट नहीं की जा सकेंगी।"
         ),
     }
 }
@@ -1744,22 +1751,22 @@ pub fn format_app_quickstart_salt_warning(locale: SiteLocale, tenant_id: &str) -
 pub fn format_app_quickstart_grover_note(locale: SiteLocale, web_app_url: &str) -> String {
     match locale {
         SiteLocale::En => format!(
-            "Grover passphrase bound & Web-Vault trust boundary: Under Grover's quantum search algorithm (`2^(n/2)`), 256-bit keys (`ChaCha20-Poly1305`, 256-bit keyless `Vault Key` / 24-word BIP-39 Recovery Kit, and `age-keygen -pq` `age1pq1...` recipients) retain 128-bit post-quantum security, whereas Master Passphrase Mode or `age -p` passphrases should carry ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words). Unlike native `s3nomi_app` and `s3nomi-cli` binaries (verified once offline against 2-of-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + the Autonomi `ML-DSA-65` `Pointer`), the browser Web Vault (`{web_app_url}`) inherently trusts the live HTTPS web origin on each load—high-assurance users should run `s3nomi-cli audit-web {web_app_url}` first or use verified native binaries."
+            "Quantum & Web-Vault note: For Grover (`2^(n/2)`) resistance, use ≥ 256 bits of entropy (≥ 20 random Diceware/EFF words) in Master Passphrase Mode or `age -p`. Unlike offline-verified native binaries (2-of-2 `Ed25519 + ML-DSA-65`), the Web Vault (`{web_app_url}`) trusts the live HTTPS origin on each load—run `s3nomi-cli audit-web {web_app_url}` first or use native binaries."
         ),
         SiteLocale::Es => format!(
-            "Límite de Grover para frases de contraseña y frontera de confianza de la Bóveda Web: Bajo el algoritmo de búsqueda cuántica de Grover (`2^(n/2)`), las claves de 256 bits (`ChaCha20-Poly1305`, `Vault Key` sin clave de 256 bits / Kit de Recuperación BIP-39 de 24 palabras y destinatarios `age-keygen -pq` `age1pq1...`) conservan 128 bits de seguridad poscuántica, mientras que las frases de contraseña en Modo Frase de Contraseña Maestra o `age -p` deben aportar ≥ 256 bits de entropía (≥ 20 palabras aleatorias Diceware/EFF). A diferencia de los binarios nativos `s3nomi_app` y `s3nomi-cli` (verificados una vez sin conexión frente a `release-manifest.v1.json` 2-de-2 `Ed25519 + ML-DSA-65` + el `Pointer` `ML-DSA-65` de Autonomi), la Bóveda Web del navegador (`{web_app_url}`) confía intrínsecamente en el origen web HTTPS activo en cada carga—los usuarios de alta seguridad deben ejecutar primero `s3nomi-cli audit-web {web_app_url}` o usar binarios nativos verificados."
+            "Nota cuántica y Bóveda Web: Para resistir a Grover (`2^(n/2)`), usa ≥ 256 bits de entropía (≥ 20 palabras aleatorias Diceware/EFF) en Modo Frase de Contraseña Maestra o `age -p`. A diferencia de los binarios nativos verificados sin conexión (2-de-2 `Ed25519 + ML-DSA-65`), la Bóveda Web (`{web_app_url}`) confía en el origen HTTPS activo en cada carga—ejecuta primero `s3nomi-cli audit-web {web_app_url}` o usa binarios nativos."
         ),
         SiteLocale::Ar => format!(
-            "حد غروفر لعبارة المرور وحدود الثقة لخزنة الويب: وفق خوارزمية البحث الكمي لغروفر (`2^(n/2)`), تحتفظ مفاتيح 256 بت (`ChaCha20-Poly1305`، و`Vault Key` ذو 256 بت بلا مفتاح / مجموعة الاسترداد BIP-39 من 24 كلمة، ومستلمو `age-keygen -pq` `age1pq1...`) بأمان ما بعد الكم قدره 128 بت، بينما ينبغي أن تحمل عبارات المرور في وضع عبارة المرور الرئيسية أو `age -p` إنتروبيا لا تقل عن 256 بت (≥ 20 كلمة عشوائية من Diceware/EFF). وعلى خلاف الملفات التنفيذية الأصلية `s3nomi_app` و`s3nomi-cli` (التي تُوثَّق مرة واحدة دون اتصال مقابل `release-manifest.v1.json` 2-من-2 `Ed25519 + ML-DSA-65` + `Pointer` `ML-DSA-65` على Autonomi)، فإن خزنة الويب في المتصفح (`{web_app_url}`) تثق بطبيعتها في أصل HTTPS الحي عند كل تحميل — يُنصح المستخدمون ذوو المتطلبات الأمنية العالية بتشغيل `s3nomi-cli audit-web {web_app_url}` أولاً أو استخدام الملفات التنفيذية الأصلية الموثقة."
+            "ملاحظة كمومية وخزنة الويب: لمقاومة غروفر (`2^(n/2)`)، استخدم إنتروبيا ≥ 256 بت (≥ 20 كلمة عشوائية من Diceware/EFF) في وضع عبارة المرور الرئيسية أو `age -p`. بخلاف الملفات التنفيذية الأصلية الموثقة دون اتصال (2-من-2 `Ed25519 + ML-DSA-65`)، تثق خزنة الويب (`{web_app_url}`) بأصل HTTPS الحي عند كل تحميل — شغّل `s3nomi-cli audit-web {web_app_url}` أولاً أو استخدم التطبيقات الأصلية."
         ),
         SiteLocale::Zh => format!(
-            "Grover 口令熵界限与 Web 保险库信任边界：在 Grover 量子搜索算法（`2^(n/2)`）下，256 位密钥（`ChaCha20-Poly1305`、256 位无密钥 `Vault Key` / 24 词 BIP-39 恢复套件及 `age-keygen -pq` `age1pq1...` 接收方）保留 128 位后量子安全强度；而主口令模式或 `age -p` 口令应具有 ≥ 256 位熵（≥ 20 个随机 Diceware/EFF 词）。不同于原生 `s3nomi_app` 和 `s3nomi-cli` 二进制文件（离线一次性对照 2-of-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` 及 Autonomi `ML-DSA-65` `Pointer` 验证），浏览器 Web 保险库（`{web_app_url}`）在每次加载时本质上信任实时 HTTPS Web 源 — 高安全需求用户应先运行 `s3nomi-cli audit-web {web_app_url}` 或使用经过验证的原生二进制程序。"
+            "量子与 Web 保险库提示：为抵御 Grover（`2^(n/2)`），请在主口令模式或 `age -p` 中使用 ≥ 256 位熵（≥ 20 个随机 Diceware/EFF 词）。不同于离线验证的原生二进制（2-of-2 `Ed25519 + ML-DSA-65`），Web 保险库（`{web_app_url}`）每次加载都信任实时 HTTPS 源 — 请先运行 `s3nomi-cli audit-web {web_app_url}` 或使用原生客户端。"
         ),
         SiteLocale::Ru => format!(
-            "Граница Гровера для парольных фраз и граница доверия Web-хранилища: по квантовому алгоритму поиска Гровера (`2^(n/2)`) 256-битные ключи (`ChaCha20-Poly1305`, 256-битный `Vault Key` / набор восстановления BIP-39 из 24 слов и получатели `age-keygen -pq` `age1pq1...`) сохраняют 128-битную постквантовую стойкость, тогда как парольные фразы в режиме мастер-пароля или `age -p` должны иметь энтропию ≥ 256 бит (≥ 20 случайных слов Diceware/EFF). В отличие от нативных бинарников `s3nomi_app` и `s3nomi-cli` (проверяемых однократно офлайн по 2-из-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + `Pointer` `ML-DSA-65` в Autonomi), браузерное Web-хранилище (`{web_app_url}`) по своей природе доверяет живому HTTPS-источнику при каждой загрузке — пользователям с повышенными требованиями следует сначала выполнить `s3nomi-cli audit-web {web_app_url}` или использовать проверенные нативные бинарники."
+            "Квантовая стойкость и Web-хранилище: для защиты от Гровера (`2^(n/2)`) используйте энтропию ≥ 256 бит (≥ 20 случайных слов Diceware/EFF) в режиме мастер-парольной фразы или `age -p`. В отличие от офлайн-проверяемых нативных бинарников (2-из-2 `Ed25519 + ML-DSA-65`), Web-хранилище (`{web_app_url}`) доверяет живому HTTPS-источнику при каждой загрузке — сначала выполните `s3nomi-cli audit-web {web_app_url}` или используйте нативные бинарники."
         ),
         SiteLocale::Hi => format!(
-            "ग्रोवर पासफ़्रेज़ सीमा और वेब-वॉल्ट ट्रस्ट सीमा: ग्रोवर के क्वांटम खोज एल्गोरिथ्म (`2^(n/2)`) के तहत, 256-बिट कुंजियाँ (`ChaCha20-Poly1305`, 256-बिट कीलेस `Vault Key` / 24-शब्द BIP-39 रिकवरी किट, और `age-keygen -pq` `age1pq1...` प्राप्तकर्ता) 128-बिट पोस्ट-क्वांटम सुरक्षा बनाए रखती हैं, जबकि मास्टर पासफ़्रेज़ मोड या `age -p` पासफ़्रेज़ में ≥ 256 बिट्स एन्ट्रॉपी (≥ 20 रैंडम Diceware/EFF शब्द) होनी चाहिए। मूल `s3nomi_app` और `s3nomi-cli` बाइनरी (जिन्हें 2-ऑफ़-2 `Ed25519 + ML-DSA-65` `release-manifest.v1.json` + Autonomi `ML-DSA-65` `Pointer` के विरुद्ध ऑफ़लाइन सत्यापित किया जाता है) के विपरीत, ब्राउज़र वेब वॉल्ट (`{web_app_url}`) हर लोड पर लाइव HTTPS वेब ओरिजिन पर निर्भर करता है — उच्च-सुरक्षा उपयोगकर्ताओं को पहले `s3nomi-cli audit-web {web_app_url}` चलाना चाहिए या सत्यापित मूल बाइनरी का उपयोग करना चाहिए।"
+            "क्वांटम और वेब-वॉल्ट नोट: ग्रोवर (`2^(n/2)`) प्रतिरोध के लिए मास्टर पासफ़्रेज़ मोड या `age -p` में ≥ 256 बिट एन्ट्रॉपी (≥ 20 रैंडम Diceware/EFF शब्द) उपयोग करें। ऑफ़लाइन सत्यापित मूल बाइनरी (2-ऑफ़-2 `Ed25519 + ML-DSA-65`) के विपरीत, वेब वॉल्ट (`{web_app_url}`) हर लोड पर लाइव HTTPS ओरिजिन पर भरोसा करता है — पहले `s3nomi-cli audit-web {web_app_url}` चलाएँ या मूल बाइनरी उपयोग करें।"
         ),
     }
 }
@@ -1895,9 +1902,12 @@ pub fn format_pair_rate_limited(locale: SiteLocale, retry_secs: u64) -> String {
             "محاولات إقران كثيرة جداً من هذا العنوان. يرجى الانتظار {secs} ثانية ثم المحاولة مرة أخرى."
         ),
         SiteLocale::Zh => format!("来自此地址的配对尝试过多。请等待 {secs} 秒后再试。"),
-        SiteLocale::Ru => format!(
-            "Слишком много попыток привязки с этого адреса. Подождите {secs} секунд и повторите."
-        ),
+        SiteLocale::Ru => {
+            let word = super::pricing::ru_seconds_word(secs);
+            format!(
+                "Слишком много попыток привязки с этого адреса. Подождите {secs} {word} и повторите."
+            )
+        }
         SiteLocale::Hi => format!(
             "इस पते से पेयरिंग के बहुत अधिक प्रयास किए गए हैं। कृपया {secs} सेकंड प्रतीक्षा करें और पुनः प्रयास करें।"
         ),

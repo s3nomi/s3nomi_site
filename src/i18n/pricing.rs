@@ -291,7 +291,7 @@ static PRICING_EN: PricingCopy = PricingCopy {
     meta_description: "Post-quantum cloud storage & quantum-safe S3 pricing: $100/year for 8.4 GiB/month (100 GiB/year) on immutable ransomware-proof Autonomi storage, plus $10 / 10 GiB top-ups. Zero-knowledge, safe even if s3nomi is breached or shuts down.",
     h1: "Simple pricing. Top up only when you need to.",
     eea_note_strong: "Global non-EEA availability: ",
-    eea_note_body: "US, UK (`GB`), Swiss (`CH`), Ukrainian (`UA`), Canadian (`CA`), and other non-EEA global cards are accepted across multi-currency Stripe Checkout. Purchases using a billing address or payment method issued in the 30 European Economic Area (EEA) countries (EU-27, Iceland, Liechtenstein, and Norway) are excluded at launch and automatically refunded.",
+    eea_note_body: "Non-EEA cards accepted via multi-currency Stripe Checkout (e.g., US, UK `GB`, CH, UA, CA). Orders with a billing address or payment method issued in the 30 EEA countries (EU-27, Iceland, Liechtenstein, Norway) are excluded at launch and automatically refunded in full.",
     checkout_failed_msg: "We couldn't start checkout just now. Nothing was charged. Please try again in a moment.",
     quote_ref_prefix: " If it keeps happening, quote reference ",
     quote_ref_mid: " to ",
@@ -364,7 +364,7 @@ static PRICING_EN: PricingCopy = PricingCopy {
     qty_label: "Top-up size (10 GiB packs)",
     topup_submitting_label: "Redirecting to Stripe…",
     topup_err_waiver_required: "Please check the required non-EEA and immediate-provisioning confirmation box below before purchasing a top-up. Nothing was charged.",
-    topup_err_invalid_key: "Please enter a valid, active S3 Access Key ID (`AKIA...`) before purchasing a top-up. Check for typos below (or subscribe to the annual plan above if you don't have an account yet). Nothing was charged.",
+    topup_err_invalid_key: "Enter a valid, active S3 Access Key ID (`AKIA...`) before purchasing a top-up. Nothing was charged.",
     topup_err_secret_mismatch_prefix: "The optional `AWS_SECRET_ACCESS_KEY` you entered did not match ",
     topup_err_secret_mismatch_fallback_target: "your `AWS_ACCESS_KEY_ID`",
     topup_err_secret_mismatch_suffix: ". Re-enter your secret key carefully, or leave the optional secret field blank to top up by `AWS_ACCESS_KEY_ID` alone. Nothing was charged.",
@@ -386,7 +386,7 @@ static PRICING_EN: PricingCopy = PricingCopy {
     manage_h2: "Manage your s3nomi account",
     manage_lead: "Check live quota meters and notices, open the Stripe Billing Portal, or rotate your S3 credentials.",
     billing_h3: "Existing subscriber? Manage billing or cancel",
-    billing_body: "Open a single-use Stripe Billing Portal session to cancel auto-renewal (keeping full storage access through the end of your paid 365-day term), update an expiring payment card before Year-2 renewal, or download invoices and VAT/tax receipts.",
+    billing_body: "Cancel auto-renewal (keeping access through your paid 365-day term), update your card, or download invoices and receipts in Stripe.",
     ak_required_label: "Your S3 Access Key ID (`AWS_ACCESS_KEY_ID`)",
     sk_required_label: "Your S3 Secret Access Key (`AWS_SECRET_ACCESS_KEY`, required to verify account ownership)",
     open_billing_btn: "Open Stripe Billing Portal",
@@ -455,16 +455,16 @@ static PRICING_EN: PricingCopy = PricingCopy {
     status_hide_btn: "Check another key / Hide status",
     status_return_btn: "Return to Account Management",
     rotate_h3: "Suspect key exposure? Rotate S3 credentials",
-    rotate_body: "Atomically revoke your current `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` and mint a replacement S3 key pair on your existing `Tenant ID` and bucket—without re-encrypting or affecting your stored vault objects.",
+    rotate_body: "Atomically revoke your current S3 key pair and mint a new one on the same `Tenant ID` and bucket—no re-encryption needed.",
     rotate_current_ak_label: "Current S3 Access Key ID (`AWS_ACCESS_KEY_ID`)",
     rotate_current_sk_label: "Current S3 Secret Access Key (`AWS_SECRET_ACCESS_KEY`)",
     rotate_current_sk_placeholder: "Current 40-character secret key",
-    rotate_warning: "I understand my current `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` will be immediately and permanently revoked.",
+    rotate_warning: "Immediate revocation: your current S3 key pair stops working permanently.",
     confirm_rotate_checkbox: "I understand my current `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` will be immediately and permanently revoked.",
     rotate_btn: "Rotate & Reveal New Secret Key",
     rotating_btn: "Rotating credentials…",
     rotate_download_btn: "Rotate & Download s3nomi-credentials.env",
-    rotate_zero_email_fine: "Missed your one-time Welcome key before claiming it? Reopen your saved `/welcome?session_id=cs_...` Claim Ticket URL within 30 days. Once claimed, s3nomi permanently erases your `AWS_SECRET_ACCESS_KEY` and stores zero customer email addresses, so lost secret keys—along with your zero-knowledge Vault Key or passphrase—cannot be recovered or reset by email.",
+    rotate_zero_email_fine: "Missed your Welcome key? Reopen `/welcome?session_id=cs_...` within 30 days. After claiming, s3nomi erases `AWS_SECRET_ACCESS_KEY` and stores zero customer email addresses—lost secret keys and Vault Keys/passphrases cannot be reset by email.",
     rotate_err_confirm_required: "Please check the revocation confirmation box before rotating your S3 credentials. Your existing key was not changed.",
     rotate_err_invalid_creds: "Could not verify your current `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Your existing key was NOT revoked.",
     rotate_err_inactive_account: "This S3 account's subscription is currently inactive or expired. Renew or update your payment method in the Billing Portal above first.",
@@ -588,7 +588,7 @@ static PRICING_ES: PricingCopy = PricingCopy {
     meta_description: "Precios de almacenamiento en la nube poscuántico y S3 seguro frente a la cuántica: $100 USD/año por 8.4 GiB/mes (100 GiB/año) en Autonomi inmutable a prueba de ransomware, más recargas de $10 USD / 10 GiB. Seguro incluso si s3nomi sufre una brecha o cierra.",
     h1: "Precios simples. Recarga solo cuando lo necesites.",
     eea_note_strong: "Disponibilidad global fuera del EEE: ",
-    eea_note_body: "Se aceptan tarjetas de EE. UU., Reino Unido (`GB`), Suiza (`CH`), Ucrania (`UA`), Canadá (`CA`), América Latina y el resto del mundo fuera del EEE en Stripe Checkout multidivisa. Las compras con dirección de facturación o método de pago emitido en los 30 países del Espacio Económico Europeo (UE-27, Islandia, Liechtenstein y Noruega) están excluidas en el lanzamiento y se reembolsan automáticamente.",
+    eea_note_body: "Aceptamos tarjetas fuera del EEE en Stripe Checkout multidivisa (p. ej., EE. UU., Reino Unido `GB`, CH, UA, CA y Latinoamérica). Los pedidos con dirección de facturación o método de pago emitido en los 30 países del EEE (UE-27, Islandia, Liechtenstein y Noruega) están excluidos en el lanzamiento y se reembolsan automáticamente en su totalidad.",
     checkout_failed_msg: "No pudimos iniciar el pago en este momento. No se realizó ningún cargo. Intenta de nuevo en un momento.",
     quote_ref_prefix: " Si el problema persiste, indica la referencia ",
     quote_ref_mid: " a ",
@@ -605,9 +605,9 @@ static PRICING_ES: PricingCopy = PricingCopy {
         "Autenticación SigV4, URL prefirmada, clave API o token Bearer (con facturación 100% sin correo, sin campo `email` / `pr1:`)",
     ],
     annual_app_link_label: "App s3nomi",
-    annual_app_after_link: " + `s3nomi-cli` con núcleo compartido (`MIT OR Apache-2.0`): incorporación sin clave de 3 vías, 3 posturas locales de bóveda (cero escrituras al llavero del SO) y certificación de lanzamiento 2-de-2 `Ed25519 + ML-DSA-65`",
+    annual_app_after_link: " + `s3nomi-cli` con núcleo compartido (`MIT OR Apache-2.0`): configuración inicial sin claves de 3 vías, 3 posturas locales de bóveda (cero escrituras al llavero del SO) y certificación de lanzamiento 2-de-2 `Ed25519 + ML-DSA-65`",
     annual_ticks_after_app: [
-        "Lecturas P2P fuera de banda predeterminadas por `QUIC` / `WebRTC Direct` (`< 1.2 MiB` RAM), `.s3nomi-manifest.v3` y recuperación de Guardián Familiar 2-de-3 `S3G\\x01` (Preajuste Abuelos)",
+        "Lecturas P2P fuera de banda predeterminadas por `QUIC` / `WebRTC Direct` (`< 1.2 MiB` RAM), `.s3nomi-manifest.v3` y recuperación de Guardián Familiar 2-de-3 `S3G\\x01` (perfil para mayores)",
         "Aislamiento por cuenta, inspección completa de flujo de `64 KiB` Q32.32 con 151 nodos y cadena de recuperación ante desastres descentralizada",
     ],
     annual_fine_print: "~$8.33 USD/mes, facturado anualmente — cero cargos automáticos por exceso.",
@@ -617,8 +617,8 @@ static PRICING_ES: PricingCopy = PricingCopy {
     waiver_required_hint: "Obligatorio antes de continuar a Stripe Checkout.",
     tos_scrollwrap_title: "Términos del Servicio y Política de Privacidad",
     tos_scrollwrap_aria: "Términos del Servicio y Política de Privacidad desplazables",
-    tos_scrollwrap_locked_hint: "Desplácese hasta el final de los Términos del Servicio y la Política de Privacidad para desbloquear la casilla de aceptación.",
-    tos_scrollwrap_unlocked_hint: "Términos del Servicio y Política de Privacidad revisados — marque la casilla de aceptación abajo para continuar.",
+    tos_scrollwrap_locked_hint: "Desplázate hasta el final de los Términos del Servicio y la Política de Privacidad para desbloquear la casilla de aceptación.",
+    tos_scrollwrap_unlocked_hint: "Términos del Servicio y Política de Privacidad revisados — marca la casilla de aceptación abajo para continuar.",
     tos_scrollwrap_terms_link: "Términos completos",
     tos_scrollwrap_privacy_link: "Política de privacidad",
     tos_scrollwrap_agree_continue_btn: "Aceptar y continuar",
@@ -661,7 +661,7 @@ static PRICING_ES: PricingCopy = PricingCopy {
     qty_label: "Tamaño de recarga (paquetes de 10 GiB)",
     topup_submitting_label: "Redirigiendo a Stripe…",
     topup_err_waiver_required: "Marca la casilla obligatoria de confirmación fuera del EEE y aprovisionamiento inmediato abajo antes de comprar una recarga. No se realizó ningún cargo.",
-    topup_err_invalid_key: "Ingresa un ID de clave de acceso S3 válido y activo (`AKIA...`) antes de comprar una recarga. Verifica posibles errores abajo (o suscríbete al plan anual arriba si aún no tienes cuenta). No se realizó ningún cargo.",
+    topup_err_invalid_key: "Ingresa un ID de clave de acceso S3 válido y activo (`AKIA...`) antes de comprar una recarga. No se realizó ningún cargo.",
     topup_err_secret_mismatch_prefix: "La clave opcional `AWS_SECRET_ACCESS_KEY` que ingresaste no coincidió con ",
     topup_err_secret_mismatch_fallback_target: "tu `AWS_ACCESS_KEY_ID`",
     topup_err_secret_mismatch_suffix: ". Vuelve a ingresar tu clave secreta con cuidado o deja el campo secreto opcional en blanco para recargar solo con `AWS_ACCESS_KEY_ID`. No se realizó ningún cargo.",
@@ -683,7 +683,7 @@ static PRICING_ES: PricingCopy = PricingCopy {
     manage_h2: "Administra tu cuenta de s3nomi",
     manage_lead: "Consulta medidores de cuota y avisos en vivo, abre el Portal de Facturación de Stripe o rota tus credenciales S3.",
     billing_h3: "¿Ya tienes suscripción? Administra facturación o cancela",
-    billing_body: "Abre una sesión de un solo uso del Portal de Facturación de Stripe para cancelar la renovación automática (manteniendo acceso completo al almacenamiento hasta finalizar tu período pagado de 365 días), actualizar una tarjeta próxima a vencer antes de la renovación del Año 2 o descargar facturas y recibos fiscales.",
+    billing_body: "Cancela la renovación automática (manteniendo acceso los 365 días pagados), actualiza tu tarjeta o baja facturas y recibos en Stripe.",
     ak_required_label: "Tu ID de clave de acceso S3 (`AWS_ACCESS_KEY_ID`)",
     sk_required_label: "Tu clave secreta de acceso S3 (`AWS_SECRET_ACCESS_KEY`, obligatoria para verificar titularidad)",
     open_billing_btn: "Abrir Portal de Facturación de Stripe",
@@ -752,16 +752,16 @@ static PRICING_ES: PricingCopy = PricingCopy {
     status_hide_btn: "Consultar otra clave / Ocultar estado",
     status_return_btn: "Volver a Administración de cuenta",
     rotate_h3: "¿Sospechas exposición de clave? Rota las credenciales S3",
-    rotate_body: "Revoca de forma atómica tu `AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY` actuales y emite un par de claves S3 de reemplazo sobre tu `Tenant ID` y bucket existentes—sin volver a cifrar ni afectar los objetos almacenados en tu bóveda.",
+    rotate_body: "Revoca de forma atómica tu par de claves S3 actual y emite uno nuevo en el mismo `Tenant ID` y bucket, sin volver a cifrar.",
     rotate_current_ak_label: "ID de clave de acceso S3 actual (`AWS_ACCESS_KEY_ID`)",
     rotate_current_sk_label: "Clave secreta de acceso S3 actual (`AWS_SECRET_ACCESS_KEY`)",
     rotate_current_sk_placeholder: "Clave secreta actual de 40 caracteres",
-    rotate_warning: "Entiendo que mi `AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY` actuales serán revocados de inmediato y de forma permanente.",
+    rotate_warning: "Revocación inmediata: tu par de claves S3 actual dejará de funcionar de forma permanente.",
     confirm_rotate_checkbox: "Entiendo que mi `AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY` actuales serán revocados de inmediato y de forma permanente.",
     rotate_btn: "Rotar y revelar nueva clave secreta",
     rotating_btn: "Rotando credenciales…",
     rotate_download_btn: "Rotar y descargar s3nomi-credentials.env",
-    rotate_zero_email_fine: "¿No reclamaste tu clave única de Bienvenida a tiempo? Vuelve a abrir tu URL guardada del Ticket de Reclamo `/welcome?session_id=cs_...` dentro de 30 días. Una vez reclamada, s3nomi borra permanentemente tu `AWS_SECRET_ACCESS_KEY` y almacena cero direcciones de correo electrónico de clientes, por lo que las claves secretas perdidas —al igual que tu Clave de Bóveda o frase de contraseña de conocimiento cero— no pueden recuperarse ni restablecerse por correo electrónico.",
+    rotate_zero_email_fine: "¿No reclamaste tu clave de Bienvenida? Reabre `/welcome?session_id=cs_...` dentro de 30 días. Tras reclamarla, s3nomi borra `AWS_SECRET_ACCESS_KEY` y no guarda correos de clientes: las claves secretas y Claves de Bóveda/frases de contraseña perdidas no se restablecen por correo.",
     rotate_err_confirm_required: "Marca la casilla de confirmación de revocación antes de rotar tus credenciales S3. Tu clave actual no fue modificada.",
     rotate_err_invalid_creds: "No pudimos verificar tus `AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY` actuales. Tu clave existente NO fue revocada.",
     rotate_err_inactive_account: "La suscripción de esta cuenta S3 está inactiva o vencida. Renueva o actualiza tu método de pago arriba en el Portal de Facturación primero.",
@@ -882,10 +882,10 @@ static PRICING_ES: PricingCopy = PricingCopy {
 
 static PRICING_AR: PricingCopy = PricingCopy {
     meta_title: "الأسعار — s3nomi",
-    meta_description: "أسعار التخزين السحابي ما بعد الكمي وS3 الآمن كميًا: 100 دولار/سنة مقابل 8.4 GiB/شهر (100 GiB/سنة) على تخزين Autonomi غير القابل للتغيير والمقاوم للفدية، مع إضافات 10 دولارات / 10 GiB. آمن حتى لو اختُرق s3nomi أو أُغلق.",
+    meta_description: "أسعار التخزين السحابي ما بعد الكمي وS3 الآمن كميًا: 100 دولار/سنة مقابل 8.4 GiB/شهر (100 GiB/سنة) على تخزين Autonomi غير القابل للتغيير والمقاوم للفدية، مع إضافات 10 دولارات / 10 GiB. آمن حتى لو اختُرقت s3nomi أو أُغلقت.",
     h1: "تسعير بسيط. اشحن سعتك فقط عند الحاجة.",
     eea_note_strong: "التوافر العالمي خارج المنطقة الاقتصادية الأوروبية (EEA): ",
-    eea_note_body: "تُقبل البطاقات من الولايات المتحدة والمملكة المتحدة (`GB`) وسويسرا (`CH`) وأوكرانيا (`UA`) وكندا (`CA`) وسائر الدول خارج المنطقة الاقتصادية الأوروبية عبر Stripe Checkout متعدد العملات. تُستثنى المشتريات التي تستخدم عنوان فوترة أو وسيلة دفع صادرة من دول المنطقة الاقتصادية الأوروبية الثلاثين (الاتحاد الأوروبي-27 وأيسلندا وليختنشتاين والنرويج) عند الإطلاق وتُسترد تلقائياً.",
+    eea_note_body: "تُقبل البطاقات خارج المنطقة الاقتصادية الأوروبية عبر Stripe Checkout متعدد العملات (مثل `US` و`GB` و`CH` و`UA` و`CA`). الطلبات التي تحمل عنوان فوترة أو وسيلة دفع صادرة في دول المنطقة الثلاثين (الاتحاد الأوروبي-27 وأيسلندا وليختنشتاين والنرويج) مستثناة عند الإطلاق وتُسترد تلقائياً بالكامل.",
     checkout_failed_msg: "تعذر بدء عملية الدفع الآن. لم يُخصم أي مبلغ. يرجى المحاولة مرة أخرى بعد قليل.",
     quote_ref_prefix: " إذا استمرت المشكلة، أرسل المرجع ",
     quote_ref_mid: " إلى ",
@@ -902,12 +902,12 @@ static PRICING_AR: PricingCopy = PricingCopy {
         "مصادقة SigV4 أو روابط موقعة مسبقاً أو مفتاح API أو رمز Bearer (مع فوترة خالية من البريد الإلكتروني بنسبة 100%، دون حقل `email` / `pr1:`)",
     ],
     annual_app_link_label: "تطبيق s3nomi",
-    annual_app_after_link: " + أداة `s3nomi-cli` ذات النواة المشتركة (`MIT OR Apache-2.0`): إعداد من 3 طرق بلا مفاتيح، و3 أوضاع خزنة محلية (صفر كتابات إلى سلسلة مفاتيح النظام) وتوثيق إصدار 2-من-2 `Ed25519 + ML-DSA-65`",
+    annual_app_after_link: " + أداة `s3nomi-cli` ذات النواة المشتركة (`MIT OR Apache-2.0`): إعداد من 3 طرق بلا مفاتيح، و3 أوضاع خزنة محلية (دون أي كتابة إلى سلسلة مفاتيح النظام) وتوثيق إصدار 2-من-2 `Ed25519 + ML-DSA-65`",
     annual_ticks_after_app: [
         "قراءات P2P خارج النطاق الافتراضية عبر `QUIC` / `WebRTC Direct` (`< 1.2 MiB` RAM)، وملف `.s3nomi-manifest.v3` واسترداد وصيّ العائلة 2-من-3 `S3G\\x01` (وضع الأجداد)",
         "عزل لكل حساب، وفحص تدفق كامل بحجم `64 KiB` Q32.32 عبر 151 عقدة وسلسلة تعافٍ من الكوارث لامركزية",
     ],
-    annual_fine_print: "نحو 8.33 دولارات/شهر، تُدفع سنوياً — بلا رسوم تجاوز تلقائية.",
+    annual_fine_print: "نحو 8.33 دولار/شهر، تُدفع سنوياً — بلا رسوم تجاوز تلقائية.",
     waiver_required_alert: "يرجى تحديد مربع التأكيد الإلزامي أدناه للشراء خارج المنطقة الاقتصادية الأوروبية والتهيئة الفورية قبل المتابعة إلى Stripe Checkout. لم يُخصم أي مبلغ.",
     provisional_fine_print: "التسعير مبدئي خلال فترة الوصول المبكر. يحتفظ المشتركون الحاليون بسعرهم طوال المدة التي دفعوا مقابلها.",
     waiver_checkbox_label: "أؤكد أنني قرأت وأوافق على شروط الخدمة وسياسة الخصوصية، وأنني أشتري من خارج المنطقة الاقتصادية الأوروبية (EEA)، وأطلب التهيئة الرقمية الفورية للتخزين، وأوافق على أن جميع المبيعات نهائية وغير قابلة للاسترداد — متنازلاً عن أي حق قانوني في العدول أو الانسحاب أو الاسترداد عند إتمام الدفع — وأتفهم أن s3nomi لا تحتفظ بأي نسخة من مفاتيح التشفير الخاصة بي.",
@@ -931,15 +931,15 @@ static PRICING_AR: PricingCopy = PricingCopy {
     checkout_error_csrf: "تم حظر طلب دفع عابر للأصول. يرجى إعادة تحميل هذه الصفحة والمحاولة مرة أخرى.",
     checkout_error_network: "حدث خطأ في الشبكة أثناء بدء Stripe Checkout. يرجى المحاولة مرة أخرى بعد قليل.",
     ticket_region_aria: "تذكرة مطالبة لمرة واحدة",
-    ticket_h2: "احفظ تذكرة المطالبة ذات المرة الواحدة",
-    ticket_h1: "احفظ تذكرة المطالبة ذات المرة الواحدة",
-    ticket_page_title: "احفظ تذكرة المطالبة ذات المرة الواحدة — s3nomi",
-    ticket_lead_standard: "عملية الدفع لا تجمع أي عنوان بريد إلكتروني ولا يمكن إرسال بريد استرداد — احفظ رابط الترحيب ذو المرة الواحدة قبل الدفع في Stripe حتى لا يؤدي إغلاق تبويب المتصفح أو فقدان ملفات تعريف الارتباط إلى ضياع بيانات اعتمادك.",
-    ticket_url_label: "رابط الترحيب ذو المرة الواحدة (احفظه في المفضلة أو انسخه أو نزّله قبل الدفع):",
+    ticket_h2: "احفظ تذكرة المطالبة للاستخدام الواحد",
+    ticket_h1: "احفظ تذكرة المطالبة للاستخدام الواحد",
+    ticket_page_title: "احفظ تذكرة المطالبة للاستخدام الواحد — s3nomi",
+    ticket_lead_standard: "عملية الدفع لا تجمع أي عنوان بريد إلكتروني ولا يمكن إرسال بريد استرداد — احفظ رابط الترحيب للاستخدام الواحد قبل الدفع في Stripe حتى لا يؤدي إغلاق تبويب المتصفح أو فقدان ملفات تعريف الارتباط إلى ضياع بيانات اعتمادك.",
+    ticket_url_label: "رابط الترحيب للاستخدام الواحد (احفظه في المفضلة أو انسخه أو نزّله قبل الدفع):",
     ticket_download_txt_btn: "تنزيل تذكرة المطالبة (.txt)",
     ticket_copy_url_btn: "نسخ رابط المطالبة",
     ticket_continue_stripe_btn: "حفظت تذكرة المطالبة — المتابعة إلى Stripe Checkout ←",
-    ticket_fine_note: "حافظ على سرية رابط المطالبة هذا حتى تكشف عن `AWS_SECRET_ACCESS_KEY` ذو المرة الواحدة وتحفظه بعد الدفع.",
+    ticket_fine_note: "حافظ على سرية رابط المطالبة هذا حتى تكشف عن `AWS_SECRET_ACCESS_KEY` للاستخدام الواحد وتحفظه بعد الدفع.",
     topup_h2: "هل تحتاج مساحة إضافية؟ شحنات 10 دولارات / 10 GiB",
     topup_per_pack: " لكل شحنة 10 GiB (1–10 حزم)",
     topup_ticks: [
@@ -958,7 +958,7 @@ static PRICING_AR: PricingCopy = PricingCopy {
     qty_label: "حجم الشحن (حزم 10 GiB)",
     topup_submitting_label: "جارٍ التحويل إلى Stripe…",
     topup_err_waiver_required: "يرجى تحديد مربع التأكيد الإلزامي أدناه للشراء خارج المنطقة الاقتصادية الأوروبية والتهيئة الفورية قبل شراء الشحن. لم يُخصم أي مبلغ.",
-    topup_err_invalid_key: "يرجى إدخال معرّف مفتاح وصول S3 صالح ونشط (`AKIA...`) قبل شراء الشحن. تحقق من الأخطاء الإملائية أدناه (أو اشترك في الخطة السنوية أعلاه إذا لم يكن لديك حساب بعد). لم يُخصم أي مبلغ.",
+    topup_err_invalid_key: "أدخل معرّف مفتاح وصول S3 صالحاً ونشطاً (`AKIA...`) قبل شراء الشحن. لم يُخصم أي مبلغ.",
     topup_err_secret_mismatch_prefix: "مفتاح `AWS_SECRET_ACCESS_KEY` الاختياري الذي أدخلته لا يطابق ",
     topup_err_secret_mismatch_fallback_target: "`AWS_ACCESS_KEY_ID` الخاص بك",
     topup_err_secret_mismatch_suffix: ". أعد إدخال المفتاح السري بعناية، أو اترك الحقل السري الاختياري فارغاً للشحن باستخدام `AWS_ACCESS_KEY_ID` وحده. لم يُخصم أي مبلغ.",
@@ -980,7 +980,7 @@ static PRICING_AR: PricingCopy = PricingCopy {
     manage_h2: "إدارة حساب s3nomi الخاص بك",
     manage_lead: "تحقق من عدادات الحصة والإشعارات المباشرة، أو افتح بوابة فوترة Stripe، أو قم بتدوير بيانات اعتماد S3.",
     billing_h3: "مشترك حالي؟ أدر الفوترة أو ألغِ الاشتراك",
-    billing_body: "افتح جلسة بوابة فوترة Stripe ذات المرة الواحدة لإلغاء التجديد التلقائي (مع الاحتفاظ بالوصول الكامل للتخزين حتى نهاية فترتك المدفوعة البالغة 365 يوماً)، أو لتحديث بطاقة دفع شارفت على الانتهاء قبل تجديد السنة الثانية، أو لتنزيل الفواتير وإيصالات الضرائب.",
+    billing_body: "أوقف التجديد التلقائي (مع بقاء الوصول لمدة 365 يوماً المدفوعة)، أو حدّث بطاقتك، أو نزّل الفواتير والإيصالات عبر Stripe.",
     ak_required_label: "معرّف مفتاح الوصول S3 الخاص بك (`AWS_ACCESS_KEY_ID`)",
     sk_required_label: "مفتاح الوصول السري S3 الخاص بك (`AWS_SECRET_ACCESS_KEY`، مطلوب للتحقق من ملكية الحساب)",
     open_billing_btn: "فتح بوابة فوترة Stripe",
@@ -1049,16 +1049,16 @@ static PRICING_AR: PricingCopy = PricingCopy {
     status_hide_btn: "فحص مفتاح آخر / إخفاء الحالة",
     status_return_btn: "العودة إلى إدارة الحساب",
     rotate_h3: "تشتبه في تسرب المفتاح؟ قم بتدوير بيانات اعتماد S3",
-    rotate_body: "أبطل فوراً وذرياً `AWS_ACCESS_KEY_ID` و`AWS_SECRET_ACCESS_KEY` الحاليين وأصدر زوج مفاتيح S3 بديلاً على `Tenant ID` والحاوية الحالية—دون إعادة تشفير أو التأثير على كائنات خزنتك المخزنة.",
+    rotate_body: "أبطل زوج مفاتيح S3 الحالي ذرياً وأصدر زوجاً جديداً على نفس `Tenant ID` والحاوية — دون إعادة تشفير.",
     rotate_current_ak_label: "معرّف مفتاح الوصول S3 الحالي (`AWS_ACCESS_KEY_ID`)",
     rotate_current_sk_label: "مفتاح الوصول السري S3 الحالي (`AWS_SECRET_ACCESS_KEY`)",
     rotate_current_sk_placeholder: "المفتاح السري الحالي المكون من 40 حرفاً",
-    rotate_warning: "أفهم أن `AWS_ACCESS_KEY_ID` و`AWS_SECRET_ACCESS_KEY` الحاليين سيتم إبطالهما فوراً وبشكل دائم.",
+    rotate_warning: "إبطال فوري: سيتوقف زوج مفاتيح S3 الحالي عن العمل نهائياً.",
     confirm_rotate_checkbox: "أفهم أن `AWS_ACCESS_KEY_ID` و`AWS_SECRET_ACCESS_KEY` الحاليين سيتم إبطالهما فوراً وبشكل دائم.",
     rotate_btn: "تدوير وكشف المفتاح السري الجديد",
     rotating_btn: "جارٍ تدوير بيانات الاعتماد…",
     rotate_download_btn: "تدوير وتنزيل s3nomi-credentials.env",
-    rotate_zero_email_fine: "هل فاتك استلام مفتاح الترحيب ذي المرة الواحدة قبل المطالبة به؟ أعد فتح رابط تذكرة المطالبة المحفوظ `/welcome?session_id=cs_...` خلال 30 يوماً. وبمجرد المطالبة به، تمحو s3nomi مفتاح `AWS_SECRET_ACCESS_KEY` نهائياً ولا تخزن أي عناوين بريد إلكتروني للعملاء، لذلك لا يمكن استرداد المفاتيح السرية المفقودة — شأنها شأن مفتاح الخزنة أو عبارة المرور عديمة المعرفة — أو إعادة تعيينها عبر البريد الإلكتروني.",
+    rotate_zero_email_fine: "فاتك مفتاح الترحيب؟ أعد فتح `/welcome?session_id=cs_...` خلال 30 يوماً. بعد المطالبة به، تمحو s3nomi مفتاح `AWS_SECRET_ACCESS_KEY` ولا تخزن أي بريد إلكتروني للعملاء — لا يمكن إعادة تعيين المفاتيح السرية أو مفاتيح الخزنة/عبارات المرور المفقودة عبر البريد.",
     rotate_err_confirm_required: "يرجى تحديد مربع تأكيد الإبطال قبل تدوير بيانات اعتماد S3. لم يتغير مفتاحك الحالي.",
     rotate_err_invalid_creds: "تعذر التحقق من `AWS_ACCESS_KEY_ID` و`AWS_SECRET_ACCESS_KEY` الحاليين. لم يتم إبطال مفتاحك الحالي.",
     rotate_err_inactive_account: "اشتراك حساب S3 هذا غير نشط حالياً أو منتهي الصلاحية. جدد أو حدّث وسيلة الدفع في بوابة الفوترة أعلاه أولاً.",
@@ -1087,9 +1087,9 @@ static PRICING_AR: PricingCopy = PricingCopy {
     rotated_copy_cli_btn: "نسخ أوامر CLI",
     rotated_dl_ok: "تم تنزيل s3nomi-credentials.env (حافظ على الأذونات 0600).",
     rotated_dl_blocked: "منع المتصفح التنزيل التلقائي — استخدم \"نسخ متغيرات .env\" بدلاً من ذلك.",
-    rotated_confirm_saved_label: "لقد حفظت `AWS_SECRET_ACCESS_KEY` الجديد ذا المرة الواحدة في مدير كلمات المرور أو ملف `.env`.",
+    rotated_confirm_saved_label: "لقد حفظت `AWS_SECRET_ACCESS_KEY` الجديد للاستخدام الواحد في مدير كلمات المرور أو ملف `.env`.",
     rotated_leave_summary: "لقد حفظت AWS_SECRET_ACCESS_KEY الجديد…",
-    rotated_leave_fine: "مغادرة هذه الصفحة تغلق عرض السر ذي المرة الواحدة نهائياً.",
+    rotated_leave_fine: "مغادرة هذه الصفحة تغلق عرض السر للاستخدام الواحد نهائياً.",
     rotated_return_pricing_btn: "العودة إلى الأسعار",
     rotated_app_h2: "تحديث تطبيق s3nomi (سطح المكتب والجوال والويب)",
     rotated_app_download_btn: "تنزيل تطبيق s3nomi (تبويب جديد)",
@@ -1182,7 +1182,7 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     meta_description: "后量子云存储与抗量子 S3 定价：$100/年享每月 8.4 GiB（每年 100 GiB）不可变防勒索软件 Autonomi 存储，外加可选 $10/10 GiB 扩容包。零知识设计，即使 s3nomi 遭泄露或关闭依然安全。",
     h1: "简单定价，按需扩容。",
     eea_note_strong: "欧洲经济区（EEA）以外全球可用：",
-    eea_note_body: "支持美国、英国（`GB`）、瑞士（`CH`）、乌克兰（`UA`）、加拿大（`CA`）及其他非 EEA 全球银行卡的多币种 Stripe Checkout 付款。使用欧洲经济区 30 国（欧盟 27 国、冰岛、列支敦士登和挪威）账单地址或签发支付方式的订单在上线阶段暂不支持，并将自动全额退款。",
+    eea_note_body: "支持非 EEA 全球银行卡（如美国、英国 `GB`、`CH`、`UA`、`CA`）多币种 Stripe Checkout 付款。账单地址或付款方式签发于 EEA 30 国（欧盟 27 国、冰岛、列支敦士登、挪威）的订单在上线阶段暂不支持并全额自动退款。",
     checkout_failed_msg: "暂时无法发起结账，尚未产生任何扣款。请稍后再试。",
     quote_ref_prefix: " 如果问题持续出现，请向 ",
     quote_ref_mid: " 提供参考编号 ",
@@ -1255,7 +1255,7 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     qty_label: "扩容大小（10 GiB 份数）",
     topup_submitting_label: "正在跳转至 Stripe…",
     topup_err_waiver_required: "购买扩容包前请勾选下方必需的非 EEA 及立即开通确认框。尚未产生任何扣款。",
-    topup_err_invalid_key: "购买扩容包前请输入有效的启用状态 S3 访问密钥 ID（`AKIA...`）。请检查下方输入是否有误（若尚无账户，请先在上方订阅年度方案）。尚未产生任何扣款。",
+    topup_err_invalid_key: "购买扩容包前请输入有效的启用状态 S3 访问密钥 ID（`AKIA...`）。尚未产生任何扣款。",
     topup_err_secret_mismatch_prefix: "您输入的可选 `AWS_SECRET_ACCESS_KEY` 与 ",
     topup_err_secret_mismatch_fallback_target: "您的 `AWS_ACCESS_KEY_ID`",
     topup_err_secret_mismatch_suffix: " 不匹配。请仔细重新输入秘密密钥，或将可选秘密密钥留空以仅凭 `AWS_ACCESS_KEY_ID` 购买扩容。尚未产生任何扣款。",
@@ -1277,7 +1277,7 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     manage_h2: "管理您的 s3nomi 账户",
     manage_lead: "查看实时配额仪表与通知、打开 Stripe 账单门户或轮换您的 S3 凭据。",
     billing_h3: "已是订阅用户？管理账单或取消订阅",
-    billing_body: "打开一次性 Stripe 账单门户会话以取消自动续费（在已付费的 365 天周期结束前保留完整存储访问权限）、在第二年续费前更新即将过期的付款卡，或下载发票与税务收据。",
+    billing_body: "在 Stripe 中取消自动续费（已付 365 天内仍可使用）、更换银行卡或下载发票与收据。",
     ak_required_label: "您的 S3 访问密钥 ID（`AWS_ACCESS_KEY_ID`）",
     sk_required_label: "您的 S3 秘密访问密钥（`AWS_SECRET_ACCESS_KEY`，验证账户所有权必填）",
     open_billing_btn: "打开 Stripe 账单门户",
@@ -1285,10 +1285,10 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     billing_zero_email_notice: "由于 s3nomi 不存储任何客户电子邮箱（仅保留带密钥的 BLAKE3 `pr1:` 付款引用摘要），打开账单门户必须同时提供有效的 `AWS_ACCESS_KEY_ID` 与 `AWS_SECRET_ACCESS_KEY`。请离线备份您的恢复套件。",
     billing_err_invalid_creds: "无法验证这些 S3 凭据。打开 Stripe 账单门户必须同时提供当前有效的 `AWS_ACCESS_KEY_ID`（`AKIA...`）及匹配的 `AWS_SECRET_ACCESS_KEY`。",
     billing_err_inactive: "该 S3 账户的订阅当前处于停用或已到期状态，因此此密钥无法打开 Stripe 账单门户。请在上方使用 `AWS_ACCESS_KEY_ID` 与 `AWS_SECRET_ACCESS_KEY` 查询账户状态与法定通知，以检查状态或导出 64 MiB `LapsedNaturalExpiry` 救援清单。",
-    billing_err_no_customer: "此访问密钥未关联托管 Stripe 客户记录。一次性访客预付通行证没有需要在 Stripe 账单门户中取消或管理的定期订阅 — 请直接使用自助功能：",
+    billing_err_no_customer: "此访问密钥未关联托管 Stripe 客户记录。一次性预付通行证没有需要在 Stripe 账单门户中取消或管理的定期订阅 — 请直接使用自助功能：",
     billing_err_no_customer_status_link: "查询账户状态",
     billing_err_no_customer_renew_link: "续费通行证",
-    billing_err_no_customer_topup_link: "增加扩容",
+    billing_err_no_customer_topup_link: "购买扩容包",
     billing_err_rate_limited: "来自该地址或密钥的账单门户尝试次数过多，请稍候再试。",
     billing_err_unavailable: "暂时无法打开 Stripe 账单门户，请稍后再试。",
     status_h3: "查询账户状态、用量与法定通知",
@@ -1312,7 +1312,7 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     status_field_bucket: "默认存储桶",
     status_field_expires: "订阅到期时间（UTC）",
     status_field_reset: "下次月度配额重置（UTC）",
-    status_not_reported: "未报告",
+    status_not_reported: "暂无数据",
     status_meters_h3: "存储、带宽与清单救援配额",
     meter_label_monthly: "月度存储",
     meter_label_annual: "年度存储",
@@ -1346,16 +1346,16 @@ static PRICING_ZH: PricingCopy = PricingCopy {
     status_hide_btn: "查询其他密钥 / 隐藏状态",
     status_return_btn: "返回账户管理",
     rotate_h3: "怀疑密钥泄露？轮换 S3 凭据",
-    rotate_body: "原子化吊销您当前的 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY`，并在现有的 `Tenant ID` 与存储桶上签发一组新的 S3 密钥对 — 无需重新加密，也不会影响保险库中已存储的对象。",
+    rotate_body: "原子化吊销当前 S3 密钥对并在同一 `Tenant ID` 与存储桶上签发新密钥，无需重新加密。",
     rotate_current_ak_label: "当前 S3 访问密钥 ID（`AWS_ACCESS_KEY_ID`）",
     rotate_current_sk_label: "当前 S3 秘密访问密钥（`AWS_SECRET_ACCESS_KEY`）",
     rotate_current_sk_placeholder: "当前 40 位秘密密钥",
-    rotate_warning: "我理解我当前的 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 将立即被永久吊销。",
+    rotate_warning: "立即吊销：您当前的 S3 密钥对将永久失效。",
     confirm_rotate_checkbox: "我理解我当前的 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 将立即被永久吊销。",
     rotate_btn: "轮换并显示新秘密密钥",
     rotating_btn: "正在轮换凭据…",
     rotate_download_btn: "轮换并下载 s3nomi-credentials.env",
-    rotate_zero_email_fine: "未及时认领一次性 Welcome 密钥？请在 30 天内重新打开已保存的 `/welcome?session_id=cs_...` 认领票据 URL。密钥一旦认领，s3nomi 即从服务器永久擦除 `AWS_SECRET_ACCESS_KEY`，且不存储任何客户电子邮箱地址，因此丢失的秘密密钥（与您的零知识保险库密钥或密码短语一样）无法通过电子邮件找回或重置。",
+    rotate_zero_email_fine: "错过认领 Welcome 密钥？请在 30 天内重开 `/welcome?session_id=cs_...`。认领后 s3nomi 会擦除 `AWS_SECRET_ACCESS_KEY` 且不存储任何客户邮箱 — 丢失的秘密密钥与保险库密钥/主口令无法通过邮件重置。",
     rotate_err_confirm_required: "轮换 S3 凭据前请先勾选吊销确认框。您的现有密钥未作更改。",
     rotate_err_invalid_creds: "无法验证您当前的 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY`。您的现有密钥未被吊销。",
     rotate_err_inactive_account: "此 S3 账户的订阅当前处于停用或到期状态。请先在上方账单门户续订或更新付款方式。",
@@ -1479,7 +1479,7 @@ static PRICING_RU: PricingCopy = PricingCopy {
     meta_description: "Тарифы на постквантовое облачное хранилище и квантово-безопасный S3: $100/год за 8.4 GiB/мес (100 GiB/год) в неизменяемой сети Autonomi против вымогателей, плюс пакеты $10 / 10 GiB. Безопасно даже при взломе или закрытии s3nomi.",
     h1: "Простой тариф. Докупайте место только когда нужно.",
     eea_note_strong: "Доступность по миру вне ЕЭЗ (EEA): ",
-    eea_note_body: "К оплате принимаются карты США, Великобритании (`GB`), Швейцарии (`CH`), Украины (`UA`), Канады (`CA`) и других стран вне ЕЭЗ через мультивалютный Stripe Checkout. Покупки с платёжным адресом или картой, выпущенной в 30 странах Европейской экономической зоны (ЕС-27, Исландия, Лихтенштейн и Норвегия), на запуске исключены и автоматически возвращаются.",
+    eea_note_body: "Принимаются карты вне ЕЭЗ через мультивалютный Stripe Checkout (напр., США, `GB`, `CH`, `UA`, `CA`). Заказы с платёжным адресом в 30 странах ЕЭЗ (ЕС-27, Исландия, Лихтенштейн, Норвегия) или со способом оплаты, выпущенным в них, на старте не принимаются, а оплата автоматически возвращается полностью.",
     checkout_failed_msg: "Сейчас не удалось начать оформление заказа. Списания не было. Попробуйте снова через мгновение.",
     quote_ref_prefix: " Если проблема повторится, сообщите код обращения ",
     quote_ref_mid: " на ",
@@ -1493,10 +1493,10 @@ static PRICING_RU: PricingCopy = PricingCopy {
         "S3-совместимый API (path-style https://s3.s3nomi.net/{bucket}/{key}) с версионированием бакетов и составной загрузкой",
         "Бесплатное серверное копирование `CopyObject` и зачёт конвергентной дедупликации чанков",
         "Удаление незафиксированных буферов в энергозависимой RAM tmpfs (`/run/s3nomi-fastspool`) и быстрые перезаписи полностью возвращают квоту",
-        "Аутентификация SigV4, presigned URL, API-ключ или Bearer-токен (со 100% безпочтовым биллингом без поля `email` / `pr1:`)",
+        "Аутентификация SigV4, presigned URL, API-ключ или Bearer-токен (с оплатой на 100% без email — без поля `email`; только дайджесты `pr1:`)",
     ],
     annual_app_link_label: "Приложение s3nomi",
-    annual_app_after_link: " + `s3nomi-cli` с общим ядром (`MIT OR Apache-2.0`): 3 способа подключения без ключа, 3 локальных режима хранилища (ноль записей в связку ключей ОС) и аттестация релиза 2-из-2 `Ed25519 + ML-DSA-65`",
+    annual_app_after_link: " + `s3nomi-cli` с общим ядром (`MIT OR Apache-2.0`): 3 способа подключения без ключей, 3 локальных режима хранилища (ноль записей в связку ключей ОС) и аттестация релиза 2-из-2 `Ed25519 + ML-DSA-65`",
     annual_ticks_after_app: [
         "Внеполосное P2P-чтение по умолчанию через `QUIC` / `WebRTC Direct` (`< 1.2 MiB` RAM), `.s3nomi-manifest.v3` и восстановление «Семейная страховка» 2-из-3 `S3G\\x01` (пресет для старших)",
         "Изоляция каждого аккаунта, потоковая 151-узловая проверка по `64 KiB` Q32.32 и децентрализованная цепочка аварийного восстановления DR",
@@ -1532,7 +1532,7 @@ static PRICING_RU: PricingCopy = PricingCopy {
     ticket_url_label: "Одноразовый URL страницы Welcome (добавьте в закладки, скопируйте или скачайте до оплаты):",
     ticket_download_txt_btn: "Скачать тикет получения (.txt)",
     ticket_copy_url_btn: "Копировать URL получения",
-    ticket_continue_stripe_btn: "Я сохранил тикет получения — Перейти к Stripe Checkout →",
+    ticket_continue_stripe_btn: "Тикет получения сохранён — перейти к Stripe Checkout →",
     ticket_fine_note: "Держите этот URL получения в секрете, пока не откроете и не сохраните одноразовый `AWS_SECRET_ACCESS_KEY` после оплаты.",
     topup_h2: "Нужно больше места? Доп. пакеты $10 / 10 GiB",
     topup_per_pack: " за пакет 10 GiB (1–10 пакетов)",
@@ -1552,7 +1552,7 @@ static PRICING_RU: PricingCopy = PricingCopy {
     qty_label: "Размер пополнения (пакеты по 10 GiB)",
     topup_submitting_label: "Перенаправление в Stripe…",
     topup_err_waiver_required: "Отметьте обязательный флажок подтверждения покупки вне ЕЭЗ и немедленного предоставления доступа ниже перед покупкой пакета. Списания не было.",
-    topup_err_invalid_key: "Введите действительный активный S3 Access Key ID (`AKIA...`) перед покупкой пополнения. Проверьте опечатки ниже (или оформите годовой план выше, если у вас ещё нет аккаунта). Списания не было.",
+    topup_err_invalid_key: "Введите действительный активный S3 Access Key ID (`AKIA...`) перед покупкой пополнения. Списания не было.",
     topup_err_secret_mismatch_prefix: "Введённый необязательный `AWS_SECRET_ACCESS_KEY` не совпал с ",
     topup_err_secret_mismatch_fallback_target: "вашим `AWS_ACCESS_KEY_ID`",
     topup_err_secret_mismatch_suffix: ". Введите секретный ключ внимательно заново или оставьте необязательное поле пустым для пополнения только по `AWS_ACCESS_KEY_ID`. Списания не было.",
@@ -1574,7 +1574,7 @@ static PRICING_RU: PricingCopy = PricingCopy {
     manage_h2: "Управление аккаунтом s3nomi",
     manage_lead: "Проверяйте счётчики квот и уведомления в реальном времени, открывайте биллинг-портал Stripe или ротируйте ключи S3.",
     billing_h3: "Уже подписаны? Управление оплатой или отмена",
-    billing_body: "Откройте одноразовую сессию Stripe Billing Portal, чтобы отменить автопродление (сохранив полный доступ к хранилищу до конца оплаченных 365 дней), обновить истекающую карту до продления на второй год или скачать счета и налоговые квитанции.",
+    billing_body: "Отключите автопродление (доступ сохранится на оплаченные 365 дней), обновите карту или скачайте счета и квитанции в Stripe.",
     ak_required_label: "Ваш S3 Access Key ID (`AWS_ACCESS_KEY_ID`)",
     sk_required_label: "Ваш S3 Secret Access Key (`AWS_SECRET_ACCESS_KEY`, требуется для подтверждения владения аккаунтом)",
     open_billing_btn: "Открыть Stripe Billing Portal",
@@ -1643,19 +1643,19 @@ static PRICING_RU: PricingCopy = PricingCopy {
     status_hide_btn: "Проверить другой ключ / Скрыть статус",
     status_return_btn: "Вернуться к управлению аккаунтом",
     rotate_h3: "Подозреваете компрометацию ключа? Ротируйте ключи S3",
-    rotate_body: "Атомарно отзовите текущие `AWS_ACCESS_KEY_ID` и `AWS_SECRET_ACCESS_KEY` и выпустите новую пару ключей S3 для существующих `Tenant ID` и бакета — без перешифрования и влияния на сохранённые объекты в хранилище.",
+    rotate_body: "Атомарно отзовите текущую пару ключей S3 и выпустите новую для того же `Tenant ID` и бакета — без перешифрования.",
     rotate_current_ak_label: "Текущий S3 Access Key ID (`AWS_ACCESS_KEY_ID`)",
     rotate_current_sk_label: "Текущий S3 Secret Access Key (`AWS_SECRET_ACCESS_KEY`)",
     rotate_current_sk_placeholder: "Текущий 40-символьный секретный ключ",
-    rotate_warning: "Я понимаю, что мои текущие `AWS_ACCESS_KEY_ID` и `AWS_SECRET_ACCESS_KEY` будут немедленно и безвозвратно отозваны.",
+    rotate_warning: "Немедленный отзыв: ваша текущая пара ключей S3 перестанет работать навсегда.",
     confirm_rotate_checkbox: "Я понимаю, что мои текущие `AWS_ACCESS_KEY_ID` и `AWS_SECRET_ACCESS_KEY` будут немедленно и безвозвратно отозваны.",
     rotate_btn: "Ротировать и показать новый секретный ключ",
     rotating_btn: "Ротация учётных данных…",
     rotate_download_btn: "Ротировать и скачать s3nomi-credentials.env",
-    rotate_zero_email_fine: "Не успели забрать одноразовый ключ на странице Welcome? Откройте сохранённый URL тикета `/welcome?session_id=cs_...` в течение 30 дней. После получения ключа s3nomi безвозвратно стирает `AWS_SECRET_ACCESS_KEY` и не хранит email-адреса клиентов, поэтому утерянные секретные ключи — как и ваш ключ хранилища или парольную фразу нулевого разглашения — невозможно восстановить или сбросить по email.",
+    rotate_zero_email_fine: "Не успели забрать ключ Welcome? Откройте `/welcome?session_id=cs_...` в течение 30 дней. После получения s3nomi стирает `AWS_SECRET_ACCESS_KEY` и не хранит email клиентов — утерянные секретные ключи и ключи хранилища/парольные фразы нельзя сбросить по email.",
     rotate_err_confirm_required: "Отметьте флажок подтверждения отзыва перед ротацией ключей S3. Ваш текущий ключ не изменён.",
     rotate_err_invalid_creds: "Не удалось проверить ваши текущие `AWS_ACCESS_KEY_ID` и `AWS_SECRET_ACCESS_KEY`. Существующий ключ НЕ был отозван.",
-    rotate_err_inactive_account: "Подписка этого S3-аккаунта сейчас неактивна или истекла. Сначала продлите её или обновите способ оплаты на биллинг-портале выше.",
+    rotate_err_inactive_account: "Подписка этого S3-аккаунта сейчас неактивна или истекла. Сначала продлите её или обновите способ оплаты в биллинг-портале выше.",
     rotate_err_rate_limited: "Ротация ключей временно ограничена по частоте (пауза 300 секунд на аккаунт после недавней ротации). Подождите несколько минут и попробуйте снова — ваш текущий ключ НЕ был отозван.",
     rotate_err_csrf: "Проверка безопасности того же источника не пройдена. Перезагрузите эту страницу непосредственно на s3nomi и попробуйте снова.",
     rotate_err_network: "Сетевое соединение прервалось при обращении к s3nomi. Проверьте, работает ли ещё текущий ключ, перед повторной попыткой.",
@@ -1681,8 +1681,8 @@ static PRICING_RU: PricingCopy = PricingCopy {
     rotated_copy_cli_btn: "Копировать команды CLI",
     rotated_dl_ok: "Файл s3nomi-credentials.env скачан (сохраните права доступа 0600).",
     rotated_dl_blocked: "Браузер заблокировал автозагрузку — используйте «Копировать экспорт .env».",
-    rotated_confirm_saved_label: "Я сохранил новый одноразовый `AWS_SECRET_ACCESS_KEY` в менеджере паролей или файле `.env`.",
-    rotated_leave_summary: "Я сохранил новый AWS_SECRET_ACCESS_KEY…",
+    rotated_confirm_saved_label: "Новый одноразовый `AWS_SECRET_ACCESS_KEY` сохранён в менеджере паролей или файле `.env`.",
+    rotated_leave_summary: "Новый AWS_SECRET_ACCESS_KEY сохранён…",
     rotated_leave_fine: "Закрытие или уход с этой страницы навсегда закроет одноразовый просмотр секрета.",
     rotated_return_pricing_btn: "Вернуться к тарифам",
     rotated_app_h2: "Обновление приложения s3nomi (ПК, смартфоны и Web)",
@@ -1776,7 +1776,7 @@ static PRICING_HI: PricingCopy = PricingCopy {
     meta_description: "पोस्ट-क्वांटम क्लाउड स्टोरेज व क्वांटम-सुरक्षित S3 मूल्य: अपरिवर्तनीय रैनसमवेयर-रोधी Autonomi नेटवर्क पर 8.4 GiB/माह (100 GiB/वर्ष) के लिए $100/वर्ष और $10 / 10 GiB टॉप-अप। s3nomi के लीक या बंद होने पर भी सुरक्षित।",
     h1: "सरल मूल्य निर्धारण। केवल आवश्यकता पड़ने पर टॉप-अप करें।",
     eea_note_strong: "गैर-EEA वैश्विक उपलब्धता: ",
-    eea_note_body: "मल्टी-करेंसी Stripe Checkout में US, UK (`GB`), स्विट्ज़रलैंड (`CH`), यूक्रेन (`UA`), कनाडा (`CA`), भारत और अन्य गैर-EEA वैश्विक कार्ड स्वीकार किए जाते हैं। लॉन्च के समय 30 यूरोपीय आर्थिक क्षेत्र (EEA) देशों (EU-27, आइसलैंड, लिकटेंस्टीन और नॉर्वे) के बिलिंग पते या भुगतान माध्यम से की गई खरीदारी बाहर रखी गई है और स्वतः रिफंड कर दी जाती है।",
+    eea_note_body: "मल्टी-करेंसी Stripe Checkout में गैर-EEA कार्ड स्वीकार्य हैं (जैसे US, UK `GB`, `CH`, `UA`, `CA`)। 30 EEA देशों (EU-27, आइसलैंड, लिकटेंस्टीन, नॉर्वे) के बिलिंग पते या वहाँ जारी भुगतान विधि वाले ऑर्डर लॉन्च पर स्वीकार नहीं किए जाते और स्वतः पूरा रिफंड हो जाते हैं।",
     checkout_failed_msg: "हम अभी चेकआउट शुरू नहीं कर सके। कोई शुल्क नहीं काटा गया है। कृपया कुछ क्षण बाद पुनः प्रयास करें।",
     quote_ref_prefix: " यदि यह समस्या बनी रहे, तो कृपया ",
     quote_ref_mid: " को संदर्भ संख्या ",
@@ -1849,20 +1849,20 @@ static PRICING_HI: PricingCopy = PricingCopy {
     qty_label: "टॉप-अप आकार (10 GiB पैक)",
     topup_submitting_label: "Stripe पर रीडायरेक्ट किया जा रहा है…",
     topup_err_waiver_required: "टॉप-अप खरीदने से पहले कृपया नीचे दिया गया अनिवार्य गैर-EEA और तत्काल प्रोविज़निंग पुष्टिकरण बॉक्स चुनें। कोई शुल्क नहीं काटा गया है।",
-    topup_err_invalid_key: "टॉप-अप खरीदने से पहले कृपया एक मान्य और सक्रिय S3 एक्सेस कुंजी ID (`AKIA...`) दर्ज करें। नीचे वर्तनी जांचें (या यदि अभी खाता नहीं है तो ऊपर वार्षिक प्लान की सदस्यता लें)। कोई शुल्क नहीं काटा गया है।",
+    topup_err_invalid_key: "टॉप-अप खरीदने से पहले कृपया एक मान्य और सक्रिय S3 एक्सेस कुंजी ID (`AKIA...`) दर्ज करें। कोई शुल्क नहीं काटा गया है।",
     topup_err_secret_mismatch_prefix: "आपके द्वारा दर्ज की गई वैकल्पिक `AWS_SECRET_ACCESS_KEY` ",
     topup_err_secret_mismatch_fallback_target: "आपके `AWS_ACCESS_KEY_ID`",
     topup_err_secret_mismatch_suffix: " से मेल नहीं खाती। अपनी सीक्रेट कुंजी सावधानी से फिर दर्ज करें, या केवल `AWS_ACCESS_KEY_ID` से टॉप-अप करने के लिए वैकल्पिक सीक्रेट फ़ील्ड खाली छोड़ दें। कोई शुल्क नहीं काटा गया है।",
     topup_err_expired_before_link: "इस खाते की वार्षिक सदस्यता समाप्त हो चुकी है — स्टोरेज टॉप-अप के लिए सक्रिय वार्षिक अवधि आवश्यक है। पहले नीचे ",
     topup_err_expired_link: "सदस्यता और बिलिंग प्रबंधित करें",
     topup_err_expired_after_link: " में अपना कार्ड नवीनीकृत या अपडेट करें। कोई शुल्क नहीं काटा गया है।",
-    topup_err_deactivated: "यह S3 एक्सेस कुंजी ID (`AKIA...`) रद्द या रोटेट कर दी गई है। कृपया नीचे अपनी सक्रिय नई `AWS_ACCESS_KEY_ID` दर्ज करें। कोई शुल्क नहीं काटा गया है।",
+    topup_err_deactivated: "यह S3 एक्सेस कुंजी ID (`AKIA...`) रद्द या रोटेट कर दिया गया है। कृपया नीचे अपना सक्रिय नया `AWS_ACCESS_KEY_ID` दर्ज करें। कोई शुल्क नहीं काटा गया है।",
     topup_err_inactive_before_link: "यह S3 कुंजी या सदस्यता वर्तमान में निष्क्रिय है। यदि आपकी वार्षिक सदस्यता समाप्त हो गई है या भुगतान बकाया है, तो नीचे ",
     topup_err_inactive_link: "सदस्यता और बिलिंग प्रबंधित करें",
     topup_err_inactive_after_link: " में अपना कार्ड नवीनीकृत या अपडेट करें; यदि आपने हाल ही में अपनी S3 कुंजियाँ रोटेट की हैं, तो इसके बजाय अपनी नई `AKIA...` कुंजी दर्ज करें। कोई शुल्क नहीं काटा गया है।",
     topup_err_invalid_quantity: "कृपया 1 (+10 GiB) से 10 (+100 GiB) के बीच टॉप-अप पैक चुनें। कोई शुल्क नहीं काटा गया है।",
     topup_err_unavailable: "हम अभी टॉप-अप चेकआउट शुरू नहीं कर सके। कोई शुल्क नहीं काटा गया है — आपका एक्सेस कुंजी ID नीचे सुरक्षित है ताकि आप कुछ क्षण बाद पुनः प्रयास कर सकें।",
-    renew_err_waiver_required: "पास नवीनीकृत करने से पहले कृपया नीचे दिया गया अनिवार्य गैर-EEA और तत्काल प्रावधान पुष्टि बॉक्स चुनें। कोई शुल्क नहीं काटा गया है।",
+    renew_err_waiver_required: "पास नवीनीकृत करने से पहले कृपया नीचे दिया गया अनिवार्य गैर-EEA और तत्काल प्रोविज़निंग पुष्टि बॉक्स चुनें। कोई शुल्क नहीं काटा गया है।",
     renew_err_invalid_credentials: "पास नवीनीकरण के लिए हम उस S3 एक्सेस कुंजी ID (`AKIA...`) और सीक्रेट कुंजी (`AWS_SECRET_ACCESS_KEY`) जोड़ी को सत्यापित नहीं कर सके। दोनों मान सावधानी से जांचें और सुनिश्चित करें कि कुंजी व खाता नवीनीकरण के योग्य हैं। कोई शुल्क नहीं काटा गया है।",
     renew_err_rate_limited: "इस पते या कुंजी से बहुत अधिक नवीनीकरण प्रयास किए गए हैं। कृपया कुछ क्षण प्रतीक्षा करें और पुनः प्रयास करें। कोई शुल्क नहीं काटा गया है।",
     renew_err_unavailable: "हम अभी पास नवीनीकरण चेकआउट शुरू नहीं कर सके। कोई शुल्क नहीं काटा गया है — आपका एक्सेस कुंजी ID नीचे सुरक्षित है ताकि आप कुछ क्षण बाद पुनः प्रयास कर सकें।",
@@ -1871,7 +1871,7 @@ static PRICING_HI: PricingCopy = PricingCopy {
     manage_h2: "अपना s3nomi खाता प्रबंधित करें",
     manage_lead: "लाइव कोटा मीटर और सूचनाएँ देखें, Stripe बिलिंग पोर्टल खोलें, या अपनी S3 कुंजियाँ रोटेट करें।",
     billing_h3: "मौजूदा ग्राहक हैं? बिलिंग प्रबंधित करें या रद्द करें",
-    billing_body: "ऑटो-नवीनीकरण रद्द करने (आपकी भुगतान की गई 365-दिन की अवधि के अंत तक पूर्ण स्टोरेज एक्सेस रखते हुए), दूसरे वर्ष के नवीनीकरण से पहले समाप्त होने वाला कार्ड अपडेट करने, या चालान और टैक्स रसीदें डाउनलोड करने के लिए एकल-उपयोग Stripe बिलिंग पोर्टल सत्र खोलें।",
+    billing_body: "Stripe में ऑटो-नवीनीकरण रोकें (भुगतान किए गए 365 दिनों तक पहुँच जारी रहती है), कार्ड अपडेट करें, या चालान व रसीदें डाउनलोड करें।",
     ak_required_label: "आपका S3 एक्सेस कुंजी ID (`AWS_ACCESS_KEY_ID`)",
     sk_required_label: "आपकी S3 सीक्रेट एक्सेस कुंजी (`AWS_SECRET_ACCESS_KEY`, खाता स्वामित्व सत्यापन हेतु आवश्यक)",
     open_billing_btn: "Stripe बिलिंग पोर्टल खोलें",
@@ -1879,7 +1879,7 @@ static PRICING_HI: PricingCopy = PricingCopy {
     billing_zero_email_notice: "चूँकि s3nomi ग्राहकों का कोई भी ईमेल पता सहेजकर नहीं रखता (केवल कुंजी-युक्त BLAKE3 `pr1:` भुगतान-संदर्भ डाइजेस्ट रखता है), बिलिंग पोर्टल खोलने के लिए आपके सक्रिय `AWS_ACCESS_KEY_ID` और `AWS_SECRET_ACCESS_KEY` दोनों ज़रूरी हैं। अपनी रिकवरी किट ऑफ़लाइन सहेजें।",
     billing_err_invalid_creds: "उन S3 क्रेडेंशियल्स को सत्यापित नहीं किया जा सका। आपका Stripe बिलिंग पोर्टल खोलने के लिए सक्रिय `AWS_ACCESS_KEY_ID` (`AKIA...`) और उससे मेल खाती `AWS_SECRET_ACCESS_KEY` दोनों आवश्यक हैं।",
     billing_err_inactive: "इस S3 खाते की सदस्यता वर्तमान में निष्क्रिय या समाप्त हो चुकी है, इसलिए इस कुंजी के लिए Stripe बिलिंग पोर्टल बंद है। अपनी स्थिति देखने या अपना 64 MiB `LapsedNaturalExpiry` रिकवरी मैनिफ़ेस्ट निर्यात करने के लिए ऊपर अपने `AWS_ACCESS_KEY_ID` और `AWS_SECRET_ACCESS_KEY` के साथ खाता स्थिति और नोटिस जांचें का उपयोग करें।",
-    billing_err_no_customer: "इस एक्सेस कुंजी से कोई होस्टेड Stripe ग्राहक रिकॉर्ड जुड़ा नहीं है। एक-बार के अतिथि प्रीपेड पास में रद्द या प्रबंधित करने के लिए कोई आवर्ती सदस्यता नहीं होती — इसके बजाय स्वयं-सेवा का उपयोग करें:",
+    billing_err_no_customer: "इस एक्सेस कुंजी से कोई होस्टेड Stripe ग्राहक रिकॉर्ड जुड़ा नहीं है। एक-बार के प्रीपेड पास में रद्द या प्रबंधित करने के लिए कोई आवर्ती सदस्यता नहीं होती — इसके बजाय स्वयं-सेवा का उपयोग करें:",
     billing_err_no_customer_status_link: "खाता स्थिति जांचें",
     billing_err_no_customer_renew_link: "पास नवीनीकृत करें",
     billing_err_no_customer_topup_link: "टॉप-अप जोड़ें",
@@ -1940,18 +1940,18 @@ static PRICING_HI: PricingCopy = PricingCopy {
     status_hide_btn: "अन्य कुंजी जांचें / स्थिति छिपाएं",
     status_return_btn: "खाता प्रबंधन पर लौटें",
     rotate_h3: "कुंजी उजागर होने का संदेह है? S3 क्रेडेंशियल रोटेट करें",
-    rotate_body: "अपनी वर्तमान `AWS_ACCESS_KEY_ID` और `AWS_SECRET_ACCESS_KEY` को तुरंत रद्द करें और अपने मौजूदा `Tenant ID` और बकेट पर नई S3 कुंजी जोड़ी बनाएं — बिना पुनः एन्क्रिप्ट किए या संग्रहीत वॉल्ट ऑब्जेक्ट्स को प्रभावित किए।",
+    rotate_body: "अपने वर्तमान S3 कुंजी युग्म को तुरंत रद्द करें और उसी `Tenant ID` और बकेट पर नया युग्म बनाएँ — बिना पुनः एन्क्रिप्ट किए।",
     rotate_current_ak_label: "वर्तमान S3 एक्सेस कुंजी ID (`AWS_ACCESS_KEY_ID`)",
     rotate_current_sk_label: "वर्तमान S3 सीक्रेट एक्सेस कुंजी (`AWS_SECRET_ACCESS_KEY`)",
     rotate_current_sk_placeholder: "वर्तमान 40-अक्षर की सीक्रेट कुंजी",
-    rotate_warning: "मैं समझता/समझती हूँ कि मेरी वर्तमान `AWS_ACCESS_KEY_ID` और `AWS_SECRET_ACCESS_KEY` तुरंत और स्थायी रूप से रद्द कर दी जाएंगी।",
-    confirm_rotate_checkbox: "मैं समझता/समझती हूँ कि मेरी वर्तमान `AWS_ACCESS_KEY_ID` और `AWS_SECRET_ACCESS_KEY` तुरंत और स्थायी रूप से रद्द कर दी जाएंगी।",
+    rotate_warning: "तुरंत रद्दीकरण: आपकी वर्तमान S3 कुंजी जोड़ी स्थायी रूप से बंद हो जाएगी।",
+    confirm_rotate_checkbox: "मैं समझता/समझती हूँ कि मेरा वर्तमान `AWS_ACCESS_KEY_ID` और मेरी `AWS_SECRET_ACCESS_KEY` तुरंत और स्थायी रूप से रद्द कर दिए जाएंगे।",
     rotate_btn: "रोटेट करें और नई सीक्रेट कुंजी दिखाएं",
     rotating_btn: "क्रेडेंशियल रोटेट किए जा रहे हैं…",
     rotate_download_btn: "रोटेट करें और s3nomi-credentials.env डाउनलोड करें",
-    rotate_zero_email_fine: "क्या आपने क्लेम करने से पहले अपनी एक-बार की Welcome कुंजी छोड़ दी? 30 दिनों के भीतर अपना सहेजा गया `/welcome?session_id=cs_...` क्लेम टिकट URL फिर से खोलें। एक बार क्लेम होने के बाद, s3nomi आपकी `AWS_SECRET_ACCESS_KEY` को स्थायी रूप से मिटा देता है और शून्य ग्राहक ईमेल पते संग्रहीत करता है, इसलिए खोई हुई सीक्रेट कुंजियाँ — आपकी ज़ीरो-नॉलेज वॉल्ट कुंजी या पासफ़्रेज़ की तरह — ईमेल द्वारा पुनर्प्राप्त या रीसेट नहीं की जा सकतीं।",
+    rotate_zero_email_fine: "Welcome कुंजी सहेजना चूक गए? 30 दिनों के भीतर `/welcome?session_id=cs_...` फिर खोलें। क्लेम के बाद s3nomi `AWS_SECRET_ACCESS_KEY` मिटा देता है और ग्राहकों का कोई भी ईमेल पता सहेजकर नहीं रखता — खोई हुई सीक्रेट कुंजियाँ व वॉल्ट कुंजी/पासफ़्रेज़ ईमेल से रीसेट नहीं हो सकते।",
     rotate_err_confirm_required: "अपनी S3 क्रेडेंशियल्स रोटेट करने से पहले कृपया रद्दीकरण पुष्टिकरण बॉक्स चुनें। आपकी मौजूदा कुंजी नहीं बदली गई।",
-    rotate_err_invalid_creds: "आपकी वर्तमान `AWS_ACCESS_KEY_ID` और `AWS_SECRET_ACCESS_KEY` सत्यापित नहीं हो सकीं। आपकी मौजूदा कुंजी रद्द नहीं की गई है।",
+    rotate_err_invalid_creds: "आपका वर्तमान `AWS_ACCESS_KEY_ID` और आपकी `AWS_SECRET_ACCESS_KEY` सत्यापित नहीं हो सके। आपकी मौजूदा कुंजी रद्द नहीं की गई है।",
     rotate_err_inactive_account: "इस S3 खाते की सदस्यता वर्तमान में निष्क्रिय या समाप्त है। पहले ऊपर बिलिंग पोर्टल में भुगतान विधि नवीनीकृत या अपडेट करें।",
     rotate_err_rate_limited: "कुंजी रोटेशन अस्थायी रूप से दर-सीमित है (हालिया रोटेशन के बाद प्रति-खाता 300-सेकंड कूलडाउन)। कृपया कुछ मिनट प्रतीक्षा करें और पुनः प्रयास करें — आपकी मौजूदा कुंजी रद्द नहीं की गई है।",
     rotate_err_csrf: "समान-मूल सुरक्षा जांच विफल रही। कृपया सीधे s3nomi पर इस पृष्ठ को पुनः लोड करें और पुनः प्रयास करें।",
@@ -2054,7 +2054,7 @@ static PRICING_HI: PricingCopy = PricingCopy {
     starter_per_6mo: "/ 6 माह",
     starter_submit_label: "6-माह स्टार्टर पास खरीदें (40 GiB) — $40",
     renew_h2: "प्रीपेड पास नवीनीकृत करें",
-    renew_lead: "नए कार्ड या गिफ्ट कार्ड से अपनी मौजूदा Tenant ID और बकेट को 365 दिनों ($100 / 100 GiB) या 180 दिनों ($40 / 40 GiB) के लिए बढ़ाएँ — बिना कुंजी रोटेशन या डेटा माइग्रेशन के।",
+    renew_lead: "नए कार्ड या गिफ्ट कार्ड से अपने मौजूदा Tenant ID और बकेट को 365 दिनों ($100 / 100 GiB) या 180 दिनों ($40 / 40 GiB) के लिए बढ़ाएँ — बिना कुंजी रोटेशन या डेटा माइग्रेशन के।",
     renew_plan_label: "नवीनीकरण पास अवधि",
     renew_plan_annual_opt: "1-वर्षीय पास — 100 GiB / 365 दिन ($100)",
     renew_plan_starter_opt: "6-माह स्टार्टर पास — 40 GiB / 180 दिन ($40)",
@@ -2231,6 +2231,48 @@ pub fn format_topup_qty_label(locale: SiteLocale, gib: u32) -> String {
     }
 }
 
+pub(crate) fn ar_usd_short_phrase(usd: u32) -> String {
+    match usd {
+        0 => "0 دولار".to_string(),
+        1 => "دولار واحد".to_string(),
+        2 => "دولاران".to_string(),
+        n if (3..=10).contains(&(n % 100)) => format!("{n} دولارات"),
+        n if (11..=99).contains(&(n % 100)) => format!("{n} دولارًا"),
+        n => format!("{n} دولار"),
+    }
+}
+
+pub(crate) fn ar_usd_full_phrase(usd: u32) -> String {
+    match usd {
+        0 => "0 دولار أمريكي".to_string(),
+        1 => "دولار أمريكي واحد".to_string(),
+        2 => "دولاران أمريكيان".to_string(),
+        n if (3..=10).contains(&(n % 100)) => format!("{n} دولارات أمريكية"),
+        n if (11..=99).contains(&(n % 100)) => format!("{n} دولارًا أمريكيًا"),
+        n => format!("{n} دولار أمريكي"),
+    }
+}
+
+pub(crate) fn ar_pack_phrase(n: u64, dual_acc: bool) -> String {
+    let rem100 = n % 100;
+    if n == 0 {
+        "0 حزم".to_string()
+    } else if n == 1 {
+        "حزمة واحدة".to_string()
+    } else if n == 2 {
+        if dual_acc {
+            "حزمتين"
+        } else {
+            "حزمتان"
+        }
+        .to_string()
+    } else if (3..=10).contains(&rem100) {
+        format!("{n} حزم")
+    } else {
+        format!("{n} حزمة")
+    }
+}
+
 pub fn format_topup_pack_option(locale: SiteLocale, qty: u32, gib: u32, usd: u32) -> String {
     match locale {
         SiteLocale::En => {
@@ -2248,15 +2290,9 @@ pub fn format_topup_pack_option(locale: SiteLocale, qty: u32, gib: u32, usd: u32
             }
         }
         SiteLocale::Ar => {
-            if qty == 1 {
-                format!("حزمة واحدة — +{gib} GiB ({usd} دولار)")
-            } else if qty == 2 {
-                format!("حزمتان — +{gib} GiB ({usd} دولاراً)")
-            } else if qty <= 10 {
-                format!("{qty} حزم — +{gib} GiB ({usd} دولارات)")
-            } else {
-                format!("{qty} حزمة — +{gib} GiB ({usd} دولاراً)")
-            }
+            let pack = ar_pack_phrase(u64::from(qty), false);
+            let usd_phrase = ar_usd_short_phrase(usd);
+            format!("{pack} — +{gib} GiB ({usd_phrase})")
         }
         SiteLocale::Zh => format!("{qty} 份 — +{gib} GiB (${usd})"),
         SiteLocale::Ru => {
@@ -2277,7 +2313,10 @@ pub fn format_topup_submit_label(locale: SiteLocale, gib: u32, usd: u32) -> Stri
     match locale {
         SiteLocale::En => format!("Add {gib} GiB top-up — ${usd}"),
         SiteLocale::Es => format!("Agregar recarga de {gib} GiB — ${usd}"),
-        SiteLocale::Ar => format!("إضافة شحن {gib} GiB — {usd} دولار"),
+        SiteLocale::Ar => {
+            let usd_phrase = ar_usd_short_phrase(usd);
+            format!("إضافة شحن {gib} GiB — {usd_phrase}")
+        }
         SiteLocale::Zh => format!("添加 {gib} GiB 扩容 — ${usd}"),
         SiteLocale::Ru => format!("Добавить пакет {gib} GiB — ${usd}"),
         SiteLocale::Hi => format!("{gib} GiB टॉप-अप जोड़ें — ${usd}"),
@@ -2287,22 +2326,22 @@ pub fn format_topup_submit_label(locale: SiteLocale, gib: u32, usd: u32) -> Stri
 pub fn format_topup_fine(locale: SiteLocale, gib: u32) -> String {
     match locale {
         SiteLocale::En => format!(
-            "One-time Stripe checkout for existing subscribers. Applies {gib} GiB directly to the account owning your `AWS_ACCESS_KEY_ID` (both current month's allowance and annual total) and carries over until exhausted or the end of your annual term. Subject to the "
+            "One-time Stripe checkout. Adds {gib} GiB to your `AWS_ACCESS_KEY_ID` account (monthly & annual), carrying over until used or term end. Subject to the "
         ),
         SiteLocale::Es => format!(
-            "Pago único en Stripe para suscriptores actuales. Aplica {gib} GiB directamente a la cuenta propietaria de tu `AWS_ACCESS_KEY_ID` (tanto en la asignación del mes actual como en el total anual) y se acumula hasta agotarse o finalizar tu plazo anual. Sujeto a los "
+            "Pago único en Stripe. Suma {gib} GiB a la cuenta de tu `AWS_ACCESS_KEY_ID` (mensual y anual); se acumula hasta agotarse o vencer tu plazo. Sujeto a los "
         ),
         SiteLocale::Ar => format!(
-            "دفع لمرة واحدة عبر Stripe للمشتركين الحاليين. يضيف {gib} GiB مباشرة إلى الحساب المالك لـ `AWS_ACCESS_KEY_ID` (في رصيد الشهر الحالي والإجمالي السنوي معاً) وينتقل الرصيد حتى ينفد أو تنتهي مدتك السنوية. يخضع لـ "
+            "دفع لمرة واحدة عبر Stripe. يضيف {gib} GiB إلى حساب `AWS_ACCESS_KEY_ID` (شهرياً وسنوياً) ويُرحّل حتى ينفد أو تنتهي مدتك. يخضع هذا الشراء لكلٍّ من "
         ),
         SiteLocale::Zh => format!(
-            "面向现有订阅用户的一次性 Stripe 结账。将 {gib} GiB 直接计入您 `AWS_ACCESS_KEY_ID` 所属账户（同时增加当月额度与年度总额度），并可跨月结转直至用尽或年度周期结束。须遵守"
+            "一次性 Stripe 结账。将 {gib} GiB 直接计入 `AWS_ACCESS_KEY_ID` 账户（当月与年度总额度），结转至用尽或到期。须遵守"
         ),
         SiteLocale::Ru => format!(
-            "Разовая оплата в Stripe для действующих подписчиков. Добавляет {gib} GiB напрямую аккаунту вашего `AWS_ACCESS_KEY_ID` (как к месячному лимиту, так и к годовому итогу) и переносится до исчерпания или конца годового срока. Действуют "
+            "Разовая оплата в Stripe. Добавляет {gib} GiB к аккаунту `AWS_ACCESS_KEY_ID` (месячный и годовой лимиты); остаток переносится до исчерпания или конца активного срока. Оплачивая, вы принимаете "
         ),
         SiteLocale::Hi => format!(
-            "मौजूदा ग्राहकों के लिए एक-बार का Stripe चेकआउट। यह सीधे आपके `AWS_ACCESS_KEY_ID` वाले खाते में {gib} GiB जोड़ता है (वर्तमान माह के कोटे और वार्षिक कुल दोनों में) और समाप्त होने या वार्षिक अवधि पूरी होने तक आगे बढ़ता है। यह "
+            "एकमुश्त Stripe चेकआउट। आपके `AWS_ACCESS_KEY_ID` खाते में {gib} GiB जोड़ता है (मासिक व वार्षिक), जो उपयोग या अवधि के अंत तक आगे बढ़ता है। खरीद पूरी करके आप हमारी "
         ),
     }
 }
@@ -2480,7 +2519,7 @@ pub fn format_meter_fallback_localized(
                 "{amount_str} de asignación de almacenamiento mensual (contador de uso no reportado)"
             ),
             SiteLocale::Ar => format!("{amount_str} حصة تخزين شهرية (عداد الاستخدام غير مُبلّغ عنه)"),
-            SiteLocale::Zh => format!("{amount_str} 月度存储配额（未报告用量计数器）"),
+            SiteLocale::Zh => format!("{amount_str} 月度存储配额（暂无用量数据）"),
             SiteLocale::Ru => {
                 format!("{amount_str} месячная квота хранения (счётчик расхода не передан)")
             }
@@ -2497,7 +2536,7 @@ pub fn format_meter_fallback_localized(
                 "{amount_str} de asignación de almacenamiento anual (contador de uso no reportado)"
             ),
             SiteLocale::Ar => format!("{amount_str} حصة تخزين سنوية (عداد الاستخدام غير مُبلّغ عنه)"),
-            SiteLocale::Zh => format!("{amount_str} 年度存储配额（未报告用量计数器）"),
+            SiteLocale::Zh => format!("{amount_str} 年度存储配额（暂无用量数据）"),
             SiteLocale::Ru => {
                 format!("{amount_str} годовая квота хранения (счётчик расхода не передан)")
             }
@@ -2516,7 +2555,7 @@ pub fn format_meter_fallback_localized(
             SiteLocale::Ar => {
                 format!("{amount_str} حد الرفع السنوي (3× الحصة السنوية؛ العداد غير مُبلّغ عنه)")
             }
-            SiteLocale::Zh => format!("{amount_str} 年度入站上限（年度配额的 3×；未报告计数器）"),
+            SiteLocale::Zh => format!("{amount_str} 年度入站上限（年度配额的 3×；暂无数据）"),
             SiteLocale::Ru => format!(
                 "{amount_str} годовой лимит входящего трафика (3× годовой квоты; счётчик не передан)"
             ),
@@ -2535,7 +2574,7 @@ pub fn format_meter_fallback_localized(
             SiteLocale::Ar => {
                 format!("{amount_str} حد التنزيل السنوي (10× الحصة السنوية؛ العداد غير مُبلّغ عنه)")
             }
-            SiteLocale::Zh => format!("{amount_str} 年度出站上限（年度配额的 10×；未报告计数器）"),
+            SiteLocale::Zh => format!("{amount_str} 年度出站上限（年度配额的 10×；暂无数据）"),
             SiteLocale::Ru => format!(
                 "{amount_str} годовой лимит исходящего трафика (10× годовой квоты; счётчик не передан)"
             ),
@@ -2555,7 +2594,7 @@ pub fn format_meter_fallback_localized(
                 "{amount_str} احتياطي شهري محمي للقراءة فقط /_s3nomi/manifest (العداد غير مُبلّغ عنه)"
             ),
             SiteLocale::Zh => {
-                format!("{amount_str} 受保护的每月只读 /_s3nomi/manifest 保留额度（未报告计数器）")
+                format!("{amount_str} 受保护的每月只读 /_s3nomi/manifest 保留额度（暂无数据）")
             }
             SiteLocale::Ru => format!(
                 "{amount_str} защищённый месячный резерв только для чтения /_s3nomi/manifest (счётчик не передан)"
@@ -2584,6 +2623,18 @@ pub fn format_notices_heading(locale: SiteLocale, unread: usize, total: usize) -
     }
 }
 
+pub(super) fn ru_seconds_word(secs: u64) -> &'static str {
+    let rem10 = secs % 10;
+    let rem100 = secs % 100;
+    if rem10 == 1 && rem100 != 11 {
+        "секунду"
+    } else if (2..=4).contains(&rem10) && !(12..=14).contains(&rem100) {
+        "секунды"
+    } else {
+        "секунд"
+    }
+}
+
 pub fn format_status_rate_limited_secs(locale: SiteLocale, secs: u64) -> String {
     match locale {
         SiteLocale::En => {
@@ -2597,7 +2648,8 @@ pub fn format_status_rate_limited_secs(locale: SiteLocale, secs: u64) -> String 
         }
         SiteLocale::Zh => format!("账户状态查询过于频繁。请等待 {secs} 秒后再试。"),
         SiteLocale::Ru => format!(
-            "Слишком много попыток проверки статуса аккаунта. Подождите {secs} секунд и попробуйте снова."
+            "Слишком много попыток проверки статуса аккаунта. Подождите {secs} {} и попробуйте снова.",
+            ru_seconds_word(secs)
         ),
         SiteLocale::Hi => format!(
             "खाता स्थिति जांच के बहुत अधिक प्रयास किए गए हैं। कृपया {secs} सेकंड प्रतीक्षा करें और पुनः प्रयास करें।"
@@ -2620,7 +2672,8 @@ pub fn format_rotate_rate_limited_secs(locale: SiteLocale, secs: u64) -> String 
             format!("凭据尝试过于频繁。请等待 {secs} 秒后再试 — 您的现有密钥未被吊销。")
         }
         SiteLocale::Ru => format!(
-            "Слишком много попыток проверки учётных данных. Подождите {secs} секунд перед следующей попыткой — ваш текущий ключ НЕ был отозван."
+            "Слишком много попыток проверки учётных данных. Подождите {secs} {} перед следующей попыткой — ваш текущий ключ НЕ был отозван.",
+            ru_seconds_word(secs)
         ),
         SiteLocale::Hi => format!(
             "क्रेडेंशियल प्रयास बहुत अधिक हुए हैं। कृपया पुनः प्रयास करने से पहले {secs} सेकंड प्रतीक्षा करें — आपकी मौजूदा कुंजी रद्द नहीं की गई है।"
@@ -2637,7 +2690,7 @@ pub fn format_rotated_alert(locale: SiteLocale, old_ak: &str) -> String {
             "¡Credenciales S3 rotadas! La clave anterior `{old_ak}` ha sido revocada de inmediato y de forma permanente. Guarda tu nuevo `AWS_ACCESS_KEY_ID` y tu `AWS_SECRET_ACCESS_KEY` de un solo uso abajo antes de cerrar o salir de esta página."
         ),
         SiteLocale::Ar => format!(
-            "تم تدوير بيانات اعتماد S3! تم إبطال المفتاح السابق `{old_ak}` فوراً وبشكل دائم. احفظ `AWS_ACCESS_KEY_ID` الجديد و`AWS_SECRET_ACCESS_KEY` ذا المرة الواحدة أدناه قبل إغلاق هذه الصفحة أو مغادرتها."
+            "تم تدوير بيانات اعتماد S3! تم إبطال المفتاح السابق `{old_ak}` فوراً وبشكل دائم. احفظ `AWS_ACCESS_KEY_ID` الجديد و`AWS_SECRET_ACCESS_KEY` للاستخدام الواحد أدناه قبل إغلاق هذه الصفحة أو مغادرتها."
         ),
         SiteLocale::Zh => format!(
             "S3 凭据已轮换！原密钥 `{old_ak}` 已立即被永久吊销。请在关闭或离开本页面之前，务必保存下方新的 `AWS_ACCESS_KEY_ID` 和一次性 `AWS_SECRET_ACCESS_KEY`。"
@@ -2646,7 +2699,7 @@ pub fn format_rotated_alert(locale: SiteLocale, old_ak: &str) -> String {
             "Ключи S3 ротированы! Прежний ключ `{old_ak}` немедленно и безвозвратно отозван. Сохраните новый `AWS_ACCESS_KEY_ID` и одноразовый `AWS_SECRET_ACCESS_KEY` ниже перед закрытием или уходом с этой страницы."
         ),
         SiteLocale::Hi => format!(
-            "S3 क्रेडेंशियल रोटेट हो गए हैं! पिछली कुंजी `{old_ak}` तुरंत और स्थायी रूप से रद्द कर दी गई है। इस पृष्ठ को बंद करने या छोड़ने से पहले नीचे दी गई अपनी नई `AWS_ACCESS_KEY_ID` और एक-बार की `AWS_SECRET_ACCESS_KEY` सहेज लें।"
+            "S3 क्रेडेंशियल रोटेट हो गए हैं! पिछली कुंजी `{old_ak}` तुरंत और स्थायी रूप से रद्द कर दी गई है। इस पृष्ठ को बंद करने या छोड़ने से पहले नीचे दिया गया अपना नया `AWS_ACCESS_KEY_ID` और अपनी एक-बार की `AWS_SECRET_ACCESS_KEY` सहेज लें।"
         ),
     }
 }
@@ -2682,7 +2735,10 @@ pub fn format_guard_rate_checkout_msg(locale: SiteLocale, secs: u64) -> String {
         SiteLocale::Es => format!("Espera {secs} segundos antes de iniciar otra sesión de pago."),
         SiteLocale::Ar => format!("يرجى الانتظار {secs} ثانية قبل بدء جلسة دفع أخرى."),
         SiteLocale::Zh => format!("请等待 {secs} 秒后再发起新的结账会话。"),
-        SiteLocale::Ru => format!("Подождите {secs} секунд перед запуском новой сессии оплаты."),
+        SiteLocale::Ru => format!(
+            "Подождите {secs} {} перед запуском новой сессии оплаты.",
+            ru_seconds_word(secs)
+        ),
         SiteLocale::Hi => format!("कृपया नया चेकआउट सत्र शुरू करने से पहले {secs} सेकंड प्रतीक्षा करें।"),
     }
 }
@@ -2697,9 +2753,10 @@ pub fn format_guard_rate_ticket_msg(locale: SiteLocale, secs: u64) -> String {
         }
         SiteLocale::Ar => format!("يرجى الانتظار {secs} ثانية قبل طلب تذكرة مطالبة أخرى."),
         SiteLocale::Zh => format!("请等待 {secs} 秒后再请求另一个认领票据。"),
-        SiteLocale::Ru => {
-            format!("Подождите {secs} секунд перед запросом нового тикета получения.")
-        }
+        SiteLocale::Ru => format!(
+            "Подождите {secs} {} перед запросом нового тикета получения.",
+            ru_seconds_word(secs)
+        ),
         SiteLocale::Hi => format!("कृपया एक और क्लेम टिकट मांगने से पहले {secs} सेकंड प्रतीक्षा करें।"),
     }
 }
@@ -2717,7 +2774,8 @@ pub fn format_guard_rate_topup_pre_msg(locale: SiteLocale, secs: u64) -> String 
         ),
         SiteLocale::Zh => format!("来自此地址的扩容密钥检查过于频繁。请等待 {secs} 秒后再试。"),
         SiteLocale::Ru => format!(
-            "Слишком много проверок ключей пополнения с этого адреса. Подождите {secs} секунд и попробуйте снова."
+            "Слишком много проверок ключей пополнения с этого адреса. Подождите {secs} {} и попробуйте снова.",
+            ru_seconds_word(secs)
         ),
         SiteLocale::Hi => format!(
             "इस पते से टॉप-अप कुंजी जांच के बहुत अधिक प्रयास हुए हैं। कृपया {secs} सेकंड प्रतीक्षा करें और पुनः प्रयास करें।"
@@ -2735,9 +2793,10 @@ pub fn format_guard_rate_topup_target_msg(locale: SiteLocale, secs: u64) -> Stri
         }
         SiteLocale::Ar => format!("يرجى الانتظار {secs} ثانية قبل بدء شحن آخر لهذا المفتاح."),
         SiteLocale::Zh => format!("请等待 {secs} 秒后再为此密钥发起另一次扩容。"),
-        SiteLocale::Ru => {
-            format!("Подождите {secs} секунд перед запуском нового пополнения для этого ключа.")
-        }
+        SiteLocale::Ru => format!(
+            "Подождите {secs} {} перед запуском нового пополнения для этого ключа.",
+            ru_seconds_word(secs)
+        ),
         SiteLocale::Hi => {
             format!("कृपया इस कुंजी के लिए एक और टॉप-अप शुरू करने से पहले {secs} सेकंड प्रतीक्षा करें।")
         }
@@ -2757,7 +2816,8 @@ pub fn format_guard_rate_topup_global_msg(locale: SiteLocale, secs: u64) -> Stri
         ),
         SiteLocale::Zh => format!("结账会话创建暂时繁忙。请等待 {secs} 秒后再试。"),
         SiteLocale::Ru => format!(
-            "Создание сессий оплаты временно перегружено. Подождите {secs} секунд и попробуйте снова."
+            "Создание сессий оплаты временно перегружено. Подождите {secs} {} и попробуйте снова.",
+            ru_seconds_word(secs)
         ),
         SiteLocale::Hi => format!(
             "चेकआउट सत्र निर्माण अस्थायी रूप से व्यस्त है। कृपया {secs} सेकंड प्रतीक्षा करें और पुनः प्रयास करें।"
@@ -2772,21 +2832,61 @@ pub fn format_guard_topup_cap_msg(
     requested_packs: u32,
 ) -> String {
     match locale {
-        SiteLocale::En => format!(
-            "You requested {requested_packs} top-up packs, but this account currently allows up to {max_packs} packs ({max_gib} GiB). Reduce the pack quantity and try again. Nothing was charged."
-        ),
-        SiteLocale::Es => format!(
-            "Solicitaste {requested_packs} paquetes de recarga, pero esta cuenta actualmente permite hasta {max_packs} paquetes ({max_gib} GiB). Reduce la cantidad e intenta de nuevo. No se realizó ningún cargo."
-        ),
-        SiteLocale::Ar => format!(
-            "طلبت {requested_packs} من حزم الشحن الإضافي، لكن هذا الحساب يسمح حالياً بحد أقصى {max_packs} حزمة ({max_gib} GiB). قلّل الكمية وحاول مرة أخرى. لم يُخصم أي مبلغ."
-        ),
+        SiteLocale::En => {
+            let req_word = if requested_packs == 1 {
+                "pack"
+            } else {
+                "packs"
+            };
+            let max_word = if max_packs == 1 { "pack" } else { "packs" };
+            format!(
+                "You requested {requested_packs} top-up {req_word}, but this account currently allows up to {max_packs} {max_word} ({max_gib} GiB). Reduce the pack quantity and try again. Nothing was charged."
+            )
+        }
+        SiteLocale::Es => {
+            let req_word = if requested_packs == 1 {
+                "paquete"
+            } else {
+                "paquetes"
+            };
+            let max_word = if max_packs == 1 {
+                "paquete"
+            } else {
+                "paquetes"
+            };
+            format!(
+                "Solicitaste {requested_packs} {req_word} de recarga, pero esta cuenta actualmente permite hasta {max_packs} {max_word} ({max_gib} GiB). Reduce la cantidad e intenta de nuevo. No se realizó ningún cargo."
+            )
+        }
+        SiteLocale::Ar => {
+            let req_phrase = ar_pack_phrase(u64::from(requested_packs), true);
+            let allowed_phrase = ar_pack_phrase(max_packs, true);
+            format!(
+                "طلبت {req_phrase} للشحن الإضافي، لكن هذا الحساب يسمح حالياً بحد أقصى {allowed_phrase} ({max_gib} GiB). قلّل الكمية وحاول مرة أخرى. لم يُخصم أي مبلغ."
+            )
+        }
         SiteLocale::Zh => format!(
             "您请求了 {requested_packs} 份扩容包，但该账户当前最多允许 {max_packs} 份（{max_gib} GiB）。请减少数量后重试。尚未产生任何扣款。"
         ),
-        SiteLocale::Ru => format!(
-            "Вы запросили {requested_packs} пакетов пополнения, но для этого аккаунта сейчас доступно не более {max_packs} пакетов ({max_gib} GiB). Уменьшите количество и повторите попытку. Списания не было."
-        ),
+        SiteLocale::Ru => {
+            let req_word = if requested_packs % 10 == 1 && requested_packs % 100 != 11 {
+                "пакет"
+            } else if (2..=4).contains(&(requested_packs % 10))
+                && !(12..=14).contains(&(requested_packs % 100))
+            {
+                "пакета"
+            } else {
+                "пакетов"
+            };
+            let max_word = if max_packs % 10 == 1 && max_packs % 100 != 11 {
+                "пакета"
+            } else {
+                "пакетов"
+            };
+            format!(
+                "Вы запросили {requested_packs} {req_word} пополнения, но для этого аккаунта сейчас доступно не более {max_packs} {max_word} ({max_gib} GiB). Уменьшите количество и повторите попытку. Списания не было."
+            )
+        }
         SiteLocale::Hi => format!(
             "आपने {requested_packs} टॉप-अप पैक का अनुरोध किया है, लेकिन यह खाता अभी अधिकतम {max_packs} पैक ({max_gib} GiB) की अनुमति देता है। मात्रा कम करें और पुनः प्रयास करें। कोई शुल्क नहीं काटा गया है।"
         ),
@@ -2806,7 +2906,8 @@ pub fn format_guard_rate_billing_pre_msg(locale: SiteLocale, secs: u64) -> Strin
         ),
         SiteLocale::Zh => format!("来自此地址的凭据验证过于频繁。请等待 {secs} 秒后再试。"),
         SiteLocale::Ru => format!(
-            "Слишком много проверок учётных данных с этого адреса. Подождите {secs} секунд и попробуйте снова."
+            "Слишком много проверок учётных данных с этого адреса. Подождите {secs} {} и попробуйте снова.",
+            ru_seconds_word(secs)
         ),
         SiteLocale::Hi => format!(
             "इस पते से क्रेडेंशियल जांच के बहुत अधिक प्रयास हुए हैं। कृपया {secs} सेकंड प्रतीक्षा करें और पुनः प्रयास करें।"
@@ -2827,7 +2928,8 @@ pub fn format_guard_rate_billing_target_msg(locale: SiteLocale, secs: u64) -> St
         }
         SiteLocale::Zh => format!("请等待 {secs} 秒后再为此密钥打开另一个账单门户会话。"),
         SiteLocale::Ru => format!(
-            "Подождите {secs} секунд перед открытием новой сессии биллинг-портала для этого ключа."
+            "Подождите {secs} {} перед открытием новой сессии биллинг-портала для этого ключа.",
+            ru_seconds_word(secs)
         ),
         SiteLocale::Hi => {
             format!("कृपया इस कुंजी के लिए एक और बिलिंग पोर्टल सत्र खोलने से पहले {secs} सेकंड प्रतीक्षा करें।")
@@ -2852,7 +2954,8 @@ pub fn format_guard_rate_rotate_no_revoke_msg(locale: SiteLocale, secs: u64) -> 
         ),
         SiteLocale::Zh => format!("请等待 {secs} 秒后再尝试轮换凭据 — 您的现有密钥未被吊销。"),
         SiteLocale::Ru => format!(
-            "Подождите {secs} секунд перед повторной ротацией учётных данных — ваш текущий ключ НЕ был отозван."
+            "Подождите {secs} {} перед повторной ротацией учётных данных — ваш текущий ключ НЕ был отозван.",
+            ru_seconds_word(secs)
         ),
         SiteLocale::Hi => format!(
             "कृपया अपने क्रेडेंशियल्स दोबारा रोटेट करने से पहले {secs} सेकंड प्रतीक्षा करें — आपकी मौजूदा कुंजी रद्द नहीं की गई है।"
@@ -2873,7 +2976,8 @@ pub fn format_guard_rate_status_target_msg(locale: SiteLocale, secs: u64) -> Str
         ),
         SiteLocale::Zh => format!("此密钥的凭据检查过于频繁。请等待 {secs} 秒后再试。"),
         SiteLocale::Ru => format!(
-            "Слишком много проверок учётных данных для этого ключа. Подождите {secs} секунд и попробуйте снова."
+            "Слишком много проверок учётных данных для этого ключа. Подождите {secs} {} и попробуйте снова.",
+            ru_seconds_word(secs)
         ),
         SiteLocale::Hi => format!(
             "इस कुंजी के लिए क्रेडेंशियल जांच के बहुत अधिक प्रयास हुए हैं। कृपया {secs} सेकंड प्रतीक्षा करें और पुनः प्रयास करें।"
@@ -2909,7 +3013,7 @@ pub fn format_claim_ticket_txt(locale: SiteLocale, sid: &str, claim_url: &str) -
              احفظ هذه التذكرة قبل إتمام الدفع في Stripe.\n\
              لأن عملية الدفع لا تجمع أي بريد إلكتروني، فإن إغلاق المتصفح أو فقدان\n\
              ملفات تعريف الارتباط يجعل رابط المطالبة هذا الطريقة الوحيدة لكشف\n\
-             AWS_SECRET_ACCESS_KEY ذي المرة الواحدة بعد اكتمال التهيئة.\n\n\
+             AWS_SECRET_ACCESS_KEY للاستخدام الواحد بعد اكتمال التهيئة.\n\n\
              معرّف الجلسة: {sid}\n\
              رابط المطالبة: {claim_url}\n"
         ),
@@ -2965,7 +3069,9 @@ pub fn format_topup_price_sr(locale: SiteLocale, price_usd: u32, gib: u32, max_q
             format!("${price_usd} USD por recarga de {gib} GiB (1 a {max_qty} paquetes)")
         }
         SiteLocale::Ar => {
-            format!("{price_usd} دولار أمريكي لكل شحنة {gib} GiB (من 1 إلى {max_qty} حزم)")
+            let usd_phrase = ar_usd_full_phrase(price_usd);
+            let max_phrase = ar_pack_phrase(u64::from(max_qty), true);
+            format!("{usd_phrase} لكل شحنة {gib} GiB (من 1 إلى {max_phrase})")
         }
         SiteLocale::Zh => format!("每份 {gib} GiB 扩容包 {price_usd} 美元（1 至 {max_qty} 份）"),
         SiteLocale::Ru => {
@@ -2989,14 +3095,9 @@ pub fn format_topup_live_summary(locale: SiteLocale, qty: u32, gib: u32, usd: u3
             format!("Seleccionado: {qty} {unit} — +{gib} GiB (${usd} USD)")
         }
         SiteLocale::Ar => {
-            let pack_phrase = if qty == 1 {
-                "حزمة واحدة".to_string()
-            } else if qty == 2 {
-                "حزمتان".to_string()
-            } else {
-                format!("{qty} حزم")
-            };
-            format!("المحدد: {pack_phrase} — +{gib} GiB ({usd} دولار أمريكي)")
+            let pack_phrase = ar_pack_phrase(u64::from(qty), false);
+            let usd_phrase = ar_usd_full_phrase(usd);
+            format!("المحدد: {pack_phrase} — +{gib} GiB ({usd_phrase})")
         }
         SiteLocale::Zh => format!("已选择：{qty} 份 — +{gib} GiB（{usd} 美元）"),
         SiteLocale::Ru => {
@@ -3048,10 +3149,10 @@ static PAYMENT_ELEMENT_EN: PaymentElementCopy = PaymentElementCopy {
     err_invalid_promo: "That promotion code is invalid or inactive. Clear it or try another code. Nothing was charged.",
     panel_aria: "Embedded Stripe Payment Form",
     heading: "Complete payment without an email",
-    lead: "No email address is required. Save your Claim Ticket below before paying so you can always recover your one-time credentials.",
-    email_label: "Optional receipt email (browser-to-Stripe only)",
-    email_placeholder: "Leave blank for zero-email checkout",
-    email_hint: "Leave blank for zero-email checkout. If entered, your browser sends it directly to Stripe for your receipt; s3nomi never receives or stores it.",
+    lead: "Save your Claim Ticket below before paying so you can recover your one-time credentials.",
+    email_label: "Receipt email (optional, direct to Stripe)",
+    email_placeholder: "Optional",
+    email_hint: "Leave blank for zero-email checkout; s3nomi never receives or stores it.",
     err_invalid_email: "Enter a valid email address (for example, name@example.com), or leave the field blank for zero-email checkout.",
     loading_msg: "Loading secure Stripe payment form…",
     load_failed_msg: "Could not load Stripe.js. Check content blockers or reload this page to try again.",
@@ -3063,7 +3164,7 @@ static PAYMENT_ELEMENT_EN: PaymentElementCopy = PaymentElementCopy {
     retry_without_zip_btn: "Retry Without ZIP Code (Unregistered Gift Card)",
     fallback_aria: "Switch to a one-time Prepaid Pass",
     fallback_heading: "Card declined on recurring auto-renew, or using a prepaid / gift card?",
-    fallback_body: "Recurring annual subscriptions require mandatory 3D Secure (3DS) and issuer approval for automatic yearly billing—which retail prepaid debit gift cards and some privacy/debit cards block. Switch to a one-time Prepaid Pass instead (no auto-renew, no mandatory 3DS, works even when gift-card ZIP verification fails):",
+    fallback_body: "Recurring annual billing requires 3DS and issuer approval, which prepaid gift cards often block. Switch to a one-time pass (no auto-renew or mandatory 3DS):",
     fallback_pass_1yr_btn: "Switch to 1-Year Prepaid Pass ($100 one-time) →",
     fallback_starter_6mo_btn: "Switch to 6-Month Starter Pass ($40 — fits $50 gift cards) →",
 };
@@ -3075,10 +3176,10 @@ static PAYMENT_ELEMENT_ES: PaymentElementCopy = PaymentElementCopy {
     err_invalid_promo: "Ese código promocional no es válido o está inactivo. Bórralo o prueba otro código. No se realizó ningún cargo.",
     panel_aria: "Formulario de pago integrado de Stripe",
     heading: "Completa el pago sin correo electrónico",
-    lead: "No se requiere correo electrónico. Guarda tu Ticket de Reclamo abajo antes de pagar para poder recuperar siempre tus credenciales de un solo uso.",
-    email_label: "Correo de recibo opcional (solo de tu navegador a Stripe)",
-    email_placeholder: "Déjalo en blanco para pago sin correo",
-    email_hint: "Déjalo en blanco para pagar sin correo. Si lo ingresas, tu navegador lo envía directamente a Stripe para tu recibo; s3nomi nunca lo recibe ni lo almacena.",
+    lead: "Guarda tu Ticket de Reclamo abajo antes de pagar para recuperar tus credenciales de un solo uso.",
+    email_label: "Correo de recibo (opcional, directo a Stripe)",
+    email_placeholder: "Opcional",
+    email_hint: "Déjalo en blanco para pagar sin correo; s3nomi nunca lo recibe ni lo guarda.",
     err_invalid_email: "Ingresa una dirección de correo válida (por ejemplo, nombre@ejemplo.com) o deja el campo en blanco para pagar sin correo.",
     loading_msg: "Cargando formulario seguro de Stripe…",
     load_failed_msg: "No se pudo cargar Stripe.js. Revisa los bloqueadores de contenido o recarga la página para intentarlo de nuevo.",
@@ -3090,7 +3191,7 @@ static PAYMENT_ELEMENT_ES: PaymentElementCopy = PaymentElementCopy {
     retry_without_zip_btn: "Reintentar sin código postal (tarjeta de regalo no registrada)",
     fallback_aria: "Cambiar a un pase prepagado de pago único",
     fallback_heading: "¿Tarjeta rechazada en la renovación automática o usas una tarjeta prepagada / de regalo?",
-    fallback_body: "Las suscripciones anuales recurrentes exigen 3D Secure (3DS) obligatorio y aprobación del emisor para el cobro anual automático, lo cual suelen bloquear las tarjetas de regalo prepagadas y algunas tarjetas de débito. Cambia a un pase prepagado de pago único (sin renovación automática, sin 3DS obligatorio y compatible incluso si falla el código postal):",
+    fallback_body: "La renovación anual exige 3DS y aprobación del emisor, que las tarjetas de regalo suelen bloquear. Cambia a un pase único (sin auto-renovación ni 3DS obligatorio):",
     fallback_pass_1yr_btn: "Cambiar al pase prepagado de 1 año ($100 pago único) →",
     fallback_starter_6mo_btn: "Cambiar al pase inicial de 6 meses ($40 — apto para tarjetas de $50) →",
 };
@@ -3102,10 +3203,10 @@ static PAYMENT_ELEMENT_AR: PaymentElementCopy = PaymentElementCopy {
     err_invalid_promo: "هذا الرمز الترويجي غير صالح أو غير نشط. امسحه أو جرّب رمزاً آخر. لم يتم خصم أي مبلغ.",
     panel_aria: "نموذج دفع Stripe المدمج",
     heading: "أكمل الدفع بدون بريد إلكتروني",
-    lead: "لا يلزم إدخال بريد إلكتروني. احفظ تذكرة المطالبة أدناه قبل الدفع حتى تتمكن دائماً من استرداد بيانات الاعتماد ذات الاستخدام الواحد.",
-    email_label: "بريد الإيصال الاختياري (من متصفحك إلى Stripe فقط)",
-    email_placeholder: "اتركه فارغاً للدفع بدون بريد إلكتروني",
-    email_hint: "اتركه فارغاً للدفع بدون بريد إلكتروني. إذا أدخلته، يرسله متصفحك مباشرة إلى Stripe لإرسال الإيصال؛ لا تستلمه s3nomi ولا تخزّنه أبداً.",
+    lead: "احفظ تذكرة المطالبة أدناه قبل الدفع لاسترداد بيانات اعتمادك للاستخدام الواحد.",
+    email_label: "بريد الإيصال (اختياري، مباشر إلى Stripe)",
+    email_placeholder: "اختياري",
+    email_hint: "اتركه فارغاً للدفع دون بريد؛ لا تستلمه s3nomi ولا تخزّنه أبداً.",
     err_invalid_email: "أدخل عنوان بريد إلكتروني صالحاً (مثل name@example.com)، أو اترك الحقل فارغاً للدفع بدون بريد إلكتروني.",
     loading_msg: "جارٍ تحميل نموذج الدفع الآمن من Stripe…",
     load_failed_msg: "تعذّر تحميل Stripe.js. تحقق من أدوات حظر المحتوى أو أعد تحميل الصفحة للمحاولة مرة أخرى.",
@@ -3117,7 +3218,7 @@ static PAYMENT_ELEMENT_AR: PaymentElementCopy = PaymentElementCopy {
     retry_without_zip_btn: "إعادة المحاولة بدون الرمز البريدي (بطاقة هدية غير مسجلة)",
     fallback_aria: "التبديل إلى بطاقة مسبقة الدفع لمرة واحدة",
     fallback_heading: "هل رُفضت البطاقة في التجديد التلقائي، أم تستخدم بطاقة مسبقة الدفع / هدية؟",
-    fallback_body: "تتطلب الاشتراكات السنوية المتكررة تحقق 3D Secure (3DS) إلزاميًا وموافقة الجهة المُصدرة على الخصم السنوي التلقائي، وهو ما ترفضه بطاقات الهدايا مسبقة الدفع وبعض بطاقات الخصم. انتقل إلى بطاقة مسبقة الدفع لمرة واحدة (بدون تجديد تلقائي، وبدون 3DS إلزامي، وتعمل حتى عند فشل التحقق من الرمز البريدي):",
+    fallback_body: "يتطلب التجديد السنوي تحقق 3DS وموافقة المُصدر، وهو ما ترفضه غالباً بطاقات الهدايا. انتقل إلى بطاقة دفعة واحدة (دون تجديد تلقائي أو 3DS إلزامي):",
     fallback_pass_1yr_btn: "التبديل إلى بطاقة سنة واحدة ($100 دفعة واحدة) ←",
     fallback_starter_6mo_btn: "التبديل إلى بطاقة البداية 6 أشهر ($40 — تناسب بطاقات $50) ←",
 };
@@ -3129,10 +3230,10 @@ static PAYMENT_ELEMENT_ZH: PaymentElementCopy = PaymentElementCopy {
     err_invalid_promo: "该优惠码无效或已停用。请清除后重试或更换其他优惠码。未产生任何扣款。",
     panel_aria: "嵌入式 Stripe 支付表单",
     heading: "无需邮箱即可完成付款",
-    lead: "无需填写电子邮箱。请在付款前保存下方的认领票据，以便随时找回一次性凭据。",
-    email_label: "可选收据邮箱（仅由浏览器直连 Stripe）",
-    email_placeholder: "留空即进行零邮箱结账",
-    email_hint: "留空即可零邮箱结账。如填写，您的浏览器会直接将其发送给 Stripe 以接收收据；s3nomi 不会接收或存储该邮箱。",
+    lead: "付款前请保存下方认领票据，以便随时找回一次性凭据。",
+    email_label: "收据邮箱（可选，直连 Stripe）",
+    email_placeholder: "可选",
+    email_hint: "留空即可零邮箱结账；s3nomi 不会接收或存储该邮箱。",
     err_invalid_email: "请输入有效的电子邮箱地址（例如 name@example.com），或留空以进行零邮箱结账。",
     loading_msg: "正在加载安全的 Stripe 支付表单…",
     load_failed_msg: "无法加载 Stripe.js。请检查内容拦截器或刷新页面后重试。",
@@ -3144,7 +3245,7 @@ static PAYMENT_ELEMENT_ZH: PaymentElementCopy = PaymentElementCopy {
     retry_without_zip_btn: "跳过邮编重试（未注册礼品卡）",
     fallback_aria: "切换至一次性预付通行证",
     fallback_heading: "自动续费被拒，或正在使用预付卡/礼品卡？",
-    fallback_body: "按年自动续费订阅需要强制 3D Secure (3DS) 及发卡行对年度自动扣款的授权，零售预付礼品卡和部分借记卡通常会拦截此类交易。请改用一次性预付通行证（无自动续费、无强制 3DS，即使礼品卡邮编验证失败也可使用）：",
+    fallback_body: "年度自动续费需要 3DS 与发卡行授权，礼品卡通常会拦截。改用一次性通行证（无自动续费与强制 3DS）：",
     fallback_pass_1yr_btn: "切换为 1 年预付通行证（$100 一次性）→",
     fallback_starter_6mo_btn: "切换为 6 个月入门通行证（$40 — 适合 $50 礼品卡）→",
 };
@@ -3156,10 +3257,10 @@ static PAYMENT_ELEMENT_RU: PaymentElementCopy = PaymentElementCopy {
     err_invalid_promo: "Этот промокод недействителен или неактивен. Очистите поле или введите другой код. Средства не списаны.",
     panel_aria: "Встроенная платёжная форма Stripe",
     heading: "Оплата без электронной почты",
-    lead: "Адрес электронной почты не требуется. Сохраните тикет получения ниже перед оплатой, чтобы всегда иметь доступ к одноразовым учётным данным.",
-    email_label: "Email для квитанции (необязательно, напрямую из браузера в Stripe)",
-    email_placeholder: "Оставьте пустым для оплаты без email",
-    email_hint: "Оставьте пустым для оплаты без email. Если указать адрес, браузер отправит его напрямую в Stripe для квитанции; s3nomi никогда его не получает и не хранит.",
+    lead: "Сохраните тикет получения ниже перед оплатой, чтобы вернуть одноразовые данные.",
+    email_label: "Email для квитанции (необязательно, напрямую в Stripe)",
+    email_placeholder: "Необязательно",
+    email_hint: "Оставьте пустым для оплаты без email; s3nomi его не получает и не хранит.",
     err_invalid_email: "Введите корректный адрес электронной почты (например, name@example.com) или оставьте поле пустым для оплаты без email.",
     loading_msg: "Загрузка защищённой платёжной формы Stripe…",
     load_failed_msg: "Не удалось загрузить Stripe.js. Проверьте блокировщики контента или перезагрузите страницу.",
@@ -3171,7 +3272,7 @@ static PAYMENT_ELEMENT_RU: PaymentElementCopy = PaymentElementCopy {
     retry_without_zip_btn: "Повторить без индекса (подарочная карта)",
     fallback_aria: "Переключиться на разовый предоплаченный пропуск",
     fallback_heading: "Карта отклонена при автопродлении или вы используете подарочную карту?",
-    fallback_body: "Ежегодные подписки с автопродлением требуют обязательной проверки 3D Secure (3DS) и разрешения банка на регулярное списание, которое подарочные карты и часть дебетовых карт отклоняют. Переключитесь на разовый предоплаченный пропуск (без автопродления, без обязательного 3DS и с оплатой даже при сбое проверки индекса):",
+    fallback_body: "Годовая подписка требует 3DS и согласия банка, что подарочные карты часто блокируют. Выберите разовый пропуск (без автопродления и обязательного 3DS):",
     fallback_pass_1yr_btn: "Перейти на пропуск на 1 год ($100 разово) →",
     fallback_starter_6mo_btn: "Перейти на стартовый пропуск на 6 мес. ($40 — подходит для карт $50) →",
 };
@@ -3183,10 +3284,10 @@ static PAYMENT_ELEMENT_HI: PaymentElementCopy = PaymentElementCopy {
     err_invalid_promo: "यह प्रोमो कोड अमान्य या निष्क्रिय है। इसे हटाएँ या कोई अन्य कोड आज़माएँ। कोई शुल्क नहीं लिया गया।",
     panel_aria: "एम्बेडेड Stripe भुगतान फ़ॉर्म",
     heading: "बिना ईमेल के भुगतान पूरा करें",
-    lead: "किसी ईमेल पते की आवश्यकता नहीं है। भुगतान करने से पहले नीचे अपना क्लेम टिकट सहेजें ताकि आप अपने एक-बारगी क्रेडेंशियल हमेशा प्राप्त कर सकें।",
-    email_label: "वैकल्पिक रसीद ईमेल (केवल ब्राउज़र से Stripe तक)",
-    email_placeholder: "शून्य-ईमेल चेकआउट के लिए खाली छोड़ें",
-    email_hint: "शून्य-ईमेल चेकआउट के लिए खाली छोड़ें। यदि आप इसे दर्ज करते हैं, तो आपका ब्राउज़र इसे रसीद के लिए सीधे Stripe को भेजता है; s3nomi इसे कभी प्राप्त या संग्रहीत नहीं करता।",
+    lead: "भुगतान से पहले नीचे क्लेम टिकट सहेजें ताकि एक-बारगी क्रेडेंशियल मिल सकें।",
+    email_label: "रसीद ईमेल (वैकल्पिक, सीधे Stripe को)",
+    email_placeholder: "वैकल्पिक",
+    email_hint: "शून्य-ईमेल चेकआउट के लिए खाली छोड़ें; s3nomi इसे कभी प्राप्त या संग्रहीत नहीं करता।",
     err_invalid_email: "एक वैध ईमेल पता दर्ज करें (जैसे name@example.com), या शून्य-ईमेल चेकआउट के लिए फ़ील्ड खाली छोड़ दें।",
     loading_msg: "सुरक्षित Stripe भुगतान फ़ॉर्म लोड हो रहा है…",
     load_failed_msg: "Stripe.js लोड नहीं हो सका। सामग्री अवरोधक जांचें या पुनः प्रयास करने के लिए इस पृष्ठ को रीलोड करें।",
@@ -3198,7 +3299,7 @@ static PAYMENT_ELEMENT_HI: PaymentElementCopy = PaymentElementCopy {
     retry_without_zip_btn: "ज़िप कोड के बिना पुनः प्रयास करें (अपंजीकृत गिफ्ट कार्ड)",
     fallback_aria: "एक-बारगी प्रीपेड पास पर स्विच करें",
     fallback_heading: "ऑटो-रिन्यू पर कार्ड अस्वीकार हुआ, या प्रीपेड / गिफ्ट कार्ड उपयोग कर रहे हैं?",
-    fallback_body: "आवर्ती वार्षिक सदस्यताओं के लिए अनिवार्य 3D Secure (3DS) और स्वचालित वार्षिक बिलिंग की अनुमति आवश्यक होती है, जिसे रिटेल प्रीपेड गिफ्ट कार्ड और कुछ डेबिट कार्ड ब्लॉक कर देते हैं। इसके बजाय एक-बारगी प्रीपेड पास चुनें (कोई ऑटो-रिन्यू नहीं, कोई अनिवार्य 3DS नहीं, ज़िप जांच विफल होने पर भी कार्य करता है):",
+    fallback_body: "वार्षिक ऑटो-रिन्यू में 3DS और बैंक अनुमति चाहिए, जिसे गिफ़्ट कार्ड अक्सर रोकते हैं। एक-बारगी पास चुनें (बिना ऑटो-रिन्यू व अनिवार्य 3DS):",
     fallback_pass_1yr_btn: "1-वर्ष प्रीपेड पास पर स्विच करें ($100 एक-बारगी) →",
     fallback_starter_6mo_btn: "6-माह स्टार्टर पास पर स्विच करें ($40 — $50 गिफ्ट कार्ड के लिए उपयुक्त) →",
 };
@@ -3257,16 +3358,16 @@ pub struct AlphaInviteModalCopy {
 
 static ALPHA_MODAL_EN: AlphaInviteModalCopy = AlphaInviteModalCopy {
     dialog_title: "Alpha Test Mode — Invitation Required",
-    dialog_lead: "Enter your alpha invitation code to continue. Review the test environment disclaimers below before proceeding:",
+    dialog_lead: "Enter your alpha invite code and review the notes below:",
     disclaimer_temp_storage_strong: "Temporary storage: ",
     disclaimer_temp_storage_body: "Devnet/alpha storage, buckets, and keys are temporary and may be wiped or reset at any time — do not store irreplaceable data without a backup.",
-    disclaimer_no_charge_strong: "Card will not be charged: ",
-    disclaimer_no_charge_body: "Stripe runs in sandbox test mode (4242 4242 4242 4242); real credit or debit cards are never charged.",
-    disclaimer_full_claim_strong: "Full Stripe sandbox claim flow: ",
-    disclaimer_full_claim_body: "Complete the Stripe sandbox test checkout screen (4242 4242 4242 4242) to provision a real devnet S3 account and open your /welcome claim kit.",
+    disclaimer_no_charge_strong: "No real charges: ",
+    disclaimer_no_charge_body: "Stripe runs in sandbox mode; real cards are never charged.",
+    disclaimer_full_claim_strong: "Full claim flow: ",
+    disclaimer_full_claim_body: "Sandbox checkout tests the full claim, Recovery Kit, and pairing flow (Stripe test card: 4242 4242 4242 4242, future date, 3-digit CVC).",
     invite_label: "Alpha Invitation Code",
     invite_placeholder: "Enter invitation code",
-    invite_hint: "Supports both shared alpha codes and single-use invitation codes.",
+    invite_hint: "Supports shared and single-use codes.",
     request_invite_before_email: "Need an invitation? Email ",
     request_invite_after_email: " to request an invite code.",
     err_invite_empty: "Please enter your alpha invitation code before continuing.",
@@ -3276,23 +3377,23 @@ static ALPHA_MODAL_EN: AlphaInviteModalCopy = AlphaInviteModalCopy {
     skip_stripe_btn: "Skip Payment & Claim Test Account",
     skip_stripe_busy_btn: "Provisioning Test Account…",
     cancel_btn: "Cancel",
-    sandbox_card_hint_strong: "Stripe Sandbox Test Mode: ",
-    sandbox_card_hint_body: "Real cards will not be charged. You may test with 4242 4242 4242 4242, any future date, and any 3-digit CVC.",
-    noscript_disclaimer: "Alpha test mode only: data storage is temporary and may be wiped at any time; real payment cards will never be charged. Enter your invitation code to continue to Stripe sandbox test checkout.",
+    sandbox_card_hint_strong: "Sandbox test card: ",
+    sandbox_card_hint_body: "4242 4242 4242 4242, any future date, any 3-digit CVC.",
+    noscript_disclaimer: "Alpha test mode: storage may be wiped at any time; real cards are never charged. Enter your invite code for sandbox checkout.",
 };
 
 static ALPHA_MODAL_ES: AlphaInviteModalCopy = AlphaInviteModalCopy {
     dialog_title: "Modo de Prueba Alfa — Invitación Requerida",
-    dialog_lead: "Ingresa tu código de invitación alfa para continuar. Revisa los avisos del entorno de pruebas antes de proceder:",
+    dialog_lead: "Ingresa tu código alfa y revisa estos avisos:",
     disclaimer_temp_storage_strong: "Almacenamiento temporal: ",
     disclaimer_temp_storage_body: "El almacenamiento, los buckets y las claves devnet/alfa son temporales y pueden borrarse o reiniciarse en cualquier momento — no guardes datos irremplazables sin respaldo.",
-    disclaimer_no_charge_strong: "No se cobrará tu tarjeta: ",
-    disclaimer_no_charge_body: "Stripe funciona en modo sandbox de pruebas (4242 4242 4242 4242); nunca se cobran tarjetas de crédito o débito reales.",
-    disclaimer_full_claim_strong: "Flujo completo en sandbox de Stripe: ",
-    disclaimer_full_claim_body: "Completa la pantalla de pago sandbox de Stripe (4242 4242 4242 4242) para aprovisionar una cuenta S3 real de devnet y abrir tu kit /welcome.",
+    disclaimer_no_charge_strong: "Sin cobros reales: ",
+    disclaimer_no_charge_body: "Stripe corre en modo sandbox; nunca se cobran tarjetas reales.",
+    disclaimer_full_claim_strong: "Flujo completo: ",
+    disclaimer_full_claim_body: "El pago sandbox prueba el flujo completo de reclamo, Kit de Recuperación y emparejamiento (tarjeta de prueba Stripe: 4242 4242 4242 4242, fecha futura, CVC de 3 dígitos).",
     invite_label: "Código de invitación alfa",
     invite_placeholder: "Ingresa el código de invitación",
-    invite_hint: "Admite tanto códigos alfa compartidos como códigos de un solo uso.",
+    invite_hint: "Admite códigos compartidos y de un solo uso.",
     request_invite_before_email: "¿Necesitas una invitación? Escribe a ",
     request_invite_after_email: " para solicitar un código de invitación.",
     err_invite_empty: "Ingresa tu código de invitación alfa antes de continuar.",
@@ -3302,23 +3403,23 @@ static ALPHA_MODAL_ES: AlphaInviteModalCopy = AlphaInviteModalCopy {
     skip_stripe_btn: "Omitir pago y reclamar cuenta de prueba",
     skip_stripe_busy_btn: "Aprovisionando cuenta de prueba…",
     cancel_btn: "Cancelar",
-    sandbox_card_hint_strong: "Modo sandbox de Stripe: ",
-    sandbox_card_hint_body: "No se cobrarán tarjetas reales. Puedes probar con 4242 4242 4242 4242, cualquier fecha futura y cualquier CVC de 3 dígitos.",
-    noscript_disclaimer: "Solo modo de prueba alfa: el almacenamiento es temporal y puede borrarse en cualquier momento; nunca se cobran tarjetas reales. Ingresa tu código de invitación para continuar al pago sandbox de prueba de Stripe.",
+    sandbox_card_hint_strong: "Tarjeta de prueba: ",
+    sandbox_card_hint_body: "4242 4242 4242 4242, cualquier fecha futura y CVC de 3 dígitos.",
+    noscript_disclaimer: "Modo alfa: el almacenamiento puede borrarse en cualquier momento; nunca se cobran tarjetas reales. Ingresa tu código para el pago sandbox.",
 };
 
 static ALPHA_MODAL_AR: AlphaInviteModalCopy = AlphaInviteModalCopy {
     dialog_title: "وضع اختبار ألفا — يلزم رمز دعوة",
-    dialog_lead: "أدخل رمز دعوة ألفا للمتابعة. يرجى مراجعة تنبيهات بيئة الاختبار أدناه قبل المتابعة:",
+    dialog_lead: "أدخل رمز دعوة ألفا وراجع التنبيهات التالية:",
     disclaimer_temp_storage_strong: "تخزين مؤقت: ",
     disclaimer_temp_storage_body: "التخزين والحاويات والمفاتيح في بيئة devnet/alpha مؤقتة وقد تُمسح أو يُعاد تعيينها في أي وقت — لا تخزّن بيانات لا يمكن تعويضها بدون نسخة احتياطية.",
-    disclaimer_no_charge_strong: "لن يتم الخصم من بطاقتك: ",
-    disclaimer_no_charge_body: "يعمل Stripe في وضع sandbox التجريبي (4242 4242 4242 4242)؛ لا يتم الخصم مطلقاً من البطاقات الحقيقية.",
-    disclaimer_full_claim_strong: "تجربة استلام كاملة عبر Stripe Sandbox: ",
-    disclaimer_full_claim_body: "أكمل شاشة دفع Stripe التجريبية (4242 4242 4242 4242) لتهيئة حساب S3 حقيقي على devnet وفتح حزمة /welcome.",
+    disclaimer_no_charge_strong: "دون خصم حقيقي: ",
+    disclaimer_no_charge_body: "يعمل Stripe في وضع sandbox التجريبي؛ لا تُخصم البطاقات الحقيقية أبداً.",
+    disclaimer_full_claim_strong: "تجربة استلام كاملة: ",
+    disclaimer_full_claim_body: "يختبر الدفع التجريبي التدفق الكامل للمطالبة وطقم الاسترداد والإقران (بطاقة اختبار Stripe: 4242 4242 4242 4242، تاريخ مستقبلي، CVC من 3 أرقام).",
     invite_label: "رمز دعوة ألفا",
     invite_placeholder: "أدخل رمز الدعوة",
-    invite_hint: "يدعم كلاً من رموز ألفا المشتركة ورموز الدعوة ذات الاستخدام الواحد.",
+    invite_hint: "يدعم الرموز المشتركة والرموز للاستخدام الواحد.",
     request_invite_before_email: "هل تحتاج إلى دعوة؟ راسل ",
     request_invite_after_email: " لطلب رمز دعوة.",
     err_invite_empty: "يرجى إدخال رمز دعوة ألفا قبل المتابعة.",
@@ -3328,23 +3429,23 @@ static ALPHA_MODAL_AR: AlphaInviteModalCopy = AlphaInviteModalCopy {
     skip_stripe_btn: "تخطي الدفع واستلام حساب اختبار",
     skip_stripe_busy_btn: "جارٍ تهيئة حساب الاختبار…",
     cancel_btn: "إلغاء",
-    sandbox_card_hint_strong: "وضع Stripe Sandbox التجريبي: ",
-    sandbox_card_hint_body: "لن يتم الخصم من البطاقات الحقيقية. يمكنك الاختبار بالرقم 4242 4242 4242 4242 وأي تاريخ مستقبلي وأي رمز CVC من 3 أرقام.",
-    noscript_disclaimer: "وضع اختبار ألفا فقط: التخزين مؤقت وقد يُمسح في أي وقت؛ لن يتم الخصم من البطاقات الحقيقية. أدخل رمز الدعوة للمتابعة إلى دفع Stripe التجريبي.",
+    sandbox_card_hint_strong: "بطاقة الاختبار: ",
+    sandbox_card_hint_body: "4242 4242 4242 4242، أي تاريخ مستقبلي وأي CVC من 3 أرقام.",
+    noscript_disclaimer: "وضع اختبار ألفا: قد يُمسح التخزين في أي وقت؛ لا تُخصم البطاقات الحقيقية. أدخل رمز الدعوة للدفع التجريبي.",
 };
 
 static ALPHA_MODAL_ZH: AlphaInviteModalCopy = AlphaInviteModalCopy {
     dialog_title: "Alpha 测试模式 — 需要邀请码",
-    dialog_lead: "请输入您的 Alpha 邀请码以继续。继续前请阅读以下测试环境说明：",
+    dialog_lead: "请输入 Alpha 邀请码并查看以下说明：",
     disclaimer_temp_storage_strong: "临时存储：",
     disclaimer_temp_storage_body: "Devnet/alpha 存储、存储桶与密钥均为临时数据，随时可能被清除或重置——在无备份情况下请勿存放不可替代的数据。",
-    disclaimer_no_charge_strong: "不会扣款：",
-    disclaimer_no_charge_body: "Stripe 运行在沙盒测试模式（4242 4242 4242 4242）；绝不会向真实的信用卡或借记卡扣款。",
-    disclaimer_full_claim_strong: "完整的 Stripe 沙盒认领流程：",
-    disclaimer_full_claim_body: "完成 Stripe 沙盒测试结账界面（4242 4242 4242 4242），即可开通真实的 devnet S3 账户并打开 /welcome 认领工具包。",
+    disclaimer_no_charge_strong: "不会真实扣款：",
+    disclaimer_no_charge_body: "Stripe 运行在沙盒模式，绝不会向真实银行卡扣款。",
+    disclaimer_full_claim_strong: "完整认领流程：",
+    disclaimer_full_claim_body: "沙盒结账可测试完整的认领、恢复套件与配对流程（Stripe 测试卡：4242 4242 4242 4242，未来日期，3 位 CVC）。",
     invite_label: "Alpha 邀请码",
     invite_placeholder: "输入邀请码",
-    invite_hint: "支持共享 Alpha 邀请码和一次性邀请码。",
+    invite_hint: "支持共享码与一次性邀请码。",
     request_invite_before_email: "需要邀请码？请发送邮件至 ",
     request_invite_after_email: " 以申请邀请码。",
     err_invite_empty: "继续前请输入您的 Alpha 邀请码。",
@@ -3354,23 +3455,23 @@ static ALPHA_MODAL_ZH: AlphaInviteModalCopy = AlphaInviteModalCopy {
     skip_stripe_btn: "跳过付款并认领测试账户",
     skip_stripe_busy_btn: "正在开通测试账户…",
     cancel_btn: "取消",
-    sandbox_card_hint_strong: "Stripe 沙盒测试模式：",
-    sandbox_card_hint_body: "不会向真实银行卡扣款。您可使用 4242 4242 4242 4242、任意未来有效期及任意 3 位 CVC 进行测试。",
-    noscript_disclaimer: "仅限 Alpha 测试模式：数据存储为临时数据，随时可能被清除；绝不会向真实银行卡扣款。请输入邀请码以继续前往 Stripe 沙盒测试结账。",
+    sandbox_card_hint_strong: "沙盒测试卡：",
+    sandbox_card_hint_body: "4242 4242 4242 4242，任意未来日期，任意 3 位 CVC。",
+    noscript_disclaimer: "Alpha 测试模式：数据随时可能清除；绝不真实扣款。输入邀请码进入沙盒结账。",
 };
 
 static ALPHA_MODAL_RU: AlphaInviteModalCopy = AlphaInviteModalCopy {
     dialog_title: "Режим альфа-теста — требуется приглашение",
-    dialog_lead: "Введите код приглашения для продолжения. Ознакомьтесь с предупреждениями тестовой среды перед началом:",
+    dialog_lead: "Введите код приглашения и ознакомьтесь с заметками:",
     disclaimer_temp_storage_strong: "Временное хранилище: ",
-    disclaimer_temp_storage_body: "Хранилище, бакеты и ключи devnet/alpha являются временными и могут быть удалены или сброшены в любой момент — не храните незаменимые данные без резервной копии.",
-    disclaimer_no_charge_strong: "Карта не будет списана: ",
-    disclaimer_no_charge_body: "Stripe работает в тестовой песочнице (4242 4242 4242 4242); реальные банковские карты никогда не списываются.",
-    disclaimer_full_claim_strong: "Полный процесс получения через Stripe Sandbox: ",
-    disclaimer_full_claim_body: "Завершите тестовую оплату на экране Stripe (4242 4242 4242 4242), чтобы создать реальный тестовый аккаунт S3 в devnet и открыть страницу получения /welcome.",
+    disclaimer_temp_storage_body: "Хранилище, бакеты и ключи devnet/alpha являются временными и могут быть удалены или сброшены в любой момент — не храните важные данные, которые нельзя потерять, без резервной копии.",
+    disclaimer_no_charge_strong: "Без реальных списаний: ",
+    disclaimer_no_charge_body: "Stripe работает в песочнице; реальные карты не списываются.",
+    disclaimer_full_claim_strong: "Полный процесс получения: ",
+    disclaimer_full_claim_body: "Тестовая оплата проверяет полный цикл получения, Набор восстановления и сопряжение (тестовая карта Stripe: 4242 4242 4242 4242, будущая дата, 3 цифры CVC).",
     invite_label: "Код приглашения на альфа-тест",
     invite_placeholder: "Введите код приглашения",
-    invite_hint: "Поддерживаются как общие альфа-коды, так и одноразовые коды приглашения.",
+    invite_hint: "Поддерживаются общие и одноразовые коды.",
     request_invite_before_email: "Нужно приглашение? Напишите на ",
     request_invite_after_email: ", чтобы запросить код приглашения.",
     err_invite_empty: "Введите код приглашения перед продолжением.",
@@ -3380,23 +3481,23 @@ static ALPHA_MODAL_RU: AlphaInviteModalCopy = AlphaInviteModalCopy {
     skip_stripe_btn: "Пропустить оплату и получить тестовый аккаунт",
     skip_stripe_busy_btn: "Создаём тестовый аккаунт…",
     cancel_btn: "Отмена",
-    sandbox_card_hint_strong: "Тестовая песочница Stripe: ",
-    sandbox_card_hint_body: "Реальные карты не списываются. Для теста можно использовать 4242 4242 4242 4242, любую будущую дату и любые 3 цифры CVC.",
-    noscript_disclaimer: "Только режим альфа-теста: данные временные и могут быть удалены в любой момент; реальные карты никогда не списываются. Введите код приглашения, чтобы перейти к тестовой оплате Stripe.",
+    sandbox_card_hint_strong: "Тестовая карта: ",
+    sandbox_card_hint_body: "4242 4242 4242 4242, любая будущая дата и любые 3 цифры CVC.",
+    noscript_disclaimer: "Альфа-тест: данные могут быть удалены в любой момент; реальные карты не списываются. Введите код для тестовой оплаты.",
 };
 
 static ALPHA_MODAL_HI: AlphaInviteModalCopy = AlphaInviteModalCopy {
     dialog_title: "अल्फ़ा परीक्षण मोड — निमंत्रण आवश्यक",
-    dialog_lead: "जारी रखने के लिए अपना अल्फ़ा निमंत्रण कोड दर्ज करें। आगे बढ़ने से पहले नीचे दी गई परीक्षण चेतावनियाँ पढ़ें:",
+    dialog_lead: "अपना अल्फ़ा कोड दर्ज करें और नीचे की सूचनाएँ पढ़ें:",
     disclaimer_temp_storage_strong: "अस्थायी संग्रहण: ",
     disclaimer_temp_storage_body: "Devnet/alpha संग्रहण, बकेट और कुंजियाँ अस्थायी हैं और किसी भी समय मिटाई या रीसेट की जा सकती हैं — बैकअप के बिना अपूरणीय डेटा न सहेजें।",
-    disclaimer_no_charge_strong: "कार्ड से शुल्क नहीं कटेगा: ",
-    disclaimer_no_charge_body: "Stripe सैंडबॉक्स परीक्षण मोड (4242 4242 4242 4242) में चलता है; वास्तविक क्रेडिट या डेबिट कार्ड से कभी शुल्क नहीं लिया जाता।",
-    disclaimer_full_claim_strong: "पूर्ण Stripe सैंडबॉक्स क्लेम फ़्लो: ",
-    disclaimer_full_claim_body: "वास्तविक devnet S3 खाता प्रोविज़न करने और अपना /welcome क्लेम किट खोलने के लिए Stripe सैंडबॉक्स परीक्षण चेकआउट स्क्रीन (4242 4242 4242 4242) पूरी करें।",
+    disclaimer_no_charge_strong: "कोई वास्तविक शुल्क नहीं: ",
+    disclaimer_no_charge_body: "Stripe सैंडबॉक्स मोड में चलता है; वास्तविक कार्ड से कभी शुल्क नहीं कटता।",
+    disclaimer_full_claim_strong: "पूर्ण क्लेम फ़्लो: ",
+    disclaimer_full_claim_body: "सैंडबॉक्स चेकआउट पूर्ण क्लेम, रिकवरी किट और पेयरिंग फ़्लो का परीक्षण करता है (Stripe परीक्षण कार्ड: 4242 4242 4242 4242, भविष्य की तिथि, 3-अंक CVC)।",
     invite_label: "अल्फ़ा निमंत्रण कोड",
     invite_placeholder: "निमंत्रण कोड दर्ज करें",
-    invite_hint: "साझा अल्फ़ा कोड और एक-बार उपयोग होने वाले निमंत्रण कोड दोनों समर्थित हैं।",
+    invite_hint: "साझा और एक-बारगी दोनों कोड समर्थित हैं।",
     request_invite_before_email: "क्या आपको निमंत्रण चाहिए? निमंत्रण कोड का अनुरोध करने के लिए ",
     request_invite_after_email: " पर ईमेल करें।",
     err_invite_empty: "जारी रखने से पहले कृपया अपना अल्फ़ा निमंत्रण कोड दर्ज करें।",
@@ -3406,9 +3507,9 @@ static ALPHA_MODAL_HI: AlphaInviteModalCopy = AlphaInviteModalCopy {
     skip_stripe_btn: "भुगतान छोड़ें और परीक्षण खाता क्लेम करें",
     skip_stripe_busy_btn: "परीक्षण खाता प्रोविज़न हो रहा है…",
     cancel_btn: "रद्द करें",
-    sandbox_card_hint_strong: "Stripe सैंडबॉक्स परीक्षण मोड: ",
-    sandbox_card_hint_body: "वास्तविक कार्ड से शुल्क नहीं कटेगा। आप 4242 4242 4242 4242, किसी भी भविष्य की तिथि और किसी भी 3-अंक CVC से परीक्षण कर सकते हैं।",
-    noscript_disclaimer: "केवल अल्फ़ा परीक्षण मोड: डेटा संग्रहण अस्थायी है और किसी भी समय मिटाया जा सकता है; वास्तविक कार्ड से कभी शुल्क नहीं कटेगा। Stripe सैंडबॉक्स परीक्षण चेकआउट पर जाने के लिए निमंत्रण कोड दर्ज करें।",
+    sandbox_card_hint_strong: "परीक्षण कार्ड: ",
+    sandbox_card_hint_body: "4242 4242 4242 4242, कोई भी भविष्य की तिथि और 3-अंक CVC।",
+    noscript_disclaimer: "अल्फ़ा परीक्षण मोड: डेटा किसी भी समय मिटाया जा सकता है; वास्तविक कार्ड से शुल्क नहीं कटेगा। सैंडबॉक्स चेकआउट के लिए कोड दर्ज करें।",
 };
 
 pub const fn alpha_invite_modal_copy(locale: SiteLocale) -> &'static AlphaInviteModalCopy {
