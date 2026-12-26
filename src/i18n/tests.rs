@@ -2591,3 +2591,554 @@ async fn welcome_app_quickstart_renders_inline_simple_and_advanced_switches_acro
         );
     }
 }
+
+#[test]
+fn reveal_secret_button_label_matches_quickstart_instructions_across_all_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let expected_btn = welcome::welcome_copy(loc).reveal_secret_btn;
+        let dl_msg = download::download_copy(loc).sk_click_reveal_msg;
+        let simple_msg = pricing_download_simple::welcome_simple_copy(loc).sk_click_reveal_msg;
+
+        check_catalog_str("welcome", loc, "reveal_secret_btn", expected_btn);
+        check_catalog_str("download", loc, "sk_click_reveal_msg", dl_msg);
+        check_catalog_str(
+            "pricing_download_simple",
+            loc,
+            "welcome_simple_copy.sk_click_reveal_msg",
+            simple_msg,
+        );
+
+        assert!(
+            dl_msg.contains(expected_btn),
+            "[{code}] download.sk_click_reveal_msg must quote welcome.reveal_secret_btn verbatim ({expected_btn:?}): {dl_msg:?}"
+        );
+        assert!(
+            simple_msg.contains(expected_btn),
+            "[{code}] welcome_simple_copy.sk_click_reveal_msg must quote welcome.reveal_secret_btn verbatim ({expected_btn:?}): {simple_msg:?}"
+        );
+    }
+}
+
+#[test]
+fn pluralization_helpers_handle_singular_dual_paucal_and_teen_boundaries_across_locales() {
+    for (secs, expected) in [
+        (1, "секунду"),
+        (2, "секунды"),
+        (4, "секунды"),
+        (5, "секунд"),
+        (11, "секунд"),
+        (12, "секунд"),
+        (14, "секунд"),
+        (21, "секунду"),
+        (22, "секунды"),
+        (25, "секунд"),
+    ] {
+        assert_eq!(
+            pricing::ru_seconds_word(secs),
+            expected,
+            "ru_seconds_word({secs}) mismatch"
+        );
+    }
+
+    for (n, dual_acc, expected) in [
+        (0, false, "0 حزم"),
+        (0, true, "0 حزم"),
+        (1, false, "حزمة واحدة"),
+        (1, true, "حزمة واحدة"),
+        (2, false, "حزمتان"),
+        (2, true, "حزمتين"),
+        (3, false, "3 حزم"),
+        (3, true, "3 حزم"),
+        (10, false, "10 حزم"),
+        (10, true, "10 حزم"),
+        (11, false, "11 حزمة"),
+        (11, true, "11 حزمة"),
+        (100, false, "100 حزمة"),
+        (100, true, "100 حزمة"),
+        (102, false, "102 حزمة"),
+        (102, true, "102 حزمة"),
+        (103, false, "103 حزم"),
+        (103, true, "103 حزم"),
+    ] {
+        assert_eq!(
+            pricing::ar_pack_phrase(n, dual_acc),
+            expected,
+            "ar_pack_phrase({n}, {dual_acc}) mismatch"
+        );
+    }
+
+    for (usd, expected_short, expected_full) in [
+        (0, "0 دولار", "0 دولار أمريكي"),
+        (1, "دولار واحد", "دولار أمريكي واحد"),
+        (2, "دولاران", "دولاران أمريكيان"),
+        (10, "10 دولارات", "10 دولارات أمريكية"),
+        (20, "20 دولارًا", "20 دولارًا أمريكيًا"),
+        (100, "100 دولار", "100 دولار أمريكي"),
+        (103, "103 دولارات", "103 دولارات أمريكية"),
+    ] {
+        let short_phrase = pricing::ar_usd_short_phrase(usd);
+        let full_phrase = pricing::ar_usd_full_phrase(usd);
+        assert_eq!(short_phrase, expected_short, "ar_usd_short_phrase({usd})");
+        assert_eq!(full_phrase, expected_full, "ar_usd_full_phrase({usd})");
+        assert!(!short_phrase.contains("1 دولار"));
+        assert!(!short_phrase.contains("2 دولاران"));
+        assert!(!full_phrase.contains("1 دولار"));
+        assert!(!full_phrase.contains("2 دولاران"));
+    }
+
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        for (max_packs, max_gib, requested_packs) in [
+            (1u64, 10u64, 2u32),
+            (2, 20, 3),
+            (4, 40, 5),
+            (11, 110, 12),
+            (21, 210, 22),
+        ] {
+            let msg = pricing::format_guard_topup_cap_msg(loc, max_packs, max_gib, requested_packs);
+            check_catalog_str("pricing", loc, "format_guard_topup_cap_msg", &msg);
+            assert!(
+                msg.contains(&format!("{max_gib} GiB")),
+                "[{code}] cap message must include {max_gib} GiB: {msg}"
+            );
+            match loc {
+                SiteLocale::En => match (max_packs, requested_packs) {
+                    (1, 2) => {
+                        assert!(
+                            msg.contains("2 top-up packs") && msg.contains("up to 1 pack (10 GiB)")
+                        );
+                    }
+                    (2, 3) => {
+                        assert!(
+                            msg.contains("3 top-up packs")
+                                && msg.contains("up to 2 packs (20 GiB)")
+                        );
+                    }
+                    (4, 5) => {
+                        assert!(
+                            msg.contains("5 top-up packs")
+                                && msg.contains("up to 4 packs (40 GiB)")
+                        );
+                    }
+                    (11, 12) => {
+                        assert!(
+                            msg.contains("12 top-up packs")
+                                && msg.contains("up to 11 packs (110 GiB)")
+                        );
+                    }
+                    (21, 22) => {
+                        assert!(
+                            msg.contains("22 top-up packs")
+                                && msg.contains("up to 21 packs (210 GiB)")
+                        );
+                    }
+                    (m, r) => panic!("unexpected EN boundary ({m}, {r})"),
+                },
+                SiteLocale::Es => match (max_packs, requested_packs) {
+                    (1, 2) => {
+                        assert!(
+                            msg.contains("2 paquetes de recarga")
+                                && msg.contains("hasta 1 paquete (10 GiB)")
+                        );
+                    }
+                    (2, 3) => {
+                        assert!(
+                            msg.contains("3 paquetes de recarga")
+                                && msg.contains("hasta 2 paquetes (20 GiB)")
+                        );
+                    }
+                    (4, 5) => {
+                        assert!(
+                            msg.contains("5 paquetes de recarga")
+                                && msg.contains("hasta 4 paquetes (40 GiB)")
+                        );
+                    }
+                    (11, 12) => {
+                        assert!(
+                            msg.contains("12 paquetes de recarga")
+                                && msg.contains("hasta 11 paquetes (110 GiB)")
+                        );
+                    }
+                    (21, 22) => {
+                        assert!(
+                            msg.contains("22 paquetes de recarga")
+                                && msg.contains("hasta 21 paquetes (210 GiB)")
+                        );
+                    }
+                    (m, r) => panic!("unexpected ES boundary ({m}, {r})"),
+                },
+                SiteLocale::Ar => match (max_packs, requested_packs) {
+                    (1, 2) => {
+                        assert!(msg.contains("حزمتين") && msg.contains("حزمة واحدة (10 GiB)"));
+                    }
+                    (2, 3) => {
+                        assert!(msg.contains("3 حزم") && msg.contains("حزمتين (20 GiB)"));
+                    }
+                    (4, 5) => {
+                        assert!(msg.contains("5 حزم") && msg.contains("4 حزم (40 GiB)"));
+                    }
+                    (11, 12) => {
+                        assert!(msg.contains("12 حزمة") && msg.contains("11 حزمة (110 GiB)"));
+                    }
+                    (21, 22) => {
+                        assert!(msg.contains("22 حزمة") && msg.contains("21 حزمة (210 GiB)"));
+                    }
+                    (m, r) => panic!("unexpected AR boundary ({m}, {r})"),
+                },
+                SiteLocale::Zh => {
+                    assert!(
+                        msg.contains(&format!("{requested_packs} 份扩容包"))
+                            && msg.contains(&format!("{max_packs} 份（{max_gib} GiB）"))
+                    );
+                }
+                SiteLocale::Ru => match (max_packs, requested_packs) {
+                    (1, 2) => {
+                        assert!(
+                            msg.contains("2 пакета пополнения")
+                                && msg.contains("не более 1 пакета (10 GiB)")
+                        );
+                    }
+                    (2, 3) => {
+                        assert!(
+                            msg.contains("3 пакета пополнения")
+                                && msg.contains("не более 2 пакетов (20 GiB)")
+                        );
+                    }
+                    (4, 5) => {
+                        assert!(
+                            msg.contains("5 пакетов пополнения")
+                                && msg.contains("не более 4 пакетов (40 GiB)")
+                        );
+                    }
+                    (11, 12) => {
+                        assert!(
+                            msg.contains("12 пакетов пополнения")
+                                && msg.contains("не более 11 пакетов (110 GiB)")
+                        );
+                    }
+                    (21, 22) => {
+                        assert!(
+                            msg.contains("22 пакета пополнения")
+                                && msg.contains("не более 21 пакета (210 GiB)")
+                        );
+                    }
+                    (m, r) => panic!("unexpected RU boundary ({m}, {r})"),
+                },
+                SiteLocale::Hi => {
+                    assert!(
+                        msg.contains(&format!("{requested_packs} टॉप-अप पैक"))
+                            && msg.contains(&format!("{max_packs} पैक ({max_gib} GiB)"))
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn faq_and_legal_summaries_preserve_binary_mib_stripe_policy_and_terms_disclaimers_across_locales()
+{
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let fq = faq::faq_copy(loc);
+        check_catalog_str("faq", loc, "q6_durable_a", fq.q6_durable_a);
+        assert!(
+            fq.q6_durable_a.contains("18 MiB") && !fq.q6_durable_a.contains("18 MB"),
+            "[{code}] faq.q6_durable_a must use binary 18 MiB (never 18 MB): {}",
+            fq.q6_durable_a
+        );
+
+        check_catalog_str("faq", loc, "q13_giftcard_tor_a", fq.q13_giftcard_tor_a);
+        assert!(
+            fq.q13_giftcard_tor_a.contains("Stripe"),
+            "[{code}] faq.q13_giftcard_tor_a must mention Stripe"
+        );
+
+        let priv_bullet = legal::privacy_copy(loc).s5_bullets[2];
+        check_catalog_str("legal", loc, "privacy.s5_bullets[2]", priv_bullet);
+        assert!(
+            priv_bullet.contains("Stripe"),
+            "[{code}] legal.privacy_copy.s5_bullets[2] must mention Stripe"
+        );
+
+        let terms_summary = legal_simple::terms_plain_summary(loc);
+        assert_eq!(
+            terms_summary.bullets.len(),
+            5,
+            "[{code}] legal_simple.terms_plain_summary.bullets must have 5 entries"
+        );
+        for (idx, bullet) in terms_summary.bullets.iter().enumerate() {
+            check_catalog_str(
+                "legal_simple",
+                loc,
+                &format!("terms_plain_summary.bullets[{idx}]"),
+                bullet,
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_disk_warning_explicitly_identifies_the_file_across_all_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let warning = welcome::welcome_copy(loc).kit_recovery_disk_warning;
+        check_catalog_str("welcome", loc, "kit_recovery_disk_warning", warning);
+        let expected = match loc {
+            SiteLocale::En => "with this file",
+            SiteLocale::Es => "con este archivo",
+            SiteLocale::Ar => "هذا الملف",
+            SiteLocale::Zh => "此文件",
+            SiteLocale::Ru => "с этим файлом",
+            SiteLocale::Hi => "इस फ़ाइल",
+        };
+        assert!(
+            warning.contains(expected),
+            "[{code}] kit_recovery_disk_warning must explicitly reference the file ({expected:?}): {warning}"
+        );
+        if loc == SiteLocale::Zh {
+            assert!(
+                warning.contains("解锁您的保险库"),
+                "[{code}] kit_recovery_disk_warning must state what the file unlocks: {warning}"
+            );
+        }
+    }
+}
+
+#[test]
+fn keyless_onboarding_terminology_is_canonical_across_all_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let (canonical, forbidden): (&str, &[&str]) = match loc {
+            SiteLocale::En => ("keyless", &[]),
+            SiteLocale::Es => ("sin claves", &["sin llaves", "Modo sin clave "]),
+            SiteLocale::Ar => ("بلا مفاتيح", &["بدون مفاتيح", "بلا مفتاح"]),
+            SiteLocale::Zh => ("无密钥", &["无口令高安全模式"]),
+            SiteLocale::Ru => (
+                "без ключей",
+                &[
+                    "способа подключения без ключа",
+                    "с беспарольной привязкой",
+                    "Беспарольный режим повышенной защиты",
+                    "без ручного ввода длинных ключей",
+                ],
+            ),
+            SiteLocale::Hi => ("कीलेस", &["बिना-कुंजी"]),
+        };
+
+        let h = home::home_copy(loc);
+        let p = pricing::pricing_copy(loc);
+        let dl = download::download_copy(loc);
+        let m = mission::mission_copy(loc);
+        let f = faq::faq_copy(loc);
+        let w = welcome::welcome_copy(loc);
+
+        for (surface, field, text) in [
+            ("home", "plan_ticks[4]", h.plan_ticks[4]),
+            ("home", "how_app_body", h.how_app_body),
+            ("pricing", "annual_app_after_link", p.annual_app_after_link),
+            ("download", "lead", dl.lead),
+            (
+                "download",
+                "onboarding_postures_note",
+                dl.onboarding_postures_note,
+            ),
+            ("mission", "s1_client_before_link", m.s1_client_before_link),
+            (
+                "faq",
+                "q4_recover_p1_before_setup_link",
+                f.q4_recover_p1_before_setup_link,
+            ),
+            ("welcome", "kit_mode_claim_label", w.kit_mode_claim_label),
+        ] {
+            check_catalog_str(surface, loc, field, text);
+            assert!(
+                text.to_lowercase().contains(&canonical.to_lowercase()),
+                "[{code}] {surface}.{field} must use canonical keyless phrase {canonical:?}: {text}"
+            );
+            for bad in forbidden {
+                assert!(
+                    !text.contains(bad),
+                    "[{code}] {surface}.{field} must not contain non-canonical keyless phrase {bad:?}: {text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn faq_simple_post_quantum_answer_requires_randomness_for_keys_and_passphrases() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let answer = docs_faq_simple::faq_simple_copy(loc).items[11].answer;
+        check_catalog_str("docs_faq_simple", loc, "items[11].answer", answer);
+        let needle = match loc {
+            SiteLocale::En => "random",
+            SiteLocale::Es => "aleatori",
+            SiteLocale::Ar => "عشوائي",
+            SiteLocale::Zh => "随机",
+            SiteLocale::Ru => "случайн",
+            SiteLocale::Hi => "यादृच्छिक",
+        };
+        let count = answer.to_lowercase().matches(needle).count();
+        assert!(
+            count >= 2,
+            "[{code}] faq_simple Q12 must qualify both 256-bit keys and passphrase with randomness ({needle:?}, count={count}): {answer}"
+        );
+    }
+}
+
+#[test]
+fn stripe_privacy_policy_and_global_network_correlation_appear_in_simple_summaries() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let (policy_term, network_term) = match loc {
+            SiteLocale::En => ("Stripe's own Privacy Policy", "Stripe's global network"),
+            SiteLocale::Es => ("Política de Privacidad de Stripe", "red global de Stripe"),
+            SiteLocale::Ar => ("سياسة الخصوصية الخاصة بـ Stripe", "شبكة Stripe العالمية"),
+            SiteLocale::Zh => ("Stripe 自身的隐私政策", "Stripe 全球网络"),
+            SiteLocale::Ru => (
+                "Политике конфиденциальности Stripe",
+                "глобальной сети Stripe",
+            ),
+            SiteLocale::Hi => ("Stripe की अपनी गोपनीयता नीति", "Stripe के वैश्विक नेटवर्क"),
+        };
+        let q13 = docs_faq_simple::faq_simple_copy(loc).items[12].answer;
+        let priv0 = legal_simple::privacy_plain_summary(loc).bullets[0];
+        for (surface, field, text) in [
+            ("docs_faq_simple", "items[12].answer", q13),
+            ("legal_simple", "privacy_plain_summary.bullets[0]", priv0),
+        ] {
+            check_catalog_str(surface, loc, field, text);
+            assert!(
+                text.contains(policy_term) && text.contains(network_term),
+                "[{code}] {surface}.{field} must cite {policy_term:?} and {network_term:?}: {text}"
+            );
+        }
+        if loc == SiteLocale::En {
+            let q9_note = docs_faq_simple::faq_simple_copy(loc).items[8]
+                .answer_note
+                .expect("EN Q9 answer_note must exist");
+            assert!(
+                q9_note.contains("s3nomi stores zero customer email addresses"),
+                "[en] faq_simple Q9 note must preserve verbatim zero-email statement"
+            );
+        }
+    }
+}
+
+#[test]
+fn welcome_claim_note_does_not_assume_only_two_submit_buttons_across_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let note = welcome::welcome_copy(loc).one_time_secret_ready_note;
+        check_catalog_str("welcome", loc, "one_time_secret_ready_note", note);
+        assert!(
+            !note.to_lowercase().contains("either button") && !note.contains("الزرين"),
+            "[{code}] welcome.one_time_secret_ready_note must cover all three claim buttons: {note}"
+        );
+    }
+}
+
+#[test]
+fn pricing_simple_topup_first_tick_discloses_velocity_and_gift_card_caps_across_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let tick = pricing_download_simple::pricing_simple_copy(loc).topup_ticks[0];
+        check_catalog_str("pricing_download_simple", loc, "topup_ticks[0]", tick);
+        for required in ["40 GiB", "90", "20 GiB", "$20"] {
+            assert!(
+                tick.contains(required),
+                "[{code}] pricing_simple.topup_ticks[0] missing {required:?}: {tick}"
+            );
+        }
+    }
+}
+
+#[test]
+fn alpha_invite_modal_full_claim_flow_body_includes_sandbox_test_card_across_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let body = pricing::alpha_invite_modal_copy(loc).disclaimer_full_claim_body;
+        check_catalog_str("pricing", loc, "disclaimer_full_claim_body", body);
+        assert!(
+            body.contains("4242 4242 4242 4242"),
+            "[{code}] alpha_invite_modal.disclaimer_full_claim_body missing Stripe test card: {body}"
+        );
+    }
+}
+
+#[test]
+fn topup_fine_print_composition_is_non_empty_and_balanced_across_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let p = pricing::pricing_copy(loc);
+        let fine = pricing::format_topup_fine(loc, 20);
+        let composed = format!(
+            "{fine}{}{}{}{}",
+            p.terms_label, p.fine_and, p.privacy_label, p.fine_after_privacy
+        );
+        check_catalog_str(
+            "pricing",
+            loc,
+            "format_topup_fine(20)+legal_links",
+            &composed,
+        );
+        assert!(
+            composed.contains("20 GiB")
+                && composed.contains(p.terms_label)
+                && composed.contains(p.privacy_label)
+                && !p.fine_and.is_empty()
+                && !p.fine_after_privacy.is_empty(),
+            "[{code}] composed top-up fine print incomplete: {composed}"
+        );
+    }
+}
+
+#[test]
+fn docs_simple_rescue_note_distinguishes_active_monthly_and_expired_bounded_access() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let (monthly_term, expiry_term) = match loc {
+            SiteLocale::En => ("64 MiB/month", "naturally"),
+            SiteLocale::Es => ("64 MiB/mes", "naturalmente"),
+            SiteLocale::Ar => ("64 MiB/شهر", "طبيعيًا"),
+            SiteLocale::Zh => ("每月 64 MiB", "自然"),
+            SiteLocale::Ru => ("64 MiB/мес", "естественном"),
+            SiteLocale::Hi => ("64 MiB/माह", "सामान्य रूप से"),
+        };
+        let note = docs_faq_simple::docs_simple_copy(loc).s3_rescue_note;
+        check_catalog_str("docs_faq_simple", loc, "s3_rescue_note", note);
+        assert!(
+            note.contains(monthly_term) && note.contains(expiry_term) && note.contains("64 MiB"),
+            "[{code}] docs_simple.s3_rescue_note must separate active monthly quota from naturally expired bounded access: {note}"
+        );
+    }
+}
+
+#[test]
+fn zh_docs_simple_notices_suffix_and_hi_q10_claim_window_stay_accurate() {
+    let zh_after = docs_faq_simple::docs_simple_copy(SiteLocale::Zh).notices_after_link;
+    check_catalog_str(
+        "docs_faq_simple",
+        SiteLocale::Zh,
+        "notices_after_link",
+        zh_after,
+    );
+    assert_eq!(zh_after, "查看这些通知。");
+
+    let hi_note = docs_faq_simple::faq_simple_copy(SiteLocale::Hi).items[9]
+        .answer_note
+        .expect("HI Q10 answer_note must exist");
+    check_catalog_str(
+        "docs_faq_simple",
+        SiteLocale::Hi,
+        "items[9].answer_note",
+        hi_note,
+    );
+    assert!(
+        hi_note.contains("30 दिनों के भीतर एक बार") && !hi_note.contains("30 दिन में एक बार"),
+        "[hi] faq_simple Q10 note must say once within 30 days: {hi_note}"
+    );
+}
