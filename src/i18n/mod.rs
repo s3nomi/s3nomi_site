@@ -506,39 +506,39 @@ pub const fn seo_feature_list_for_locale(loc: SiteLocale) -> [&'static str; 4] {
     match loc {
         SiteLocale::En => [
             "Post-quantum hybrid ML-KEM-768 (FIPS 203) and ML-DSA-65 (FIPS 204) protection against Harvest-Now, Decrypt-Later (HNDL) threats",
-            "Immutable, ransomware-proof WORM storage on the decentralized Autonomi network once committed",
+            "Immutable WORM chunks on the decentralized Autonomi network once committed, defending against stolen S3 keys when paired with a regularly updated, deletion-safe .s3nomi-manifest.v3 backup",
             "Zero-knowledge client-side encrypted S3-compatible storage (s3nomi_app, s3nomi-cli, rclone, restic, aws-cli) rejecting plaintext uploads with 403 AccessDenied",
-            "Breach- and provider-shutdown-proof recovery via offline .s3nomi-manifest.v3 directly from public Autonomi nodes with zero vendor lock-in",
+            "Breach- and provider-shutdown-proof recovery via a regularly updated, deletion-safe .s3nomi-manifest.v3 backup directly from public Autonomi nodes with zero vendor lock-in",
         ],
         SiteLocale::Es => [
             "Protección híbrida poscuántica ML-KEM-768 (FIPS 203) y ML-DSA-65 (FIPS 204) contra amenazas de cosecha ahora y descifrado futuro (HNDL)",
-            "Almacenamiento WORM inmutable y a prueba de ransomware en la red descentralizada Autonomi una vez confirmado",
+            "Bloques WORM inmutables en la red descentralizada Autonomi una vez confirmados, que defienden frente a claves S3 robadas cuando se combinan con un respaldo .s3nomi-manifest.v3 actualizado regularmente y a salvo de borrados",
             "Almacenamiento compatible con S3 cifrado del lado del cliente y de conocimiento cero (s3nomi_app, s3nomi-cli, rclone, restic, aws-cli) que rechaza cargas en texto plano con 403 AccessDenied",
-            "Recuperación a prueba de brechas y cierre del proveedor mediante .s3nomi-manifest.v3 sin conexión directamente desde nodos públicos de Autonomi sin dependencia de proveedor",
+            "Recuperación a prueba de brechas y cierre del proveedor mediante un respaldo .s3nomi-manifest.v3 actualizado regularmente y a salvo de borrados directamente desde nodos públicos de Autonomi sin dependencia de proveedor",
         ],
         SiteLocale::Ar => [
             "حماية هجينة ما بعد كمية بـ ML-KEM-768 (FIPS 203) وML-DSA-65 (FIPS 204) ضد هجمات الحصاد الآن وفك التشفير لاحقًا (HNDL)",
-            "تخزين WORM غير قابل للتغيير ومقاوم لبرامج الفدية على شبكة Autonomi اللامركزية بمجرد تثبيت البيانات",
+            "أجزاء WORM غير قابلة للتغيير على شبكة Autonomi اللامركزية بمجرد تثبيتها، وتحمي من مفاتيح S3 المسروقة عند إقرانها بنسخة احتياطية محدَّثة بانتظام وآمنة من الحذف لملف .s3nomi-manifest.v3",
             "تخزين S3 متوافق ومشفّر من جهة العميل بمعرفة صفرية (s3nomi_app وs3nomi-cli وrclone وrestic وaws-cli) يرفض الرفع غير المشفر برمز 403 AccessDenied",
-            "استرداد صامد أمام الاختراق وإغلاق المزود عبر ملف .s3nomi-manifest.v3 دون اتصال مباشرة من عقد Autonomi العامة دون أي احتكار للمزود",
+            "استرداد صامد أمام الاختراق وإغلاق المزود عبر نسخة احتياطية محدَّثة بانتظام وآمنة من الحذف لملف .s3nomi-manifest.v3 مباشرة من عقد Autonomi العامة دون أي احتكار للمزود",
         ],
         SiteLocale::Zh => [
             "采用 ML-KEM-768 (FIPS 203) 与 ML-DSA-65 (FIPS 204) 混合后量子保护，抵御“先窃取、后解密”(HNDL) 威胁",
-            "一旦提交即在去中心化 Autonomi 网络上实现不可变、防勒索软件的 WORM 存储",
+            "数据提交后即在去中心化 Autonomi 网络上成为不可变 WORM 分块，配合定期更新且防删除的 .s3nomi-manifest.v3 备份可抵御被盗 S3 密钥",
             "零知识客户端加密 S3 兼容存储（s3nomi_app、s3nomi-cli、rclone、restic、aws-cli），以 403 AccessDenied 拒绝明文上传",
-            "依托离线 .s3nomi-manifest.v3 直接从公共 Autonomi 节点恢复，无惧服务商泄露或永久关闭，零厂商锁定",
+            "依托定期更新且防删除的 .s3nomi-manifest.v3 备份直接从公共 Autonomi 节点恢复，无惧服务商泄露或永久关闭，零厂商锁定",
         ],
         SiteLocale::Ru => [
             "Гибридная постквантовая защита ML-KEM-768 (FIPS 203) и ML-DSA-65 (FIPS 204) от угроз «перехвати сейчас — расшифруй потом» (HNDL)",
-            "Неизменяемое WORM-хранилище с защитой от программ-вымогателей в децентрализованной сети Autonomi после фиксации данных",
+            "Неизменяемые WORM-блоки в децентрализованной сети Autonomi после фиксации, защищающие от украденных S3-ключей при наличии регулярно обновляемой, защищённой от удаления копии .s3nomi-manifest.v3",
             "S3-совместимое хранилище с нулевым разглашением и клиентским шифрованием (s3nomi_app, s3nomi-cli, rclone, restic, aws-cli), отклоняющее открытый текст с 403 AccessDenied",
-            "Устойчивое к утечкам и закрытию провайдера восстановление через офлайн .s3nomi-manifest.v3 напрямую с публичных узлов Autonomi без привязки к вендору",
+            "Устойчивое к утечкам и закрытию провайдера восстановление через регулярно обновляемую, защищённую от удаления копию .s3nomi-manifest.v3 напрямую с публичных узлов Autonomi без привязки к вендору",
         ],
         SiteLocale::Hi => [
             "हार्वेस्ट-नाउ, डिक्रिप्ट-लेटर (HNDL) खतरों के विरुद्ध हाइब्रिड पोस्ट-क्वांटम ML-KEM-768 (FIPS 203) और ML-DSA-65 (FIPS 204) सुरक्षा",
-            "डेटा कमिट होते ही विकेंद्रीकृत Autonomi नेटवर्क पर अपरिवर्तनीय और रैनसमवेयर-रोधी WORM स्टोरेज",
+            "कमिट होते ही विकेंद्रीकृत Autonomi नेटवर्क पर अपरिवर्तनीय WORM चंक, जो नियमित रूप से अपडेट किए गए और मिटने से सुरक्षित .s3nomi-manifest.v3 बैकअप के साथ चोरी हुई S3 कुंजियों से बचाव करते हैं",
             "शून्य-ज्ञान क्लाइंट-साइड एन्क्रिप्टेड S3-संगत स्टोरेज (s3nomi_app, s3nomi-cli, rclone, restic, aws-cli) जो प्लेनटेक्स्ट अपलोड को 403 AccessDenied से अस्वीकार करता है",
-            "ऑफ़लाइन .s3nomi-manifest.v3 के साथ सार्वजनिक Autonomi नोड्स से सीधे रिकवरी — डेटा लीक या प्रदाता बंद होने पर भी सुरक्षित, बिना वेंडर लॉक-इन",
+            "नियमित रूप से अपडेट किए गए और मिटने से सुरक्षित .s3nomi-manifest.v3 बैकअप से सीधे सार्वजनिक Autonomi नोड्स से रिकवरी — डेटा लीक या प्रदाता बंद होने पर भी सुरक्षित, बिना वेंडर लॉक-इन",
         ],
     }
 }

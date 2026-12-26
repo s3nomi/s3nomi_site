@@ -89,7 +89,7 @@ const HOME_SIMPLE_EN: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "Immutable, ransomware-proof",
-            "Once your locked files finish saving to the decentralized Autonomi network (immediately in Sync mode or after short batching), they cannot be erased or altered—not even by ransomware with stolen account keys or a rogue admin. Files still waiting in temporary staging are not yet permanent.",
+            "Once committed to Autonomi, files cannot be erased or altered (briefly staged uploads aren't permanent yet). Defending against stolen S3 keys wiping your gateway index requires regularly updating your Recovery Manifest and backing it up safe from deletion.",
         ),
         (
             "Built for accessibility",
@@ -97,7 +97,7 @@ const HOME_SIMPLE_EN: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "Survives breach or shutdown",
-            "Because we never hold your keys or readable files, a breach exposes zero secrets. Keep an offline Recovery Manifest plus your own recovery kit (or optional 2-of-3 family recovery cards) to restore saved files directly from Autonomi even if ransomware deletes your S3 index or s3nomi closes permanently.",
+            "Zero keys or emails exist on our servers—if lost, we cannot reset access. Regularly update your local Recovery Manifest and back it up safe from deletion alongside your kit (or 2-of-3 family recovery cards) to restore from Autonomi.",
         ),
     ],
     adv_prompt_features: "Full security architecture in Advanced view →",
@@ -159,7 +159,7 @@ const HOME_SIMPLE_ES: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "Inmutable y a prueba de ransomware",
-            "Una vez que tus archivos bloqueados terminan de guardarse en la red descentralizada Autonomi (al instante en modo Sincrónico o tras un breve lote), nadie puede borrarlos ni alterarlos: ni el ransomware con claves robadas ni un administrador comprometido. Los archivos aún en espera temporal todavía no son permanentes.",
+            "Al confirmarse en Autonomi, nadie puede borrar ni alterar tus archivos (los archivos en espera temporal aún no son permanentes). Para protegerte si claves S3 robadas borran tu índice de pasarela, actualiza regularmente tu Manifiesto de Recuperación y respáldalo en un lugar a salvo de borrados.",
         ),
         (
             "Accesible para todos",
@@ -167,7 +167,7 @@ const HOME_SIMPLE_ES: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "Resiste brechas o cierre",
-            "Como nunca tenemos tus llaves ni archivos legibles, una brecha no expone secretos. Guarda un Manifiesto de Recuperación sin conexión y tu kit (o tarjetas opcionales de recuperación familiar 2 de 3) para restaurar archivos directamente desde Autonomi aunque el ransomware borre tu índice S3 o s3nomi cierre permanentemente.",
+            "Sin llaves ni correo en nuestros servidores: si los pierdes, no podemos restablecerlos. Actualiza regularmente tu Manifiesto de Recuperación local y respáldalo a salvo de borrados junto con tu kit (o tarjetas 2 de 3) para restaurar desde Autonomi.",
         ),
     ],
     adv_prompt_features: "Arquitectura completa en la vista Avanzada →",
@@ -229,7 +229,7 @@ const HOME_SIMPLE_AR: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "غير قابل للتغيير ومقاوم للفدية",
-            "بمجرد اكتمال حفظ ملفاتك المقفلة على شبكة Autonomi اللامركزية (فورًا في وضع المزامنة أو بعد تجميع قصير)، لا يمكن محوها أو تعديلها — لا من برامج الفدية حتى بمفاتيح مسروقة ولا من مسؤول خادم مخترق. أما الملفات التي لا تزال قيد التجميع المؤقت فليست دائمة بعد.",
+            "بمجرد تثبيت الملفات على Autonomi لا يمكن محوها أو تعديلها (الملفات المنتظرة مؤقتًا ليست دائمة بعد). وللحماية من مسح فهرس بوابتك بمفاتيح S3 مسروقة، حدّث بيان الاسترداد المحلي بانتظام واحتفظ بنسخة احتياطية منه في مكان آمن من الحذف.",
         ),
         (
             "مصمم لسهولة الوصول",
@@ -237,7 +237,7 @@ const HOME_SIMPLE_AR: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "يصمد أمام الاختراق أو الإغلاق",
-            "لأننا لا نحتفظ بمفاتيحك أو بملفات مقروءة، لا يكشف أي اختراق عن أسرارك. احتفظ ببيان استرداد دون اتصال وحزمة الاسترداد (أو بطاقات استرداد عائلي اختيارية 2 من 3) لاستعادة ملفاتك مباشرة من Autonomi حتى لو حذفت برامج الفدية فهرس S3 أو توقف s3nomi نهائيًا.",
+            "لا توجد مفاتيح أو بريد على خوادمنا، لذا لا يمكننا إعادة تعيين الوصول إن فُقدت. حدّث بيان الاسترداد المحلي بانتظام واحتفظ بنسخة احتياطية منه آمنة من الحذف إلى جانب حزمتك (أو بطاقات 2 من 3) للاستعادة من Autonomi.",
         ),
     ],
     adv_prompt_features: "بنية الأمان الكاملة في العرض المتقدم ←",
@@ -299,7 +299,7 @@ const HOME_SIMPLE_ZH: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "不可变，防勒索软件",
-            "锁定的文件一旦完成提交至去中心化 Autonomi 网络（同步模式下立即完成，或经短暂批量提交），任何人都无法删除或篡改——即便勒索软件窃取了账户密钥或管理员被攻破也不行。仍在临时队列等待提交的文件尚未永久保存。",
+            "提交至 Autonomi 后无法删除或篡改（短暂暂存的文件尚未永久保存）。若要抵御被盗 S3 密钥清空网关索引，须定期更新本地恢复清单，并将其备份至防删除的安全位置。",
         ),
         (
             "无障碍体验",
@@ -307,7 +307,7 @@ const HOME_SIMPLE_ZH: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "无惧泄露或关闭",
-            "我们从不持有您的密钥或可读文件，因此服务器泄露不会暴露任何机密。离线保存恢复清单与您的恢复套件（或可选 2-of-3 家庭恢复卡），即使勒索软件删除 S3 索引或 s3nomi 永久关闭，也能直接从 Autonomi 恢复已保存的文件。",
+            "服务器不存密钥与邮箱，丢失后我们无法重置。请定期更新本地恢复清单，并将其与恢复套件（或 2-of-3 家庭恢复卡）一并备份至防删除的安全位置，以便直接从 Autonomi 恢复。",
         ),
     ],
     adv_prompt_features: "完整安全架构见高级视图 →",
@@ -369,7 +369,7 @@ const HOME_SIMPLE_RU: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "Неизменяемо и против вымогателей",
-            "Как только зашифрованные файлы сохранены в децентрализованной сети Autonomi (сразу в режиме синхронной записи или после короткой пакетной отправки), их нельзя стереть или изменить — ни программам-вымогателям с украденными ключами, ни скомпрометированному администратору. Файлы, ожидающие в буфере, ещё не постоянны.",
+            "После фиксации в Autonomi файлы нельзя стереть или изменить (буферизуемые файлы ещё не постоянны). Чтобы защититься от удаления индекса шлюза украденными ключами S3, регулярно обновляйте локальный манифест восстановления и храните его резервную копию в защищённом от удаления месте.",
         ),
         (
             "Удобство и доступность",
@@ -377,7 +377,7 @@ const HOME_SIMPLE_RU: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "Устойчиво к взлому и закрытию",
-            "Мы никогда не храним ваши ключи или читаемые файлы, поэтому утечка не раскрывает никаких секретов. Сохраните офлайн-манифест восстановления и свой набор восстановления (или семейные карточки 2 из 3), чтобы вернуть файлы напрямую из Autonomi, даже если вымогатели удалят индекс S3 или s3nomi закроется навсегда.",
+            "На серверах нет ключей и почты — сбросить утерянный доступ невозможно. Регулярно обновляйте локальный манифест восстановления и храните его копию в защищённом от удаления месте вместе с комплектом (или карточками 2 из 3) для восстановления из Autonomi.",
         ),
     ],
     adv_prompt_features: "Архитектура безопасности в расширенном режиме →",
@@ -439,7 +439,7 @@ const HOME_SIMPLE_HI: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "अपरिवर्तनीय और रैनसमवेयर-रोधी",
-            "एक बार आपकी लॉक फ़ाइलें विकेंद्रीकृत Autonomi नेटवर्क पर सहेजी जाती हैं (सिंक मोड में तुरंत या छोटे बैच के बाद), उन्हें न तो चोरी हुई कुंजियों वाला रैनसमवेयर और न ही कोई सर्वर एडमिन मिटा या बदल सकता है। अस्थायी कतार में प्रतीक्षारत फ़ाइलें अभी स्थायी नहीं हुई होतीं।",
+            "Autonomi पर कमिट होने के बाद फ़ाइलें मिटाई या बदली नहीं जा सकतीं (अस्थायी कतार की फ़ाइलें अभी स्थायी नहीं हैं)। चोरी हुई S3 कुंजियों द्वारा गेटवे इंडेक्स मिटाने से बचाव के लिए अपना स्थानीय रिकवरी मैनिफ़ेस्ट नियमित रूप से अपडेट करें और उसे मिटने से सुरक्षित जगह पर बैकअप रखें।",
         ),
         (
             "सभी के लिए सुलभ",
@@ -447,7 +447,7 @@ const HOME_SIMPLE_HI: HomeSimpleCopy = HomeSimpleCopy {
         ),
         (
             "लीक या बंद होने पर भी सुरक्षित",
-            "चूँकि हमारे पास कभी आपकी कुंजियाँ या पढ़ने योग्य फ़ाइलें नहीं होतीं, डेटा लीक होने पर भी कोई रहस्य उजागर नहीं होता। ऑफ़लाइन रिकवरी मैनिफ़ेस्ट और अपनी रिकवरी किट (या वैकल्पिक 2-ऑफ़-3 पारिवारिक रिकवरी कार्ड) सुरक्षित रखें ताकि रैनसमवेयर द्वारा S3 इंडेक्स हटाने या s3nomi के स्थायी रूप से बंद होने पर भी आप फ़ाइलें सीधे Autonomi से वापस पा सकें।",
+            "हमारे सर्वर पर कोई कुंजी या ईमेल नहीं होता — खोने पर हम रीसेट नहीं कर सकते। Autonomi से पुनर्प्राप्ति के लिए अपना स्थानीय रिकवरी मैनिफ़ेस्ट नियमित रूप से अपडेट करें और उसे अपनी किट (या 2-ऑफ़-3 कार्ड) के साथ मिटने से सुरक्षित जगह पर बैकअप रखें।",
         ),
     ],
     adv_prompt_features: "पूरा सुरक्षा ढाँचा उन्नत दृश्य में →",

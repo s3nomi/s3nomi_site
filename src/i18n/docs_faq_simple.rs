@@ -165,7 +165,7 @@ const DOCS_SIMPLE_EN: DocsSimpleCopy = DocsSimpleCopy {
     s2_h3: "2. When you check a file",
     s2_body: "Checking or downloading returns the map. No map yet means it is still queued—check back shortly.",
     s3_h3: "3. Recovery Manifest (bulk)",
-    s3_body: "You can export a Recovery Manifest for your storage space—a single saved list containing the storage map for every saved file. If our gateway ever went offline permanently, your Recovery Manifest lets you locate and retrieve your encrypted files straight from the Autonomi network on your own.",
+    s3_body: "Export one list of every saved file's map. Briefly queued uploads aren't permanent yet, and because device compromise can delete a local manifest while stolen S3 keys can wipe your gateway index, regularly update your Recovery Manifest and back it up somewhere safe from deletion so you can retrieve files straight from Autonomi even if our gateway closes.",
     s3_rescue_note: "Active accounts keep a 64 MiB/month rescue allowance for this export if bandwidth runs out; naturally expired plans retain bounded 64 MiB read-only export access.",
     adv_prompt_manifest: "Advanced view: Manifest API details →",
 
@@ -280,7 +280,7 @@ const DOCS_SIMPLE_ES: DocsSimpleCopy = DocsSimpleCopy {
     s2_h3: "2. Al revisar un archivo",
     s2_body: "Revisar o descargar devuelve su mapa. Si aún no aparece, sigue en cola: vuelve a revisar pronto.",
     s3_h3: "3. Manifiesto de Recuperación (en lote)",
-    s3_body: "Puede exportar un Manifiesto de Recuperación para su espacio de almacenamiento: una sola lista guardada con el mapa de cada archivo guardado. Si nuestra pasarela dejara de funcionar definitivamente, ese manifiesto le permite ubicar y recuperar sus archivos cifrados directamente desde la red Autonomi por su cuenta.",
+    s3_body: "Exporta una sola lista con el mapa de cada archivo guardado. Las cargas brevemente en cola aún no son permanentes, y como un dispositivo comprometido puede borrar un manifiesto local mientras unas claves S3 robadas pueden borrar tu índice, actualiza tu Manifiesto de Recuperación regularmente y respáldalo en un lugar a salvo de borrados para recuperar tus archivos directo de Autonomi incluso si nuestra pasarela cierra.",
     s3_rescue_note: "Las cuentas activas conservan 64 MiB/mes de rescate para esta exportación si se agota el ancho de banda; los planes vencidos naturalmente mantienen acceso acotado de 64 MiB solo de lectura para exportar.",
     adv_prompt_manifest: "Vista Avanzada: detalles de la API del manifiesto →",
 
@@ -386,7 +386,7 @@ const DOCS_SIMPLE_AR: DocsSimpleCopy = DocsSimpleCopy {
     s2_h3: "2. عند فحص ملف",
     s2_body: "يعيد الفحص أو التنزيل الخريطة. عدم ظهورها بعد يعني أنه ما زال في الانتظار — أعد المحاولة قريباً.",
     s3_h3: "3. بيان الاسترداد (بالجملة)",
-    s3_body: "يمكنك تصدير بيان الاسترداد لمساحة التخزين الخاصة بك — قائمة واحدة محفوظة تضم خريطة كل ملف محفوظ. وحتى لو توقفت بوابتنا عن العمل نهائياً، يتيح لك هذا البيان العثور على ملفاتك المشفّرة واسترجاعها مباشرةً من شبكة Autonomi بمفردك.",
+    s3_body: "صدّر قائمة واحدة بخرائط كل ملفاتك. عمليات الرفع التي ما زالت في الطابور المؤقت ليست دائمة بعد، ولأن اختراق الجهاز قد يحذف بيانًا محليًا بينما قد تمسح مفاتيح S3 المسروقة فهرسك، حدّث بيان الاسترداد بانتظام واحتفظ بنسخة احتياطية منه في مكان آمن من الحذف لتستعيد ملفاتك مباشرةً من Autonomi حتى لو أُغلقت بوابتنا.",
     s3_rescue_note: "تحتفظ الحسابات النشطة برصيد إنقاذ 64 MiB/شهر لهذا التصدير عند نفاد حصة التنزيل؛ وتحتفظ الخطط المنتهية طبيعيًا بوصول تصدير محدود قدره 64 MiB للقراءة فقط.",
     adv_prompt_manifest: "العرض المتقدم: تفاصيل API للبيان ←",
 
@@ -492,7 +492,7 @@ const DOCS_SIMPLE_ZH: DocsSimpleCopy = DocsSimpleCopy {
     s2_h3: "2. 查看文件时",
     s2_body: "查看或下载会一并返回地图。暂无地图表示仍在排队，请稍后再试。",
     s3_h3: "3. 恢复清单（批量）",
-    s3_body: "你可以为自己的存储空间导出一份恢复清单——里面汇总了所有已保存文件的存储地图。即使我们的网关未来彻底停机，你依然可以凭这份恢复清单直接从 Autonomi 网络找回加密文件。",
+    s3_body: "导出一份包含所有文件地图的清单。短暂排队中的上传尚未永久保存；由于设备遭入侵可能删除本地清单且被盗 S3 密钥可能清空索引，请定期更新恢复清单并备份至防删除的安全位置，以便即使网关停机也能直接从 Autonomi 找回文件。",
     s3_rescue_note: "活跃账户在流量用完后仍保留每月 64 MiB 专用救援额度用于导出该清单；自然到期的套餐则保留有界的 64 MiB 只读导出权限。",
     adv_prompt_manifest: "高级视图：清单 API 细节 →",
 
@@ -604,7 +604,7 @@ const DOCS_SIMPLE_RU: DocsSimpleCopy = DocsSimpleCopy {
     s2_h3: "2. При проверке файла",
     s2_body: "Проверка или скачивание возвращает карту. Если её нет — файл ещё в очереди, проверьте позже.",
     s3_h3: "3. Манифест восстановления (все сразу)",
-    s3_body: "Вы можете экспортировать манифест восстановления для своего хранилища — единый сохранённый список карт всех файлов. Даже если наш шлюз когда-либо полностью отключится, этот манифест позволит вам самостоятельно найти и вернуть зашифрованные файлы прямо из сети Autonomi.",
+    s3_body: "Выгрузите единый список карт всех файлов. Недавно поставленные в очередь загрузки ещё не стали постоянными, а компрометация устройства может удалить локальный манифест, тогда как украденные ключи S3 способны стереть индекс — поэтому регулярно обновляйте манифест восстановления и храните резервную копию в защищённом от удаления месте, чтобы забрать файлы прямо из Autonomi, даже если шлюз закроется.",
     s3_rescue_note: "Активные аккаунты сохраняют резерв 64 MiB/мес для экспорта при исчерпании трафика; планы при естественном истечении сохраняют ограниченный доступ 64 MiB только на чтение для экспорта.",
     adv_prompt_manifest: "Расширенный режим: детали API манифеста →",
 
@@ -710,7 +710,7 @@ const DOCS_SIMPLE_HI: DocsSimpleCopy = DocsSimpleCopy {
     s2_h3: "2. फ़ाइल जाँचते समय",
     s2_body: "जाँच या डाउनलोड पर मैप मिलता है। मैप न दिखे तो फ़ाइल अभी कतार में है—थोड़ी देर बाद देखें।",
     s3_h3: "3. रिकवरी मैनिफ़ेस्ट (एक साथ)",
-    s3_body: "आप अपने स्टोरेज के लिए रिकवरी मैनिफ़ेस्ट निर्यात कर सकते हैं—एक सहेजी गई सूची जिसमें आपकी हर सहेजी गई फ़ाइल का मैप होता है। यदि हमारा गेटवे कभी स्थायी रूप से बंद भी हो जाए, तो भी आप इस मैनिफ़ेस्ट की मदद से अपनी एन्क्रिप्ट की गई फ़ाइलें सीधे Autonomi नेटवर्क से वापस ला सकते हैं।",
+    s3_body: "सभी सहेजी गई फ़ाइलों के मैप की एक सूची निर्यात करें। कतार में थोड़े समय के लिए रुके अपलोड अभी स्थायी नहीं हैं, और चूँकि डिवाइस के समझौताग्रस्त होने से स्थानीय मैनिफ़ेस्ट मिट सकता है जबकि चोरी हुई S3 कुंजियाँ गेटवे इंडेक्स मिटा सकती हैं, इसलिए अपने रिकवरी मैनिफ़ेस्ट को नियमित रूप से अपडेट करें और मिटने से सुरक्षित जगह पर बैकअप रखें, ताकि गेटवे बंद होने पर भी आप सीधे Autonomi से फ़ाइलें वापस पा सकें।",
     s3_rescue_note: "बैंडविड्थ खत्म होने पर सक्रिय खातों के पास इस निर्यात के लिए 64 MiB/माह सुरक्षित रहता है; सामान्य रूप से समाप्त योजनाओं में सीमित 64 MiB रीड-ओनली निर्यात पहुँच बनी रहती है।",
     adv_prompt_manifest: "उन्नत दृश्य: मैनिफ़ेस्ट API विवरण →",
 
@@ -904,7 +904,7 @@ const FAQ_SIMPLE_EN: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: Some("immutable-breach-survival"),
             question: "Are my backups immutable and ransomware-proof—and does my data stay safe if s3nomi is breached or shuts down?",
-            answer: "Yes. Once your locked files finish saving to the decentralized Autonomi network (immediately in Sync mode, or after short batching), they cannot be erased or altered—not by ransomware using stolen account keys, and not by a compromised server admin. Files still waiting in temporary staging are not yet permanent. Because s3nomi never receives your keys or readable files, a breach or legal demand exposes zero readable data and zero decryption keys. And if s3nomi ever goes offline permanently, keeping an offline Recovery Manifest alongside your recovery kit lets you download and unlock your saved files directly from public Autonomi nodes—even if ransomware deleted your S3 file list or s3nomi no longer exists.",
+            answer: "Yes, with a critical backup step. Once saved to Autonomi (immediately in Sync mode or after short batching), chunks cannot be erased from the network (staged files aren't permanent yet). However, stolen S3 keys can wipe your gateway index—so defense against stolen S3 keys only works if you regularly update your local Recovery Manifest and back it up safe from deletion (outdated manifests miss newer uploads, and a manifest left on an infected device can be deleted). Because s3nomi never holds your keys or plaintext, a breach exposes zero readable data or decryption keys. With an up-to-date Recovery Manifest and kit, restore straight from Autonomi if s3nomi shuts down.",
             answer_note: None,
             link_href: Some("/docs"),
             link_label: Some("How offline recovery works"),
@@ -1046,7 +1046,7 @@ const FAQ_SIMPLE_ES: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: Some("immutable-breach-survival"),
             question: "¿Mis respaldos son inmutables y a prueba de ransomware? ¿Mis datos siguen a salvo si s3nomi sufre una brecha o cierra?",
-            answer: "Sí. Una vez que tus archivos bloqueados terminan de guardarse en la red descentralizada Autonomi (al instante en modo Sincrónico o tras un breve lote), no se pueden borrar ni alterar: ni por ransomware con claves robadas ni por un administrador comprometido. Los archivos aún en espera temporal todavía no son permanentes. Como s3nomi nunca recibe tus llaves ni archivos legibles, una brecha o requerimiento legal expone cero datos legibles y cero claves de descifrado. Y si s3nomi deja de existir permanentemente, guardar un Manifiesto de Recuperación sin conexión junto con tu kit te permite descargar y desbloquear tus archivos directamente desde nodos públicos de Autonomi, incluso si el ransomware borró tu lista S3.",
+            answer: "Sí, con un paso clave de respaldo. Una vez guardados en Autonomi (al instante en modo Sincrónico o tras un breve lote), los fragmentos no se borran de la red (lo aún en espera no es permanente). Sin embargo, unas claves S3 robadas sí pueden borrar tu índice de pasarela: protegerte solo funciona si actualizas regularmente tu Manifiesto de Recuperación local y lo respaldas a salvo de borrados (uno desactualizado pierde archivos nuevos, y uno en un equipo infectado puede borrarse). Como s3nomi nunca tiene tus llaves ni texto legible, una brecha expone cero datos legibles y cero claves de descifrado. Con un Manifiesto actualizado y tu kit, restaura directo de Autonomi si s3nomi cierra.",
             answer_note: None,
             link_href: Some("/docs"),
             link_label: Some("Cómo funciona la recuperación sin conexión"),
@@ -1188,7 +1188,7 @@ const FAQ_SIMPLE_AR: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: Some("immutable-breach-survival"),
             question: "هل نسخي الاحتياطية غير قابلة للتغيير ومقاومة لبرامج الفدية؟ وهل تبقى بياناتي آمنة لو اختُرقت s3nomi أو أُغلقت؟",
-            answer: "نعم. بمجرد اكتمال حفظ ملفاتك المقفلة على شبكة Autonomi اللامركزية (فورًا في وضع المزامنة أو بعد تجميع قصير)، لا يمكن مسحها أو تعديلها — لا عبر برامج الفدية بمفاتيح مسروقة ولا عبر مسؤول خادم مخترق. أما الملفات التي لا تزال في الانتظار المؤقت فليست دائمة بعد. ولأن s3nomi لا يستلم مفاتيحك أو ملفاتك المقروءة أبدًا، فإن أي اختراق أو أمر قانوني لا يكشف أي بيانات مقروءة أو مفاتيح فك تشفير. وإذا توقف s3nomi نهائيًا، فإن حفظ بيان استرداد دون اتصال مع حزمة الاسترداد يتيح لك تنزيل ملفاتك وفتحها مباشرة من عقد Autonomi العامة، حتى لو حذفت برامج الفدية قائمة ملفات S3 الخاصة بك.",
+            answer: "نعم، بشرط خطوة نسخ احتياطي أساسية. بمجرد الحفظ على Autonomi (فوراً في وضع المزامنة أو بعد تجميع قصير)، لا يمكن مسح الأجزاء من الشبكة (الملفات قيد الانتظار ليست دائمة بعد). ومع ذلك، يمكن لمفاتيح S3 مسروقة مسح فهرس بوابتك—لذا لا تنجح الحماية من المفاتيح المسروقة إلا إذا حدّثت بيان الاسترداد المحلي بانتظام وحفظت نسخة احتياطية منه آمنة من الحذف (البيان القديم يفتقد الرفعات الحديثة، والبيان على جهاز مصاب يمكن حذفه). ولأن s3nomi لا تملك مفاتيحك أو بياناتك المقروءة، فأي اختراق لا يكشف أي بيانات مقروءة أو مفاتيح فك تشفير. ومع بيان محدَّث وطقم الاسترداد، استعد ملفاتك مباشرةً من Autonomi لو أُغلقت s3nomi.",
             answer_note: None,
             link_href: Some("/docs"),
             link_label: Some("كيف يعمل الاسترداد دون اتصال"),
@@ -1330,7 +1330,7 @@ const FAQ_SIMPLE_ZH: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: Some("immutable-breach-survival"),
             question: "我的备份是否不可变且防勒索软件？如果 s3nomi 遭泄露或关闭，数据是否依然安全？",
-            answer: "是的。锁定的文件一旦完成保存至去中心化 Autonomi 网络（同步模式下立即完成，或经短暂批处理后），就无法被删除或篡改——即便勒索软件窃取了账户密钥或管理员账号被攻破也不行。仍在临时队列等待提交的文件尚未永久上链。由于 s3nomi 从未收到您的密钥或可读文件，服务器泄露或法律传票都不会暴露任何明文数据或解密密钥。若 s3nomi 永久下线，只需提前离线保存恢复清单与恢复套件，即可直接从公共 Autonomi 节点下载并解锁已保存的文件——即使勒索软件删除了您的 S3 文件列表也没有影响。",
+            answer: "是的，但须配合一项关键备份步骤。文件一旦写入 Autonomi（同步模式立即或短暂打包后），分块便无法从网络删除（仍在暂存队列中的数据尚未永久上链）。不过，被盗的 S3 密钥仍可清空您的网关索引——因此，防被盗密钥仅在您定期更新本地恢复清单并将其备份至防删除安全位置时才有效（过时清单会缺失新文件，留在受感染设备上的清单可能被删）。s3nomi 从不持有您的密钥或明文，泄露不会暴露任何可读数据或解密密钥。凭最新恢复清单与套件，即便 s3nomi 关闭也能直连 Autonomi 下载解锁。",
             answer_note: None,
             link_href: Some("/docs"),
             link_label: Some("了解离线恢复如何运作"),
@@ -1472,7 +1472,7 @@ const FAQ_SIMPLE_RU: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: Some("immutable-breach-survival"),
             question: "Неизменяемы ли мои резервные копии и защищены ли от вымогателей? Останутся ли данные в безопасности при взломе или закрытии s3nomi?",
-            answer: "Да. Как только зашифрованные файлы сохранены в децентрализованной сети Autonomi (сразу в режиме синхронной записи или после короткой пакетной отправки), их нельзя стереть или изменить — ни программам-вымогателям с украденными ключами, ни взломанному администратору. Файлы, ожидающие в буфере, ещё не постоянны. Поскольку s3nomi никогда не получает ваши ключи или читаемые файлы, взлом или запрос властей не раскрывает ни данных, ни ключей расшифровки. А если s3nomi закроется навсегда, офлайн-манифест восстановления и набор восстановления позволят скачать и открыть файлы напрямую с публичных узлов Autonomi, даже если вымогатели удалили список файлов S3.",
+            answer: "Да, при одном обязательном условии. После записи в Autonomi (сразу в синхронном режиме или после короткого пакета) фрагменты нельзя стереть из сети (файлы в буфере ещё не постоянны). Однако украденные ключи S3 могут удалить индекс шлюза — поэтому защита от украденных ключей работает только если вы регулярно обновляете локальный манифест восстановления и храните его копию в защищённом от удаления месте (устаревший манифест теряет новые файлы, а файл на заражённом устройстве могут удалить). s3nomi не получает ваши ключи или читаемые данные, поэтому взлом не раскрывает читаемых данных или ключей расшифровки. Актуальный манифест и комплект позволят восстановить файлы напрямую из Autonomi при закрытии s3nomi.",
             answer_note: None,
             link_href: Some("/docs"),
             link_label: Some("Как работает офлайн-восстановление"),
@@ -1614,7 +1614,7 @@ const FAQ_SIMPLE_HI: FaqSimpleCopy = FaqSimpleCopy {
         FaqSimpleItem {
             anchor_id: Some("immutable-breach-survival"),
             question: "क्या मेरे बैकअप अपरिवर्तनीय और रैनसमवेयर-रोधी हैं—और क्या s3nomi के लीक या बंद होने पर मेरा डेटा सुरक्षित रहेगा?",
-            answer: "हाँ। एक बार आपकी लॉक फ़ाइलें विकेंद्रीकृत Autonomi नेटवर्क पर सहेजी जाती हैं (सिंक मोड में तुरंत या छोटे बैच के बाद), उन्हें न तो चोरी हुई कुंजियों वाला रैनसमवेयर और न ही कोई एडमिन मिटा या बदल सकता है। अस्थायी कतार में इंतज़ार कर रही फ़ाइलें अभी स्थायी नहीं हुई होतीं। चूँकि s3nomi को कभी आपकी कुंजियाँ या पढ़ने योग्य फ़ाइलें नहीं मिलतीं, इसलिए लीक या कानूनी आदेश से कोई पढ़ने योग्य डेटा या डिक्रिप्शन कुंजी उजागर नहीं होती। और यदि s3nomi स्थायी रूप से बंद भी हो जाए, तो अपनी रिकवरी किट के साथ ऑफ़लाइन रिकवरी मैनिफ़ेस्ट सहेजकर आप सार्वजनिक Autonomi नोड्स से सीधे अपनी फ़ाइलें डाउनलोड और खोल सकते हैं—भले ही रैनसमवेयर ने आपकी S3 फ़ाइल सूची हटा दी हो।",
+            answer: "हाँ, एक ज़रूरी बैकअप शर्त के साथ। Autonomi पर सहेजे गए चंक (सिंक मोड में तुरंत या छोटे बैच के बाद) नेटवर्क से मिटाए नहीं जा सकते (कतार की फ़ाइलें अभी स्थायी नहीं हैं)। हालाँकि, चोरी हुई S3 कुंजियाँ आपका गेटवे इंडेक्स मिटा सकती हैं—इसलिए चोरी हुई कुंजियों से बचाव तभी काम करता है जब आप स्थानीय रिकवरी मैनिफ़ेस्ट नियमित रूप से अपडेट करें और उसे मिटने से सुरक्षित जगह पर बैकअप रखें (पुराने मैनिफ़ेस्ट में नए अपलोड नहीं होते, और संक्रमित डिवाइस पर रखा मैनिफ़ेस्ट मिटाया जा सकता है)। s3nomi कभी आपकी कुंजियाँ या सादा डेटा नहीं रखता, इसलिए डेटा लीक में कोई पढ़ने योग्य डेटा या डिक्रिप्शन कुंजी उजागर नहीं होती। अद्यतन मैनिफ़ेस्ट व किट से आप बंद होने पर भी सीधे Autonomi से फ़ाइलें वापस पा सकते हैं।",
             answer_note: None,
             link_href: Some("/docs"),
             link_label: Some("जानें ऑफ़लाइन रिकवरी कैसे काम करती है"),

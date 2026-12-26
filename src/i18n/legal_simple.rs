@@ -306,7 +306,7 @@ const LIMITS_SUMMARY_EN: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "What s3nomi + a VPN + prepaid cards or crypto does NOT protect against",
     disclaimer: "Like Tails and SecureDrop, we believe honest security means telling you clearly where technical protections stop before you rely on them:",
     bullets: &[
-        "Compromised devices, OS cloud backups & spyware: Encryption runs on your device. If your phone or computer has malware, malicious browser extensions, OS screen-capture/AI-recall features, or cloud sync (iCloud, OneDrive, Google Drive) backing up your Downloads folder (.s3nomi-kit) or screenshots of your 24 words, s3nomi cannot protect your files or keys.",
+        "Compromised devices & cloud backups: Malware, malicious extensions, OS screen-capture/AI-recall, or cloud sync (iCloud, OneDrive, Google Drive) of Downloads (.s3nomi-kit) or 24-word screenshots defeat device-side encryption. Device compromise can also delete a local manifest, and stolen S3 keys can wipe your gateway index—keep an up-to-date .s3nomi-manifest.v3 backed up safe from deletion.",
         "Gift-card store CCTV & public blockchains: Cash gift cards still log store/time/register ID (CCTV, license-plate readers, un-VPN'd balance checks). Stripe Crypto (USDC) stays permanently on a public chain linked to KYC exchanges or direct un-VPN'd RPC calls.",
         "Stripe browser fingerprinting: A VPN hides your IP, not screen, WebGL/Canvas, timezone, or browser traits that link checkouts in one profile. Use a clean separate browser profile or VM matching your VPN timezone.",
         "Traffic correlation, VPN drops & P2P leaks: No-log or two-hop VPNs (Obscura VPN, Mullvad VPN, IVPN, Proton VPN) cannot stop nation-state correlation across ISP and Stripe/Finland, VPN drops without a kill-switch, or direct P2P (QUIC / WebRTC Direct) leaks.",
@@ -321,7 +321,7 @@ const LIMITS_SUMMARY_ES: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "Contra qué NO protege el conjunto s3nomi + VPN + tarjetas prepagadas o cripto",
     disclaimer: "Al igual que Tails y SecureDrop, creemos que la seguridad honesta consiste en explicar claramente dónde terminan las protecciones técnicas antes de confiar en ellas:",
     bullets: &[
-        "Dispositivos comprometidos, copias en la nube del sistema y software espía: El cifrado ocurre en tu dispositivo. Si tu equipo tiene malware, extensiones maliciosas, funciones de captura/recuerdo con IA o sincronización en la nube (iCloud, OneDrive, Google Drive) respaldando tu carpeta Descargas (.s3nomi-kit) o capturas de tus 24 palabras, s3nomi no puede proteger tus archivos ni tus llaves.",
+        "Dispositivos comprometidos y nube del SO: Malware, extensiones maliciosas, captura/IA o sincronización (iCloud, OneDrive, Google Drive) de Descargas (.s3nomi-kit) o sus 24 palabras anulan la protección del cifrado local. Un equipo comprometido también puede borrar un manifiesto local, y las claves S3 robadas pueden borrar su índice de pasarela: mantenga un .s3nomi-manifest.v3 actualizado y respaldado a salvo de borrados.",
         "CCTV de tienda y blockchain pública: Las tarjetas en efectivo dejan tienda/hora/caja (CCTV, lectores de matrículas, saldo sin VPN). Stripe Crypto (USDC) queda para siempre en cadena pública rastreable hacia KYC o llamadas RPC directas sin VPN.",
         "Huella de navegador en Stripe: La VPN oculta su IP, no pantalla, WebGL/Canvas ni zona horaria; use un perfil limpio separado o VM con la zona horaria de su VPN.",
         "Correlación, caídas VPN y fugas P2P: Incluso Obscura VPN, Mullvad VPN, IVPN o Proton VPN no evitan vigilancia estatal ISP/Stripe/Finlandia, caídas sin kill-switch ni fugas P2P (QUIC / WebRTC Direct).",
@@ -336,7 +336,7 @@ const LIMITS_SUMMARY_AR: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "ما الذي لا تحميك منه منظومة s3nomi مع VPN وبطاقات مسبقة الدفع أو العملات الرقمية",
     disclaimer: "مثل Tails وSecureDrop، نؤمن بأن الأمان الصادق يعني توضيح أين تتوقف الحماية التقنية بوضوح قبل الاعتماد عليها:",
     bullets: &[
-        "الأجهزة المخترقة والنسخ الاحتياطي السحابي للنظام وبرامج التجسس: يجري التشفير على جهازك. إذا كان جهازك مصابًا ببرمجيات خبيثة أو إضافات متصفح ضارة أو ميزات تصوير الشاشة/الذكاء الاصطناعي أو مزامنة سحابية (iCloud أو OneDrive أو Google Drive) تنسخ مجلد التنزيلات (.s3nomi-kit) أو صور كلماتك الـ24، فلا تستطيع s3nomi حماية ملفاتك أو مفاتيحك.",
+        "الأجهزة المخترقة والنسخ السحابي: البرمجيات الضارة والإضافات الضارة وتصوير الشاشة/الذكاء الاصطناعي ومزامنة (iCloud/OneDrive/Google Drive) لملفات .s3nomi-kit أو كلماتك الـ24 تُبطل التشفير المحلي. كما يمكن لاختراق الجهاز حذف البيان المحلي، ويمكن لمفاتيح S3 المسروقة مسح فهرس البوابة — احتفظ بملف .s3nomi-manifest.v3 محدَّث بنسخة احتياطية آمنة من الحذف.",
         "كاميرات المتاجر والبلوكشين العام: البطاقات النقدية تترك المتجر والوقت ورقم الصندوق (CCTV، فحص الرصيد دون VPN). Stripe Crypto (USDC) يبقى دائمًا على سلسلة عامة مرتبطة بـ KYC أو نداءات RPC مباشرة دون VPN.",
         "بصمة المتصفح لدى Stripe: تخفي VPN الـ IP لا الشاشة وWebGL/Canvas والمنطقة الزمنية؛ استخدم ملف متصفح نظيفًا أو جهازًا افتراضيًا يطابق منطقة VPN.",
         "ربط الحركة وانقطاع VPN وتسرب P2P: حتى Obscura VPN وMullvad VPN وIVPN وProton VPN لا تمنع مراقبة ISP وStripe/فنلندا معًا، ولا الانقطاع دون kill-switch أو تجاوز QUIC / WebRTC Direct.",
@@ -351,7 +351,7 @@ const LIMITS_SUMMARY_ZH: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "s3nomi + VPN + 预付卡或加密货币组合无法防备的风险",
     disclaimer: "如同 Tails 与 SecureDrop，我们认为诚实的安全意味着在您依赖保护之前，清楚说明技术防护的边界：",
     bullets: &[
-        "设备中毒、系统云备份与间谍软件：加密发生在您的设备上。若电脑或手机感染恶意软件、恶意浏览器扩展、系统截屏/AI 回顾功能，或 iCloud / OneDrive / Google Drive 自动同步了“下载”文件夹（.s3nomi-kit）或 24 个助记词截图，s3nomi 无法保护您的文件或密钥。",
+        "设备中毒与系统云同步：恶意软件、恶意扩展、系统截屏/AI 回顾，或 iCloud / OneDrive / Google Drive 同步 .s3nomi-kit 或 24 词截图会瓦解本地加密。设备中毒也可删除本地清单，而被盗的 S3 密钥还可清空网关索引——请保有定期更新且防删除备份的 .s3nomi-manifest.v3。",
         "门店监控与公链追踪：现金礼品卡仍留门店/时间/收银台 ID（监控、车牌识别、无 VPN 查余额）。Stripe Crypto（USDC）永久记在公链，可追溯至 KYC 或直连未挂 VPN 的 RPC 调用。",
         "Stripe 浏览器指纹：VPN 隐藏 IP，不隐藏屏幕、WebGL/Canvas 与时区；请用独立纯净浏览器配置或时区一致的虚拟机。",
         "流量关联、断线与 P2P 泄漏：即使 Obscura VPN、Mullvad VPN、IVPN 或 Proton VPN 也无法抵御国家级同时监控 ISP 与 Stripe/芬兰，或无 kill-switch 断线与 QUIC / WebRTC Direct 绕过。",
@@ -366,7 +366,7 @@ const LIMITS_SUMMARY_RU: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "От чего НЕ защищает связка s3nomi + VPN + предоплаченные карты или крипто",
     disclaimer: "Как и Tails и SecureDrop, мы считаем, что честная безопасность означает прямо предупреждать, где заканчиваются технические меры защиты:",
     bullets: &[
-        "Взломанные устройства, облачные бэкапы ОС и шпионское ПО: шифрование идёт на вашем устройстве. Если на компьютере или телефоне есть вредоносное ПО, опасные расширения браузера, функции снимков экрана / ИИ-запоминания ОС или автосинхронизация (iCloud, OneDrive, Google Drive) папки «Загрузки» (.s3nomi-kit) либо скриншотов 24 слов, s3nomi не сможет защитить файлы или ключи.",
+        "Взломанные устройства и облако ОС: вредоносное ПО, вредоносные расширения, снимки экрана/ИИ или синхронизация (iCloud, OneDrive, Google Drive) файлов .s3nomi-kit и 24 слов обходят шифрование. Компрометация устройства также может удалить локальный манифест, а украденные ключи S3 — очистить индекс шлюза: храните актуальный .s3nomi-manifest.v3 в защищённом от удаления месте.",
         "Камеры и публичный блокчейн: подарочные карты, купленные за наличные, оставляют время и ID кассы/магазина (CCTV, проверка баланса без VPN). Stripe Crypto (USDC) навсегда виден в блокчейне (KYC-биржи, прямые RPC-вызовы без VPN).",
         "Отпечаток браузера Stripe: VPN скрывает IP, но не экран, WebGL/Canvas и часовой пояс; берите чистый отдельный профиль или ВМ с часовым поясом вашего VPN.",
         "Корреляция трафика, обрывы VPN и P2P: даже Obscura VPN, Mullvad VPN, IVPN и Proton VPN не спасут от слежки у ISP и Stripe/Финляндии, обрыва без kill-switch и утечки QUIC / WebRTC Direct.",
@@ -381,7 +381,7 @@ const LIMITS_SUMMARY_HI: LegalPlainSummaryCopy = LegalPlainSummaryCopy {
     heading: "s3nomi + VPN + प्रीपेड कार्ड या क्रिप्टो कॉम्बो किससे सुरक्षा नहीं देता",
     disclaimer: "Tails और SecureDrop की तरह हम मानते हैं कि ईमानदार सुरक्षा का अर्थ है पहले ही स्पष्ट बताना कि तकनीकी सुरक्षा कहाँ समाप्त होती है:",
     bullets: &[
-        "संक्रमित डिवाइस, OS क्लाउड बैकअप और स्पाइवेयर: एन्क्रिप्शन आपके डिवाइस पर चलता है। यदि आपके फ़ोन या कंप्यूटर में मैलवेयर, दुर्भावनापूर्ण ब्राउज़र एक्सटेंशन, OS स्क्रीन-कैप्चर/AI-रिकॉल फ़ीचर, या Downloads फ़ोल्डर (.s3nomi-kit) व 24-शब्दों के स्क्रीनशॉट का क्लाउड बैकअप (iCloud, OneDrive, Google Drive) है, तो s3nomi आपकी फ़ाइलों या कुंजियों की रक्षा नहीं कर सकता।",
+        "संक्रमित डिवाइस व क्लाउड सिंक: मैलवेयर, दुर्भावनापूर्ण एक्सटेंशन, स्क्रीन-कैप्चर/AI या iCloud / OneDrive / Google Drive द्वारा .s3nomi-kit व 24 शब्दों का बैकअप स्थानीय एन्क्रिप्शन की सुरक्षा को निष्प्रभावी कर देता है। डिवाइस संक्रमित होने से स्थानीय मैनिफ़ेस्ट भी मिट सकता है, और चोरी हुई S3 कुंजियाँ आपका गेटवे इंडेक्स मिटा सकती हैं—अद्यतन .s3nomi-manifest.v3 को मिटने से सुरक्षित जगह पर बैकअप रखें।",
         "दुकान CCTV व सार्वजनिक ब्लॉकचेन: नकद कार्ड दुकान/समय/रजिस्टर ID छोड़ते हैं (CCTV, बिना-VPN बैलेंस जाँच)। Stripe Crypto (USDC) स्थायी रूप से सार्वजनिक ब्लॉकचेन पर रहता है (KYC या बिना-VPN सीधे RPC कॉल)।",
         "Stripe ब्राउज़र फ़िंगरप्रिंट: VPN IP छिपाता है, स्क्रीन/WebGL/Canvas/टाइमज़ोन नहीं; अलग साफ़ प्रोफ़ाइल या VPN टाइमज़ोन वाली VM उपयोग करें।",
         "ट्रैफ़िक सहसंबंध, ड्रॉप व P2P लीक: Obscura VPN, Mullvad VPN, IVPN, या Proton VPN भी ISP व Stripe/फ़िनलैंड पर एकसाथ निगरानी, बिना kill-switch ड्रॉप या QUIC / WebRTC Direct लीक नहीं रोक सकते।",

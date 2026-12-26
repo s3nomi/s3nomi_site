@@ -2593,6 +2593,196 @@ async fn welcome_app_quickstart_renders_inline_simple_and_advanced_switches_acro
 }
 
 #[test]
+fn stolen_s3_key_defense_claims_require_regularly_updated_deletion_safe_manifest_across_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let (update_terms, export_terms, deletion_safe_terms, plain_manifest_term): (
+            &[&str],
+            &[&str],
+            &[&str],
+            &str,
+        ) = match loc {
+            SiteLocale::En => (
+                &["regularly updat", "update it regularly", "up-to-date"],
+                &["regularly after committed writes", "regularly after writes"],
+                &["safe from deletion", "deletion-safe"],
+                "Recovery Manifest",
+            ),
+            SiteLocale::Es => (
+                &["actualiz", "actualíz", "regularmente"],
+                &["regularmente"],
+                &["a salvo de borrados"],
+                "Manifiesto de Recuperación",
+            ),
+            SiteLocale::Ar => (
+                &["بانتظام", "محدَّث"],
+                &["بانتظام"],
+                &["آمنة من الحذف", "آمن من الحذف", "آمنًا من الحذف"],
+                "بيان الاسترداد",
+            ),
+            SiteLocale::Zh => (
+                &["定期更新", "定期导出", "最新"],
+                &["定期导出"],
+                &["防删除", "防止删除"],
+                "恢复清单",
+            ),
+            SiteLocale::Ru => (
+                &["регулярно обнов", "актуальный"],
+                &["регулярно экспортируйте"],
+                &["защищённ", "безопасно от удаления"],
+                "манифест",
+            ),
+            SiteLocale::Hi => (
+                &["नियमित रूप से अपडेट", "अद्यतन"],
+                &["नियमित रूप से"],
+                &["मिटने से सुरक्षित"],
+                "रिकवरी मैनिफ़ेस्ट",
+            ),
+        };
+        let contains_any = |text: &str, terms: &[&str]| {
+            let lower = text.to_lowercase();
+            terms.iter().any(|t| lower.contains(&t.to_lowercase()))
+        };
+
+        let hs = home_mission_simple::home_simple_copy(loc);
+        for (field, text) in [
+            ("feature_cards[3].1", hs.feature_cards[3].1),
+            ("feature_cards[5].1", hs.feature_cards[5].1),
+        ] {
+            check_catalog_str("home_mission_simple", loc, field, text);
+            assert!(
+                text.to_lowercase()
+                    .contains(&plain_manifest_term.to_lowercase())
+                    && contains_any(text, update_terms)
+                    && contains_any(text, deletion_safe_terms),
+                "[{code}] home_mission_simple.{field} must require regularly updated, deletion-safe Recovery Manifest: {text}"
+            );
+        }
+
+        let h = home::home_copy(loc);
+        for (field, text) in [
+            ("feature_cards[2].1", h.feature_cards[2].1),
+            ("feature_cards[3].1", h.feature_cards[3].1),
+            ("how_app_fine", h.how_app_fine),
+        ] {
+            check_catalog_str("home", loc, field, text);
+            assert!(
+                text.contains(".s3nomi-manifest.v3")
+                    && contains_any(text, update_terms)
+                    && contains_any(text, deletion_safe_terms),
+                "[{code}] home.{field} must require regularly updated, deletion-safe .s3nomi-manifest.v3: {text}"
+            );
+        }
+        assert!(
+            h.feature_cards[2].1.contains("≤ 18 MiB") && !h.feature_cards[2].1.contains("18 MB"),
+            "[{code}] home.feature_cards[2].1 must use binary MiB unit"
+        );
+
+        let ds = docs_faq_simple::docs_simple_copy(loc);
+        check_catalog_str("docs_faq_simple", loc, "s3_body", ds.s3_body);
+        assert!(
+            contains_any(ds.s3_body, update_terms) && contains_any(ds.s3_body, deletion_safe_terms),
+            "[{code}] docs_simple.s3_body must require regularly updated, deletion-safe manifest backup: {}",
+            ds.s3_body
+        );
+
+        let d = docs::docs_copy(loc);
+        check_catalog_str(
+            "docs",
+            loc,
+            "s3_egress_and_64mib_rescue_body",
+            d.s3_egress_and_64mib_rescue_body,
+        );
+        assert!(
+            d.s3_egress_and_64mib_rescue_body
+                .contains(".s3nomi-manifest.v3")
+                && contains_any(d.s3_egress_and_64mib_rescue_body, export_terms)
+                && contains_any(d.s3_egress_and_64mib_rescue_body, deletion_safe_terms),
+            "[{code}] docs.s3_egress_and_64mib_rescue_body must require regularly updated, deletion-safe .s3nomi-manifest.v3"
+        );
+
+        let fs = docs_faq_simple::faq_simple_copy(loc);
+        let q14_simple = fs
+            .items
+            .iter()
+            .find(|item| item.anchor_id == Some("immutable-breach-survival"))
+            .unwrap_or_else(|| panic!("[{code}] missing #immutable-breach-survival in faq_simple"));
+        check_catalog_str("docs_faq_simple", loc, "q14.answer", q14_simple.answer);
+        assert!(
+            q14_simple
+                .answer
+                .to_lowercase()
+                .contains(&plain_manifest_term.to_lowercase())
+                && contains_any(q14_simple.answer, update_terms)
+                && contains_any(q14_simple.answer, deletion_safe_terms),
+            "[{code}] faq_simple #immutable-breach-survival must require regularly updated, deletion-safe Recovery Manifest: {}",
+            q14_simple.answer
+        );
+
+        let f = faq::faq_copy(loc);
+        for (field, text) in [
+            (
+                "q4_recover_p1_before_setup_link",
+                f.q4_recover_p1_before_setup_link,
+            ),
+            ("q14_breach_immutable_a", f.q14_breach_immutable_a),
+        ] {
+            check_catalog_str("faq", loc, field, text);
+            assert!(
+                text.contains(".s3nomi-manifest.v3")
+                    && contains_any(text, update_terms)
+                    && contains_any(text, deletion_safe_terms),
+                "[{code}] faq.{field} must require regularly updated, deletion-safe .s3nomi-manifest.v3"
+            );
+        }
+
+        let dl = download::download_copy(loc);
+        check_catalog_str("download", loc, "p2p_guardian_note", dl.p2p_guardian_note);
+        assert!(
+            dl.p2p_guardian_note.contains(".s3nomi-manifest.v3")
+                && contains_any(dl.p2p_guardian_note, update_terms)
+                && contains_any(dl.p2p_guardian_note, deletion_safe_terms),
+            "[{code}] download.p2p_guardian_note must require regularly updated, deletion-safe .s3nomi-manifest.v3"
+        );
+
+        let limits = legal_simple::limits_plain_summary(loc);
+        check_catalog_str("legal_simple", loc, "limits.bullets[0]", limits.bullets[0]);
+        assert!(
+            limits.bullets[0].contains(".s3nomi-manifest.v3")
+                && contains_any(limits.bullets[0], update_terms)
+                && contains_any(limits.bullets[0], deletion_safe_terms),
+            "[{code}] limits_plain_summary.bullets[0] must require up-to-date, deletion-safe .s3nomi-manifest.v3"
+        );
+
+        let terms = legal::terms_copy(loc);
+        check_catalog_str(
+            "legal",
+            loc,
+            "c5_4_before_web_vault",
+            terms.c5_4_before_web_vault,
+        );
+        assert!(
+            terms.c5_4_before_web_vault.contains(".s3nomi-manifest.v3")
+                && contains_any(terms.c5_4_before_web_vault, update_terms)
+                && contains_any(terms.c5_4_before_web_vault, deletion_safe_terms),
+            "[{code}] legal.c5_4_before_web_vault must require regularly updated, deletion-safe .s3nomi-manifest.v3"
+        );
+
+        let seo_feats = seo_feature_list_for_locale(loc);
+        for (idx, feat) in [(1usize, seo_feats[1]), (3usize, seo_feats[3])] {
+            check_catalog_str("mod", loc, &format!("seo_feature_list[{idx}]"), feat);
+            assert!(
+                feat.contains(".s3nomi-manifest.v3")
+                    && !feat.contains('`')
+                    && contains_any(feat, update_terms)
+                    && contains_any(feat, deletion_safe_terms),
+                "[{code}] seo_feature_list[{idx}] must require regularly updated, deletion-safe .s3nomi-manifest.v3 without backticks: {feat}"
+            );
+        }
+    }
+}
+
+#[test]
 fn reveal_secret_button_label_matches_quickstart_instructions_across_all_locales() {
     for loc in ALL_LOCALES {
         let code = loc.code();
@@ -3113,6 +3303,59 @@ fn docs_simple_rescue_note_distinguishes_active_monthly_and_expired_bounded_acce
         assert!(
             note.contains(monthly_term) && note.contains(expiry_term) && note.contains("64 MiB"),
             "[{code}] docs_simple.s3_rescue_note must separate active monthly quota from naturally expired bounded access: {note}"
+        );
+    }
+}
+
+#[test]
+fn recovery_manifest_guidance_warns_about_compromised_device_deletion_across_locales() {
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let (device_terms, queue_terms): (&[&str], &[&str]) = match loc {
+            SiteLocale::En => (
+                &["device compromise can delete a local manifest"],
+                &["queued uploads aren't permanent"],
+            ),
+            SiteLocale::Es => (
+                &["dispositivo comprometido puede borrar un manifiesto local"],
+                &["brevemente en cola aún no son permanentes"],
+            ),
+            SiteLocale::Ar => (&["اختراق الجهاز"], &["ليست دائمة بعد"]),
+            SiteLocale::Zh => (
+                &[
+                    "设备遭入侵可能删除本地清单",
+                    "设备遭入侵也可能删除留在受感染机器上的本地清单",
+                ],
+                &["短暂排队中的上传尚未永久保存"],
+            ),
+            SiteLocale::Ru => (
+                &["компрометация устройства может удалить локальный манифест"],
+                &["ещё не стали постоянными"],
+            ),
+            SiteLocale::Hi => (&["डिवाइस के समझौताग्रस्त होने"], &["अभी स्थायी नहीं हैं"]),
+        };
+        let contains_any = |text: &str, terms: &[&str]| {
+            let lower = text.to_lowercase();
+            terms.iter().any(|t| lower.contains(&t.to_lowercase()))
+        };
+
+        let faq_q14 = faq::faq_copy(loc).q14_breach_immutable_a;
+        let docs_rescue = docs::docs_copy(loc).s3_egress_and_64mib_rescue_body;
+        let docs_simple_s3 = docs_faq_simple::docs_simple_copy(loc).s3_body;
+        for (surface, field, text) in [
+            ("faq", "q14_breach_immutable_a", faq_q14),
+            ("docs", "s3_egress_and_64mib_rescue_body", docs_rescue),
+            ("docs_faq_simple", "s3_body", docs_simple_s3),
+        ] {
+            check_catalog_str(surface, loc, field, text);
+            assert!(
+                contains_any(text, device_terms),
+                "[{code}] {surface}.{field} must warn that device compromise can delete a local manifest: {text}"
+            );
+        }
+        assert!(
+            contains_any(docs_simple_s3, queue_terms),
+            "[{code}] docs_faq_simple.s3_body must note queued uploads are not yet permanent: {docs_simple_s3}"
         );
     }
 }
