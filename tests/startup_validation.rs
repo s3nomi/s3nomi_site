@@ -910,9 +910,9 @@ async fn prod_allows_staggered_platform_sha256s_and_rejects_zero_primary_or_malf
     assert!(dl_html.contains(
         "s3nomi-cli audit-web https://app.s3nomi.net --manifest release-manifest.v1.json"
     ));
-    assert!(dl_html.contains("s3nomi-cli-1.0.2-linux-x86_64.tar.gz"));
-    assert!(dl_html.contains("s3nomi-cli-1.0.2-macos-universal.tar.gz"));
-    assert!(dl_html.contains("s3nomi-cli-1.0.2-windows-x86_64.zip"));
+    assert!(dl_html.contains("s3nomi-cli-1.0.5-linux-x86_64.tar.gz"));
+    assert!(dl_html.contains("s3nomi-cli-1.0.5-macos-universal.tar.gz"));
+    assert!(dl_html.contains("s3nomi-cli-1.0.5-windows-x86_64.zip"));
     assert!(dl_html.contains(cli_linux));
     assert!(dl_html.contains(cli_macos));
     assert!(dl_html.contains(cli_windows));

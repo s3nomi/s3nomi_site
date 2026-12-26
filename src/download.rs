@@ -22,8 +22,8 @@ use crate::legal::{
 
 pub const DEFAULT_WEB_APP_URL: &str = "https://app.s3nomi.net";
 pub const S3NOMI_APP_GITHUB_URL: &str = "https://github.com/s3nomi/s3nomi_app";
-pub const DEFAULT_RELEASES_BASE_URL: &str = "https://releases.s3nomi.net/v1.0.2";
-pub const DEFAULT_APP_VERSION: &str = "1.0.2";
+pub const DEFAULT_RELEASES_BASE_URL: &str = "https://releases.s3nomi.net/v1.0.5";
+pub const DEFAULT_APP_VERSION: &str = "1.0.5";
 
 /// Derives the canonical versioned release asset base URL for a validated semantic version
 /// (`https://releases.s3nomi.net/v<app_version>`).
@@ -2048,43 +2048,43 @@ mod tests {
                 "missing error for {req_var}: {def_prod_errs:?}"
             );
         }
-        assert_eq!(DEFAULT_APP_VERSION, "1.0.2");
+        assert_eq!(DEFAULT_APP_VERSION, "1.0.5");
         assert_eq!(
             DEFAULT_RELEASES_BASE_URL,
-            "https://releases.s3nomi.net/v1.0.2"
+            "https://releases.s3nomi.net/v1.0.5"
         );
         assert_eq!(
             def.linux_filename(),
-            "s3nomi-app-1.0.2-linux-x86_64.AppImage"
+            "s3nomi-app-1.0.5-linux-x86_64.AppImage"
         );
-        assert_eq!(def.macos_filename(), "s3nomi-app-1.0.2-macos-universal.dmg");
+        assert_eq!(def.macos_filename(), "s3nomi-app-1.0.5-macos-universal.dmg");
         assert_eq!(
             def.windows_filename(),
-            "s3nomi-app-1.0.2-windows-x86_64.exe"
+            "s3nomi-app-1.0.5-windows-x86_64.exe"
         );
         assert_eq!(
             def.android_filename(),
-            "s3nomi-app-1.0.2-android-universal.apk"
+            "s3nomi-app-1.0.5-android-universal.apk"
         );
         assert_eq!(
             def.cli_linux_filename(),
-            "s3nomi-cli-1.0.2-linux-x86_64.tar.gz"
+            "s3nomi-cli-1.0.5-linux-x86_64.tar.gz"
         );
         assert_eq!(
             def.cli_macos_filename(),
-            "s3nomi-cli-1.0.2-macos-universal.tar.gz"
+            "s3nomi-cli-1.0.5-macos-universal.tar.gz"
         );
         assert_eq!(
             def.cli_windows_filename(),
-            "s3nomi-cli-1.0.2-windows-x86_64.zip"
+            "s3nomi-cli-1.0.5-windows-x86_64.zip"
         );
         assert_eq!(
             def.sha256sums_url(),
-            "https://releases.s3nomi.net/v1.0.2/SHA256SUMS"
+            "https://releases.s3nomi.net/v1.0.5/SHA256SUMS"
         );
         assert_eq!(
             def.release_manifest_url(),
-            "https://releases.s3nomi.net/v1.0.2/release-manifest.v1.json"
+            "https://releases.s3nomi.net/v1.0.5/release-manifest.v1.json"
         );
 
         let (sha_lin, sha_mac, sha_win, sha_and, sha_cli) = test_prod_sha256s();
@@ -2122,22 +2122,22 @@ mod tests {
         // GitHub Releases override resolves `release_manifest_url()` to `releases.s3nomi.net`
         // unless explicit `S3NOMI_RELEASE_MANIFEST_URL` is configured.
         let gh_mirror = AppReleaseConfig {
-            releases_base_url: "https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.2"
+            releases_base_url: "https://github.com/s3nomi/s3nomi_app/releases/download/v1.0.5"
                 .into(),
             sha256_linux: Some(sha_lin.clone()),
             ..Default::default()
         };
         assert_eq!(
             gh_mirror.release_manifest_url(),
-            "https://releases.s3nomi.net/v1.0.2/release-manifest.v1.json"
+            "https://releases.s3nomi.net/v1.0.5/release-manifest.v1.json"
         );
         let gh_mirror_prefixed_v = AppReleaseConfig {
-            app_version: "v1.0.2".into(),
+            app_version: "v1.0.5".into(),
             ..gh_mirror.clone()
         };
         assert_eq!(
             gh_mirror_prefixed_v.release_manifest_url(),
-            "https://releases.s3nomi.net/v1.0.2/release-manifest.v1.json"
+            "https://releases.s3nomi.net/v1.0.5/release-manifest.v1.json"
         );
         let explicit_manifest = AppReleaseConfig {
             release_manifest_url: Some("https://mirror.s3nomi.net/custom-manifest.json/".into()),
@@ -2636,11 +2636,11 @@ mod tests {
         assert_eq!(dev_localhost.web_app_url, "http://localhost:18088");
         assert_eq!(
             dev_localhost.releases_base_url,
-            "http://localhost:18088/releases/v1.0.2"
+            "http://localhost:18088/releases/v1.0.5"
         );
         assert_eq!(
             dev_localhost.release_manifest_url(),
-            "http://localhost:18088/releases/v1.0.2/release-manifest.v1.json"
+            "http://localhost:18088/releases/v1.0.5/release-manifest.v1.json"
         );
 
         let dev_127 = base.resolve_localhost_devnet_app_release_config(
@@ -2652,7 +2652,7 @@ mod tests {
         assert_eq!(dev_127.web_app_url, "http://127.0.0.1:18088");
         assert_eq!(
             dev_127.releases_base_url,
-            "http://127.0.0.1:18088/releases/v1.0.2"
+            "http://127.0.0.1:18088/releases/v1.0.5"
         );
 
         // Production MUST ignore devnet flag and loopback Host headers.
@@ -2718,7 +2718,7 @@ mod tests {
         assert_eq!(plus_port.web_app_url, "http://127.0.0.1:18088");
         assert_eq!(
             plus_port.releases_base_url,
-            "http://127.0.0.1:18088/releases/v1.0.2"
+            "http://127.0.0.1:18088/releases/v1.0.5"
         );
     }
 
@@ -2844,16 +2844,16 @@ mod tests {
         .await;
         assert_eq!(status, axum::http::StatusCode::OK);
         assert!(html.contains(
-            "href=\"https://releases.s3nomi.net/v1.0.2/s3nomi-app-1.0.2-linux-x86_64.AppImage\""
+            "href=\"https://releases.s3nomi.net/v1.0.5/s3nomi-app-1.0.5-linux-x86_64.AppImage\""
         ));
         assert!(html.contains(
-            "href=\"https://releases.s3nomi.net/v1.0.2/s3nomi-app-1.0.2-macos-universal.dmg\""
+            "href=\"https://releases.s3nomi.net/v1.0.5/s3nomi-app-1.0.5-macos-universal.dmg\""
         ));
         assert!(html.contains(
-            "href=\"https://releases.s3nomi.net/v1.0.2/s3nomi-app-1.0.2-windows-x86_64.exe\""
+            "href=\"https://releases.s3nomi.net/v1.0.5/s3nomi-app-1.0.5-windows-x86_64.exe\""
         ));
         assert!(html.contains(
-            "href=\"https://releases.s3nomi.net/v1.0.2/s3nomi-app-1.0.2-android-universal.apk\""
+            "href=\"https://releases.s3nomi.net/v1.0.5/s3nomi-app-1.0.5-android-universal.apk\""
         ));
         assert!(
             !html.contains("href=\"https://github.com/s3nomi/s3nomi_app/releases\""),
@@ -2872,13 +2872,13 @@ mod tests {
         assert!(!adv_html.contains("com.autonomi.s3nomi"));
         assert!(adv_html.contains("downloaded binary or archive"));
         assert!(adv_html.contains(
-            "href=\"https://releases.s3nomi.net/v1.0.2/s3nomi-cli-1.0.2-linux-x86_64.tar.gz\""
+            "href=\"https://releases.s3nomi.net/v1.0.5/s3nomi-cli-1.0.5-linux-x86_64.tar.gz\""
         ));
         assert!(adv_html.contains(
-            "href=\"https://releases.s3nomi.net/v1.0.2/s3nomi-cli-1.0.2-macos-universal.tar.gz\""
+            "href=\"https://releases.s3nomi.net/v1.0.5/s3nomi-cli-1.0.5-macos-universal.tar.gz\""
         ));
         assert!(adv_html.contains(
-            "href=\"https://releases.s3nomi.net/v1.0.2/s3nomi-cli-1.0.2-windows-x86_64.zip\""
+            "href=\"https://releases.s3nomi.net/v1.0.5/s3nomi-cli-1.0.5-windows-x86_64.zip\""
         ));
         assert!(adv_html.contains(
             "s3nomi-cli audit-web https://app.s3nomi.net --manifest release-manifest.v1.json"

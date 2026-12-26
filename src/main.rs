@@ -15347,13 +15347,13 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
                 dl_html.contains("name=\"s3nomi-web-app-url\" content=\"https://app.s3nomi.net\"")
             );
             assert!(dl_html.contains(
-                "name=\"s3nomi-releases-url\" content=\"https://releases.s3nomi.net/v1.0.2\""
+                "name=\"s3nomi-releases-url\" content=\"https://releases.s3nomi.net/v1.0.5\""
             ));
-            assert!(dl_html.contains("name=\"s3nomi-app-version\" content=\"1.0.2\""));
-            assert!(dl_html.contains("s3nomi-app-1.0.2-linux-x86_64.AppImage"));
-            assert!(dl_html.contains("s3nomi-app-1.0.2-macos-universal.dmg"));
-            assert!(dl_html.contains("s3nomi-app-1.0.2-windows-x86_64.exe"));
-            assert!(dl_html.contains("s3nomi-app-1.0.2-android-universal.apk"));
+            assert!(dl_html.contains("name=\"s3nomi-app-version\" content=\"1.0.5\""));
+            assert!(dl_html.contains("s3nomi-app-1.0.5-linux-x86_64.AppImage"));
+            assert!(dl_html.contains("s3nomi-app-1.0.5-macos-universal.dmg"));
+            assert!(dl_html.contains("s3nomi-app-1.0.5-windows-x86_64.exe"));
+            assert!(dl_html.contains("s3nomi-app-1.0.5-android-universal.apk"));
             assert!(!dl_html.contains("<pre"));
 
             let dl_adv_html = client
@@ -15373,8 +15373,8 @@ Available at `{origin}/` (en), `{origin}/es` (es), `{origin}/ar` (ar, RTL), `{or
             assert!(dl_adv_html.contains(
                 "s3nomi-cli audit-web https://app.s3nomi.net --manifest release-manifest.v1.json"
             ));
-            assert!(dl_adv_html.contains("s3nomi-cli-1.0.2-macos-universal.tar.gz"));
-            assert!(dl_adv_html.contains("s3nomi-cli-1.0.2-windows-x86_64.zip"));
+            assert!(dl_adv_html.contains("s3nomi-cli-1.0.5-macos-universal.tar.gz"));
+            assert!(dl_adv_html.contains("s3nomi-cli-1.0.5-windows-x86_64.zip"));
             assert!(dl_adv_html.contains("s3nomi-v3-argon2id-tenant-salt"));
 
             let results_path = format!("{orders_path}.results.jsonl");
