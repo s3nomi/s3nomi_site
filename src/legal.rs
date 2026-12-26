@@ -10,7 +10,7 @@
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::app::{InlineAdvancedSwitch, PageMeta, TOPUP_QUOTA_GB};
+use crate::app::{InlineAdvancedSwitch, InlineSimpleSwitch, PageMeta, TOPUP_QUOTA_GB};
 use crate::i18n::legal::{
     format_privacy_web_vault_bullet, format_terms_topup_price, format_terms_web_vault_clause,
     law_enforcement_copy, legal_precedence_notice, privacy_copy, terms_copy,
@@ -1097,9 +1097,19 @@ pub fn Terms() -> impl IntoView {
                         <strong>{company_intro}</strong>
                         {render_prose_with_ltr_code(t.intro_after_company)}
                     </p>
-                    {(!active_detail_mode().is_advanced()).then(|| view! {
-                        <LegalPlainSummaryCard summary=terms_plain_summary(loc) />
-                    })}
+                    {if !active_detail_mode().is_advanced() {
+                        view! {
+                            <LegalPlainSummaryCard summary=terms_plain_summary(loc) />
+                        }
+                        .into_any()
+                    } else {
+                        view! {
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
+                        }
+                        .into_any()
+                    }}
                     <TermsToc loc=loc />
                     <TermsServiceAndAccounts loc=loc contact_email=legal.contact_email.clone() />
                     <TermsEncryptionSection loc=loc />
@@ -1288,10 +1298,22 @@ pub fn Privacy() -> impl IntoView {
                         <strong>{company_lead}</strong>
                         {render_prose_with_ltr_code(p.intro_after_company)}
                     </p>
-                    {(!active_detail_mode().is_advanced()).then(|| view! {
-                        <LegalPlainSummaryCard summary=privacy_plain_summary(loc) />
-                        <LegalPlainSummaryCard summary=limits_plain_summary(loc) />
-                    })}
+                    {if !active_detail_mode().is_advanced() {
+                        view! {
+                            <>
+                                <LegalPlainSummaryCard summary=privacy_plain_summary(loc) />
+                                <LegalPlainSummaryCard summary=limits_plain_summary(loc) />
+                            </>
+                        }
+                        .into_any()
+                    } else {
+                        view! {
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
+                        }
+                        .into_any()
+                    }}
                     <PrivacyToc loc=loc />
                     <PrivacyCollectionAndRamSections loc=loc />
                     <PrivacyZeroCustodyAndOpsecSections loc=loc />
@@ -1487,9 +1509,19 @@ pub fn LawEnforcement() -> impl IntoView {
                         <A href=preserve_view_mode_href(&loc.localize_path("/privacy"), active_detail_mode())>{le.privacy_link_label}</A>
                         {le.intro_after_links}
                     </p>
-                    {(!active_detail_mode().is_advanced()).then(|| view! {
-                        <LegalPlainSummaryCard summary=law_enforcement_plain_summary(loc) />
-                    })}
+                    {if !active_detail_mode().is_advanced() {
+                        view! {
+                            <LegalPlainSummaryCard summary=law_enforcement_plain_summary(loc) />
+                        }
+                        .into_any()
+                    } else {
+                        view! {
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
+                        }
+                        .into_any()
+                    }}
                     <LawEnforcementToc loc=loc />
                     <LeArchitectureAndSelectors loc=loc />
                     <LeScaSection loc=loc />

@@ -136,7 +136,8 @@ pre, code, .ltr-token, input[name="access_key_id"], input[name="secret_access_ke
 .view-mode-toggle[aria-pressed="true"]:hover {
   background: var(--accent-hover); border-color: var(--accent-hover);
 }
-.adv-prompt-row { margin-block: 0.85rem 0; }
+.adv-prompt-row,
+.simple-prompt-row { margin-block: 0.85rem 0; }
 .inline-advanced-switch {
   display: inline-flex; align-items: center; min-height: 2.75rem;
   padding-block: 0.25rem; font-size: 0.98rem; font-weight: 600;
@@ -403,6 +404,8 @@ details.confirm-leave-gate[open] > summary { border-bottom: 0; margin-bottom: 0.
 .hero:has(.pe-panel) .cta-row > a,
 .hero:has(.checkout-block.pe-active) .adv-prompt-row,
 .hero:has(.pe-panel) .adv-prompt-row,
+.hero:has(.checkout-block.pe-active) .simple-prompt-row,
+.hero:has(.pe-panel) .simple-prompt-row,
 .hero:has(.checkout-block.pe-active) aside.price-card,
 .hero:has(.pe-panel) aside.price-card { display: none; }
 .pricing-page:has(.checkout-block.pe-active) .toc,

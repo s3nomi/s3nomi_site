@@ -1058,6 +1058,14 @@ pub(crate) fn InlineAdvancedSwitch(
         let on_click = move |ev: leptos::ev::MouseEvent| {
             #[cfg(feature = "hydrate")]
             {
+                if ev.button() != 0
+                    || ev.meta_key()
+                    || ev.ctrl_key()
+                    || ev.shift_key()
+                    || ev.alt_key()
+                {
+                    return;
+                }
                 ev.prevent_default();
                 if let Some(d_ovr) = in_mem_detail {
                     d_ovr.0.set(Some(DetailMode::Advanced));
@@ -1076,6 +1084,108 @@ pub(crate) fn InlineAdvancedSwitch(
                 class="inline-advanced-switch"
                 href=href
                 data-s3nomi-view-switch="1"
+                on:click=on_click
+            >
+                {label}
+            </a>
+        }
+    }
+}
+
+/// Builds a safe inline switch URL targeting `current_pathname` in `DetailMode::Simple`
+/// (stripping `view=advanced` while preserving whitelisted `ak`/`qty` on `/pricing` and
+/// validated `session_id` on `/welcome` strictly when callers pass `raw_query`), plus an
+/// optional `#anchor` fragment.
+pub(crate) fn build_inline_simple_href(
+    current_pathname: &str,
+    raw_query: Option<&str>,
+    anchor: Option<&str>,
+) -> String {
+    let loc = crate::i18n::resolve_locale_from_path_and_query(current_pathname, raw_query);
+    let base_href = loc.build_safe_switcher_href_with_mode(
+        current_pathname,
+        raw_query,
+        crate::i18n::DetailMode::Simple,
+    );
+    match anchor.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(a) => {
+            let clean = a.trim_start_matches('#');
+            if clean.is_empty() {
+                base_href
+            } else {
+                format!("{base_href}#{clean}")
+            }
+        }
+        None => base_href,
+    }
+}
+
+/// Progressive-enhancement inline link that switches back into `DetailMode::Simple`
+/// (stripping `view=advanced` while keeping whitelisted parameters and optional `#anchor`),
+/// navigating cleanly without JS and flipping in-memory without reloading or discarding
+/// revealed one-time secrets when hydrated.
+#[component]
+pub(crate) fn InlineSimpleSwitch(#[prop(optional)] anchor: Option<&'static str>) -> impl IntoView {
+    let location = use_context::<leptos_router::location::Location>();
+    let in_mem_detail = use_context::<InMemoryDetailModeOverride>();
+    let hydrated = RwSignal::new(false);
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        hydrated.set(true);
+    });
+
+    move || {
+        let loc = active_locale();
+        let raw_pathname = location
+            .as_ref()
+            .map(|l| l.pathname.get())
+            .unwrap_or_else(|| loc.localize_path("/"));
+        let pathname = loc.localize_known_pathname(&raw_pathname);
+        let is_welcome_path = crate::i18n::strip_locale_prefix(&pathname)
+            .0
+            .trim_end_matches('/')
+            == "/welcome";
+        let allow_query = !is_welcome_path || hydrated.get();
+        let search_opt = allow_query
+            .then(|| {
+                location
+                    .as_ref()
+                    .map(|l| l.search.get())
+                    .filter(|s| !s.is_empty())
+            })
+            .flatten();
+        let href = build_inline_simple_href(&pathname, search_opt.as_deref(), anchor);
+        let anchor_str = anchor.unwrap_or("");
+        let label = chrome_copy(loc).inline_simple_switch_label;
+        let on_click = move |ev: leptos::ev::MouseEvent| {
+            #[cfg(feature = "hydrate")]
+            {
+                if ev.button() != 0
+                    || ev.meta_key()
+                    || ev.ctrl_key()
+                    || ev.shift_key()
+                    || ev.alt_key()
+                {
+                    return;
+                }
+                ev.prevent_default();
+                if let Some(d_ovr) = in_mem_detail {
+                    d_ovr.0.set(Some(crate::i18n::DetailMode::Simple));
+                }
+                let announced = chrome_copy(active_locale()).view_mode_announced_simple;
+                s3nomi_set_view_mode_url_and_announce(false, anchor_str, announced, "");
+            }
+            #[cfg(not(feature = "hydrate"))]
+            {
+                let _ = (&ev, &in_mem_detail, anchor_str);
+            }
+        };
+
+        view! {
+            <a
+                class="inline-advanced-switch inline-simple-switch"
+                href=href
+                data-s3nomi-simple-switch="1"
                 on:click=on_click
             >
                 {label}
@@ -4197,6 +4307,9 @@ fn Home() -> impl IntoView {
                                 <CheckoutForm />
                                 <a class="btn btn-ghost" href="#how">{h.cta_how_it_works}</a>
                             </div>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
                         </div>
                         <aside class="price-card" aria-labelledby="price-card-title">
                             <h2 id="price-card-title" class="visually-hidden">{h.plan_summary_sr_h2}</h2>
@@ -4223,6 +4336,9 @@ fn Home() -> impl IntoView {
                     <div class="wrap">
                         <h2 id="features-title">{h.features_h2}</h2>
                         <ul class="cards feature-cards">{cards_list}</ul>
+                        <p class="simple-prompt-row">
+                            <InlineSimpleSwitch anchor="features-title" />
+                        </p>
                     </div>
                 </section>
 
@@ -4237,6 +4353,9 @@ fn Home() -> impl IntoView {
                                 {render_prose_with_ltr_code(h.how_s3_fine_before_link)}
                                 <A href=preserve_view_mode_href(&loc.localize_path("/docs"), mode)>{h.how_s3_docs_link_label}</A>
                                 {h.how_s3_fine_after_link}
+                            </p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch anchor="how" />
                             </p>
                         </article>
                         <article class="panel">
@@ -4263,6 +4382,9 @@ fn Home() -> impl IntoView {
                         <h2 id="mission-teaser">{h.mission_h2}</h2>
                         <p class="lead">{crate::i18n::render_prose_linking_first_autonomi(h.mission_body)}</p>
                         <A href=preserve_view_mode_href(&loc.localize_path("/mission"), mode) {..} class="btn btn-ghost">{h.cta_read_mission}</A>
+                        <p class="simple-prompt-row">
+                            <InlineSimpleSwitch anchor="mission-teaser" />
+                        </p>
                     </div>
                 </section>
             }
@@ -5089,6 +5211,9 @@ fn MissionGatewayAndClientSection(loc: SiteLocale) -> impl IntoView {
                     {render_prose_with_ltr_code(&pq_clause)}
                 </li>
             </ul>
+            <p class="simple-prompt-row">
+                <InlineSimpleSwitch anchor="today" />
+            </p>
         </>
     }
 }
@@ -5107,6 +5232,9 @@ fn MissionAuditAndHonestySection(loc: SiteLocale) -> impl IntoView {
             <p>{render_prose_with_ltr_code(m.s2_audit_body)}</p>
             <p>{render_prose_with_ltr_code(m.s2_honesty_note)}</p>
             <ul class="ticks">{layers}</ul>
+            <p class="simple-prompt-row">
+                <InlineSimpleSwitch anchor="audit" />
+            </p>
         </>
     }
 }
@@ -5124,6 +5252,9 @@ fn MissionSection3ProvedToday(loc: SiteLocale) -> impl IntoView {
             <h2 id="proved">{render_prose_with_ltr_code(m.s3_h2)}</h2>
             <p>{render_prose_with_ltr_code(m.s3_intro)}</p>
             <ul class="ticks">{items}</ul>
+            <p class="simple-prompt-row">
+                <InlineSimpleSwitch anchor="proved" />
+            </p>
         </>
     }
 }
@@ -5141,6 +5272,9 @@ fn MissionSection4RemainingWork(loc: SiteLocale) -> impl IntoView {
             <h2 id="remaining">{render_prose_with_ltr_code(m.s4_h2)}</h2>
             <p>{render_prose_with_ltr_code(m.s4_intro)}</p>
             <ul class="ticks">{items}</ul>
+            <p class="simple-prompt-row">
+                <InlineSimpleSwitch anchor="remaining" />
+            </p>
         </>
     }
 }
@@ -5168,6 +5302,9 @@ fn MissionFundingAndNetworkSection(loc: SiteLocale) -> impl IntoView {
                 {render_prose_with_ltr_code(m.s5_funding_disclaimer_before_terms)}
                 <A href=preserve_view_mode_href(&loc.localize_path("/terms#funding"), active_detail_mode())>{m.s5_terms_link_label}</A>
                 {render_prose_with_ltr_code(m.s5_funding_disclaimer_after_terms)}
+            </p>
+            <p class="simple-prompt-row">
+                <InlineSimpleSwitch anchor="funding" />
             </p>
             <p>
                 <A href=preserve_view_mode_href(&loc.localize_path("/pricing"), active_detail_mode()) {..} class="btn btn-primary">{m.cta_subscribe_pricing}</A>
@@ -5453,6 +5590,9 @@ fn Faq() -> impl IntoView {
             view! {
                 <section class="wrap section narrow prose">
                     <h1>{f.h1}</h1>
+                    <p class="simple-prompt-row">
+                        <InlineSimpleSwitch />
+                    </p>
                     <div class="faq">
                         <details>
                             <summary>{f.q1_autonomi_q}</summary>
@@ -5465,10 +5605,16 @@ fn Faq() -> impl IntoView {
                                 <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{render_prose_with_ltr_code(f.q2_download_link_label)}</A>
                                 {render_prose_with_ltr_code(f.q2_tools_after_link)}
                             </p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
                         </details>
                         <details>
                             <summary>{f.q3_plaintext_q}</summary>
                             <p>{render_prose_with_ltr_code(f.q3_plaintext_a)}</p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
                         </details>
                         <details>
                             <summary>{f.q4_recover_q}</summary>
@@ -5478,6 +5624,9 @@ fn Faq() -> impl IntoView {
                                 {render_prose_with_ltr_code(f.q4_recover_p1_after_setup_link)}
                             </p>
                             <p>{render_prose_with_ltr_code(f.q4_recover_p2_guardian_s3g)}</p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
                         </details>
                         <details>
                             <summary>{f.q5_visibility_q}</summary>
@@ -5486,10 +5635,16 @@ fn Faq() -> impl IntoView {
                                 <A href=preserve_view_mode_href(&loc.localize_path("/privacy"), mode)>{f.q5_privacy_link_label}</A>
                                 {render_prose_with_ltr_code(f.q5_visibility_after_privacy)}
                             </p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
                         </details>
                         <details>
                             <summary>{f.q6_durable_q}</summary>
                             <p>{crate::i18n::render_prose_linking_first_autonomi(f.q6_durable_a)}</p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
                         </details>
                         <details>
                             <summary>{f.q7_quotas_q}</summary>
@@ -5522,6 +5677,9 @@ fn Faq() -> impl IntoView {
                                 {render_prose_with_ltr_code(f.q10_rotate_p1_after_link)}
                             </p>
                             <p>{render_prose_with_ltr_code(f.q10_rotate_p2_zero_email)}</p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch anchor="rotate-keys" />
+                            </p>
                         </details>
                         <details>
                             <summary>{f.q11_open_source_q}</summary>
@@ -5530,6 +5688,9 @@ fn Faq() -> impl IntoView {
                                 <A href=preserve_view_mode_href(&loc.localize_path("/mission"), mode)>{f.q11_mission_link_label}</A>
                                 {render_prose_with_ltr_code(f.q11_open_source_after_mission)}
                             </p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
                         </details>
                         <details>
                             <summary>{f.q12_pq_q}</summary>
@@ -5537,6 +5698,9 @@ fn Faq() -> impl IntoView {
                             <p>{render_prose_with_ltr_code(f.q12_pq_grover_p2)}</p>
                             <p>{render_prose_with_ltr_code(f.q12_pq_boundaries_p3)}</p>
                             <p>{render_prose_with_ltr_code(&web_vault_para)}</p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch />
+                            </p>
                         </details>
                         <details>
                             <summary>{f.q13_giftcard_tor_q}</summary>
@@ -5548,6 +5712,9 @@ fn Faq() -> impl IntoView {
                         >
                             <summary>{f.q14_breach_immutable_q}</summary>
                             <p>{render_prose_with_ltr_code(f.q14_breach_immutable_a)}</p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch anchor="immutable-breach-survival" />
+                            </p>
                         </details>
                     </div>
                 </section>
@@ -6180,6 +6347,7 @@ function s3nomiOnDocClickCapture(ev) {
   if (!el) return;
   if (el.getAttribute('data-s3nomi-lang-switch') === '1' && s3nomiOneTimeSecretLive) return;
   if (el.getAttribute('data-s3nomi-view-switch') === '1') return;
+  if (el.getAttribute('data-s3nomi-simple-switch') === '1') return;
   if (el.getAttribute('data-s3nomi-allow-leave') === '1') return;
   if (el.hasAttribute('download')) return;
   const target = (el.getAttribute('target') || '').toLowerCase();
@@ -9643,6 +9811,9 @@ fn AccountStatusPanel(hydrated: RwSignal<bool>) -> impl IntoView {
                 if active_detail_mode().is_advanced() {
                     view! {
                         <p>{render_prose_with_ltr_code(pricing_copy(loc).status_body)}</p>
+                        <p class="simple-prompt-row">
+                            <InlineSimpleSwitch anchor="account-status" />
+                        </p>
                     }
                     .into_any()
                 } else {
@@ -10081,7 +10252,7 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
         <div id="manage-account">
             {move || {
                 let loc = active_locale();
-                (!active_detail_mode().is_advanced()).then(|| {
+                if !active_detail_mode().is_advanced() {
                     let ps = pricing_simple_copy(loc);
                     view! {
                         <div class="panel adv-banner">
@@ -10089,7 +10260,15 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                             <InlineAdvancedSwitch label=ps.adv_prompt_manage anchor="manage-account" />
                         </div>
                     }
-                })
+                    .into_any()
+                } else {
+                    view! {
+                        <p class="simple-prompt-row">
+                            <InlineSimpleSwitch anchor="manage-account" />
+                        </p>
+                    }
+                    .into_any()
+                }
             }}
             <AccountStatusPanel hydrated=hydrated />
             <div class="price-card standalone" id="manage-billing">
@@ -10257,6 +10436,9 @@ fn SubscriptionAndKeyManagement() -> impl IntoView {
                     if active_detail_mode().is_advanced() {
                         view! {
                             <p>{render_prose_with_ltr_code(pricing_copy(loc).rotate_body)}</p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch anchor="rotate-keys" />
+                            </p>
                         }
                         .into_any()
                     } else {
@@ -14872,6 +15054,195 @@ assert.ok(firstTimerId > 0);
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn doc_click_capture_bypasses_leave_guard_for_inline_view_switches_while_guarding_normal_links()
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let blocks = extract_wasm_inline_js_blocks(include_str!("app.rs"));
+        let raw_js = blocks
+            .iter()
+            .find(|b| b.contains("function s3nomiOnDocClickCapture(ev)"))
+            .expect("inline_js block defining s3nomiOnDocClickCapture");
+
+        let js_no_exports = raw_js
+            .lines()
+            .map(|line| {
+                if let Some(rest) = line.strip_prefix("export function ") {
+                    format!("function {rest}")
+                } else if let Some(rest) = line.strip_prefix("export async function ") {
+                    format!("async function {rest}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let harness = r#"
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const moduleSrc = JSON.parse(process.env.S3NOMI_JS_SRC);
+
+let docClickHandler = null;
+let confirmCalls = 0;
+let confirmResult = false;
+const locationAssignCalls = [];
+
+function makeAnchor(href, attrs) {
+  const map = new Map(Object.entries(attrs || {}));
+  map.set('href', href);
+  return {
+    tagName: 'A',
+    parentElement: null,
+    href: new URL(href, 'https://s3nomi.net/welcome?session_id=cs_live_1234567890abcdef').href,
+    getAttribute(name) { return map.has(name) ? map.get(name) : null; },
+    hasAttribute(name) { return map.has(name); }
+  };
+}
+
+function makeEvent(target, overrides) {
+  const ev = Object.assign({
+    target,
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    defaultPrevented: false,
+    propagationStopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this.propagationStopped = true; }
+  }, overrides || {});
+  return ev;
+}
+
+const sandbox = {
+  Map,
+  Array,
+  Set,
+  Number,
+  String,
+  Boolean,
+  JSON,
+  Error,
+  RegExp,
+  URL,
+  console,
+  document: {
+    documentElement: { lang: 'en' },
+    addEventListener(type, handler, capture) {
+      if (type === 'click' && capture === true) docClickHandler = handler;
+    },
+    removeEventListener() {}
+  },
+  window: {
+    location: {
+      href: 'https://s3nomi.net/welcome?session_id=cs_live_1234567890abcdef',
+      pathname: '/welcome',
+      origin: 'https://s3nomi.net',
+      assign(dest) { locationAssignCalls.push(dest); }
+    },
+    confirm() {
+      confirmCalls += 1;
+      return confirmResult;
+    },
+    addEventListener() {},
+    removeEventListener() {}
+  }
+};
+
+vm.runInNewContext(
+  moduleSrc + '\nglobalThis.__api = { s3nomi_set_quick_burn_guard, s3nomi_set_one_time_secret_live };',
+  sandbox
+);
+assert.equal(typeof docClickHandler, 'function', 's3nomiOnDocClickCapture must install on capture');
+
+const api = sandbox.__api;
+api.s3nomi_set_quick_burn_guard('welcome', 'secret');
+api.s3nomi_set_one_time_secret_live(true);
+
+// Inline Simple and Advanced view switches bypass leave guard and full-nav interception.
+const simpleSwitch = makeAnchor('/pricing', { 'data-s3nomi-simple-switch': '1' });
+const simpleEv = makeEvent(simpleSwitch);
+docClickHandler(simpleEv);
+assert.equal(confirmCalls, 0);
+assert.equal(simpleEv.defaultPrevented, false);
+assert.equal(simpleEv.propagationStopped, false);
+assert.equal(locationAssignCalls.length, 0);
+
+const nestedChild = { tagName: 'SPAN', parentElement: simpleSwitch };
+const nestedEv = makeEvent(nestedChild);
+docClickHandler(nestedEv);
+assert.equal(confirmCalls, 0);
+assert.equal(nestedEv.defaultPrevented, false);
+assert.equal(locationAssignCalls.length, 0);
+
+const advSwitch = makeAnchor('/pricing?view=advanced', { 'data-s3nomi-view-switch': '1' });
+const advEv = makeEvent(advSwitch);
+docClickHandler(advEv);
+assert.equal(confirmCalls, 0);
+assert.equal(advEv.defaultPrevented, false);
+assert.equal(advEv.propagationStopped, false);
+assert.equal(locationAssignCalls.length, 0);
+
+// Modifier and middle clicks on normal links return early without prompting.
+const normalLink = makeAnchor('/pricing', {});
+const ctrlEv = makeEvent(normalLink, { ctrlKey: true });
+docClickHandler(ctrlEv);
+const middleEv = makeEvent(normalLink, { button: 1 });
+docClickHandler(middleEv);
+assert.equal(confirmCalls, 0);
+assert.equal(ctrlEv.defaultPrevented, false);
+assert.equal(middleEv.defaultPrevented, false);
+
+// Normal link click on /welcome triggers leave guard; cancelling prevents leaving.
+confirmResult = false;
+const cancelEv = makeEvent(normalLink);
+docClickHandler(cancelEv);
+assert.equal(confirmCalls, 1);
+assert.equal(cancelEv.defaultPrevented, true);
+assert.equal(cancelEv.propagationStopped, true);
+assert.equal(locationAssignCalls.length, 0);
+
+// Confirming a normal link click exiting /welcome performs full document navigation.
+confirmResult = true;
+const leaveEv = makeEvent(normalLink);
+docClickHandler(leaveEv);
+assert.equal(confirmCalls, 2);
+assert.equal(leaveEv.defaultPrevented, true);
+assert.equal(leaveEv.propagationStopped, true);
+assert.deepEqual(locationAssignCalls, ['https://s3nomi.net/pricing']);
+"#;
+
+        let mut child = Command::new("node")
+            .arg("-")
+            .env(
+                "S3NOMI_JS_SRC",
+                serde_json::to_string(&js_no_exports).expect("serialize inline js"),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn node to verify s3nomiOnDocClickCapture");
+        child
+            .stdin
+            .as_mut()
+            .expect("node stdin")
+            .write_all(harness.as_bytes())
+            .expect("write harness to node");
+        let output = child.wait_with_output().expect("wait for node");
+        assert!(
+            output.status.success(),
+            "node s3nomiOnDocClickCapture verification failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[cfg(feature = "ssr")]
     #[test]
     fn revealed_credentials_views_keep_confirmation_unlatched_and_alert_when_auto_download_blocked()
@@ -17988,6 +18359,11 @@ assert.ok(firstTimerId > 0);
                 assert!(
                     !html.contains("adv-prompt-row"),
                     "overlay ({loc:?}, adv={is_adv}) must omit inline advanced-switch prompt rows"
+                );
+                assert!(
+                    !html.contains("simple-prompt-row")
+                        && !html.contains("data-s3nomi-simple-switch=\"1\""),
+                    "overlay ({loc:?}, adv={is_adv}) must omit inline simple-switch prompt rows"
                 );
                 let terms_c = crate::i18n::legal::terms_copy(loc);
                 let priv_c = crate::i18n::legal::privacy_copy(loc);

@@ -6,7 +6,7 @@
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::app::{CopyButton, InlineAdvancedSwitch, PageMeta};
+use crate::app::{CopyButton, InlineAdvancedSwitch, InlineSimpleSwitch, PageMeta};
 use crate::i18n::download::{
     download_copy, format_eyebrow, format_platforms_h2, format_web_vault_trust_notice,
 };
@@ -1465,6 +1465,9 @@ pub fn WelcomeAppQuickstart(
                 <p class="fine">{render_prose_with_ltr_code(dl.path_privacy_note)}</p>
                 <p class="fine">{grover_view}</p>
                 <p class="fine">{render_prose_with_ltr_code(dl.family_safety_callout)}</p>
+                <p class="simple-prompt-row">
+                    <InlineSimpleSwitch anchor="app-quickstart" />
+                </p>
                 <div class="cta-row">
                     {move || {
                         let cur_loc = active_locale();
@@ -1951,6 +1954,9 @@ pub fn Download() -> impl IntoView {
                                     <code>{verify_windows_snippet}</code>
                                 </pre>
                                 <p class="fine">{render_prose_with_ltr_code(&trust_notice)}</p>
+                                <p class="simple-prompt-row">
+                                    <InlineSimpleSwitch anchor="verify" />
+                                </p>
                             }
                             .into_any()
                         }}
@@ -1994,6 +2000,9 @@ pub fn Download() -> impl IntoView {
                             <p>{render_prose_with_ltr_code(dl.onboarding_postures_note)}</p>
                             <p>{render_prose_with_ltr_code(dl.p2p_guardian_note)}</p>
                             <p class="fine">{render_prose_with_ltr_code(dl.third_party_tools_note)}</p>
+                            <p class="simple-prompt-row">
+                                <InlineSimpleSwitch anchor="setup" />
+                            </p>
                             <p>
                                 {dl.dev_docs_before_link}
                                 <A href=preserve_view_mode_href(&loc.localize_path("/docs"), mode)>{dl.dev_docs_link_label}</A>

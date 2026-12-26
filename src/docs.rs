@@ -2,7 +2,7 @@
 //! the s3nomi gateway returns. Derived from the s3nomi gateway source
 //! (`gateway.rs`, `manifest.rs`).
 
-use crate::app::{InlineAdvancedSwitch, PageMeta};
+use crate::app::{InlineAdvancedSwitch, InlineSimpleSwitch, PageMeta};
 use crate::i18n::docs::docs_copy;
 use crate::i18n::docs_faq_simple::docs_simple_copy;
 use crate::i18n::{
@@ -187,6 +187,9 @@ fn DocsIntroAndCoords(loc: SiteLocale) -> impl IntoView {
                 </tbody>
             </table>
         </div>
+        <p class="simple-prompt-row">
+            <InlineSimpleSwitch anchor="coords" />
+        </p>
     }
 }
 
@@ -231,6 +234,9 @@ fn DocsSourcesSection(loc: SiteLocale) -> impl IntoView {
         <Code label=d.code_head_aria code=HEAD />
 
         <DocsManifestSubsection loc=loc />
+        <p class="simple-prompt-row">
+            <InlineSimpleSwitch anchor="sources" />
+        </p>
     }
 }
 
@@ -247,6 +253,9 @@ fn DocsReadSection(loc: SiteLocale) -> impl IntoView {
         <ol>{steps}</ol>
         <p>{render_prose_with_ltr_code(d.read_range_body)}</p>
         <Code label=d.code_read_aria code=READ />
+        <p class="simple-prompt-row">
+            <InlineSimpleSwitch anchor="read" />
+        </p>
     }
 }
 
@@ -288,6 +297,9 @@ fn DocsNotesAndSecuritySection(loc: SiteLocale) -> impl IntoView {
     view! {
         <h2 id="notes">{d.notes_h2}</h2>
         <ul>{gotchas_list}</ul>
+        <p class="simple-prompt-row">
+            <InlineSimpleSwitch anchor="notes" />
+        </p>
 
         <h2 id="security">{d.security_h2}</h2>
         <p>{render_prose_with_ltr_code(d.security_datamap_body)}</p>
@@ -295,6 +307,9 @@ fn DocsNotesAndSecuritySection(loc: SiteLocale) -> impl IntoView {
             {render_prose_with_ltr_code(d.security_faq_before_link)}
             <A href=preserve_view_mode_href(&loc.localize_path("/faq"), mode)>{d.security_faq_link_label}</A>
             {render_prose_with_ltr_code(d.security_faq_after_link)}
+        </p>
+        <p class="simple-prompt-row">
+            <InlineSimpleSwitch anchor="security" />
         </p>
         <p>
             {d.questions_before_email}
@@ -535,6 +550,9 @@ pub fn Docs() -> impl IntoView {
                         {d.early_access_before_link}
                         <A href=preserve_view_mode_href(&loc.localize_path("/download"), mode)>{d.download_link_label}</A>
                         {d.early_access_after_link}
+                    </p>
+                    <p class="simple-prompt-row">
+                        <InlineSimpleSwitch />
                     </p>
 
                     <nav aria-label=d.toc_nav_aria class="toc">

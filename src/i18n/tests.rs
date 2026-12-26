@@ -237,6 +237,7 @@ fn all_six_locales_have_complete_non_empty_balanced_catalogs() {
             ("nav_law_enforcement", ch.nav_law_enforcement),
             ("lang_switcher_aria", ch.lang_switcher_aria),
             ("lang_menu_label", ch.lang_menu_label),
+            ("inline_simple_switch_label", ch.inline_simple_switch_label),
             ("footer_storage_clause", ch.footer_storage_clause),
             ("not_found_meta_title", ch.not_found_meta_title),
             ("not_found_meta_desc", ch.not_found_meta_desc),
@@ -2264,5 +2265,267 @@ fn invitation_request_email_copy_is_non_empty_balanced_and_zero_email_safe_acros
                 );
             }
         }
+    }
+}
+
+#[test]
+fn inline_simple_switch_href_strips_view_advanced_preserves_whitelisted_params_and_clamps_hostile_paths()
+ {
+    assert_eq!(
+        crate::app::build_inline_simple_href(
+            "/ar/pricing",
+            Some("ak=akia1234567890abcdef&qty=3&view=advanced&topup_error=invalid_key&evil=1"),
+            Some("manage-account"),
+        ),
+        "/ar/pricing?ak=AKIA1234567890ABCDEF&qty=3#manage-account"
+    );
+    assert_eq!(
+        crate::app::build_inline_simple_href(
+            "/zh/welcome",
+            Some("session_id=cs_live_1234567890abcdef&view=advanced&poll=4"),
+            Some("#app-quickstart"),
+        ),
+        "/zh/welcome?session_id=cs_live_1234567890abcdef#app-quickstart"
+    );
+    assert_eq!(
+        crate::app::build_inline_simple_href("/es/docs", Some("view=advanced"), Some("coords")),
+        "/es/docs#coords"
+    );
+    assert_eq!(
+        crate::app::build_inline_simple_href("/terms", Some("view=advanced"), None),
+        "/terms"
+    );
+    for hostile_path in [
+        "//evil.com/phish",
+        "/\\evil.com/phish",
+        "//checkout.stripe.com/c/pay/cs_live_attacker",
+        "/es//evil.com/phish",
+    ] {
+        let expected = resolve_locale_from_path_and_query(hostile_path, None).localize_path("/");
+        assert_eq!(
+            crate::app::build_inline_simple_href(hostile_path, Some("view=advanced"), None),
+            expected,
+            "build_inline_simple_href must clamp {hostile_path:?} to {expected}"
+        );
+    }
+}
+
+#[cfg(feature = "ssr")]
+#[tokio::test]
+async fn inline_simple_switch_mirrors_advanced_views_across_all_locales_and_omits_from_simple_views()
+ {
+    let legal = crate::legal::LegalConfig::default();
+    let origin = "https://s3nomi.net";
+    let expected_labels = [
+        (SiteLocale::En, "← Less detail"),
+        (SiteLocale::Es, "← Menos detalles"),
+        (SiteLocale::Ar, "→ تفاصيل أقل"),
+        (SiteLocale::Zh, "← 较少细节"),
+        (SiteLocale::Ru, "← Меньше подробностей"),
+        (SiteLocale::Hi, "← कम विवरण"),
+    ];
+    let routes_with_anchors: &[(&str, &[&str])] = &[
+        ("/", &["#features-title", "#how", "#mission-teaser"]),
+        (
+            "/pricing",
+            &["#account-status", "#manage-account", "#rotate-keys"],
+        ),
+        ("/download", &["#verify", "#setup"]),
+        (
+            "/docs",
+            &["#coords", "#sources", "#read", "#notes", "#security"],
+        ),
+        (
+            "/mission",
+            &["#today", "#audit", "#proved", "#remaining", "#funding"],
+        ),
+        ("/faq", &["#rotate-keys", "#immutable-breach-survival"]),
+        ("/terms", &[]),
+        ("/privacy", &[]),
+        ("/law-enforcement", &[]),
+    ];
+
+    for (loc, expected_label) in expected_labels {
+        let ch = chrome::chrome_copy(loc);
+        assert_eq!(
+            ch.inline_simple_switch_label,
+            expected_label,
+            "[{}] inline_simple_switch_label mismatch",
+            loc.code()
+        );
+        for (base, anchors) in routes_with_anchors {
+            let simple_uri = loc.localize_path(base);
+            let (st_s, html_s) =
+                crate::app::render_ssr_for_test(&simple_uri, legal.clone(), origin).await;
+            assert_eq!(st_s, axum::http::StatusCode::OK, "uri={simple_uri}");
+            assert!(
+                html_s.contains("data-s3nomi-view-switch=\"1\""),
+                "Simple {simple_uri} must render InlineAdvancedSwitch"
+            );
+            assert!(
+                !html_s.contains("data-s3nomi-simple-switch=\"1\"")
+                    && !html_s.contains("simple-prompt-row"),
+                "Simple {simple_uri} must not render InlineSimpleSwitch"
+            );
+
+            let adv_uri = format!("{simple_uri}?view=advanced");
+            let (st_a, html_a) =
+                crate::app::render_ssr_for_test(&adv_uri, legal.clone(), origin).await;
+            assert_eq!(st_a, axum::http::StatusCode::OK, "uri={adv_uri}");
+            assert!(
+                !html_a.contains("data-s3nomi-view-switch=\"1\""),
+                "Advanced {adv_uri} must not render InlineAdvancedSwitch"
+            );
+            assert!(
+                html_a.contains("data-s3nomi-simple-switch=\"1\"")
+                    && html_a.contains("simple-prompt-row")
+                    && html_a.contains(ch.inline_simple_switch_label),
+                "Advanced {adv_uri} must render InlineSimpleSwitch with localized label {expected_label:?}"
+            );
+            let mut simple_switch_hrefs = Vec::new();
+            for chunk in html_a.split("<a ").skip(1) {
+                let tag = chunk.split('>').next().unwrap_or("");
+                if tag.contains("data-s3nomi-simple-switch=\"1\"") {
+                    let href_val = tag
+                        .split("href=\"")
+                        .nth(1)
+                        .and_then(|s| s.split('"').next())
+                        .unwrap_or("");
+                    assert!(
+                        !href_val.is_empty() && !href_val.contains("view=advanced"),
+                        "InlineSimpleSwitch on {adv_uri} must have clean Simple href without view=advanced, got {href_val:?}"
+                    );
+                    assert!(
+                        href_val == simple_uri || href_val.starts_with(&format!("{simple_uri}#")),
+                        "InlineSimpleSwitch on {adv_uri} must target {simple_uri} or a fragment on it, got {href_val:?}"
+                    );
+                    simple_switch_hrefs.push(href_val.to_owned());
+                }
+            }
+            assert!(
+                !simple_switch_hrefs.is_empty(),
+                "Advanced {adv_uri} must contain at least one InlineSimpleSwitch <a> tag"
+            );
+            for anchor in *anchors {
+                let expected_href = format!("{simple_uri}{anchor}");
+                assert!(
+                    simple_switch_hrefs.contains(&expected_href),
+                    "Advanced {adv_uri} must render InlineSimpleSwitch targeting {expected_href}, found {simple_switch_hrefs:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "ssr")]
+#[tokio::test]
+async fn welcome_app_quickstart_renders_inline_simple_and_advanced_switches_across_locales() {
+    let legal = crate::legal::LegalConfig::default();
+    let origin = "https://s3nomi.net";
+    let sid = "cs_live_1234567890abcdef";
+
+    for loc in ALL_LOCALES {
+        let code = loc.code();
+        let ch = chrome::chrome_copy(loc);
+        let ws = pricing_download_simple::welcome_simple_copy(loc);
+
+        let simple_owner = Owner::new_root(None);
+        let simple_html = simple_owner.with(|| {
+            let hydrated = RwSignal::new(false);
+            provide_context(loc);
+            provide_context(DetailMode::Simple);
+            view! {
+                <crate::download::WelcomeAppQuickstart
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_quickstart_test".to_string()
+                    bucket="sn-quickstart-test".to_string()
+                    access_key="AKIAQUICKSTART000001".to_string()
+                    secret_claimable=true
+                    hydrated=hydrated
+                />
+            }
+            .to_html()
+        });
+        assert!(
+            !simple_html.contains("data-s3nomi-simple-switch=\"1\"")
+                && !simple_html.contains("simple-prompt-row"),
+            "[{code}] Simple WelcomeAppQuickstart must omit InlineSimpleSwitch"
+        );
+        let simple_switch_tag = simple_html
+            .split("<a ")
+            .skip(1)
+            .filter_map(|s| s.split('>').next())
+            .find(|attrs| attrs.contains("data-s3nomi-view-switch=\"1\""))
+            .unwrap_or_else(|| {
+                panic!("[{code}] Simple WelcomeAppQuickstart must render InlineAdvancedSwitch")
+            });
+        assert!(
+            simple_switch_tag.contains("view=advanced#app-quickstart")
+                && simple_html.contains(ws.adv_prompt_quickstart),
+            "[{code}] Simple WelcomeAppQuickstart InlineAdvancedSwitch must target #app-quickstart with localized label (tag={simple_switch_tag})"
+        );
+
+        let adv_owner = Owner::new_root(None);
+        let adv_html = adv_owner.with(|| {
+            let hydrated = RwSignal::new(false);
+            provide_context(loc);
+            provide_context(DetailMode::Advanced);
+            view! {
+                <crate::download::WelcomeAppQuickstart
+                    endpoint_url="https://s3.s3nomi.net".to_string()
+                    tenant_id="cus_quickstart_test".to_string()
+                    bucket="sn-quickstart-test".to_string()
+                    access_key="AKIAQUICKSTART000001".to_string()
+                    secret_claimable=true
+                    hydrated=hydrated
+                />
+            }
+            .to_html()
+        });
+        assert!(
+            !adv_html.contains("data-s3nomi-view-switch=\"1\""),
+            "[{code}] Advanced WelcomeAppQuickstart must omit InlineAdvancedSwitch"
+        );
+        let adv_switch_tag = adv_html
+            .split("<a ")
+            .skip(1)
+            .filter_map(|s| s.split('>').next())
+            .find(|attrs| attrs.contains("data-s3nomi-simple-switch=\"1\""))
+            .unwrap_or_else(|| {
+                panic!("[{code}] Advanced WelcomeAppQuickstart must render InlineSimpleSwitch")
+            });
+        assert!(
+            adv_switch_tag.contains("#app-quickstart")
+                && !adv_switch_tag.contains("view=advanced")
+                && adv_html.contains(ch.inline_simple_switch_label),
+            "[{code}] Advanced WelcomeAppQuickstart InlineSimpleSwitch must target #app-quickstart without view=advanced (tag={adv_switch_tag})"
+        );
+
+        let welcome_adv_uri = format!(
+            "{}?session_id={sid}&view=advanced",
+            loc.localize_path("/welcome")
+        );
+        let (st, ssr_html) =
+            crate::app::render_ssr_for_test(&welcome_adv_uri, legal.clone(), origin).await;
+        assert_eq!(
+            st,
+            axum::http::StatusCode::OK,
+            "[{code}] uri={welcome_adv_uri}"
+        );
+        for chunk in ssr_html.split("<a ").skip(1) {
+            let tag = chunk.split('>').next().unwrap_or("");
+            if tag.contains("data-s3nomi-simple-switch=\"1\"")
+                || tag.contains("data-s3nomi-view-switch=\"1\"")
+            {
+                assert!(
+                    !tag.contains(sid),
+                    "[{code}] pre-hydration SSR inline switch on {welcome_adv_uri} must not reflect raw session_id (tag={tag})"
+                );
+            }
+        }
+        assert!(
+            !simple_html.contains(sid) && !adv_html.contains(sid),
+            "[{code}] WelcomeAppQuickstart without hydrated query must not reflect raw session_id"
+        );
     }
 }
